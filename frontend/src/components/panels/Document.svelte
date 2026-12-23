@@ -75,6 +75,7 @@
 	$: overlayText = (() => {
 		if (activeDocumentLoading) return "Loading Document…";
 		if (activeJoinStage === "Connecting") return "Connecting to Session…";
+		if (activeJoinStage === "ConnectingToWindow") return "Opening from Another Window…";
 		if (activeJoinStage === "Building") return "Building Document…";
 		if (activeJoinStage === "AwaitingUpdate") return "Waiting for the Session to Update…";
 		if (activeJoinStage) return "Receiving Document…";

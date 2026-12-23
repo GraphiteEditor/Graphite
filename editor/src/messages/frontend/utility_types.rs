@@ -33,6 +33,8 @@ pub enum SessionStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum JoinStage {
 	Connecting,
+	/// Another window of the same browser holds the document and is sending it.
+	ConnectingToWindow,
 	/// The host's state is arriving. Larger integers than `u32` reach the frontend as BigInts.
 	Receiving {
 		received: u32,
