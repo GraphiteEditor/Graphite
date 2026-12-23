@@ -1250,6 +1250,11 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(PortfolioMessage::SubmitGraphRender { document_id, ignore_hash: false });
 				}
 			}
+			PortfolioMessage::UseNewCompiler { enabled } => {
+				if self.executor.use_new_compiler(enabled) {
+					responses.add(PortfolioMessage::SubmitActiveGraphRender);
+				}
+			}
 			PortfolioMessage::SubmitGraphRender { document_id, ignore_hash } => {
 				let node_to_inspect = self.node_to_inspect();
 

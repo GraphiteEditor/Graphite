@@ -18,6 +18,9 @@ pub enum PreferencesMessage {
 	BrushTool {
 		enabled: bool,
 	},
+	NewCompiler {
+		enabled: bool,
+	},
 	ModifyLayout {
 		zoom_with_scroll: bool,
 	},
