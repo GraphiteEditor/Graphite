@@ -123,3 +123,15 @@ mod test {
 		assert_eq!(passthrough((), &4), &4);
 	}
 }
+
+/// Turns the `()` value of a disconnected generic input into the default of the element type a connector needs.
+#[node_macro::node(transient, skip_impl, adapter(conversion))]
+fn unset_to_item<'i, E: 'i + Send + Default>(_: impl Ctx, _value: (), _element_ty: PhantomData<E>) -> Item<E> {
+	Item::new_from_element(E::default())
+}
+
+/// The `List` counterpart of `unset_to_item`, giving an empty list.
+#[node_macro::node(transient, skip_impl, adapter(conversion))]
+fn unset_to_list<'i, E: 'i + Send>(_: impl Ctx, _value: (), _element_ty: PhantomData<E>) -> List<E> {
+	List::default()
+}

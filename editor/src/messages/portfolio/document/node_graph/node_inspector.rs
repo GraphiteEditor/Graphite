@@ -493,6 +493,22 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 				// =====
 				// OTHER
 				// =====
+				Some(x) if id_is::<()>(x) => {
+					let is_exposed = default_info.is_exposed();
+
+					let mut widgets = start_widgets(&default_info);
+					if !is_exposed {
+						widgets.extend_from_slice(&[
+							Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+							TextLabel::new("Unset")
+								.tooltip_label("Unset")
+								.tooltip_description("Nothing is connected to this input, so it takes the type of the node that consumes the output.")
+								.widget_instance(),
+						]);
+					}
+
+					LayoutGroup::from(widgets)
+				}
 				_ => return Err(unsupported_widgets(default_info, concrete_type.to_string())),
 			}
 		}

@@ -223,10 +223,14 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		})
 		.collect();
 
+	let unset_by_default = has_unset_row(parsed, &regular_fields);
 	let default_types: Vec<_> = regular_fields
 		.iter()
 		.enumerate()
 		.map(|(index, field)| {
+			if unset_by_default && !has_declared_default(field) {
+				return quote!(Some(concrete!(())));
+			}
 			let Some(RegularParsedField { implementations, value_source, .. }) = field.ty.regular() else {
 				return quote!(None);
 			};
@@ -1442,6 +1446,7 @@ fn generate_register_node_impl(
 			));
 		}
 	}
+	constructors.extend(unset_constructors(parsed, regular_fields, &parameter_types));
 	Ok(quote! {
 		#[cfg_attr(not(target_family = "wasm"), ctor(unsafe, crate_path = gcore::ctor))]
 		fn register_node() {
@@ -1514,4 +1519,66 @@ fn type_contains_ident(ty: &Type, ident: &Ident) -> bool {
 	let mut checker = IdentChecker { target: ident, found: false };
 	syn::visit::visit_type(&mut checker, ty);
 	checker.found
+}
+
+/// Whether the node gets an implementation for inputs that are all `()`, which is when every parameter and the output depend on the node's generics.
+/// Such a node's output then adapts to whatever consumes it, since it passes the unset value on.
+fn has_unset_row(parsed: &ParsedNodeFn, regular_fields: &[&ParsedField]) -> bool {
+	let generics: Vec<&Ident> = parsed
+		.fn_generics
+		.iter()
+		.filter_map(|generic| match generic {
+			syn::GenericParam::Type(type_param) => Some(&type_param.ident),
+			_ => None,
+		})
+		.collect();
+	let depends_on_generics = |ty: &Type| generics.iter().any(|ident| type_contains_ident(ty, ident));
+
+	let parameters_depend_on_generics = !regular_fields.is_empty()
+		&& regular_fields
+			.iter()
+			.all(|field| !field.is_environment() && declared_type(field).is_some_and(|ty| depends_on_generics(&ty)));
+	parameters_depend_on_generics && depends_on_generics(&parsed.output_type)
+}
+
+fn declared_type(field: &ParsedField) -> Option<Type> {
+	match &field.ty {
+		ParsedFieldType::Node(node) => Some(node.output_type.clone()),
+		other => other.regular().map(|regular| regular.ty.clone()),
+	}
+}
+
+fn has_declared_default(field: &ParsedField) -> bool {
+	matches!(field.ty.value_source(), ParsedValueSource::Default(_))
+}
+
+/// The implementation of a node with an unset row, which passes the `()` it is given on as its output.
+fn unset_constructors(parsed: &ParsedNodeFn, regular_fields: &[&ParsedField], parameter_types: &[Vec<(Type, Type)>]) -> Vec<TokenStream2> {
+	if !has_unset_row(parsed, regular_fields) {
+		return Vec::new();
+	}
+
+	let input_types: Vec<Type> = match parsed.input.implementations.is_empty() {
+		true => vec![parsed.input.ty.clone()],
+		false => parsed.input.implementations.iter().cloned().collect(),
+	};
+	let parameter_inputs: Vec<&Type> = parameter_types.iter().map(|types| &types[0].0).collect();
+
+	input_types
+		.iter()
+		.map(|input_type| {
+			quote!(
+				(
+					|_args| {
+						let any: DynAnyNode<#input_type, _, _> = DynAnyNode::new(ClonedNode::new(()));
+						Box::new(any) as TypeErasedBox<'_>
+					}, {
+						let node = ClonedNode::new(());
+						let params = vec![#(fn_type!(#parameter_inputs, ()),)*];
+						NodeIO::<#input_type>::to_node_io(&node, params)
+					}
+				)
+			)
+		})
+		.collect()
 }

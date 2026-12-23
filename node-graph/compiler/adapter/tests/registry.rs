@@ -65,3 +65,21 @@ fn the_modification_keeps_the_named_features_and_one_generation_per_source() {
 	assert_eq!(modification.sources.len(), 2);
 	assert!(matches!(description.ty.kind(), TypeKind::Item(element) if matches!(element.kind(), TypeKind::Concrete(name) if name.ends_with("ContextModification"))));
 }
+
+fn is_unit(ty: graphene_compiler::types::TypeHandle) -> bool {
+	matches!(ty.kind(), TypeKind::Concrete(name) if *name == *"()")
+}
+
+fn takes_only_unset_values(signature: &graphene_compiler::registry::SignatureDescription) -> bool {
+	let unset = |ty: graphene_compiler::types::TypeHandle| matches!(ty.kind(), TypeKind::Function { output, .. } if is_unit(output));
+	!signature.inputs.is_empty() && signature.inputs.iter().all(|&input| unset(input)) && is_unit(signature.output)
+}
+
+#[test]
+fn generic_nodes_have_an_implementation_for_unset_inputs() {
+	let registry = real_registry();
+	let has_unset_row = |name: &str| registry.signatures.iter().any(|signature| signature.identifier.contains(name) && takes_only_unset_values(signature));
+
+	assert!(has_unset_row("MapNode"));
+	assert!(has_unset_row("ReverseNode"));
+}

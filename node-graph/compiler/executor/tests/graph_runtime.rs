@@ -778,3 +778,34 @@ fn a_build_error_downstream_of_an_edit_releases_only_its_own_users_of_shared_bui
 		assert_eq!(kept_result, sum(5.));
 	}
 }
+
+fn node_with_defaults(identifier: ProtoNodeIdentifier) -> DocumentNode {
+	let metadata = core_types::registry::NODE_METADATA.lock().expect("the node metadata is not poisoned");
+	let fields = &metadata.get(&identifier).expect("the node is registered").fields;
+	let first_node_io = core_types::registry::NODE_REGISTRY.lock().expect("the node registry is not poisoned")[&identifier][0].1.clone();
+	DocumentNode {
+		implementation: DocumentNodeImplementation::ProtoNode(identifier),
+		inputs: preprocessor::node_inputs(fields, &first_node_io),
+		..Default::default()
+	}
+}
+
+#[test]
+fn a_node_with_nothing_connected_adapts_to_the_input_that_consumes_it() {
+	let map = node_with_defaults(graphene_std::graphic_nodes::graphic::map::IDENTIFIER);
+	let mut consumer = node_with_defaults(graphene_std::math_nodes::sum::IDENTIFIER);
+	consumer.inputs[0] = NodeInput::node(DocumentNodeId(0), 0);
+	let network = NodeNetwork {
+		exports: vec![NodeInput::node(DocumentNodeId(1), 0)],
+		nodes: [(DocumentNodeId(0), map), (DocumentNodeId(1), consumer)].into_iter().collect(),
+		..Default::default()
+	};
+	let mut graph = graph_runtime();
+	let document = graph.add_document(Wrapping::Raw).expect("the document is added");
+
+	graph.replace_document(&document, &network).expect("the network imports");
+	graph.update();
+
+	assert_eq!(graph.status(&document).map(|status| status.map(|_| ())), Some(Ok(())));
+	assert_eq!(result(&graph, &document), sum(0.));
+}
