@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use document_container::{AnyContainer, AsyncContainer, ByteHolder, ContainerError};
+use document_graph_storage::BlobHash;
 use document_graph_storage::blob::{BlobBytes, NewBlobs};
-use document_graph_storage::{BlobHash, HotOp};
 use graphene_resource::ResourceFuture;
 use graphene_resource::{LoadResource, Resource, ResourceHash, ResourceStorage};
 
@@ -199,15 +199,16 @@ impl<L: Layout> Gdd<L> {
 		Ok(())
 	}
 
-	pub(crate) fn retract_hot_ops_missing_blobs(&mut self) -> Result<(), Error> {
-		let hot_log = self.session.hot_log();
+	/// Drop an interaction that's missing part of what it stored, and what came after it. Its ops depend on each other, such as a wire on
+	/// the node it comes from, so none of them are kept without the rest.
+	pub(crate) fn retract_incomplete_hot_ops(&mut self) -> Result<(), Error> {
 		let is_missing = |hash: BlobHash| !self.blobs.bytes.contains_key(&hash);
-		let Some(first_missing) = hot_log.iter().position(|hot_op| hot_op.op.blob_hashes().any(is_missing)) else {
+		let incomplete = self.session.incomplete_hot_ops(|op| op.blob_hashes().any(is_missing));
+		if incomplete.is_empty() {
 			return Ok(());
-		};
+		}
 
-		let missing_and_later_ops: Vec<_> = hot_log[first_missing..].iter().map(HotOp::id).collect();
-		self.session.retract_hot_ops(&missing_and_later_ops);
+		self.session.retract_hot_ops(&incomplete);
 		self.rewrite_hot_log()
 	}
 

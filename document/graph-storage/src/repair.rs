@@ -312,6 +312,26 @@ fn placed_nodes(op: &RegistryDelta) -> Vec<NodeId> {
 	}
 }
 
+/// The nodes that slots name but nothing ever added, unlike those removed since.
+pub(crate) fn never_added_nodes(registry: &Registry) -> HashSet<NodeId> {
+	let named = slots(registry).into_iter().map(|(_, named)| named);
+	let added = |id: &NodeId| registry.node_instances.contains_key(id) || registry.removed_nodes.get(id).is_some_and(|tombstone| !tombstone.placeholder);
+	named.filter(|id| !added(id)).collect()
+}
+
+/// Whether the op writes a slot naming one of the nodes.
+pub(crate) fn names_any(op: &RegistryDelta, nodes: &HashSet<NodeId>) -> bool {
+	let named = |input: &NodeInput| matches!(input, NodeInput::Node { id, .. } if nodes.contains(id));
+	match op {
+		RegistryDelta::AddNode { node, .. } => node.inputs.iter().any(|slot| named(&slot.input)),
+		RegistryDelta::SetNodeInputs { inputs, .. } => inputs.iter().any(|slot| named(&slot.input)),
+		RegistryDelta::ChangeNodeInput { new_input, .. } => named(new_input),
+		RegistryDelta::SetNetworkExport { export: Some(export), .. } => named(export),
+		RegistryDelta::AddNetwork { network, .. } => network.exports.iter().filter_map(|slot| slot.target.as_ref()).any(named),
+		_ => false,
+	}
+}
+
 /// Every slot naming a node, in a fixed order.
 fn slots(registry: &Registry) -> Vec<(Slot, NodeId)> {
 	let mut slots = Vec::new();

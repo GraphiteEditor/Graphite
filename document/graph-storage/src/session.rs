@@ -419,6 +419,20 @@ impl Session {
 		self.document.retract_hot_ops(ids).0
 	}
 
+	/// The first interaction that's only stored in part, along with every hot op after it began, since those can build on it.
+	/// Part is missing if an op `lacks_content` or wires up a node that was never added.
+	pub fn incomplete_hot_ops(&self, lacks_content: impl Fn(&RegistryDelta) -> bool) -> Vec<HotOpId> {
+		let hot_log = &self.document.hot_log;
+		let never_added = crate::repair::never_added_nodes(&self.document.working_registry);
+		let is_incomplete = |hot_op: &HotOp| lacks_content(&hot_op.op) || crate::repair::names_any(&hot_op.op, &never_added);
+		let Some(incomplete) = hot_log.iter().position(is_incomplete) else { return Vec::new() };
+
+		let author = hot_log[incomplete].timestamp.peer;
+		let earlier = hot_log[..incomplete].iter().enumerate().rev().filter(|(_, hot_op)| hot_op.timestamp.peer == author);
+		let start = earlier.take_while(|(_, hot_op)| !hot_op.ends_interaction()).last().map_or(incomplete, |(index, _)| index);
+		hot_log[start..].iter().map(HotOp::id).collect()
+	}
+
 	/// The last delta of this person's latest retired interaction on the head's line, authored on any of their peers.
 	pub fn latest_own_interaction(&self) -> Option<Rev> {
 		let mut current = self.document.head?;
