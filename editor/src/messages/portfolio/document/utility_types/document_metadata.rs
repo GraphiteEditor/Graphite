@@ -28,6 +28,8 @@ use std::sync::{Arc, OnceLock};
 pub struct DocumentMetadata {
 	pub upstream_footprints: HashMap<NodeId, Footprint>,
 	pub local_transforms: HashMap<NodeId, DAffine2>,
+	/// Where each new layer was put, which stands in for the two above until the graph has evaluated it there.
+	pub placed_layers: HashMap<LayerNodeIdentifier, PlacedLayer>,
 	pub first_element_source_ids: HashMap<NodeId, Option<NodeId>>,
 	pub structure: HashMap<LayerNodeIdentifier, NodeRelations>,
 	/// Each layer's own click targets in its space, which for a group leaves out its child layers (see [`Self::click_targets`]).
@@ -62,6 +64,25 @@ pub struct DocumentMetadata {
 	/// A number that is replaced whenever the layer structure, or the geometry and transforms a render reported, change.
 	/// Anything derived from them is up to date for as long as this is the number it was derived at.
 	pub generation: u64,
+}
+
+/// Where a layer was put before a render reported its transforms.
+#[derive(Debug, Clone, Copy)]
+pub struct PlacedLayer {
+	/// The transform to document space of what the layer is inside of, as it was taken to be.
+	pub parent_to_document: DAffine2,
+	/// The layer's own transform to document space, by the present value of its Transform node.
+	pub to_document: DAffine2,
+	pub correction: PlacementCorrection,
+}
+
+/// Whether a placed layer's Transform node is to make up for a parent transform that turns out to be another than it was taken to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlacementCorrection {
+	Due,
+	Made,
+	/// For a layer placed while hidden, which may have been edited long since by the time it's shown.
+	Unwanted,
 }
 
 /// A group's click targets and outlines composed with its descendants', each built on first query after a change.
@@ -133,10 +154,37 @@ impl DocumentMetadata {
 			return self.document_to_viewport;
 		}
 
-		let footprint = self.upstream_footprints.get(&layer.to_node()).map(|footprint| footprint.transform).unwrap_or(self.document_to_viewport);
+		if include_local && let Some(placed) = self.placed_layers.get(&layer) {
+			return self.document_to_viewport * placed.to_document;
+		}
 		let local_transform = include_local.then(|| self.local_transforms.get(&layer.to_node()).copied()).flatten().unwrap_or_default();
 
-		footprint * local_transform
+		self.footprint_transform(layer) * local_transform
+	}
+
+	/// Whether a render has reported the layer's transforms.
+	pub fn is_evaluated(&self, layer: LayerNodeIdentifier) -> bool {
+		self.upstream_footprints.contains_key(&layer.to_node())
+	}
+
+	/// The layer's footprint transform to the viewport, in the latest render's view if that reported it.
+	fn footprint_transform(&self, layer: LayerNodeIdentifier) -> DAffine2 {
+		match self.upstream_footprints.get(&layer.to_node()) {
+			Some(footprint) => footprint.transform,
+			None => self.document_to_viewport * self.parent_to_document(layer),
+		}
+	}
+
+	/// The transform to document space of what the layer is inside of. For a layer yet to be evaluated, that's found from the layers beside it or the one around it.
+	pub fn parent_to_document(&self, layer: LayerNodeIdentifier) -> DAffine2 {
+		let reported = |layer: LayerNodeIdentifier| self.upstream_footprints.get(&layer.to_node()).map(|footprint| footprint.transform);
+
+		let footprint = reported(layer).or_else(|| {
+			let parent = layer.parent(self).filter(|&parent| parent != LayerNodeIdentifier::ROOT_PARENT)?;
+			let around = || Some(reported(parent)? * self.local_transforms.get(&parent.to_node()).copied().unwrap_or_default());
+			parent.children(self).find_map(reported).or_else(around)
+		});
+		footprint.map_or(DAffine2::IDENTITY, |footprint| self.rendered_document_to_viewport.inverse() * footprint)
 	}
 
 	/// Whether the layer's local transform applies to the vector edited by its upstream Path node.
@@ -173,7 +221,7 @@ impl DocumentMetadata {
 
 	/// The view that [`Self::transform_to_viewport`] places a layer by: the latest render's for a layer it reported a footprint for, and the present one for any other, such as the root.
 	fn document_to_viewport_placing(&self, layer: LayerNodeIdentifier) -> DAffine2 {
-		let reported = layer != LayerNodeIdentifier::ROOT_PARENT && self.upstream_footprints.contains_key(&layer.to_node());
+		let reported = layer != LayerNodeIdentifier::ROOT_PARENT && self.is_evaluated(layer) && !self.placed_layers.contains_key(&layer);
 		if reported { self.rendered_document_to_viewport } else { self.document_to_viewport }
 	}
 
@@ -186,6 +234,9 @@ impl DocumentMetadata {
 	}
 
 	pub fn transform_to_viewport_with_first_transform_node_if_group(&self, layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> DAffine2 {
+		if let Some(placed) = self.placed_layers.get(&layer) {
+			return self.document_to_viewport * placed.to_document;
+		}
 		let footprint = self.upstream_footprints.get(&layer.to_node()).map(|footprint| footprint.transform).unwrap_or(self.document_to_viewport);
 		let local_transform = self.local_transforms.get(&layer.to_node()).copied();
 
@@ -220,11 +271,7 @@ impl DocumentMetadata {
 			return self.transform_to_viewport(layer);
 		}
 
-		self.upstream_footprints
-			.get(&layer.to_node())
-			.copied()
-			.map(|footprint| footprint.transform)
-			.unwrap_or_else(|| self.transform_to_viewport(layer))
+		self.footprint_transform(layer)
 	}
 }
 

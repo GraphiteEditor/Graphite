@@ -614,3 +614,114 @@ impl ToolMessageHandler {
 		list
 	}
 }
+
+#[cfg(test)]
+mod test_drawing_ahead_of_the_graph {
+	use crate::messages::input_mapper::utility_types::pointer::{EditorPointerState, MouseKeys};
+	use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
+	use crate::test_utils::test_prelude::*;
+	use glam::{DAffine2, DVec2};
+
+	const DRAWING_TOOLS: [ToolType; 6] = [ToolType::Rectangle, ToolType::Ellipse, ToolType::Line, ToolType::Shape, ToolType::Spline, ToolType::Freehand];
+
+	/// Drags out something with the tool, evaluating the graph after each input if `settled`, or else only once they have all been given.
+	/// Returns the bounds of what was drawn, in the viewport.
+	async fn drawn_bounds(tool: ToolType, zoom_factor: f64, in_artboard: bool, settled: bool) -> [DVec2; 2] {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		if in_artboard {
+			editor.drag_tool(ToolType::Artboard, 0., 0., 500., 500., ModifierKeys::empty()).await;
+			let artboard = editor.active_document().metadata().all_layers().next().unwrap();
+			editor
+				.handle_message(GraphOperationMessage::TransformSet {
+					layer: artboard,
+					transform: DAffine2::from_scale_angle_translation(DVec2::new(1.5, 0.8), 0.3, DVec2::new(10., -5.)),
+					transform_in: TransformIn::Local,
+					skip_rerender: false,
+				})
+				.await;
+		}
+
+		editor.handle_message(NavigationMessage::CanvasZoomSet { zoom_factor }).await;
+		editor.select_tool(tool).await;
+
+		let modifier_keys = ModifierKeys::empty();
+		let pointer = |editor_position: DVec2, mouse_keys: MouseKeys| EditorPointerState {
+			editor_position,
+			mouse_keys,
+			..Default::default()
+		};
+		let pointer_move = |position, mouse_keys| InputPreprocessorMessage::PointerMove {
+			editor_mouse_state: pointer(position, mouse_keys),
+			modifier_keys,
+		};
+		let press = |position| InputPreprocessorMessage::PointerDown {
+			editor_mouse_state: pointer(position, MouseKeys::LEFT),
+			modifier_keys,
+		};
+		let release = |position| InputPreprocessorMessage::PointerUp {
+			editor_mouse_state: pointer(position, MouseKeys::empty()),
+			modifier_keys,
+		};
+
+		// The Spline tool places a point with each click, and the others draw with one drag
+		let [start, middle, end] = [DVec2::new(120., 110.), DVec2::new(170., 180.), DVec2::new(260., 190.)];
+		let inputs = if tool == ToolType::Spline {
+			let clicks = [start, middle, end].into_iter();
+			let clicks = clicks.flat_map(|position| [pointer_move(position, MouseKeys::empty()), press(position), release(position)]);
+			let confirm = InputPreprocessorMessage::KeyDown {
+				key: Key::Enter,
+				modifier_keys,
+				key_repeat: false,
+				time: None,
+			};
+			clicks.chain([confirm]).collect()
+		} else {
+			let hover = pointer_move(start, MouseKeys::empty());
+			vec![hover, press(start), pointer_move(middle, MouseKeys::LEFT), pointer_move(end, MouseKeys::LEFT), release(end)]
+		};
+
+		for input in inputs {
+			if settled {
+				editor.input(input).await;
+			} else {
+				editor.dispatch(Message::InputPreprocessor(input));
+			}
+		}
+		editor.eval_graph_until_finished().await.expect("The graph should evaluate");
+
+		let document = editor.active_document();
+		assert!(document.metadata().placed_layers.is_empty(), "{tool:?} left its layer's transform unread from the render");
+		let mut drawn = document
+			.metadata()
+			.all_layers()
+			.filter(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[]))
+			.filter_map(|layer| document.metadata().bounding_box_viewport(layer));
+		drawn.next().unwrap_or_else(|| panic!("{tool:?} should have drawn a layer with bounds"))
+	}
+
+	async fn assert_hurried_matches_settled(zoom_factor: f64, in_artboard: bool) {
+		for tool in DRAWING_TOOLS {
+			let settled = drawn_bounds(tool, zoom_factor, in_artboard, true).await;
+			let hurried = drawn_bounds(tool, zoom_factor, in_artboard, false).await;
+			let matches = settled.iter().zip(&hurried).all(|(a, b)| a.abs_diff_eq(*b, 1e-6));
+			assert!(matches, "{tool:?} settled at {settled:?} but hurried at {hurried:?}");
+		}
+	}
+
+	#[tokio::test]
+	async fn what_is_drawn_before_the_graph_keeps_up_lands_where_the_pointer_went() {
+		assert_hurried_matches_settled(1., false).await;
+	}
+
+	#[tokio::test]
+	async fn what_is_drawn_in_a_zoomed_view_before_the_graph_keeps_up_lands_where_the_pointer_went() {
+		assert_hurried_matches_settled(2.5, false).await;
+	}
+
+	#[tokio::test]
+	async fn what_is_drawn_in_a_transformed_artboard_before_the_graph_keeps_up_lands_where_the_pointer_went() {
+		assert_hurried_matches_settled(1., true).await;
+	}
+}

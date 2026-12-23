@@ -1955,6 +1955,10 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			} => {
 				self.network_interface.update_transforms(upstream_footprints, local_transforms, document_to_viewport);
 				self.network_interface.update_first_element_source_id(first_element_source_id);
+
+				for layer in self.network_interface.evaluated_placed_layers() {
+					responses.add(GraphOperationMessage::SettlePlacedLayer { layer });
+				}
 			}
 			DocumentMessage::UpdateClickTargets { click_targets, group_layers } => {
 				// Ensure that the layer is in the document network to prevent logging an error
@@ -3328,6 +3332,7 @@ impl DocumentMessageHandler {
 
 		// Updating the selected nodes needs the structure's metadata
 		snapshot.load_structure();
+		snapshot.forget_placed_layers();
 
 		std::mem::replace(&mut self.network_interface, snapshot)
 	}
@@ -3340,6 +3345,7 @@ impl DocumentMessageHandler {
 			self.pending_remote.extend(changes);
 		}
 		self.apply_remote_changes(responses);
+		self.network_interface.refresh_placed_layers();
 		if self.stored_name() != name_before.as_deref() && self.adopt_name_from_storage() {
 			responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 		}

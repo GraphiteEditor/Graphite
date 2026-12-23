@@ -1228,26 +1228,24 @@ impl Fsm for ShapeToolFsmState {
 				let nodes = vec![(NodeId(0), node)];
 				let layer = graph_modification_utils::new_custom(NodeId::new(), nodes, parent, responses);
 
-				let defered_responses = &mut VecDeque::new();
-
 				match tool_data.current_shape {
 					ShapeType::Polygon | ShapeType::Star | ShapeType::Heart | ShapeType::Circle | ShapeType::Arc | ShapeType::Spiral | ShapeType::Grid | ShapeType::Rectangle | ShapeType::Ellipse => {
 						// A heart's size is in its transform, so it starts out as a dot until the drag scales it up
 						let scale = if tool_data.current_shape == ShapeType::Heart { DVec2::splat(1. / HEART_SIZE) } else { DVec2::ONE };
-						defered_responses.add(GraphOperationMessage::TransformSet {
+						responses.add(GraphOperationMessage::TransformSet {
 							layer,
 							transform: DAffine2::from_scale_angle_translation(scale, 0., input.mouse.position),
 							transform_in: TransformIn::Viewport,
 							skip_rerender: false,
 						});
 
-						tool_options.drawing.apply_fill_to_new_layer(layer, global_tool_data, defered_responses);
-						tool_options.drawing.apply_stroke_to_new_layer(layer, global_tool_data, defered_responses);
-						tool_options.drawing.apply_stroke_order_to_new_layer(layer, defered_responses);
+						tool_options.drawing.apply_fill_to_new_layer(layer, global_tool_data, responses);
+						tool_options.drawing.apply_stroke_to_new_layer(layer, global_tool_data, responses);
+						tool_options.drawing.apply_stroke_order_to_new_layer(layer, responses);
 					}
 					ShapeType::Arrow => {
 						let viewport_drag_start = tool_data.data.viewport_drag_start(document);
-						defered_responses.add(GraphOperationMessage::TransformSet {
+						responses.add(GraphOperationMessage::TransformSet {
 							layer,
 							transform: DAffine2::from_scale_angle_translation(DVec2::ONE, 0., viewport_drag_start),
 							transform_in: TransformIn::Viewport,
@@ -1256,13 +1254,13 @@ impl Fsm for ShapeToolFsmState {
 
 						tool_data.line_data.weight = tool_options.drawing.effective_line_weight();
 						tool_data.line_data.editing_layer = Some(layer);
-						tool_options.drawing.apply_fill_to_new_layer(layer, global_tool_data, defered_responses);
-						tool_options.drawing.apply_stroke_to_new_layer(layer, global_tool_data, defered_responses);
-						tool_options.drawing.apply_stroke_order_to_new_layer(layer, defered_responses);
+						tool_options.drawing.apply_fill_to_new_layer(layer, global_tool_data, responses);
+						tool_options.drawing.apply_stroke_to_new_layer(layer, global_tool_data, responses);
+						tool_options.drawing.apply_stroke_order_to_new_layer(layer, responses);
 					}
 					ShapeType::Line => {
 						let viewport_drag_start = tool_data.data.viewport_drag_start(document);
-						defered_responses.add(GraphOperationMessage::TransformSet {
+						responses.add(GraphOperationMessage::TransformSet {
 							layer,
 							transform: DAffine2::from_scale_angle_translation(DVec2::ONE, 0., viewport_drag_start),
 							transform_in: TransformIn::Viewport,
@@ -1271,15 +1269,12 @@ impl Fsm for ShapeToolFsmState {
 
 						tool_data.line_data.weight = tool_options.drawing.effective_line_weight();
 						tool_data.line_data.editing_layer = Some(layer);
-						tool_options.drawing.apply_stroke_to_new_layer(layer, global_tool_data, defered_responses);
+						tool_options.drawing.apply_stroke_to_new_layer(layer, global_tool_data, responses);
 					}
 				}
 
 				tool_data.data.layer = Some(layer);
 
-				responses.add(DeferMessage::AfterGraphRun {
-					messages: defered_responses.drain(..).collect(),
-				});
 				responses.add(NodeGraphMessage::RunDocumentGraph);
 
 				ShapeToolFsmState::Drawing(tool_data.current_shape)
