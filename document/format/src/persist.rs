@@ -183,9 +183,9 @@ impl<L: Layout> Gdd<L> {
 		Ok(hot_ops)
 	}
 
-	/// Write the records of new blobs, then persist the hot frames that name them.
+	/// Hold new blobs, then persist the hot frames that name them and send both to peers.
 	fn persist_with_blobs(&mut self, hot_ops: &[HotOp], blobs: NewBlobs) -> Result<(), Error> {
-		let records = self.keep_blobs(blobs)?;
+		let records = self.keep_blobs(blobs);
 		self.persist_staged(hot_ops, records)
 	}
 
@@ -267,6 +267,8 @@ impl<L: Layout> Gdd<L> {
 	/// from `Session::retire` in append order, which is a valid replay order, so a direct per-rev lookup
 	/// preserves replay order without scanning the whole history.
 	pub(crate) fn append_history_deltas(&mut self, revs: &[Rev]) -> Result<(), Error> {
+		self.write_retired_blobs()?;
+
 		let mut buffer = Vec::new();
 		for &rev in revs {
 			let Some(delta) = self.session.delta(rev) else {
@@ -365,6 +367,8 @@ impl<L: Layout> Gdd<L> {
 	/// Rewrite the entire history file from the in-memory session. `history()` yields deltas in
 	/// topological (append) order, which is a valid replay order, so no separate sort is needed.
 	pub(crate) fn rewrite_history(&mut self) -> Result<(), Error> {
+		self.write_retired_blobs()?;
+
 		let mut buffer = Vec::new();
 		for delta in self.session.history() {
 			self.manifest.codecs.history.append(&mut buffer, delta)?;
@@ -696,6 +700,7 @@ impl<L: Layout> Gdd<L> {
 			self.append_history_deltas(new_revs)?;
 		}
 		self.rewrite_hot_log()?;
+		self.forget_unnamed_blobs();
 		self.persist_registry_snapshot()?;
 		self.persist_session_state()?;
 

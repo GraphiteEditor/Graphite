@@ -22,8 +22,9 @@ pub struct Session {
 	remote_tips: HashMap<PeerId, Rev>,
 	/// The base of local diffs, so peers' edits to the working registry aren't diffed away.
 	runtime_base: Option<Registry>,
-	/// What the ops this peer took back named. A retirement racing the take-back may still name them, and this peer may
-	/// hold the only copy, so they stay garbage collection roots for the life of the session.
+	/// The resources and blobs the ops this peer took back named. A retirement racing the take-back may still name them,
+	/// redoing the ops needs them, and this peer may hold the only copy, so they stay garbage collection roots for the
+	/// life of the session.
 	taken_back_resources: HashSet<ResourceHash>,
 	/// The name of this peer's open interaction, for its closing marker to carry.
 	action: Option<String>,
@@ -407,6 +408,7 @@ impl Session {
 		}
 		let (touched, taken) = self.document.retract_hot_ops(&ids);
 		self.taken_back_resources.extend(taken.iter().filter_map(|hot_op| hot_op.op.resource_hash()));
+		self.taken_back_resources.extend(taken.iter().flat_map(|hot_op| hot_op.op.blob_hashes()).map(ResourceHash::from));
 		let ops = taken.into_iter().map(|hot_op| hot_op.op).filter(|op| !matches!(op, RegistryDelta::Meta)).collect();
 		Ok(Some(Retraction { ids, touched, ops }))
 	}
@@ -1288,9 +1290,21 @@ impl Session {
 	}
 
 	fn blob_hashes(&self) -> impl Iterator<Item = BlobHash> + '_ {
-		let history = self.document.history.iter().flat_map(Delta::blob_hashes);
+		let history = self.document.history.blob_hashes().iter().copied();
 		let hot_log = self.document.hot_log.iter().flat_map(|hot_op| hot_op.op.blob_hashes());
 		self.document.working_registry.blob_hashes().chain(history).chain(hot_log)
+	}
+
+	/// The blobs that history names, its priors included.
+	pub fn retired_blob_hashes(&self) -> &HashSet<BlobHash> {
+		self.document.history.blob_hashes()
+	}
+
+	/// The blobs that hot ops or the ops this peer took back name.
+	pub fn unretired_blob_hashes(&self) -> HashSet<BlobHash> {
+		let hot_log = self.document.hot_log.iter().flat_map(|hot_op| hot_op.op.blob_hashes());
+		let taken_back = self.taken_back_resources.iter().map(|&hash| BlobHash(hash));
+		hot_log.chain(taken_back).collect()
 	}
 
 	/// Every referenced resource hash plus what the ops this peer took back named. Garbage collection must keep these.

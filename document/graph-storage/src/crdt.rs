@@ -121,7 +121,7 @@ impl RegistryDelta {
 	}
 
 	/// The blobs in the input values that the op writes.
-	pub(crate) fn blob_hashes(&self) -> impl Iterator<Item = BlobHash> + '_ {
+	pub fn blob_hashes(&self) -> impl Iterator<Item = BlobHash> + '_ {
 		let (input, slots): (Option<&NodeInput>, &[InputSlot]) = match self {
 			RegistryDelta::ChangeNodeInput { new_input, .. } => (Some(new_input), &[]),
 			RegistryDelta::AddNode { node, .. } | RegistryDelta::RemoveNode { snapshot: node, .. } => (None, node.inputs()),
