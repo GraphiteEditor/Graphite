@@ -640,6 +640,53 @@ mod tests {
 	}
 
 	#[test]
+	fn a_pdf_gets_the_gpus_blend_of_layers_reading_what_lies_beneath_them() {
+		let Some(executor) = futures::executor::block_on(WgpuExecutor::new()) else { return };
+
+		let square = |[red, green, blue]: [u8; 3]| {
+			let color = Color::from_gamma_srgb_channels(red as f32 / 255., green as f32 / 255., blue as f32 / 255., 1.);
+			Item::new_from_element(Image::new(PixelGrid::new(2, 2, color))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)))
+		};
+		let burned = square([200, 230, 180]).with_attribute(core_types::list::ATTR_BLEND_MODE, BlendMode::LinearBurn);
+		let mut glass = square([255, 255, 255]).with_attribute(core_types::list::ATTR_OPACITY_FILL, 0_f64);
+		let background_blur = EffectOperation::BackgroundBlur {
+			radius: 2.,
+			box_blur: false,
+			gamma: false,
+		};
+		stamp_effect(&mut glass, Effect::new(&background_blur));
+
+		// Linear Burn sums the colors and takes away white, and glass over an even color shows that color
+		for (name, layer, expected) in [("Linear Burn", burned, [145, 75, 0]), ("Background Blur", glass, [200, 100, 50])] {
+			let mut content = List::new_from_item(square([200, 100, 50]));
+			content.push(layer);
+
+			let mut rendered = RenderedImages {
+				executor: &executor,
+				textures: Vec::new(),
+			};
+			let page = PdfPage::new(DVec2::splat(20.), DAffine2::IDENTITY, 1.);
+			render_pdf_document(&content, &page, &RenderParams::default(), &mut rendered).expect("the PDF is written");
+
+			let middles: Vec<[u8; 4]> = (rendered.textures.into_iter())
+				.map(|texture| {
+					let image: Image = futures::executor::block_on(Brushwork::new(texture.expect("the image renders")).convert(executor.clone()));
+					let (pixels, width, height) = image.to_flat_u8();
+					let middle = 4 * (height / 2 * width + width / 2) as usize;
+					std::array::from_fn(|channel| pixels[middle + channel])
+				})
+				.collect();
+			let [beneath, blended] = middles[..] else {
+				panic!("{name} should take two images, not {}", middles.len())
+			};
+
+			let near = |pixel: [u8; 4], [red, green, blue]: [u8; 3]| pixel.iter().zip([red, green, blue, 255]).all(|(a, b)| a.abs_diff(b) <= 2);
+			assert!(near(beneath, [200, 100, 50]), "{name} lies over {beneath:?}");
+			assert!(near(blended, expected), "{name} shows {blended:?} rather than {expected:?}");
+		}
+	}
+
+	#[test]
 	fn a_pdf_of_content_whose_effects_change_reads_its_images_back_again() {
 		let Some(executor) = futures::executor::block_on(WgpuExecutor::new()) else { return };
 		let tasks = Arc::new(HeldTasks::default());

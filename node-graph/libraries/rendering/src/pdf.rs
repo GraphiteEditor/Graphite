@@ -2,6 +2,7 @@
 
 use crate::backend::{EffectsGroup, GlyphPaintMode, GlyphRun, GroupBounds, Paint, PixelSurface, RenderBackend, StrokedPath};
 use crate::deferred_image::{MAX_DEFERRED_IMAGE_PIXELS, image_layout};
+use crate::recording::Recording;
 use crate::renderer::{Render, RenderParams, gradient_placement, read_artboard_attributes, transform_is_invertible};
 use crate::vello_scene_builder::finite_path;
 use core_types::blending::BlendMode;
@@ -9,6 +10,7 @@ use core_types::color::{Color, SRGBA8};
 use core_types::list::{ATTR_EDITOR_LAYER_PATH, Item, List, NodeIdPath};
 use core_types::math::quad::Quad;
 use glam::{DAffine2, DVec2, UVec2};
+use graphic_types::effect_layers::EffectLayers;
 use graphic_types::generator::GeneratorPattern;
 use graphic_types::raster_types::{Image, Texture};
 use graphic_types::vector_types::gradient_standard::GradientShape;
@@ -32,9 +34,11 @@ use vector_types::gradient::GradientSpread;
 use vello_gpu::peniko::{self, Fill};
 
 mod bounded_path;
+mod layer_change;
 mod ramp;
 
 use bounded_path::clipped_to_bounds;
+use layer_change::{bleed_colors, layer_change};
 use ramp::Ramp;
 
 /// The resolution, in pixels per inch, of the images the GPU renders of content the PDF can't draw itself, at an export scale of 1.
@@ -141,11 +145,7 @@ pub fn render_pdf_document(content: &(impl Render + ?Sized), page: &PdfPage, ren
 		let mut surface = pdf_page.surface();
 		surface.push_transform(&to_krilla_transform(page.transform));
 
-		let mut backend = PdfBackend {
-			surface: &mut surface,
-			document: &mut state,
-			pushed: Vec::new(),
-		};
+		let mut backend = PdfBackend::new(&mut surface, &mut state);
 		match (artboards, artboard_index) {
 			(Some(artboards), Some(index)) => {
 				if let Some(artboard) = artboards.element(*index) {
@@ -228,6 +228,20 @@ pub struct PdfBackend<'a, 'surface, 'images> {
 	document: &'a mut DocumentState<'images>,
 	/// How many surface states each push that [`RenderBackend::pop`] ends began.
 	pushed: Vec<usize>,
+	/// What's drawn so far in the innermost isolated group, for the GPU to draw again beneath content that blends with it in ways a PDF can't.
+	beneath: Recording,
+}
+
+impl<'a, 'surface, 'images> PdfBackend<'a, 'surface, 'images> {
+	fn new(surface: &'a mut Surface<'surface>, document: &'a mut DocumentState<'images>) -> Self {
+		let beneath = Recording::new(Some(document.page.area_in_document().bounding_box()));
+		Self {
+			surface,
+			document,
+			pushed: Vec::new(),
+			beneath,
+		}
+	}
 }
 
 impl PdfBackend<'_, '_, '_> {
@@ -259,26 +273,89 @@ impl PdfBackend<'_, '_, '_> {
 		self.draw_transformed(transform, |surface| surface.draw_path(&path));
 	}
 
-	/// Draws the image the GPU renders of what `draw` draws within `bounds` in the document's space, faded to `opacity` and blended by `blend_mode`.
-	fn draw_image_of(&mut self, bounds: Rect, opacity: f32, blend_mode: BlendMode, draw: &mut dyn FnMut(&mut dyn RenderBackend)) {
+	/// The images the GPU renders of what each of `draws` draws within the same `bounds` in the document's space, with the transform placing their unit square in it.
+	/// `None` if the bounds are off the page or the GPU hasn't rendered them.
+	fn images_of<const COUNT: usize>(&mut self, bounds: Rect, draws: [&mut dyn FnMut(&mut dyn RenderBackend); COUNT]) -> Option<([Image; COUNT], DAffine2)> {
 		let page = self.document.page;
 		let document_to_view = DAffine2::from_scale(DVec2::splat(page.raster_scale)) * page.transform;
 		let view_size = page.size * page.raster_scale;
 		let bounds = [DVec2::new(bounds.x0, bounds.y0), DVec2::new(bounds.x1, bounds.y1)];
 
-		let Some((placement, document_to_pixels, size)) = image_layout(DAffine2::IDENTITY, bounds, 0., document_to_view, view_size, MAX_DEFERRED_IMAGE_PIXELS) else {
-			return;
-		};
-		let Some(image) = self.document.images.image(size, document_to_pixels, draw) else {
-			self.leave_out("content without an image the GPU rendered");
-			return;
-		};
+		let (placement, document_to_pixels, size) = image_layout(DAffine2::IDENTITY, bounds, 0., document_to_view, view_size, MAX_DEFERRED_IMAGE_PIXELS)?;
 
-		let Some(image) = to_krilla_image(&image) else { return };
+		// Every image is asked for even once one is missing, since they're counted before they're rendered
+		let images = draws.map(|draw| self.document.images.image(size, document_to_pixels, draw));
+		if images.iter().any(Option::is_none) {
+			self.leave_out("content without an image the GPU rendered");
+			return None;
+		}
+		Some((images.map(Option::unwrap_or_default), placement))
+	}
+
+	/// Draws the image the GPU renders of what `draw` draws within `bounds` in the document's space, faded to `opacity` and blended by `blend_mode`.
+	fn draw_image_of(&mut self, bounds: Rect, opacity: f32, blend_mode: BlendMode, draw: &mut dyn FnMut(&mut dyn RenderBackend)) {
+		let Some(([image], placement)) = self.images_of(bounds, [draw]) else { return };
+		let (mut pixels, width, height) = image.to_flat_u8();
+		if pixels.is_empty() {
+			return;
+		}
+		bleed_colors(&mut pixels, width);
+		let image = krilla::image::Image::from_rgba8(pixels, width, height);
 		let Some(unit_size) = Size::from_wh(1., 1.) else { return };
-		self.push_group(opacity, blend_mode, None);
+
+		let pushes = self.push_group_states(opacity, blend_mode, None);
 		self.draw_transformed(placement, |surface| surface.draw_image(image, unit_size));
-		self.pop();
+		(0..pushes).for_each(|_| self.surface.pop());
+	}
+
+	/// Draws what `draw` draws within `bounds` in the document's space, blending with what lies beneath it as the GPU blends them, as an image of only what it changes there.
+	/// The GPU draws everything beneath again for each, so this takes O(content drawn before it in its isolated group).
+	fn draw_blended_image_of(&mut self, bounds: Rect, draw: &mut dyn FnMut(&mut dyn RenderBackend)) {
+		let recording = std::mem::take(&mut self.beneath);
+		let mut draw_beneath = |backend: &mut dyn RenderBackend| recording.draw_beneath(backend, &mut |_| {});
+		let mut draw_blended = |backend: &mut dyn RenderBackend| recording.draw_beneath(backend, draw);
+		let images = self.images_of(bounds, [&mut draw_beneath, &mut draw_blended]);
+		self.beneath = recording;
+
+		let Some((images, placement)) = images else { return };
+		let [(beneath, ..), (blended, width, height)] = images.map(|image| image.to_flat_u8());
+		let Some(unit_size) = Size::from_wh(1., 1.) else { return };
+		if beneath.len() != blended.len() || blended.is_empty() {
+			return;
+		}
+
+		let mut change = layer_change(&beneath, &blended);
+		bleed_colors(&mut change, width);
+		let change = krilla::image::Image::from_rgba8(change, width, height);
+		self.draw_transformed(placement, |surface| surface.draw_image(change, unit_size));
+	}
+
+	/// Begins the surface states of an isolated group, returning how many it began.
+	fn push_group_states(&mut self, opacity: f32, blend_mode: BlendMode, bounds: Option<GroupBounds>) -> usize {
+		let mut pushes = 0;
+
+		// The group shows only within its bounds, as a layer clipped to them does
+		if let Some(bounds) = bounds {
+			self.push_clip_path(&bounds.area_path(), bounds.transform, FillRule::NonZero);
+			pushes += 1;
+		}
+
+		// Only content without bounds comes in the modes PDF lacks, which it has no backdrop to blend by, so it draws normally as it does on the GPU
+		if let Some(blend_mode) = to_krilla_blend_mode(blend_mode).filter(|_| blend_mode != BlendMode::Normal) {
+			self.surface.push_blend_mode(blend_mode);
+			pushes += 1;
+		}
+
+		// Isolated like a layer, so its parts blend with each other alone and the group blends with what lies beneath as a whole
+		self.surface.push_isolated();
+		pushes += 1;
+
+		if opacity < 1. {
+			self.surface.push_opacity(normalized(opacity));
+			pushes += 1;
+		}
+
+		pushes
 	}
 
 	/// The path given in the space of `transform` with whatever reaches far from the page cut off there, as the area it fills or as the lines of a stroke reaching `stroke_reach` past them.
@@ -346,6 +423,8 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 	}
 
 	fn fill(&mut self, path: &BezPath, transform: DAffine2, paint: &Paint) {
+		self.beneath.fill(path, transform, paint);
+
 		let path = &*self.bounded_path(path, transform, None);
 		let bounds = path.bounding_box();
 		let Some((krilla_paint, opacity)) = to_krilla_paint(paint, transform, self.covered_area(bounds, transform)) else {
@@ -361,6 +440,8 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 	}
 
 	fn stroke(&mut self, path: &StrokedPath, stroke: &Stroke, transform: DAffine2, paint: &Paint) {
+		self.beneath.stroke(path, stroke, transform, paint);
+
 		// Generously covers the stroke's joins and caps
 		let reach = stroke.width / 2. * stroke.miter_limit.max(std::f64::consts::SQRT_2);
 		let bounded_path = self.bounded_path(path.path(), transform, Some(reach));
@@ -385,6 +466,8 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 	}
 
 	fn glyphs(&mut self, run: &GlyphRun, mode: GlyphPaintMode, transform: DAffine2, paint: &Paint) {
+		self.beneath.glyphs(run, mode, transform, paint);
+
 		let (Some(font), Some(first)) = (self.document.font(run.font), run.glyphs.first()) else { return };
 		let font_size = run.font_size;
 
@@ -442,6 +525,8 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 	}
 
 	fn image(&mut self, image: Image, adjustments: Vec<Adjustment>, transform: DAffine2) {
+		self.beneath.image(image.clone(), adjustments.clone(), transform);
+
 		let image = if adjustments.is_empty() { image } else { adjusted_raster(&image, &adjustments) };
 		let Some(size) = Size::from_wh(image.width as f32, image.height as f32) else { return };
 		let Some(image) = to_krilla_image(&image) else { return };
@@ -450,6 +535,8 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 	}
 
 	fn texture(&mut self, texture: Texture, transform: DAffine2) {
+		self.beneath.texture(texture.clone(), transform);
+
 		let corners = Quad::from_box([DVec2::ZERO, DVec2::new(texture.width() as f64, texture.height() as f64)]);
 		let [min, max] = (transform * corners).bounding_box();
 		let bounds = Rect::new(min.x, min.y, max.x, max.y);
@@ -458,42 +545,22 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 	}
 
 	fn generator(&mut self, pattern: &GeneratorPattern, transform: DAffine2) {
+		self.beneath.generator(pattern, transform);
+
 		let bounds = self.page_bounds();
 		self.draw_image_of(bounds, 1., BlendMode::Normal, &mut |backend| backend.generator(pattern, transform));
 	}
 
 	fn push_group(&mut self, opacity: f32, blend_mode: BlendMode, bounds: Option<GroupBounds>) {
-		let mut pushes = 0;
+		self.beneath.push_group(opacity, blend_mode, bounds);
 
-		// The group shows only within its bounds, as a layer clipped to them does
-		if let Some(bounds) = bounds {
-			self.push_clip_path(&bounds.area_path(), bounds.transform, FillRule::NonZero);
-			pushes += 1;
-		}
-
-		if blend_mode != BlendMode::Normal {
-			match to_krilla_blend_mode(blend_mode) {
-				Some(blend_mode) => {
-					self.surface.push_blend_mode(blend_mode);
-					pushes += 1;
-				}
-				None => self.leave_out("blend modes PDF lacks"),
-			}
-		}
-
-		// Isolated like a layer, so its parts blend with each other alone and the group blends with what lies beneath as a whole
-		self.surface.push_isolated();
-		pushes += 1;
-
-		if opacity < 1. {
-			self.surface.push_opacity(normalized(opacity));
-			pushes += 1;
-		}
-
+		let pushes = self.push_group_states(opacity, blend_mode, bounds);
 		self.pushed.push(pushes);
 	}
 
 	fn push_clip(&mut self, path: &BezPath, transform: DAffine2, fill_rule: Fill) {
+		self.beneath.push_clip(path, transform, fill_rule);
+
 		let fill_rule = match fill_rule {
 			Fill::NonZero => FillRule::NonZero,
 			Fill::EvenOdd => FillRule::EvenOdd,
@@ -510,6 +577,7 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 		for _ in 0..pushes {
 			self.surface.pop();
 		}
+		self.beneath.pop();
 	}
 
 	fn masked(&mut self, bounds: Option<GroupBounds>, inverted: bool, mask: &mut dyn FnMut(&mut dyn RenderBackend), content: &mut dyn FnMut(&mut dyn RenderBackend)) {
@@ -518,27 +586,36 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 			self.push_clip_path(&bounds.area_path(), bounds.transform, FillRule::NonZero);
 		}
 
+		// The content is drawn over nothing of its own, since a mask isolates it from what lies beneath
+		let visible_area = self.visible_area();
+		let outside = std::mem::replace(&mut self.beneath, Recording::new(visible_area));
+
 		// Soft masks in PDF only show content where the mask has alpha, and only aligned strokes, which this backend clips, are masked inverted
-		if inverted {
+		let recorded_mask = if inverted {
 			self.leave_out("inverted masks");
 			content(self);
+
+			let mut recorded_mask = Recording::new(visible_area);
+			mask(&mut recorded_mask);
+			recorded_mask
 		} else {
 			let mut builder = self.surface.stream_builder();
 			let mut surface = builder.surface();
-			let mut mask_backend = PdfBackend {
-				surface: &mut surface,
-				document: &mut *self.document,
-				pushed: Vec::new(),
-			};
+			let mut mask_backend = PdfBackend::new(&mut surface, &mut *self.document);
 			mask(&mut mask_backend);
 			mask_backend.end_pushed();
+			let recorded_mask = mask_backend.beneath;
 			surface.finish();
 			let mask = builder.finish();
 
 			self.surface.push_mask(Mask::new(mask, MaskType::Alpha));
 			content(self);
 			self.surface.pop();
-		}
+			recorded_mask
+		};
+
+		let recorded_content = std::mem::replace(&mut self.beneath, outside);
+		self.beneath.push_masked(bounds, inverted, recorded_mask, recorded_content);
 
 		if bounds.is_some() {
 			self.surface.pop();
@@ -546,12 +623,34 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 	}
 
 	fn draw_placed(&mut self, placement: DAffine2, draw: &mut dyn FnMut(&mut dyn RenderBackend)) {
+		let visible_area = self.visible_area();
+		let outside = std::mem::replace(&mut self.beneath, Recording::new(visible_area));
+
 		self.surface.push_transform(&to_krilla_transform(placement));
 		draw(self);
 		self.surface.pop();
+
+		let recorded_content = std::mem::replace(&mut self.beneath, outside);
+		self.beneath.push_placed(placement, recorded_content);
 	}
 
 	fn effects(&mut self, group: &EffectsGroup, draw_paint: &mut dyn FnMut(usize, &mut dyn RenderBackend), content: &mut dyn FnMut(&mut dyn RenderBackend)) {
+		// Whether the group blends with what lies beneath in ways a PDF can't: by a mode it lacks, by an effect reading what's there, or by a mode of only some of its layers.
+		// Content without bounds reads nothing, as on the GPU.
+		let layers = EffectLayers::plan(group.effects, group.blend_mode, group.fill, group.layered);
+		let blends_layers_apart = |blend_mode: BlendMode| layers.layers.len() > 1 && blend_mode != BlendMode::Normal;
+		let blends_beyond_pdf = layers.reads_backdrop()
+			|| layers.content_reads_backdrop(group.fill)
+			|| (layers.layers.iter()).any(|layer| to_krilla_blend_mode(layer.blend_mode).is_none() || blends_layers_apart(layer.blend_mode));
+		let blends_on_gpu = blends_beyond_pdf && group.bounds.is_some() && !self.beneath.is_empty();
+
+		// Without any effects to carry out, the content needn't become an image
+		if group.effects.change_nothing() && !blends_on_gpu {
+			self.push_group(group.opacity * group.fill, group.blend_mode, group.bounds.map(GroupBounds::in_document));
+			content(self);
+			return self.pop();
+		}
+
 		// The image covers what the effects paint past the content, reaching as far in the document as the effect space stretches
 		let stretch = group.effect_space.matrix2.x_axis.length().max(group.effect_space.matrix2.y_axis.length());
 		let overhang = group.frame.map_or(0., |(_, overhang)| overhang);
@@ -572,6 +671,11 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 			None => self.page_bounds(),
 		};
 
+		if blends_on_gpu {
+			self.draw_blended_image_of(bounds, &mut |backend| backend.effects(group, draw_paint, content));
+			return self.beneath.effects(group, draw_paint, content);
+		}
+
 		// The image takes the group's opacity and blend mode, so the GPU renders the group onto transparency at full strength
 		let flattened = EffectsGroup {
 			effects: group.effects,
@@ -584,6 +688,7 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 			frame: group.frame,
 		};
 		self.draw_image_of(bounds, group.opacity, group.blend_mode, &mut |backend| backend.effects(&flattened, draw_paint, content));
+		self.beneath.effects(group, draw_paint, content);
 	}
 }
 
@@ -744,7 +849,7 @@ fn to_krilla_blend_mode(blend_mode: BlendMode) -> Option<krilla::blend::BlendMod
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use core_types::list::{ATTR_BACKGROUND, ATTR_CLIPPING_MASK, ATTR_DIMENSIONS, ATTR_FONT_SIZE, ATTR_LOCATION, ATTR_TRANSFORM};
+	use core_types::list::{ATTR_BACKGROUND, ATTR_BLEND_MODE, ATTR_CLIPPING_MASK, ATTR_DIMENSIONS, ATTR_FONT_SIZE, ATTR_LOCATION, ATTR_OPACITY, ATTR_TRANSFORM};
 	use core_types::uuid::NodeId;
 	use graphic_types::appearance::{CoverPlacement, stamp_coverage};
 	use graphic_types::raster_types::PixelGrid;
@@ -826,11 +931,7 @@ mod tests {
 		let mut pdf_page = document.start_page_with(PageSettings::new(Size::from_wh(page.size.x as f32, page.size.y as f32).unwrap()));
 		let mut surface = pdf_page.surface();
 		surface.push_transform(&to_krilla_transform(page.transform));
-		let mut backend = PdfBackend {
-			surface: &mut surface,
-			document: &mut state,
-			pushed: Vec::new(),
-		};
+		let mut backend = PdfBackend::new(&mut surface, &mut state);
 		draw(&mut backend);
 		backend.end_pushed();
 		surface.pop();
@@ -975,6 +1076,37 @@ mod tests {
 		fn image(&mut self, size: UVec2, _view: DAffine2, _draw: &mut dyn FnMut(&mut dyn RenderBackend)) -> Option<Image> {
 			self.0.push(size);
 			Some(Image::new(PixelGrid::new(size.x, size.y, Color::BLACK)))
+		}
+	}
+
+	#[test]
+	fn a_layer_blending_in_a_mode_pdf_lacks_is_the_only_image_in_its_group() {
+		let square = |offset: f64, blend_mode: BlendMode| {
+			let square = filled_vector(Rect::new(offset, offset, offset + 10., offset + 10.), solid(Color::RED)).with_attribute(ATTR_BLEND_MODE, blend_mode);
+			vector_graphic(square)
+		};
+		let render = |upper_mode: BlendMode, nested: bool| {
+			let mut content = List::new();
+			content.push(square(0., BlendMode::Normal));
+			content.push(square(5., upper_mode));
+			if nested {
+				content = List::new_from_item(Item::new_from_element(Graphic::GraphicList(content)).with_attribute(ATTR_OPACITY, 0.5_f64));
+			}
+
+			let mut images = SolidImages::default();
+			let page = PdfPage::new(DVec2::splat(96.), DAffine2::IDENTITY, 1.);
+			let pdf = render_pdf_document(&content, &page, &RenderParams::default(), &mut images).expect("the PDF is written");
+			assert!(pdf.starts_with(b"%PDF-"));
+			images.0
+		};
+
+		// Multiply is the PDF's own, while Linear Burn takes the GPU's render of what lies beneath and of the two blended, both as big as the square
+		assert_eq!(render(BlendMode::Multiply, false).len(), 0);
+		for nested in [false, true] {
+			let images = render(BlendMode::LinearBurn, nested);
+			assert_eq!(images.len(), 2, "nested: {nested}");
+			assert_eq!(images[0], images[1]);
+			assert!(images[0].x < 15 * 300 / 96, "only the blended square is rendered: {:?}", images[0]);
 		}
 	}
 
