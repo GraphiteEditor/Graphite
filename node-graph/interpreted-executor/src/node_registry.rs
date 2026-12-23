@@ -97,6 +97,7 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<Arc<PlatformEditorApi>>]),
 		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<Arc<PlatformApplicationIo>>]),
 		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<graphene_std::RuntimeHandle>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => ()]),
 		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<graphene_std::SourceId>]),
 		#[cfg(feature = "gpu")]
 		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<Brushwork>]),
@@ -464,6 +465,50 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 	// Position and transform wires may feed a ranked `String` connector by formatting each element as text
 	node_types.extend(convert_adapter_node!(from_element: DVec2, element: String));
 	node_types.extend(convert_adapter_node!(from_element: DAffine2, element: String));
+	// The `()` value of a disconnected generic input becomes the default of any element type, as an item or as an empty list
+	macro_rules! unset_adapter_nodes {
+		($($element:ty),* $(,)?) => {{
+			let entries: Vec<(ProtoNodeIdentifier, NodeConstructor, NodeIOTypes)> = [
+				$(
+					also_under_own_identifier!(unset_to_item, input_adapter_row!(node: UnsetToItemNode, from: (), to: Item<$element>, element: $element)),
+					also_under_own_identifier!(unset_to_list, input_adapter_row!(node: UnsetToListNode, from: (), to: List<$element>, element: $element)),
+				)*
+			]
+			.concat();
+			entries
+		}};
+	}
+	node_types.extend(unset_adapter_nodes!(
+		Vector, Image, Graphic, Color, Gradient, Generator, String, f64, i64, DVec2, DAffine2, bool, Artboard
+	));
+	node_types.extend(unset_adapter_nodes!(
+		Bundle<Vector>,
+		Bundle<Image>,
+		Bundle<Graphic>,
+		Bundle<Color>,
+		Bundle<Gradient>,
+		Bundle<Generator>,
+		Bundle<String>,
+		Bundle<f64>,
+		Bundle<i64>,
+		Bundle<DVec2>,
+		Bundle<DAffine2>,
+		Bundle<bool>,
+		Bundle<Artboard>,
+	));
+	// These element types have no `Default`, so a disconnected input of theirs can only become an empty list
+	macro_rules! unset_list_adapter_nodes {
+		($($element:ty),* $(,)?) => {{
+			let entries: Vec<(ProtoNodeIdentifier, NodeConstructor, NodeIOTypes)> = [
+				$(also_under_own_identifier!(unset_to_list, input_adapter_row!(node: UnsetToListNode, from: (), to: List<$element>, element: $element)),)*
+			]
+			.concat();
+			entries
+		}};
+	}
+	node_types.extend(unset_list_adapter_nodes!(Stroke));
+	#[cfg(feature = "gpu")]
+	node_types.extend(unset_list_adapter_nodes!(Brushwork));
 	// An image wire feeds a `#[baked]` input through the node carrying out its effects on the GPU, an async node taking the executor, runtime, and source ID after the wire
 	macro_rules! bake_node {
 		($node:ty, wire: $wire:ty) => {

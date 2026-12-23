@@ -65,3 +65,75 @@ fn the_modification_keeps_the_named_features_and_one_generation_per_source() {
 	assert_eq!(modification.sources.len(), 2);
 	assert!(matches!(description.ty.kind(), TypeKind::Item(element) if matches!(element.kind(), TypeKind::Concrete(name) if name.ends_with("ContextModification"))));
 }
+
+fn is_unit(ty: graphene_compiler::types::TypeHandle) -> bool {
+	matches!(ty.kind(), TypeKind::Concrete(name) if *name == *"()")
+}
+
+fn takes_only_unset_values(signature: &graphene_compiler::registry::SignatureDescription) -> bool {
+	let unset = |ty: graphene_compiler::types::TypeHandle| matches!(ty.kind(), TypeKind::Function { output, .. } if is_unit(output));
+	!signature.inputs.is_empty() && signature.inputs.iter().all(|&input| unset(input)) && is_unit(signature.output)
+}
+
+#[test]
+fn generic_nodes_have_an_implementation_for_unset_inputs() {
+	let registry = real_registry();
+	let has_unset_row = |name: &str| registry.signatures.iter().any(|signature| signature.identifier.contains(name) && takes_only_unset_values(signature));
+
+	assert!(has_unset_row("MapNode"));
+	assert!(has_unset_row("ReverseNode"));
+}
+
+fn element_name(ty: graphene_compiler::types::TypeHandle) -> Option<&'static str> {
+	match ty.kind() {
+		TypeKind::Function { output, .. } => element_name(output),
+		TypeKind::Item(element) | TypeKind::List(element) => element_name(element),
+		TypeKind::Concrete(name) => Some(name),
+		TypeKind::Generic(_) => None,
+	}
+}
+
+#[test]
+fn every_element_type_of_a_generic_input_converts_from_unset() {
+	let registry = real_registry();
+	let unset_nodes: Vec<&str> = registry
+		.signatures
+		.iter()
+		.filter(|signature| takes_only_unset_values(signature) && !signature.identifier.ends_with("CacheNode"))
+		.map(|signature| signature.identifier.as_str())
+		.collect();
+
+	let mut needed: Vec<&str> = registry
+		.signatures
+		.iter()
+		.filter(|signature| unset_nodes.contains(&signature.identifier.as_str()) && !takes_only_unset_values(signature))
+		.flat_map(|signature| signature.inputs.iter().filter_map(|&input| element_name(input)))
+		.collect();
+	needed.sort_unstable();
+	needed.dedup();
+
+	let mut converted: Vec<&str> = registry
+		.signatures
+		.iter()
+		.filter(|signature| {
+			(signature.identifier.contains("UnsetToItemNode") || signature.identifier.contains("UnsetToListNode")) && signature.inputs.first().is_some_and(|&input| element_name(input) == Some("()"))
+		})
+		.filter_map(|signature| element_name(signature.output))
+		.collect();
+	converted.sort_unstable();
+
+	let without_unset_conversion = [
+		"Vec2Components",
+		"Vec2ComponentsMapped",
+		"Channels",
+		"ChannelsMapped",
+		"PathEvaluation",
+		"PathEvaluationMapped",
+		"Brushwork",
+	];
+	let missing: Vec<&str> = needed
+		.into_iter()
+		.filter(|name| !converted.contains(name) && !without_unset_conversion.iter().any(|excluded| name.ends_with(excluded)))
+		.collect();
+	assert_eq!(missing, Vec::<&str>::new());
+}
