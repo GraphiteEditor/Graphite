@@ -135,8 +135,8 @@ jobs:
   test:
     needs: skip-check
     if: ${{ !cancelled() && needs.skip-check.outputs.skip != 'true' }}
-    # Fork PRs always run on GitHub's own runners, while the `LINUX_RUNNER` repo variable can point the rest at another provider
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    # Fork PRs always run on GitHub's own runners, while a job's own repo variable, or else the shared `RUNNER_LINUX`, can point the rest at another provider
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.RUNNER_LINUX_TEST || vars.RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
       contents: read
     env:
@@ -201,7 +201,7 @@ jobs:
   regression-corpus:
     needs: skip-check
     if: ${{ !cancelled() && needs.skip-check.outputs.skip != 'true' }}
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.RUNNER_LINUX_REGRESSION_CORPUS || vars.RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
       contents: read
     env:
