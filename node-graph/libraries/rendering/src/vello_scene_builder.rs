@@ -1144,7 +1144,7 @@ const UNBOUNDED_COORDINATE: f64 = 1e200;
 
 /// The path with each infinite coordinate replaced by [`UNBOUNDED_COORDINATE`] of the same sign.
 /// Points infinite along both axes, or NaN, have no sensible position and are skipped.
-fn finite_path(path: &BezPath) -> Cow<'_, BezPath> {
+pub(crate) fn finite_path(path: &BezPath) -> Cow<'_, BezPath> {
 	let element_is_finite = |element: &PathEl| match *element {
 		PathEl::MoveTo(p) | PathEl::LineTo(p) => p.is_finite(),
 		PathEl::QuadTo(p1, p2) => p1.is_finite() && p2.is_finite(),

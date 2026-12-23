@@ -3,6 +3,7 @@
 use crate::backend::{EffectsGroup, GlyphPaintMode, GlyphRun, GroupBounds, Paint, PixelSurface, RenderBackend, StrokedPath};
 use crate::deferred_image::{MAX_DEFERRED_IMAGE_PIXELS, image_layout};
 use crate::renderer::{Render, RenderParams, gradient_placement, read_artboard_attributes, transform_is_invertible};
+use crate::vello_scene_builder::finite_path;
 use core_types::blending::BlendMode;
 use core_types::color::{Color, SRGBA8};
 use core_types::list::{ATTR_EDITOR_LAYER_PATH, Item, List, NodeIdPath};
@@ -23,14 +24,17 @@ use krilla::text::{Font, KrillaGlyph};
 use kurbo::{Affine, BezPath, PathEl, Rect, Shape, Stroke};
 use raster_kernels::adjustments::adjusted_raster;
 use skrifa::MetadataProvider;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use vector_types::gradient::GradientSpread;
 use vello_gpu::peniko::{self, Fill};
 
+mod bounded_path;
 mod ramp;
 
+use bounded_path::clipped_to_bounds;
 use ramp::Ramp;
 
 /// The resolution, in pixels per inch, of the images the GPU renders of content the PDF can't draw itself, at an export scale of 1.
@@ -39,6 +43,9 @@ pub const DEFERRED_IMAGE_DPI: f64 = 300.;
 const POINTS_PER_INCH: f64 = 72.;
 /// How many of the document's pixels span an inch of paper, as in CSS.
 const PIXELS_PER_INCH: f64 = 96.;
+
+/// How far from the page's corner, in points, paths are cut off, unless the page itself reaches farther.
+const MAX_PATH_REACH: f64 = 1e4;
 
 /// How the content of a PDF goes onto its page.
 #[derive(Clone, Copy, Debug)]
@@ -274,10 +281,29 @@ impl PdfBackend<'_, '_, '_> {
 		self.pop();
 	}
 
+	/// The path given in the space of `transform` with whatever reaches far from the page cut off there, as the area it fills or as the lines of a stroke reaching `stroke_reach` past them.
+	fn bounded_path<'p>(&self, path: &'p BezPath, transform: DAffine2, stroke_reach: Option<f64>) -> Cow<'p, BezPath> {
+		let path = finite_path(path);
+		let to_page = self.document.page.transform * transform;
+		if !transform_is_invertible(to_page) {
+			return path;
+		}
+
+		let largest_scale = to_page.matrix2.x_axis.length().max(to_page.matrix2.y_axis.length());
+		let limit = MAX_PATH_REACH.max(2. * self.document.page.size.max_element()) + stroke_reach.unwrap_or(0.) * largest_scale;
+		let placed = Affine::new(to_page.to_cols_array()) * &*path;
+		match clipped_to_bounds(&placed, limit, stroke_reach.is_none()) {
+			Cow::Borrowed(_) => path,
+			Cow::Owned(clipped) => Cow::Owned(Affine::new(to_page.inverse().to_cols_array()) * clipped),
+		}
+	}
+
 	/// Clips what follows to a path given in the space of `transform`, as one surface state.
 	fn push_clip_path(&mut self, path: &BezPath, transform: DAffine2, fill_rule: FillRule) {
+		let path = self.bounded_path(path, transform, None);
+
 		// Placed in the path itself, since popping a transform would also end the clip pushed after it
-		match to_krilla_path(&(Affine::new(transform.to_cols_array()) * path.clone())) {
+		match to_krilla_path(&(Affine::new(transform.to_cols_array()) * &*path)) {
 			Some(path) => self.surface.push_clip_path(&path, &fill_rule),
 			// A path without an area to clip to hides everything, as a fully transparent group does
 			None => self.surface.push_opacity(NormalizedF32::ZERO),
@@ -320,6 +346,7 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 	}
 
 	fn fill(&mut self, path: &BezPath, transform: DAffine2, paint: &Paint) {
+		let path = &*self.bounded_path(path, transform, None);
 		let bounds = path.bounding_box();
 		let Some((krilla_paint, opacity)) = to_krilla_paint(paint, transform, self.covered_area(bounds, transform)) else {
 			return self.draw_image_of_shape(bounds, transform, &mut |backend| backend.fill(path, transform, paint));
@@ -336,14 +363,15 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 	fn stroke(&mut self, path: &StrokedPath, stroke: &Stroke, transform: DAffine2, paint: &Paint) {
 		// Generously covers the stroke's joins and caps
 		let reach = stroke.width / 2. * stroke.miter_limit.max(std::f64::consts::SQRT_2);
-		let bounds = path.path().bounding_box().inflate(reach, reach);
+		let bounded_path = self.bounded_path(path.path(), transform, Some(reach));
+		let bounds = bounded_path.bounding_box().inflate(reach, reach);
 		let Some((krilla_paint, opacity)) = to_krilla_paint(paint, transform, self.covered_area(bounds, transform)) else {
 			let outline = path.outline(stroke, self.stroke_tolerance(transform));
-			return self.draw_image_of_shape(outline.bounding_box(), transform, &mut |backend| backend.fill(&outline, transform, paint));
+			return self.draw_image_of_shape(bounds, transform, &mut |backend| backend.fill(&outline, transform, paint));
 		};
 		self.surface.set_fill(None);
 		self.surface.set_stroke(Some(to_krilla_stroke(stroke, krilla_paint, opacity)));
-		self.draw_path(path.path(), transform);
+		self.draw_path(&bounded_path, transform);
 	}
 
 	fn fill_everywhere(&mut self, paint: &Paint) {
@@ -781,6 +809,36 @@ mod tests {
 		render_pdf_document(content, &page, render_params, &mut ()).expect("the PDF is written")
 	}
 
+	/// A PDF of what `draw` draws on one page, with its content uncompressed.
+	fn draw_on_page(page: &PdfPage, images: &mut dyn PdfImages, draw: &mut dyn FnMut(&mut dyn RenderBackend)) -> Vec<u8> {
+		let mut document = krilla::Document::new_with(krilla::SerializeSettings {
+			compress_content_streams: false,
+			..Default::default()
+		});
+		let mut state = DocumentState {
+			fonts: RefCell::new(HashMap::new()),
+			left_out: BTreeSet::new(),
+			images,
+			page: *page,
+			embeds_fonts: false,
+		};
+
+		let mut pdf_page = document.start_page_with(PageSettings::new(Size::from_wh(page.size.x as f32, page.size.y as f32).unwrap()));
+		let mut surface = pdf_page.surface();
+		surface.push_transform(&to_krilla_transform(page.transform));
+		let mut backend = PdfBackend {
+			surface: &mut surface,
+			document: &mut state,
+			pushed: Vec::new(),
+		};
+		draw(&mut backend);
+		backend.end_pushed();
+		surface.pop();
+		surface.finish();
+		pdf_page.finish();
+		document.finish().expect("the PDF is written")
+	}
+
 	fn count(haystack: &[u8], needle: &[u8]) -> usize {
 		haystack.windows(needle.len()).filter(|window| *window == needle).count()
 	}
@@ -798,6 +856,31 @@ mod tests {
 		let pdf = render(&clipped_square(), DVec2::new(816., 1056.), &RenderParams::default());
 
 		assert_eq!(count(&pdf, b"/MediaBox[0 0 612 792]"), 1, "US Letter in the document's pixels is US Letter on paper");
+	}
+
+	#[test]
+	fn endless_shapes_end_far_past_the_page() {
+		let mut band = BezPath::new();
+		band.move_to((f64::NEG_INFINITY, 20.));
+		band.line_to((f64::INFINITY, 20.));
+		band.line_to((f64::INFINITY, 40.));
+		band.line_to((f64::NEG_INFINITY, 40.));
+		band.close_path();
+		let mut line = BezPath::new();
+		line.move_to((0., 60.));
+		line.line_to((f64::INFINITY, 60.));
+
+		let page = PdfPage::new(DVec2::splat(100.), DAffine2::IDENTITY, 1.);
+		let mut images = ();
+		let pdf = draw_on_page(&page, &mut images, &mut |backend| {
+			backend.fill(&band, DAffine2::IDENTITY, &Paint::Solid(Color::BLACK));
+			backend.stroke(&StrokedPath::Uncached(&line), &Stroke::new(2.), DAffine2::IDENTITY, &Paint::Solid(Color::BLACK));
+		});
+
+		let text = String::from_utf8_lossy(&pdf);
+		assert!(text.contains("-13333.333 20 m 13333.333 20 l 13333.333 40 l -13333.333 40 l\nh\nf"), "the band is filled: {text}");
+		assert!(text.contains("0 60 m 13337.333 60 l\nS"), "the line is stroked: {text}");
+		assert!(!text.contains("inf") && !text.contains("NaN"), "{text}");
 	}
 
 	#[test]
