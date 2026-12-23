@@ -71,8 +71,12 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 
 	subscriptions.subscribeFrontendMessage("UpdateOpenDocumentsList", (data) => {
 		update((state) => {
+			const activeDocumentId = state.documents[state.activeDocumentIndex]?.id;
 			state.documents = data.openDocuments;
 			state.loadingDocuments = new Set(data.loadingDocuments);
+
+			const movedActiveIndex = state.documents.findIndex((doc) => doc.id === activeDocumentId);
+			if (movedActiveIndex !== -1) state.activeDocumentIndex = movedActiveIndex;
 			if (state.documents.length === 0) state.activeDocumentIndex = 0;
 			return state;
 		});
