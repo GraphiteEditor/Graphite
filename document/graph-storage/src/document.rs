@@ -126,9 +126,14 @@ impl Document {
 
 	/// Take back hot ops for good, re-deriving the working registry without them. Returns what they named and the ops.
 	pub(crate) fn retract_hot_ops(&mut self, ids: &[HotOpId]) -> (Touched, Vec<HotOp>) {
+		self.retired.take_back(ids);
+		self.forget_hot_ops(ids)
+	}
+
+	/// Drop hot ops from this copy alone, as though they had yet to arrive. Returns what they named and the ops.
+	pub(crate) fn forget_hot_ops(&mut self, ids: &[HotOpId]) -> (Touched, Vec<HotOp>) {
 		let wanted: HashSet<HotOpId> = ids.iter().copied().collect();
 		let taken: Vec<HotOp> = self.hot_log.extract_if(.., |hot_op| wanted.contains(&hot_op.id())).collect();
-		self.retired.take_back(ids);
 
 		let mut touched = Touched::default();
 		for hot_op in &taken {

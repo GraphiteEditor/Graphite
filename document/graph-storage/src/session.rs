@@ -419,18 +419,54 @@ impl Session {
 		self.document.retract_hot_ops(ids).0
 	}
 
-	/// The first interaction that's only stored in part, along with every hot op after it began, since those can build on it.
-	/// Part is missing if an op `lacks_content` or wires up a node that was never added.
-	pub fn incomplete_hot_ops(&self, lacks_content: impl Fn(&RegistryDelta) -> bool) -> Vec<HotOpId> {
-		let hot_log = &self.document.hot_log;
-		let never_added = crate::repair::never_added_nodes(&self.document.working_registry);
-		let is_incomplete = |hot_op: &HotOp| lacks_content(&hot_op.op) || crate::repair::names_any(&hot_op.op, &never_added);
-		let Some(incomplete) = hot_log.iter().position(is_incomplete) else { return Vec::new() };
+	/// Drop the [incomplete hot ops](Self::incomplete_hot_ops), and return whether there were any. If the document `is_shared`, they're only
+	/// forgotten, so whoever else holds them can send them again in full. Otherwise, this peer's own are taken back for good.
+	pub fn drop_incomplete_hot_ops(&mut self, is_shared: bool, lacks_content: impl Fn(&RegistryDelta) -> bool) -> bool {
+		let mut dropped_any = false;
+		let mut gone_for_good = HashSet::new();
 
-		let author = hot_log[incomplete].timestamp.peer;
-		let earlier = hot_log[..incomplete].iter().enumerate().rev().filter(|(_, hot_op)| hot_op.timestamp.peer == author);
-		let start = earlier.take_while(|(_, hot_op)| !hot_op.ends_interaction()).last().map_or(incomplete, |(index, _)| index);
-		hot_log[start..].iter().map(HotOp::id).collect()
+		// Dropping one peer's ops can leave another's wired to a node that's now missing
+		loop {
+			let incomplete = self.incomplete_hot_ops(&gone_for_good, &lacks_content);
+			if incomplete.is_empty() {
+				return dropped_any;
+			}
+			dropped_any = true;
+
+			let (taken_back, forgotten): (Vec<_>, Vec<_>) = incomplete.into_iter().partition(|id| !is_shared && id.peer == self.document.peer);
+			self.runtime_base = None;
+			let (_, taken) = self.document.retract_hot_ops(&taken_back);
+			gone_for_good.extend(taken.iter().filter_map(|hot_op| match hot_op.op {
+				RegistryDelta::AddNode { id, .. } => Some(id),
+				_ => None,
+			}));
+			self.document.forget_hot_ops(&forgotten);
+		}
+	}
+
+	/// Each peer's first interaction that's only stored in part, along with every hot op of theirs after it began, since those can build on it.
+	/// Part is missing if an op `lacks_content` or wires up a node that was never added. Another peer's node may only be on its way,
+	/// so unless it's `gone_for_good`, their wire is kept if it left a placeholder, without which the document couldn't be read.
+	fn incomplete_hot_ops(&self, gone_for_good: &HashSet<NodeId>, lacks_content: impl Fn(&RegistryDelta) -> bool) -> Vec<HotOpId> {
+		let registry = &self.document.working_registry;
+		let never_added = crate::repair::never_added_nodes(registry);
+		let may_arrive = |id: &NodeId| registry.removed_nodes.contains_key(id) && !gone_for_good.contains(id);
+		let never_arriving = never_added.iter().copied().filter(|id| !may_arrive(id)).collect();
+		let missing_for = |hot_op: &HotOp| if hot_op.timestamp.peer == self.document.peer { &never_added } else { &never_arriving };
+		let is_incomplete = |hot_op: &HotOp| lacks_content(&hot_op.op) || crate::repair::names_any(&hot_op.op, missing_for(hot_op));
+
+		let mut by_author: HashMap<PeerId, Vec<&HotOp>> = HashMap::new();
+		for hot_op in &self.document.hot_log {
+			by_author.entry(hot_op.timestamp.peer).or_default().push(hot_op);
+		}
+
+		let incomplete_of_author = |mut hot_ops: Vec<&HotOp>| {
+			hot_ops.sort_by_key(|hot_op| hot_op.sequence);
+			let incomplete = hot_ops.iter().position(|hot_op| is_incomplete(hot_op))?;
+			let start = hot_ops[..incomplete].iter().rposition(|hot_op| hot_op.ends_interaction()).map_or(0, |end| end + 1);
+			Some(hot_ops[start..].iter().map(|hot_op| hot_op.id()).collect::<Vec<_>>())
+		};
+		by_author.into_values().filter_map(incomplete_of_author).flatten().collect()
 	}
 
 	/// The last delta of this person's latest retired interaction on the head's line, authored on any of their peers.

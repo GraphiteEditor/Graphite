@@ -201,15 +201,14 @@ impl<L: Layout> Gdd<L> {
 
 	/// Drop an interaction that's missing part of what it stored, and what came after it. Its ops depend on each other, such as a wire on
 	/// the node it comes from, so none of them are kept without the rest.
-	pub(crate) fn retract_incomplete_hot_ops(&mut self) -> Result<(), Error> {
+	pub(crate) fn drop_incomplete_hot_ops(&mut self) -> Result<(), Error> {
 		let is_missing = |hash: BlobHash| !self.blobs.bytes.contains_key(&hash);
-		let incomplete = self.session.incomplete_hot_ops(|op| op.blob_hashes().any(is_missing));
-		if incomplete.is_empty() {
-			return Ok(());
+		if self.session.drop_incomplete_hot_ops(self.shared, |op| op.blob_hashes().any(is_missing)) {
+			// The dropped ops' sequence numbers are noted as used before the ops are gone, along with any taken back
+			self.persist_session_state()?;
+			self.rewrite_hot_log()?;
 		}
-
-		self.session.retract_hot_ops(&incomplete);
-		self.rewrite_hot_log()
+		Ok(())
 	}
 
 	/// Decode every blob the document names. This includes blobs of history states the cursor can move to.

@@ -381,7 +381,7 @@ impl<L: Layout> Gdd<L> {
 		}
 		// Node migrations read values stored in blobs, so load them first
 		gdd.load_blobs().await;
-		gdd.retract_incomplete_hot_ops()?;
+		gdd.drop_incomplete_hot_ops()?;
 
 		#[cfg(feature = "migrations")]
 		{
