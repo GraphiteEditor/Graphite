@@ -33,8 +33,7 @@ impl From<String> for CompileError {
 }
 
 impl Compiler {
-	pub fn compile(&self, mut network: NodeNetwork) -> impl Iterator<Item = Result<CompiledNetwork, CompileError>> {
-		network.resolve_scope_inputs();
+	fn compile_resolved(&self, mut network: NodeNetwork) -> impl Iterator<Item = Result<CompiledNetwork, CompileError>> {
 		network.generate_node_paths(&[]);
 		let node_ids = network.nodes.keys().copied().collect::<Vec<_>>();
 		network.populate_dependants();
@@ -59,9 +58,20 @@ impl Compiler {
 			Ok(CompiledNetwork { network: proto_network, warnings })
 		})
 	}
-	pub fn compile_single(&self, network: NodeNetwork) -> Result<CompiledNetwork, CompileError> {
+
+	pub fn compile_single(&self, mut network: NodeNetwork) -> Result<CompiledNetwork, CompileError> {
 		assert_eq!(network.exports.len(), 1, "Graph with multiple outputs not yet handled");
-		let Some(compiled_network) = self.compile(network).next() else {
+
+		// Resolving scope inputs can add wires, to nodes that may be missing too
+		let missing = network.missing_input_node().or_else(|| {
+			network.resolve_scope_inputs();
+			network.missing_input_node()
+		});
+		if let Some(missing) = missing {
+			return Err(CompileError::Message(format!("An input is wired to node {missing}, which doesn't exist")));
+		}
+
+		let Some(compiled_network) = self.compile_resolved(network).next() else {
 			return Err(CompileError::Message("Failed to convert graph into proto graph".to_string()));
 		};
 		compiled_network

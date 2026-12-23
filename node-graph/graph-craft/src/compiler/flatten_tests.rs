@@ -12,6 +12,33 @@ fn gen_node_id() -> NodeId {
 }
 
 #[test]
+fn a_wire_to_a_missing_node_fails_to_compile_at_any_depth() {
+	let wired_to_nothing = NodeNetwork {
+		exports: vec![NodeInput::node(NodeId(1), 0)],
+		nodes: [(
+			NodeId(1),
+			DocumentNode {
+				inputs: vec![NodeInput::node(NodeId(2), 0), NodeInput::value(TaggedValue::Integer(2), false)],
+				implementation: DocumentNodeImplementation::Network(add_network()),
+				..Default::default()
+			},
+		)]
+		.into_iter()
+		.collect(),
+		..Default::default()
+	};
+	let nesting = NodeNetwork::value_network(DocumentNode {
+		implementation: DocumentNodeImplementation::Network(wired_to_nothing.clone()),
+		..Default::default()
+	});
+
+	for network in [wired_to_nothing, nesting] {
+		assert_eq!(network.missing_input_node(), Some(NodeId(2)));
+		assert!(crate::graphene_compiler::Compiler {}.compile_single(network).is_err());
+	}
+}
+
+#[test]
 fn flatten_add() {
 	let mut network = NodeNetwork {
 		exports: vec![NodeInput::node(NodeId(1), 0)],

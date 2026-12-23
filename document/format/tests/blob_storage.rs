@@ -167,6 +167,93 @@ fn reopening_after_a_crash_keeps_the_finished_interactions_before_an_incomplete_
 }
 
 #[test]
+fn reopening_keeps_another_peers_wire_to_a_node_that_has_yet_to_arrive() {
+	const UPSTREAM: NodeId = NodeId(2);
+	const DOWNSTREAM: NodeId = NodeId(3);
+	let node = |input: NodeInput| {
+		let mut node = Node::new(ROOT_NETWORK, Implementation::ProtoNode(ResourceId::from(1)), 1);
+		node.inputs_mut()[0].input = input;
+		node
+	};
+
+	let small = || NodeInput::Value {
+		value: Value::Str("small".into()),
+		exposed: false,
+	};
+	let wire = || NodeInput::Node { id: UPSTREAM, index: 0 };
+	let add = |id: NodeId, input: NodeInput| RegistryDelta::AddNode { id, node: node(input) };
+	let rewire = RegistryDelta::ChangeNodeInput {
+		id: DOWNSTREAM,
+		index: 0,
+		new_input: wire(),
+	};
+
+	// The wire was drawn onto a node already there, or came along with a node that's added wired up
+	let drawn = vec![add(UPSTREAM, small()), add(DOWNSTREAM, small()), rewire];
+	let added = vec![add(UPSTREAM, small()), add(DOWNSTREAM, wire())];
+	for (ops, is_kept) in [(drawn, true), (added, false)] {
+		let (mut other, _) = document(2);
+		add_node(&mut other);
+		let ops = other.stage_ops(ops).expect("stage");
+		let (awaited, arrived) = ops.split_first().unwrap();
+
+		// It arrives after a drag here begins, which a crash leaves stored only in part
+		let (mut gdd, files) = document(1);
+		add_node(&mut gdd);
+		drag(&mut gdd, 1..FRAMES);
+		for op in arrived {
+			gdd.apply_hot_op(op.clone()).expect("apply");
+		}
+		drop(gdd);
+
+		// The document couldn't be read with a node added that way, so it's left to arrive again
+		drop(reopen(&files));
+		let mut reopened = reopen(&files);
+		assert_eq!(current_value(&reopened), value(0), "the unfinished drag is dropped");
+		assert_eq!(reopened.registry().node_instances.contains_key(&DOWNSTREAM), is_kept);
+
+		for op in [awaited].into_iter().chain(arrived.iter().filter(|_| !is_kept)) {
+			reopened.apply_hot_op(op.clone()).expect("apply");
+		}
+		let nodes = &reopened.registry().node_instances;
+		assert!(nodes.contains_key(&UPSTREAM));
+		assert_eq!(nodes[&DOWNSTREAM].inputs()[0].input, wire());
+	}
+}
+
+#[test]
+fn reopening_drops_another_peers_wire_to_a_node_of_this_peer_that_is_gone_for_good() {
+	const ADDED: NodeId = NodeId(2);
+	let (mut gdd, files) = document(1);
+	add_node(&mut gdd);
+
+	// The node's value is too large to be written before it retires, and the crash comes first
+	let mut node = Node::new(ROOT_NETWORK, Implementation::ProtoNode(ResourceId::from(1)), 1);
+	node.inputs_mut()[0].input = NodeInput::Value { value: value(1), exposed: false };
+	let added = gdd.stage_ops([RegistryDelta::AddNode { id: ADDED, node }]).expect("add");
+
+	let (mut other, _) = document(2);
+	add_node(&mut other);
+	for op in added {
+		other.apply_hot_op(op).expect("apply");
+	}
+	let wire = RegistryDelta::ChangeNodeInput {
+		id: NODE,
+		index: 0,
+		new_input: NodeInput::Node { id: ADDED, index: 0 },
+	};
+	for op in other.stage_ops([wire]).expect("wire") {
+		gdd.apply_hot_op(op).expect("apply");
+	}
+	drop(gdd);
+
+	let reopened = reopen(&files);
+	assert!(!reopened.registry().node_instances.contains_key(&ADDED));
+	assert_eq!(current_value(&reopened), value(0), "the wire would lead to nothing");
+	assert!(reopened.session().hot_log().is_empty());
+}
+
+#[test]
 fn reopening_keeps_an_unretired_node_removal_that_leaves_a_wire() {
 	const REMOVED: NodeId = NodeId(2);
 	let (mut gdd, files) = document(1);
@@ -268,6 +355,85 @@ mod shared {
 				peer.poll_peers();
 			}
 			network.deliver_all();
+		}
+	}
+
+	#[test]
+	fn a_guest_that_crashes_during_the_hosts_drag_gets_it_again_and_takes_none_of_it_back() {
+		let ((mut host, _), (mut guest, guest_files)) = (document(1), document(2));
+		let mut network = MockNetwork::new(1);
+		let (host_endpoint, guest_endpoint) = (network.endpoint(), network.endpoint());
+		let (host_id, guest_id) = (host_endpoint.id(), guest_endpoint.id());
+		host.share(host_endpoint, UserId(1)).expect("share");
+		guest.connect(guest_endpoint, UserId(2)).expect("connect");
+		network.connect(host_id);
+		network.connect(guest_id);
+		settle(&mut network, &mut [&mut host, &mut guest]);
+
+		add_node(&mut host);
+		settle(&mut network, &mut [&mut host, &mut guest]);
+		drag(&mut host, 1..FRAMES);
+		settle(&mut network, &mut [&mut host, &mut guest]);
+		assert_eq!(current_value(&guest), value(FRAMES - 1));
+
+		network.disconnect(guest_id);
+		drop(guest);
+		let mut guest = reopen(&guest_files);
+		let guest_endpoint = network.endpoint();
+		let guest_id = guest_endpoint.id();
+		guest.connect(guest_endpoint, UserId(2)).expect("connect");
+		network.connect(guest_id);
+		settle(&mut network, &mut [&mut host, &mut guest]);
+
+		assert_eq!(current_value(&host), value(FRAMES - 1), "the host keeps its own drag");
+		assert_eq!(current_value(&guest), value(FRAMES - 1));
+	}
+
+	#[test]
+	fn a_guest_that_crashes_gets_back_its_own_edits_built_on_a_node_that_was_not_stored() {
+		const ADDED: NodeId = NodeId(2);
+		let ((mut host, _), (mut guest, guest_files)) = (document(1), document(2));
+		let mut network = MockNetwork::new(1);
+		let (host_endpoint, guest_endpoint) = (network.endpoint(), network.endpoint());
+		let (host_id, guest_id) = (host_endpoint.id(), guest_endpoint.id());
+		host.share(host_endpoint, UserId(1)).expect("share");
+		guest.connect(guest_endpoint, UserId(2)).expect("connect");
+		network.connect(host_id);
+		network.connect(guest_id);
+		settle(&mut network, &mut [&mut host, &mut guest]);
+		add_node(&mut host);
+		settle(&mut network, &mut [&mut host, &mut guest]);
+
+		// The host adds a node holding a large value, which the guest wires up and then drags a value of its own
+		let mut added = Node::new(ROOT_NETWORK, Implementation::ProtoNode(ResourceId::from(1)), 1);
+		added.inputs_mut()[0].input = NodeInput::Value { value: value(1), exposed: false };
+		host.stage_ops([RegistryDelta::AddNode { id: ADDED, node: added }]).expect("add");
+		settle(&mut network, &mut [&mut host, &mut guest]);
+		let wire = NodeInput::Node { id: ADDED, index: 0 };
+		let rewire = RegistryDelta::ChangeNodeInput {
+			id: NODE,
+			index: 0,
+			new_input: wire.clone(),
+		};
+		guest.stage_ops([rewire]).expect("wire");
+		guest.end_interaction().expect("end");
+		settle(&mut network, &mut [&mut host, &mut guest]);
+
+		network.disconnect(guest_id);
+		drop(guest);
+		drop(reopen(&guest_files));
+		let mut guest = reopen(&guest_files);
+		assert!(!guest.registry().node_instances.contains_key(&ADDED), "the node wasn't stored in full");
+		let guest_endpoint = network.endpoint();
+		let guest_id = guest_endpoint.id();
+		guest.connect(guest_endpoint, UserId(2)).expect("connect");
+		network.connect(guest_id);
+		settle(&mut network, &mut [&mut host, &mut guest]);
+
+		for gdd in [&host, &guest] {
+			let nodes = &gdd.registry().node_instances;
+			assert!(nodes.contains_key(&ADDED));
+			assert_eq!(nodes[&NODE].inputs()[0].input, wire);
 		}
 	}
 

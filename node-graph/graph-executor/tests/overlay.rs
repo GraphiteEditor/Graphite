@@ -2,7 +2,7 @@ use core_types::Poll;
 use core_types::runtime::{AsyncRuntime, Spawn, Task};
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
-use graph_craft::document::{NodeId, NodeNetwork};
+use graph_craft::document::{DocumentNodeImplementation, NodeId, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
 use graph_craft::util::DEMO_ART;
 use graph_executor::{DocumentOverlay, GraphExecutor, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor, Wrapping};
@@ -143,4 +143,52 @@ fn hiding_a_layer_through_a_delta_renders_as_a_fresh_compile_of_the_hidden_layer
 	}
 
 	assert_eq!(mismatches, Vec::<(&str, &str)>::new());
+}
+
+#[test]
+fn a_wire_to_a_missing_node_fails_to_compile_until_the_node_arrives() {
+	let (network, layers) = open_demo(DEMO_ART[0]);
+	let overlay = DocumentOverlay { layers, previews: Vec::new() };
+
+	// The nodes that the document and the definition of its last layer are exported from
+	let exported = |network: &NodeNetwork| network.exports[0].as_node().expect("the network exports a node");
+	let layer = exported(&network);
+	let DocumentNodeImplementation::Definition(definition) = network.nodes[&layer].implementation else {
+		panic!("the demo should end in a layer");
+	};
+	let within_layer = exported(&network.definitions[&definition]);
+	let missing_nodes = [
+		(None, layer, network.nodes[&layer].clone()),
+		(Some(definition), within_layer, network.definitions[&definition].nodes[&within_layer].clone()),
+	];
+
+	for (backend, new_executor) in backends() {
+		for (location, node_id, node) in missing_nodes.clone() {
+			let remove = RuntimeDelta::RemoveNode { network: location, node_id };
+			let add = RuntimeDelta::AddNode {
+				network: location,
+				node_id,
+				node: Box::new(node),
+			};
+			let mut incomplete = network.clone();
+			remove.apply_to(&mut incomplete);
+
+			let mut opened = new_executor();
+			let graph = opened.register_graph(Wrapping::Render);
+			let result = opened.compile_document(&graph, incomplete, &overlay, &host());
+			assert!(result.is_err(), "{backend}: opening a document without {node_id} should fail to compile");
+			opened.apply_deltas(&graph, std::slice::from_ref(&add), &overlay, &host()).expect("the node arrives");
+
+			let mut edited = new_executor();
+			let graph_edited = edited.register_graph(Wrapping::Render);
+			edited.compile_document(&graph_edited, network.clone(), &overlay, &host()).expect("the demo compiles");
+			let original = rendered(edited.as_ref(), &graph_edited);
+			let result = edited.apply_deltas(&graph_edited, &[remove], &overlay, &host());
+			assert!(result.is_err(), "{backend}: losing {node_id} should fail to compile");
+			edited.apply_deltas(&graph_edited, &[add], &overlay, &host()).expect("the node arrives");
+
+			assert_eq!(rendered(opened.as_ref(), &graph), original, "{backend}: opened without {node_id}");
+			assert_eq!(rendered(edited.as_ref(), &graph_edited), original, "{backend}: edited to be without {node_id}");
+		}
+	}
 }
