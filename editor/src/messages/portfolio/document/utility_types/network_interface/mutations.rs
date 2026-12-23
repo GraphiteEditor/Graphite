@@ -54,14 +54,14 @@ impl NodeNetworkInterface {
 		self.invalidate_import_export(network_path);
 	}
 
-	pub fn vector_modify(&mut self, node_id: &NodeId, modification_type: VectorModificationType) {
+	pub fn vector_modify(&mut self, node_id: &NodeId, modification_types: &[VectorModificationType]) {
 		let mut modified = false;
 		self.edit_input_value(&InputConnector::node_at_index(*node_id, 1), &[], |value| {
 			let TaggedValue::VectorModification(modification) = value else {
 				log::error!("Path node {node_id} does not have a modification input");
 				return false;
 			};
-			modification.modify(&modification_type);
+			modification_types.iter().for_each(|modification_type| modification.modify(modification_type));
 			modified = true;
 			true
 		});
