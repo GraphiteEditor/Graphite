@@ -77,7 +77,7 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 
 			const movedActiveIndex = state.documents.findIndex((doc) => doc.id === activeDocumentId);
 			if (movedActiveIndex !== -1) state.activeDocumentIndex = movedActiveIndex;
-			if (state.documents.length === 0) state.activeDocumentIndex = 0;
+			else state.activeDocumentIndex = Math.max(0, Math.min(state.activeDocumentIndex, state.documents.length - 1));
 			return state;
 		});
 	});
