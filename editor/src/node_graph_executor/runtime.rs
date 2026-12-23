@@ -178,6 +178,8 @@ pub struct ExportConfig {
 	pub bounds: ExportBounds,
 	/// Exports text as the outlines of its glyphs, rather than as text that stays editable with its fonts embedded.
 	pub text_as_outlines: bool,
+	/// The moment of the animation to export, in seconds from its start.
+	pub animation_time: f64,
 	pub artboard_name: Option<String>,
 	pub artboard_count: usize,
 }

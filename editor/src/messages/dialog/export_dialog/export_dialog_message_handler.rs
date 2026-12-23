@@ -22,6 +22,8 @@ pub struct ExportDialogMessageHandler {
 	pub bounds_chosen: bool,
 	/// Exports text as the outlines of its glyphs, rather than as text that stays editable with its fonts embedded.
 	pub text_as_outlines: bool,
+	/// The moment of the animation to export, in seconds from its start.
+	pub animation_time: f64,
 	/// Whether the advanced options are shown.
 	pub advanced_expanded: bool,
 	/// Each artboard with its name, from the top of the Layers panel down.
@@ -38,6 +40,7 @@ impl Default for ExportDialogMessageHandler {
 			bounds: Default::default(),
 			bounds_chosen: false,
 			text_as_outlines: false,
+			animation_time: 0.,
 			advanced_expanded: false,
 			artboards: Default::default(),
 			has_selection: false,
@@ -64,6 +67,7 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 				self.bounds_chosen = true;
 			}
 			ExportDialogMessage::TextAsOutlines { outlines } => self.text_as_outlines = outlines,
+			ExportDialogMessage::AnimationTime { seconds } => self.animation_time = seconds,
 			ExportDialogMessage::ToggleAdvanced => self.advanced_expanded = !self.advanced_expanded,
 
 			ExportDialogMessage::Submit => {
@@ -82,6 +86,7 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 					},
 					bounds,
 					text_as_outlines: self.text_as_outlines,
+					animation_time: self.animation_time,
 					artboard_name,
 					artboard_count: self.artboards.len(),
 				})
@@ -307,9 +312,34 @@ impl LayoutHolder for ExportDialogMessageHandler {
 				.widget_instance(),
 		];
 
+		let time_description = "The moment of the animation to export, counted from its start. This only matters for artwork that changes as the animation plays.";
+		let time = vec![
+			TextLabel::new("Time")
+				.tooltip_label("Time")
+				.tooltip_description(time_description)
+				.table_align(true)
+				.sizing(WidgetSizing::fixed(100))
+				.widget_instance(),
+			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+			NumberInput::new(Some(self.animation_time))
+				.unit(" s")
+				.min(0.)
+				.tooltip_label("Time")
+				.tooltip_description(time_description)
+				.on_update(|number_input: &NumberInput| {
+					ExportDialogMessage::AnimationTime {
+						seconds: number_input.value.unwrap_or_default(),
+					}
+					.into()
+				})
+				.sizing(WidgetSizing::default().min_width(200))
+				.widget_instance(),
+		];
+
 		let mut rows = vec![LayoutGroup::row(export_type), LayoutGroup::row(resolution), LayoutGroup::row(export_area), LayoutGroup::row(advanced)];
 		if self.advanced_expanded {
 			rows.push(LayoutGroup::row(outline_text));
+			rows.push(LayoutGroup::row(time));
 		}
 
 		Layout(rows)
@@ -343,6 +373,27 @@ mod tests {
 		assert_eq!(exported_scale_factor(vec![ExportDialogMessage::ScaleFactor { factor: 3. }, file_type(FileType::Pdf)]), Some(1.));
 		assert_eq!(exported_scale_factor(vec![ExportDialogMessage::PdfResolution { dots_per_inch: 600. }]), Some(2.));
 		assert_eq!(exported_scale_factor(vec![file_type(FileType::Png)]), Some(3.));
+	}
+
+	#[test]
+	fn an_export_is_of_the_start_of_the_animation_unless_a_time_is_chosen() {
+		let editor = EditorTestUtils::create();
+		let portfolio = editor.portfolio_message_handler();
+		let mut dialog = ExportDialogMessageHandler::default();
+
+		let mut exported_time = |messages: Vec<ExportDialogMessage>| {
+			let mut responses = VecDeque::new();
+			for message in messages.into_iter().chain([ExportDialogMessage::Submit]) {
+				dialog.process_message(message, &mut responses, ExportDialogMessageContext { portfolio });
+			}
+			responses.into_iter().find_map(|message| match message {
+				Message::Portfolio(PortfolioMessage::SubmitDocumentExport { animation_time, .. }) => Some(animation_time),
+				_ => None,
+			})
+		};
+
+		assert_eq!(exported_time(vec![]), Some(0.));
+		assert_eq!(exported_time(vec![ExportDialogMessage::AnimationTime { seconds: 2.5 }]), Some(2.5));
 	}
 
 	#[test]

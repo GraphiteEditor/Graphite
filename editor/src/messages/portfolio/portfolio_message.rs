@@ -207,6 +207,8 @@ pub enum PortfolioMessage {
 		scale_factor: f64,
 		bounds: ExportBounds,
 		text_as_outlines: bool,
+		/// In seconds from the start of the animation.
+		animation_time: f64,
 		artboard_name: Option<String>,
 		artboard_count: usize,
 	},

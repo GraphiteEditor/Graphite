@@ -28,6 +28,7 @@ use interpreted_executor::layer_paths::layer_content;
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
+use std::time::Duration;
 
 #[cfg(test)]
 mod recompile_tests;
@@ -592,7 +593,10 @@ impl NodeGraphExecutor {
 		let render_config = RenderConfig {
 			viewport,
 			scale: export_config.scale_factor,
-			time: Default::default(),
+			time: TimingInformation {
+				animation_time: Duration::try_from_secs_f64(export_config.animation_time).unwrap_or_default(),
+				..Default::default()
+			},
 			pointer: DVec2::ZERO,
 			export_format,
 			render_mode: graphene_std::vector::style::RenderMode::Normal,
