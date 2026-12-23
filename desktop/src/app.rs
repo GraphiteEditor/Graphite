@@ -11,7 +11,6 @@ use winit::application::ApplicationHandler;
 use winit::data_transfer::TypeHint;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::run_on_demand::EventLoopExtRunOnDemand;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DndAction, EventLoop};
 use winit::window::WindowId;
 
@@ -169,7 +168,7 @@ impl App {
 	}
 
 	pub(crate) fn run(mut self, mut event_loop: EventLoop) -> ExitReason {
-		event_loop.run_app_on_demand(&mut self).unwrap();
+		event_loop.run_on_demand_ext().unwrap().run_app_on_demand(&mut self).unwrap();
 		self.exit_reason
 	}
 
@@ -535,14 +534,15 @@ impl App {
 					}
 				}
 			}
-			AppEvent::ClipboardRead => {
-				let read = event_loop
-					.clipboard()
-					.and_then(|id| id.map_or(Ok(()), |id| self.transfer_reads.start(event_loop, id, IngestAction::Paste)));
-				if let Err(e) = read {
-					tracing::error!("Failed to read from clipboard: {e}");
+			AppEvent::ClipboardRead => match event_loop.clipboard() {
+				Ok(Some(id)) => {
+					if let Err(e) = self.transfer_reads.start(event_loop, id, IngestAction::Paste) {
+						tracing::error!("Failed to read from clipboard: {e}");
+					}
 				}
-			}
+				Ok(None) => {}
+				Err(e) => tracing::error!("Failed to read from clipboard: {e}"),
+			},
 			AppEvent::ClipboardWrite(content) => {
 				if let Err(e) = event_loop.set_clipboard(data_transfer::send(content)) {
 					tracing::error!("Failed to write to clipboard: {e}");
