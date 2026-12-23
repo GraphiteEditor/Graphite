@@ -354,13 +354,15 @@ impl Fsm for FreehandToolFsmState {
 			(FreehandToolFsmState::Drawing, FreehandToolMessage::PointerMove) => {
 				if let Some(layer) = tool_data.layer {
 					let to_layer = document.metadata().transform_to_viewport_if_feeds(layer, &document.network_interface).inverse();
-					let position = to_layer.transform_point2(input.mouse.position);
+					let mut positions = input.take_pointer_path().into_iter().map(|state| to_layer.transform_point2(state.position)).peekable();
 
-					// A new layer has its origin where the pointer was pressed, which its path starts from
+					// A new layer has its origin where the pointer was pressed, which its path starts from once the pointer moves
 					let start = tool_data.end_point.is_none().then_some(DVec2::ZERO);
-					let moved = start.is_none_or(|start| !position.abs_diff_eq(start, SAME_POSITION_TOLERANCE));
-					if moved {
-						extend_path(tool_data, start.into_iter().chain([position]), responses);
+					if let Some(start) = start {
+						while positions.next_if(|position| position.abs_diff_eq(start, SAME_POSITION_TOLERANCE)).is_some() {}
+					}
+					if positions.peek().is_some() {
+						extend_path(tool_data, start.into_iter().chain(positions), responses);
 					}
 				}
 
@@ -500,6 +502,21 @@ mod test_freehand {
 		}
 
 		Ok(())
+	}
+
+	#[tokio::test]
+	async fn a_path_goes_everywhere_the_pointer_went_between_its_events() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.select_tool(ToolType::Freehand).await;
+
+		let points = [DVec2::new(100., 100.), DVec2::new(120., 160.), DVec2::new(150., 170.), DVec2::new(180., 120.)];
+		editor.left_mousedown(points[0].x, points[0].y, ModifierKeys::empty()).await;
+		editor.move_mouse_through(&points[1..3], points[3], ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(points[3].x, points[3].y, ModifierKeys::empty()).await;
+
+		let vector_and_transform_list = get_vector_and_transform_list(&mut editor).await;
+		verify_path_points(&vector_and_transform_list, &points, 1e-6).expect("The path should go through every point");
 	}
 
 	#[tokio::test]

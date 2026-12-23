@@ -371,7 +371,8 @@ mod editor_commands {
 		ViewportMessage::Update { x, y, width, height, scale }.into()
 	}
 
-	/// Mouse movement within the screenspace bounds of the viewport
+	/// Mouse movement within the screenspace bounds of the viewport.
+	/// The `earlier_samples` are the x, y, and time of each position passed through on the way there, and for a pen also its pressure, tilt x, tilt y, twist, and tangential pressure.
 	fn on_mouse_move(
 		x: f64,
 		y: f64,
@@ -384,6 +385,7 @@ mod editor_commands {
 		twist: Option<f64>,
 		tangential: Option<f64>,
 		eraser: bool,
+		earlier_samples: Vec<f64>,
 	) -> Message {
 		let editor_mouse_state = EditorPointerState {
 			time,
@@ -397,8 +399,31 @@ mod editor_commands {
 			eraser,
 			..EditorPointerState::from_keys_and_editor_position(mouse_keys, (x, y).into())
 		};
+
+		let values_per_sample = if pressure.is_some() { 8 } else { 3 };
+		let earlier = earlier_samples
+			.chunks_exact(values_per_sample)
+			.map(|sample| {
+				let value = |index: usize| sample.get(index).copied();
+				EditorPointerState {
+					editor_position: (sample[0], sample[1]).into(),
+					time: value(2),
+					pressure: value(3),
+					tilt: value(4).zip(value(5)).map(Into::into),
+					twist: value(6),
+					wheel: value(7),
+					..editor_mouse_state
+				}
+			})
+			.collect();
+
 		let modifier_keys = ModifierKeys::from_bits(modifiers).expect("Invalid modifier keys");
-		InputPreprocessorMessage::PointerMove { editor_mouse_state, modifier_keys }.into()
+		InputPreprocessorMessage::PointerMove {
+			editor_mouse_state,
+			modifier_keys,
+			earlier,
+		}
+		.into()
 	}
 
 	/// Mouse scrolling within the screenspace bounds of the viewport

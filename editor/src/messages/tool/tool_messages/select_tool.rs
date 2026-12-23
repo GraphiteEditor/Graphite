@@ -1772,7 +1772,12 @@ impl Fsm for SelectToolFsmState {
 				responses.add(OverlaysMessage::Draw);
 
 				if selection_shape == SelectionShapeType::Lasso {
-					extend_lasso(&mut tool_data.lasso_polygon, tool_data.drag_current);
+					if tool_data.lasso_polygon.is_empty() {
+						tool_data.lasso_polygon.push(tool_data.drag_start);
+					}
+					for pointer in input.take_pointer_path() {
+						extend_lasso(&mut tool_data.lasso_polygon, pointer.position);
+					}
 				}
 
 				// Auto-panning
@@ -1857,6 +1862,7 @@ impl Fsm for SelectToolFsmState {
 				// Auto-panning
 				if let Some(shift) = tool_data.auto_panning.shift_viewport(input, viewport, responses) {
 					tool_data.drag_start += shift;
+					tool_data.lasso_polygon.iter_mut().for_each(|point| *point += shift);
 				}
 
 				self
@@ -2450,6 +2456,10 @@ fn edit_layer_deepest_manipulation(layer: LayerNodeIdentifier, network_interface
 }
 
 pub fn extend_lasso(lasso_polygon: &mut Vec<DVec2>, point: DVec2) {
+	if lasso_polygon.last() == Some(&point) {
+		return;
+	}
+
 	if lasso_polygon.len() < 2 {
 		lasso_polygon.push(point);
 	} else {
@@ -2457,6 +2467,9 @@ pub fn extend_lasso(lasso_polygon: &mut Vec<DVec2>, point: DVec2) {
 		let distance = last_points[0].distance_squared(last_points[1]);
 
 		if distance < SELECTION_TOLERANCE.powi(2) {
+			if last_points[0] == point {
+				return;
+			}
 			lasso_polygon.pop();
 		}
 		lasso_polygon.push(point);
