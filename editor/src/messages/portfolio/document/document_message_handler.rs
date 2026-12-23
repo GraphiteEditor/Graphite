@@ -2537,7 +2537,7 @@ impl DocumentMessageHandler {
 		self.network_interface.document_metadata()
 	}
 
-	/// The document's artboards with their names, called "Artboard" while left unnamed.
+	/// The document's artboards with their names, called "Artboard" while left unnamed, from the top of the Layers panel down.
 	pub fn artboard_names(&self) -> Vec<(LayerNodeIdentifier, String)> {
 		(self.metadata().all_layers())
 			.filter(|&layer| self.network_interface.is_artboard(&layer.to_node(), &[]))

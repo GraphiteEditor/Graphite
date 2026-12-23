@@ -881,6 +881,10 @@ mod tests {
 
 	/// Sends a request to export the document, as the editor does for an export.
 	fn send_export(editor: &mut EditorTestUtils, file_type: FileType) {
+		send_export_of(editor, file_type, ExportBounds::AllArtwork);
+	}
+
+	fn send_export_of(editor: &mut EditorTestUtils, file_type: FileType, bounds: ExportBounds) {
 		let portfolio = editor.portfolio_message_handler_mut();
 		let document_id = portfolio.active_document_id.unwrap();
 		let (executor, documents) = (&mut portfolio.executor, &mut portfolio.documents);
@@ -889,7 +893,7 @@ mod tests {
 			name: "export".to_string(),
 			file_type,
 			scale_factor: 1.,
-			bounds: ExportBounds::AllArtwork,
+			bounds,
 			..Default::default()
 		};
 		executor.submit_document_export(document, export_config).unwrap();
@@ -1265,6 +1269,63 @@ mod tests {
 
 		assert!(name.ends_with(".pdf"), "the file should be named as a PDF: {name}");
 		assert!(content.starts_with(b"%PDF-"), "the file should hold a PDF document");
+	}
+
+	#[tokio::test]
+	async fn a_pdf_export_of_all_artboards_gives_each_artboard_its_own_page() {
+		use crate::messages::input_mapper::utility_types::keyboard::ModifierKeys;
+		use crate::messages::tool::utility_types::ToolType;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		// Two differently sized artboards, named for their pages' bookmarks
+		for (index, [left, top, right, bottom]) in [[200., 0., 400., 100.], [500., 50., 600., 300.]].into_iter().enumerate() {
+			editor.drag_tool(ToolType::Artboard, left, top, right, bottom, ModifierKeys::empty()).await;
+			let artboard = editor.get_selected_layer().await.expect("the drawn artboard should be selected");
+			editor
+				.handle_message(NodeGraphMessage::SetDisplayName {
+					node_id: artboard.to_node(),
+					network_path: Vec::new(),
+					alias: format!("Page {}", index + 1),
+					skip_adding_history_step: false,
+				})
+				.await;
+		}
+
+		// Pages follow the artboards from the top of the Layers panel down, so the last one drawn comes first
+		let document = editor.active_document();
+		let pages: Vec<_> = (document.artboard_names().into_iter())
+			.map(|(layer, name)| {
+				let [min, max] = document.metadata().bounding_box_document(layer).unwrap();
+				(name, (max - min) * 0.75)
+			})
+			.collect();
+		assert_eq!(pages.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Page 2", "Page 1"]);
+
+		let media_boxes_of_export = async |editor: &mut EditorTestUtils, bounds| {
+			send_export_of(editor, FileType::Pdf, bounds);
+			editor.runtime.update();
+			editor.runtime.run().await;
+			let content = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+				FrontendMessage::TriggerSaveFile { content, .. } => Some(String::from_utf8_lossy(&content).into_owned()),
+				_ => None,
+			});
+			let content = content.expect("the export should save a file");
+			let media_boxes: Vec<String> = content.split("/MediaBox[").skip(1).map(|rest| rest.split(']').next().unwrap_or_default().to_string()).collect();
+			(media_boxes, content)
+		};
+
+		let (media_boxes, content) = media_boxes_of_export(&mut editor, ExportBounds::AllArtboards).await;
+		let expected_media_boxes: Vec<String> = pages.iter().map(|(_, size)| format!("0 0 {} {}", size.x, size.y)).collect();
+		assert_eq!(media_boxes, expected_media_boxes);
+		for (name, _) in &pages {
+			assert!(content.contains(&format!("/Title({name})")), "{name} should be bookmarked");
+		}
+
+		// All the artwork goes on one page
+		let (media_boxes, _) = media_boxes_of_export(&mut editor, ExportBounds::AllArtwork).await;
+		assert_eq!(media_boxes.len(), 1);
 	}
 
 	#[tokio::test]

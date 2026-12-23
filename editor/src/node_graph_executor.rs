@@ -550,7 +550,7 @@ impl NodeGraphExecutor {
 		let export_format = match export_config.file_type {
 			FileType::Svg => graphene_std::application_io::ExportFormat::Svg,
 			FileType::Pdf => graphene_std::application_io::ExportFormat::Pdf {
-				artboards_as_pages: export_config.bounds == ExportBounds::AllArtwork,
+				artboards_as_pages: export_config.bounds == ExportBounds::AllArtboards,
 			},
 			_ => graphene_std::application_io::ExportFormat::Raster,
 		};
@@ -559,7 +559,7 @@ impl NodeGraphExecutor {
 		// `AllArtwork` and `Selection` expand layer bounds by the rendered stroke width and effects reach so strokes
 		// and shadows drawn at render-time (without a `Solidify Stroke`) aren't clipped at the export canvas edge.
 		let bounds = match export_config.bounds {
-			ExportBounds::AllArtwork => document.network_interface.document_bounds_document_space_with_stroke_and_effects(true),
+			ExportBounds::AllArtwork | ExportBounds::AllArtboards => document.network_interface.document_bounds_document_space_with_stroke_and_effects(true),
 			ExportBounds::Selection => document.network_interface.selected_bounds_document_space_with_stroke_and_effects(true, &[]),
 			ExportBounds::Artboard(id) => document.metadata().bounding_box_document(id),
 		}

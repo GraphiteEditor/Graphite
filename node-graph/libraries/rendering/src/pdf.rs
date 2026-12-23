@@ -82,9 +82,14 @@ impl PdfImages for () {
 pub fn render_pdf_document(content: &(impl Render + ?Sized), page: &PdfPage, render_params: &RenderParams, images: &mut dyn PdfImages) -> Result<Vec<u8>, String> {
 	let artboards = content.as_artboards().filter(|artboards| render_params.artboards_as_pages && !artboards.is_empty());
 
-	// Each artboard on a page of its own sized to it, or all the content on the one page
+	// Each artboard with any area on a page of its own sized to it, from the one drawn on top down as the Layers panel lists them, or all the content on the one page
 	let pages: Vec<(PdfPage, Option<usize>)> = match artboards {
 		Some(artboards) => (0..artboards.len())
+			.rev()
+			.filter(|&index| {
+				let (_, dimensions, ..) = read_artboard_attributes(artboards, index);
+				dimensions.x != 0. && dimensions.y != 0.
+			})
 			.map(|index| {
 				let (location, dimensions, ..) = read_artboard_attributes(artboards, index);
 
@@ -99,6 +104,9 @@ pub fn render_pdf_document(content: &(impl Render + ?Sized), page: &PdfPage, ren
 			.collect(),
 		None => vec![(*page, None)],
 	};
+	if pages.is_empty() {
+		return Err("None of the artboards has any area to export".to_string());
+	}
 
 	let mut document = krilla::Document::new();
 	let mut state = DocumentState {
@@ -147,7 +155,8 @@ pub fn render_pdf_document(content: &(impl Render + ?Sized), page: &PdfPage, ren
 		document.set_metadata(krilla::metadata::Metadata::new().title(metadata.title.clone()).creator("Graphite".to_string()));
 
 		if let Some(artboards) = artboards {
-			document.set_outline(artboard_bookmarks(artboards, metadata));
+			let artboard_indices = pages.iter().filter_map(|(_, artboard_index)| *artboard_index);
+			document.set_outline(artboard_bookmarks(artboards, artboard_indices, metadata));
 		}
 	}
 
@@ -159,18 +168,18 @@ pub fn render_pdf_document(content: &(impl Render + ?Sized), page: &PdfPage, ren
 	document.finish().map_err(|error| format!("The PDF could not be written: {error:?}"))
 }
 
-/// The bookmarks of the pages each artboard is on, named after the artboard.
-fn artboard_bookmarks(artboards: &List<Artboard>, metadata: &graphene_application_io::ExportMetadata) -> krilla::outline::Outline {
+/// The bookmarks of the pages that the artboards at `indices` are on in turn, named after each artboard.
+fn artboard_bookmarks(artboards: &List<Artboard>, indices: impl Iterator<Item = usize>, metadata: &graphene_application_io::ExportMetadata) -> krilla::outline::Outline {
 	let mut outline = krilla::outline::Outline::new();
 
-	for index in 0..artboards.len() {
+	for (page, index) in indices.enumerate() {
 		// An artboard's own layer ends the path of the layers it sits in
 		let layer = (artboards.attribute::<NodeIdPath>(ATTR_EDITOR_LAYER_PATH, index)).and_then(|path| path.0.element(path.0.len().checked_sub(1)?).copied());
 		let name = (metadata.artboard_names.iter())
 			.find(|(artboard_layer, _)| Some(*artboard_layer) == layer)
-			.map_or_else(|| format!("Artboard {}", index + 1), |(_, name)| name.clone());
+			.map_or_else(|| format!("Artboard {}", page + 1), |(_, name)| name.clone());
 
-		let destination = krilla::destination::XyzDestination::new(index, Point::from_xy(0., 0.));
+		let destination = krilla::destination::XyzDestination::new(page, Point::from_xy(0., 0.));
 		outline.push_child(krilla::outline::OutlineNode::new(name, destination));
 	}
 
@@ -832,6 +841,7 @@ mod tests {
 		let mut artboards = List::new();
 		artboards.push(artboard(10, DVec2::ZERO, DVec2::new(200., 100.), clipped_square()));
 		artboards.push(artboard(20, DVec2::new(300., 0.), DVec2::new(100., 300.), List::new()));
+		artboards.push(artboard(30, DVec2::ZERO, DVec2::new(0., 100.), List::new()));
 
 		let render_params = RenderParams {
 			artboards_as_pages: true,
@@ -844,7 +854,10 @@ mod tests {
 		};
 		let pdf = render(&artboards, DVec2::new(400., 300.), &render_params);
 
-		assert_eq!(count(&pdf, b"/Type/Page") - count(&pdf, b"/Type/Pages"), 2, "each artboard is a page");
+		assert_eq!(count(&pdf, b"/Type/Page") - count(&pdf, b"/Type/Pages"), 2, "each artboard with any area is a page");
+		let position = |needle: &[u8]| pdf.windows(needle.len()).position(|window| window == needle);
+		let (top_page, bottom_page) = (position(b"/MediaBox[0 0 75 225]"), position(b"/MediaBox[0 0 150 75]"));
+		assert!(top_page.is_some() && top_page < bottom_page, "the artboard on top comes first: {top_page:?} {bottom_page:?}");
 		assert!(count(&pdf, b"Front") > 0 && count(&pdf, b"Back") > 0, "each page is bookmarked by its artboard's name");
 		assert!(count(&pdf, b"Poster") > 0, "the document is titled");
 	}
