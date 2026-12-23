@@ -366,12 +366,25 @@ fn expand_to_thumbnail_aspect(bounds: [DVec2; 2]) -> [DVec2; 2] {
 
 #[cfg(test)]
 mod tests {
-	use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, shipped_node_id};
+	use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_network_node_type;
+	use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, NodeTemplateImplementation, shipped_node_id};
 	use crate::test_utils::test_prelude::*;
 	use glam::UVec2;
+	use graph_craft::ProtoNodeIdentifier;
 	use graph_craft::document::NodeId;
 	use graph_executor::NodeKey;
 	use graphene_std::application_io::TimingInformation;
+
+	/// The ID of Merge's inner node of this kind.
+	fn merge_node_id(identifier: ProtoNodeIdentifier) -> NodeId {
+		let Some(NodeTemplateImplementation::Network(merge)) = resolve_network_node_type("Merge").map(|merge| &merge.node_template.implementation) else {
+			panic!("Merge should be a network node")
+		};
+		let Some((&id, _)) = merge.nodes.iter().find(|(_, node)| node.implementation == NodeTemplateImplementation::ProtoNode(identifier.clone())) else {
+			panic!("Merge should have a node of this kind")
+		};
+		shipped_node_id("Merge", id)
+	}
 
 	async fn compile_and_run(editor: &mut EditorTestUtils) {
 		let portfolio = editor.portfolio_message_handler_mut();
@@ -405,7 +418,7 @@ mod tests {
 			.expect("The layer should have a content chain");
 
 		compile_and_run(&mut editor).await;
-		let merge_content = compiled_id(&editor, &[layer, shipped_node_id("Merge", NodeId(1))]);
+		let merge_content = compiled_id(&editor, &[layer, merge_node_id(graphene_std::graphic::group::IDENTIFIER)]);
 		assert!(merge_content.is_some(), "The Merge layer's content should be compiled");
 		assert_ne!(merge_content, compiled_id(&editor, &[layer]), "The Merge layer's content differs from its output");
 		assert_eq!(
@@ -431,7 +444,7 @@ mod tests {
 		editor.draw_rect(0., 0., 10., 10.).await;
 		let layer = editor.get_selected_layer().await.expect("The drawn rectangle should be selected").to_node();
 
-		let base = shipped_node_id("Merge", NodeId(0));
+		let base = merge_node_id(graphene_std::graphic::as_graphic::IDENTIFIER);
 		editor.active_document_mut().network_interface.toggle_preview(base, &[layer]);
 
 		compile_and_run(&mut editor).await;
