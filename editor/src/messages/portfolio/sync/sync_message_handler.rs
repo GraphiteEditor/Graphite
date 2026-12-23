@@ -534,6 +534,7 @@ impl SyncMessageHandler {
 					received: received as u32,
 					total: total as u32,
 				},
+				None if self.local_guests.contains(document_id) => JoinStage::ConnectingToWindow,
 				None => JoinStage::Connecting,
 			})
 		};

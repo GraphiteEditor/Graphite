@@ -364,9 +364,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 						can_save: self.documents.contains_key(&document_id),
 					};
 					dialog.send_dialog_to_frontend(responses);
-
-					// Select the document being closed
-					responses.add(PortfolioMessage::SelectDocument { document_id });
 				}
 			}
 			PortfolioMessage::CloseOtherDocuments { document_id } => {
