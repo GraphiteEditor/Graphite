@@ -27,9 +27,11 @@ pub enum InputPreprocessorMessage {
 		editor_mouse_state: EditorPointerState,
 		modifier_keys: ModifierKeys,
 	},
+	/// The `earlier` states are those the pointer passed through on the way there, oldest first, which were delivered together as one event.
 	PointerMove {
 		editor_mouse_state: EditorPointerState,
 		modifier_keys: ModifierKeys,
+		earlier: Vec<EditorPointerState>,
 	},
 	PointerUp {
 		editor_mouse_state: EditorPointerState,

@@ -2,7 +2,7 @@ use crate::application::{DEFAULT_ENVIRONMENT, Editor};
 use crate::builder::{Builder, EditorBuilder, RuntimeBuilder};
 use crate::messages::frontend::utility_types::RenderStatus;
 use crate::messages::input_mapper::utility_types::keyboard::ModifierKeys;
-use crate::messages::input_mapper::utility_types::pointer::{EditorPointerState, MouseKeys, ViewportPosition};
+use crate::messages::input_mapper::utility_types::pointer::{EditorPointerState, MouseKeys};
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::document_locks::{DocumentLocks, LockFuture, MemoryLockManager, MemoryLocks};
@@ -380,12 +380,22 @@ impl EditorTestUtils {
 	}
 
 	pub async fn move_mouse(&mut self, x: f64, y: f64, modifier_keys: ModifierKeys, mouse_keys: MouseKeys) {
-		let editor_mouse_state = EditorPointerState {
-			editor_position: ViewportPosition::new(x, y),
+		self.move_mouse_through(&[], DVec2::new(x, y), modifier_keys, mouse_keys).await;
+	}
+
+	/// Moves the pointer in one event that also reports the `earlier` positions it passed through, as after a slow frame.
+	pub async fn move_mouse_through(&mut self, earlier: &[DVec2], position: DVec2, modifier_keys: ModifierKeys, mouse_keys: MouseKeys) {
+		let state = |editor_position: DVec2| EditorPointerState {
+			editor_position,
 			mouse_keys,
 			..Default::default()
 		};
-		self.input(InputPreprocessorMessage::PointerMove { editor_mouse_state, modifier_keys }).await;
+		self.input(InputPreprocessorMessage::PointerMove {
+			editor_mouse_state: state(position),
+			modifier_keys,
+			earlier: earlier.iter().copied().map(state).collect(),
+		})
+		.await;
 	}
 
 	pub async fn mousedown(&mut self, editor_mouse_state: EditorPointerState, modifier_keys: ModifierKeys) {

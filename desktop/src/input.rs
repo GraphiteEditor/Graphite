@@ -123,7 +123,11 @@ impl InputState {
 						if self.shake_tracker.detect(*position, self.start.elapsed()) {
 							editor_callback(InputMessage::PointerShake { editor_mouse_state, modifier_keys });
 						}
-						editor_callback(InputMessage::PointerMove { editor_mouse_state, modifier_keys });
+						editor_callback(InputMessage::PointerMove {
+							editor_mouse_state,
+							modifier_keys,
+							earlier: Vec::new(),
+						});
 					}
 				}
 			}

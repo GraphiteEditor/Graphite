@@ -4,6 +4,7 @@ use crate::messages::input_mapper::utility_types::keyboard::{Key, KeyStates, Mod
 use crate::messages::input_mapper::utility_types::misc::FrameTimeInfo;
 use crate::messages::input_mapper::utility_types::pointer::{MouseButton, MouseKeys, PointerState};
 use crate::messages::prelude::*;
+use std::cell::RefCell;
 use std::time::Duration;
 
 #[derive(ExtractField)]
@@ -18,6 +19,8 @@ pub struct InputPreprocessorMessageHandler {
 	pub time: u64,
 	pub keyboard: KeyStates,
 	pub mouse: PointerState,
+	/// What the pointer passed through on its way to `mouse`, oldest first, if a pointer move is the latest input.
+	passed_pointer_states: RefCell<Vec<PointerState>>,
 	/// Whether the latest key press is the keyboard repeating a held key.
 	pub key_repeat: bool,
 	pointer_down_time: f64,
@@ -55,6 +58,7 @@ enum DoubleTapState {
 impl<'a> MessageHandler<InputPreprocessorMessage, InputPreprocessorMessageContext<'a>> for InputPreprocessorMessageHandler {
 	fn process_message(&mut self, message: InputPreprocessorMessage, responses: &mut VecDeque<Message>, context: InputPreprocessorMessageContext<'a>) {
 		let InputPreprocessorMessageContext { environment, viewport } = context;
+		self.passed_pointer_states.get_mut().clear();
 
 		match message {
 			InputPreprocessorMessage::DoubleClick { editor_mouse_state, modifier_keys } => {
@@ -147,7 +151,11 @@ impl<'a> MessageHandler<InputPreprocessorMessage, InputPreprocessorMessageContex
 				responses.add(EventMessage::InputChanged);
 				self.translate_mouse_event(pointer_state, true, responses);
 			}
-			InputPreprocessorMessage::PointerMove { editor_mouse_state, modifier_keys } => {
+			InputPreprocessorMessage::PointerMove {
+				editor_mouse_state,
+				modifier_keys,
+				earlier,
+			} => {
 				self.update_states_of_modifier_keys_from_pointer(editor_mouse_state.time, modifier_keys, environment, responses);
 
 				let pointer_state = editor_mouse_state.to_pointer_state(viewport);
@@ -158,6 +166,13 @@ impl<'a> MessageHandler<InputPreprocessorMessage, InputPreprocessorMessageContex
 
 				// While any pointer button is already down, additional button down events are not reported, but they are sent as `pointermove` events
 				self.translate_mouse_event(pointer_state, false, responses);
+
+				let interacting = self.mouse.time.is_some();
+				self.passed_pointer_states.get_mut().extend(earlier.iter().map(|state| {
+					let state = state.to_pointer_state(viewport);
+					let time = state.time.filter(|_| interacting).map(|time| time - self.pointer_down_time);
+					PointerState { time, ..state }
+				}));
 			}
 			InputPreprocessorMessage::PointerUp { editor_mouse_state, modifier_keys } => {
 				self.double_tap_state = DoubleTapState::Idle;
@@ -204,6 +219,14 @@ impl InputPreprocessorMessageHandler {
 	/// When the first of the pointer buttons now held was pressed, in milliseconds, timed by its pointer event or else, lacking a timestamp, the latest animation frame.
 	pub fn pointer_down_time(&self) -> f64 {
 		self.pointer_down_time
+	}
+
+	/// Every state the pointer has gone through since the last input, oldest first and ending with the present one, or only that once these have been taken.
+	/// A tool that traces the pointer's path reads this instead of `mouse`, so slow frames don't cut corners off what it draws.
+	pub fn take_pointer_path(&self) -> Vec<PointerState> {
+		let mut path = self.passed_pointer_states.take();
+		path.push(self.mouse);
+		path
 	}
 
 	fn translate_mouse_event(&mut self, mut new_state: PointerState, allow_first_button_down: bool, responses: &mut VecDeque<Message>) {
@@ -356,7 +379,11 @@ mod test {
 			..Default::default()
 		};
 		let modifier_keys = ModifierKeys::ALT;
-		let message = InputPreprocessorMessage::PointerMove { editor_mouse_state, modifier_keys };
+		let message = InputPreprocessorMessage::PointerMove {
+			editor_mouse_state,
+			modifier_keys,
+			earlier: Vec::new(),
+		};
 
 		let mut responses = VecDeque::new();
 
@@ -375,7 +402,46 @@ mod test {
 			time: Some(time),
 			..Default::default()
 		};
-		InputPreprocessorMessage::PointerMove { editor_mouse_state, modifier_keys }
+		InputPreprocessorMessage::PointerMove {
+			editor_mouse_state,
+			modifier_keys,
+			earlier: Vec::new(),
+		}
+	}
+
+	#[test]
+	fn a_pointer_move_offers_every_state_it_passed_through_once_and_until_the_next_input() {
+		let mut input_preprocessor = InputPreprocessorMessageHandler::default();
+		let mut responses = VecDeque::new();
+		let modifier_keys = ModifierKeys::empty();
+		let state = |x: f64, time: f64| EditorPointerState {
+			editor_position: (x, 0.).into(),
+			mouse_keys: MouseKeys::LEFT,
+			time: Some(time),
+			..Default::default()
+		};
+		let path = |input_preprocessor: &InputPreprocessorMessageHandler| input_preprocessor.take_pointer_path().iter().map(|state| (state.position.x, state.time)).collect::<Vec<_>>();
+
+		let press = InputPreprocessorMessage::PointerDown {
+			editor_mouse_state: state(10., 100.),
+			modifier_keys,
+		};
+		process_input(&mut input_preprocessor, press, &mut responses);
+		assert_eq!(path(&input_preprocessor), [(10., Some(0.))]);
+
+		let pointer_move = InputPreprocessorMessage::PointerMove {
+			editor_mouse_state: state(40., 130.),
+			modifier_keys,
+			earlier: vec![state(20., 110.), state(30., 120.)],
+		};
+		process_input(&mut input_preprocessor, pointer_move.clone(), &mut responses);
+		assert_eq!(path(&input_preprocessor), [(20., Some(10.)), (30., Some(20.)), (40., Some(30.))]);
+
+		// A modifier key or animation frame can have a tool handle the latest move again, which mustn't retrace the path
+		assert_eq!(path(&input_preprocessor), [(40., Some(30.))]);
+		process_input(&mut input_preprocessor, pointer_move, &mut responses);
+		process_input(&mut input_preprocessor, InputPreprocessorMessage::CurrentTime { timestamp: 140 }, &mut responses);
+		assert_eq!(path(&input_preprocessor), [(40., Some(30.))]);
 	}
 
 	fn timed_wheel_scroll(time: f64, modifier_keys: ModifierKeys) -> InputPreprocessorMessage {
@@ -740,6 +806,7 @@ mod test {
 			InputPreprocessorMessage::PointerMove {
 				editor_mouse_state: EditorPointerState::default(),
 				modifier_keys: ModifierKeys::empty(),
+				earlier: Vec::new(),
 			},
 			&mut responses,
 		);

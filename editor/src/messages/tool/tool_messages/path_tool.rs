@@ -2246,7 +2246,7 @@ impl Fsm for PathToolFsmState {
 				let segment_editing_modifier = input.keyboard.get(segment_editing_modifier as usize);
 
 				tool_data.selection_mode = None;
-				tool_data.lasso_polygon.clear();
+				tool_data.lasso_polygon = vec![input.mouse.position];
 
 				tool_data.mouse_down(
 					shape_editor,
@@ -2281,7 +2281,9 @@ impl Fsm for PathToolFsmState {
 				tool_data.stored_selection = None;
 
 				if selection_shape == SelectionShapeType::Lasso {
-					extend_lasso(&mut tool_data.lasso_polygon, input.mouse.position);
+					for pointer in input.take_pointer_path() {
+						extend_lasso(&mut tool_data.lasso_polygon, pointer.position);
+					}
 				}
 
 				responses.add(OverlaysMessage::Draw);
@@ -2474,6 +2476,10 @@ impl Fsm for PathToolFsmState {
 				// Auto-panning
 				if let Some(offset) = tool_data.auto_panning.shift_viewport(input, viewport, responses) {
 					tool_data.drag_start_pos += offset;
+					tool_data.lasso_polygon.iter_mut().for_each(|point| *point += offset);
+					if selection_type == SelectionShapeType::Lasso {
+						extend_lasso(&mut tool_data.lasso_polygon, input.mouse.position);
+					}
 				}
 
 				PathToolFsmState::Drawing { selection_shape: selection_type }
@@ -4197,7 +4203,13 @@ mod test_path_tool {
 				..Default::default()
 			};
 			let modifier_keys = ModifierKeys::empty();
-			frontend_messages.extend(editor.handle_message(InputPreprocessorMessage::PointerMove { editor_mouse_state, modifier_keys }).await);
+			let earlier = Vec::new();
+			let pointer_move = InputPreprocessorMessage::PointerMove {
+				editor_mouse_state,
+				modifier_keys,
+				earlier,
+			};
+			frontend_messages.extend(editor.handle_message(pointer_move).await);
 		}
 		assert!(
 			latest_hints_list_snapping_keys(&frontend_messages),

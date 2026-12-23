@@ -3473,6 +3473,31 @@ mod test_pen_tool {
 	}
 
 	#[tokio::test]
+	async fn a_new_path_joined_to_another_before_it_is_evaluated_keeps_both_where_they_were_drawn() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		click_pen(&mut editor, A).await;
+		click_pen(&mut editor, B).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+		let modifier_keys = ModifierKeys::empty();
+		for position in [D, B] {
+			let editor_mouse_state = pointer_state(position, MouseKeys::empty());
+			let earlier = Vec::new();
+			editor.dispatch(InputPreprocessorMessage::PointerMove {
+				editor_mouse_state,
+				modifier_keys,
+				earlier,
+			});
+			press_without_evaluating(&mut editor, position);
+			editor.dispatch(InputPreprocessorMessage::PointerUp { editor_mouse_state, modifier_keys });
+		}
+
+		editor.eval_graph_until_finished().await.expect("The graph should evaluate");
+		assert_the_two_paths_are_joined(&editor);
+	}
+
+	#[tokio::test]
 	async fn a_release_that_comes_before_the_paths_have_merged_still_joins_them() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
@@ -3497,7 +3522,11 @@ mod test_pen_tool {
 		let away = join + DVec2::new(40., 60.);
 		let editor_mouse_state = pointer_state(away, MouseKeys::LEFT);
 		let modifier_keys = ModifierKeys::empty();
-		editor.editor.handle_message(InputPreprocessorMessage::PointerMove { editor_mouse_state, modifier_keys });
+		editor.editor.handle_message(InputPreprocessorMessage::PointerMove {
+			editor_mouse_state,
+			modifier_keys,
+			earlier: Vec::new(),
+		});
 
 		editor.eval_graph_until_finished().await.expect("The graph should evaluate");
 		editor.left_mouseup(away.x, away.y, ModifierKeys::empty()).await;
@@ -3543,7 +3572,11 @@ mod test_pen_tool {
 		press_without_evaluating(&mut hurried, join);
 		let modifier_keys = ModifierKeys::empty();
 		let editor_mouse_state = pointer_state(away(join), MouseKeys::LEFT);
-		hurried.editor.handle_message(InputPreprocessorMessage::PointerMove { editor_mouse_state, modifier_keys });
+		hurried.editor.handle_message(InputPreprocessorMessage::PointerMove {
+			editor_mouse_state,
+			modifier_keys,
+			earlier: Vec::new(),
+		});
 		let editor_mouse_state = pointer_state(away(join), MouseKeys::empty());
 		hurried.editor.handle_message(InputPreprocessorMessage::PointerUp { editor_mouse_state, modifier_keys });
 		hurried.eval_graph_until_finished().await.expect("The graph should evaluate");
@@ -3609,6 +3642,7 @@ mod test_pen_tool {
 				DrawingInput::Move(position) => InputPreprocessorMessage::PointerMove {
 					editor_mouse_state: pointer_state(position, MouseKeys::empty()),
 					modifier_keys,
+					earlier: Vec::new(),
 				},
 				DrawingInput::Press(position) => InputPreprocessorMessage::PointerDown {
 					editor_mouse_state: pointer_state(position, MouseKeys::LEFT),
@@ -3617,6 +3651,7 @@ mod test_pen_tool {
 				DrawingInput::Drag(position) => InputPreprocessorMessage::PointerMove {
 					editor_mouse_state: pointer_state(position, MouseKeys::LEFT),
 					modifier_keys,
+					earlier: Vec::new(),
 				},
 				DrawingInput::Release(position) => InputPreprocessorMessage::PointerUp {
 					editor_mouse_state: pointer_state(position, MouseKeys::empty()),

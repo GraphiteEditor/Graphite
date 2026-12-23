@@ -136,9 +136,10 @@ export function onPointerMove(e: PointerEvent, editor: EditorWrapper) {
 	const modifiers = makeKeyboardModifiersBitfield(e);
 	if (detectShake(e)) editor.onMouseShake(e.clientX, e.clientY, e.buttons, modifiers, e.timeStamp);
 
-	const coalesced = e.pointerType === "pen" && typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
-	const samples = coalesced.length > 0 ? coalesced : [e];
-	for (const sample of samples) editor.onMouseMove(sample.clientX, sample.clientY, sample.buttons, modifiers, ...pointerAttributes(sample));
+	// Where the pointer has been since the last event, usually up to and including this one. Browsers leave this out of insecure contexts.
+	const coalesced = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+	const earlierSamples = new Float64Array(coalesced.flatMap(pointerSample));
+	editor.onMouseMove(e.clientX, e.clientY, e.buttons, modifiers, ...pointerAttributes(e), earlierSamples);
 }
 
 export function onPointerDown(e: PointerEvent, editor: EditorWrapper, dialogStore: DialogStore) {
@@ -325,6 +326,12 @@ function pointerAttributes(e: PointerEvent): [number, number | undefined, number
 	const isPen = e.pointerType === "pen";
 	const eraser = isPen && (e.buttons & 0b10_0000) !== 0; // Pen eraser end is reported as the 32 button bit
 	return [e.timeStamp, isPen ? e.pressure : undefined, isPen ? e.tiltX : undefined, isPen ? e.tiltY : undefined, isPen ? e.twist : undefined, isPen ? e.tangentialPressure : undefined, eraser];
+}
+
+// Keep the order of these in sync with how `on_mouse_move` reads them in `frontend/wrapper/src/editor_commands.rs`.
+function pointerSample(e: PointerEvent): number[] {
+	const sample = [e.clientX, e.clientY, e.timeStamp];
+	return e.pointerType === "pen" ? [...sample, e.pressure, e.tiltX, e.tiltY, e.twist, e.tangentialPressure] : sample;
 }
 
 // Keep heuristic and constants in sync with `ShakeTracker` in `desktop/src/input.rs`.
