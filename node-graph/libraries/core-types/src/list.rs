@@ -724,6 +724,11 @@ impl ListDyn {
 	pub fn attribute<U: 'static>(&self, key: &str, index: usize) -> Option<&U> {
 		self.attributes.get_value(key, index)
 	}
+
+	/// Returns a type-erased reference to the attribute value at the given key and item index, or `None` if absent.
+	pub fn attribute_any(&self, key: &str, index: usize) -> Option<&dyn std::any::Any> {
+		self.attributes.get_any_value(key, index)
+	}
 }
 
 impl<T> From<List<T>> for ListDyn {
