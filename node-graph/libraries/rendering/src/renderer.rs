@@ -7285,6 +7285,12 @@ fn draws_natively(fill: PaintKind, stroke: Option<&graphic_types::vector_types::
 	}
 }
 
+/// How far a stroke measured in its own space can reach past the letters, in the text's layout space.
+fn text_stroke_reach(stroke: &graphic_types::vector_types::vector::style::Stroke) -> f64 {
+	let (_, smallest_scale) = singular_values(stroke.transform);
+	if smallest_scale > 0. { stroke.max_aabb_inflation(true) / smallest_scale } else { 0. }
+}
+
 /// The font and typesetting a text item's attributes set, with the fallback font when none is attached.
 fn text_item_typesetting(item: ItemRef<'_, String>) -> (Resource, text_nodes::TypesettingConfig) {
 	let font: Resource = item.attribute_cloned_or_default(ATTR_FONT);
@@ -7323,10 +7329,15 @@ pub fn text_list_bounding_box(list: &List<String>, outer_transform: DAffine2) ->
 	}
 }
 
-/// Folds one laid-out text item's corner points into the running bounds, padded by its font size for glyphs overhanging their layout box if `padded`.
+/// Folds one laid-out text item's corner points into the running bounds, padded by its font size for glyphs overhanging their layout box and by its stroke's reach if `padded`.
 fn accumulate_text_item_bounds(item: ItemRef<'_, String>, outer_transform: DAffine2, padded: bool, bounds: &mut Option<[DVec2; 2]>) {
 	let Some((size, transform)) = text_item_size_and_transform(item) else { return };
-	let padding = if padded { item.attribute_cloned_or(ATTR_FONT_SIZE, DEFAULT_FONT_SIZE) } else { 0. };
+	let padding = if padded {
+		let stroke = item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::first_stroke_params);
+		item.attribute_cloned_or(ATTR_FONT_SIZE, DEFAULT_FONT_SIZE) + stroke.map_or(0., |stroke| text_stroke_reach(&stroke))
+	} else {
+		0.
+	};
 	let (min, max) = (DVec2::splat(-padding), size + padding);
 
 	let full_transform = outer_transform * transform;
@@ -7750,8 +7761,7 @@ fn render_text_item_as_svg_text(item: ItemRef<'_, String>, render: &mut SvgRende
 			}
 		}
 
-		// Padded by the font size, since glyphs can overhang their layout box
-		let padding = DVec2::splat(typesetting.font_size);
+		let padding = DVec2::splat(paints.reach(typesetting.font_size));
 		let layout_bounds = RenderBoundingBox::Rectangle((item_transform * Quad::from_box([-padding, layout_size + padding])).bounding_box());
 		let compositing = &paints.compositing;
 		let blend_mode: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
@@ -7850,6 +7860,11 @@ impl TextPaints<'_> {
 		draws_natively(paint_kind(self.fill_paint), self.stroke.as_ref(), paint_kind(self.stroke_paint), self.stroke_scale)
 	}
 
+	/// How far the paints can reach past the text's layout box, in its layout space: the font size, since glyphs can overhang the box, and the stroke around them.
+	fn reach(&self, font_size: f64) -> f64 {
+		font_size + self.local_stroke().map_or(0., |stroke| stroke.max_aabb_inflation(true))
+	}
+
 	/// The stroke style in the text's layout space, whose width and dashes are measured in the stroke's own space.
 	fn local_stroke(&self) -> Option<graphic_types::vector_types::vector::style::Stroke> {
 		let (stroke, scale) = self.stroke.as_ref().zip(self.stroke_scale)?;
@@ -7935,8 +7950,7 @@ fn render_text_item_to_vello(item: ItemRef<'_, String>, scene: &mut VelloSceneBu
 		};
 
 		let affine = Affine::new(multiplied_transform.to_cols_array());
-		// Padded by the font size, since glyphs can overhang their layout box
-		let padding = typesetting.font_size;
+		let padding = paints.reach(typesetting.font_size);
 		let layout_bounds = [DVec2::splat(-padding), layout_size + padding];
 		let transformed_bounds = affine.transform_rect_bbox(kurbo::Rect::new(layout_bounds[0].x, layout_bounds[0].y, layout_bounds[1].x, layout_bounds[1].y));
 

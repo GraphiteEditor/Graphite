@@ -15626,3 +15626,56 @@ fn native_glyph_runs_paint_like_outlined_text() {
 	let differing = (native.iter().zip(&reference)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 64)).count();
 	assert!(differing * 50 < covered, "{differing} pixels differ out of {covered} covered");
 }
+
+/// Asserts that native text draws like its outlines in every channel, up to the antialiasing along their edges.
+#[track_caller]
+fn assert_native_text_matches_outlines(case: &str, size: UVec2, native: &impl rendering::Render, outlined: &impl rendering::Render) {
+	let render_params = rendering::RenderParams::default();
+	let Some(native) = render(size, |scene| native.render_to_vello(scene, DAffine2::IDENTITY, &render_params)) else {
+		return;
+	};
+	let Some(reference) = render(size, |scene| outlined.render_to_vello(scene, DAffine2::IDENTITY, &render_params)) else {
+		return;
+	};
+
+	let covered = reference.iter().filter(|pixel| pixel[3] > 64).count();
+	assert!(covered > 500, "the reference draws the {case}");
+
+	let differing = (native.iter().zip(&reference)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 32)).count();
+	assert!(differing * 50 < covered, "{differing} pixels of the {case} differ out of {covered} covered");
+}
+
+#[test]
+fn thick_strokes_on_translucent_native_text_are_whole() {
+	use core_types::list::{Item, List};
+	use core_types::{ATTR_FONT_SIZE, ATTR_OPACITY, ATTR_TRANSFORM};
+	use graphic_types::appearance::{CoverPlacement, stamp_coverage};
+	use graphic_types::vector_types::vector::style::{Stroke as VectorStroke, StrokeJoin};
+	use graphic_types::{Coverage, Graphic};
+
+	let size = UVec2::new(240, 200);
+
+	// The stroke reaches 50 past letters with a font size of 20
+	let mut text = Item::new_from_element("Thick".to_string())
+		.with_attribute(ATTR_FONT_SIZE, 20.)
+		.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(glam::DVec2::new(95., 85.)));
+	let stroke = VectorStroke {
+		weight: 100.,
+		join: StrokeJoin::Round,
+		..Default::default()
+	};
+	stamp_coverage(
+		&mut text,
+		Coverage::new_stroke(&stroke),
+		Graphic::ColorList(List::new_from_element(core_types::Color::BLACK)),
+		CoverPlacement::Above,
+	);
+
+	let faded = text.clone().with_attribute(ATTR_OPACITY, 0.5);
+	let outlined = text_nodes::shape_text_item(&faded, false).expect("the fallback font shapes the text");
+	assert_native_text_matches_outlines("faded text", size, &List::new_from_item(faded), &outlined);
+
+	let outlined = text_nodes::shape_text_item(&text, false).expect("the fallback font shapes the text");
+	let faded_group = |content: Graphic| List::new_from_item(Item::new_from_element(Graphic::GraphicList(List::new_from_element(content))).with_attribute(ATTR_OPACITY, 0.5));
+	assert_native_text_matches_outlines("faded group of text", size, &faded_group(Graphic::Text(text)), &faded_group(Graphic::VectorList(outlined)));
+}
