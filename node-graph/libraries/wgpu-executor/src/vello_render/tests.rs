@@ -15546,19 +15546,18 @@ fn native_glyph_runs_match_outlined_text() {
 
 	let size = UVec2::new(320, 120);
 
+	let black_fill = Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(core_types::Color::BLACK)));
+
 	// Tilted, and wrapped into a justified last line so blank glyphs take the extra spacing
 	let text = Item::new_from_element("Glyph runs\nspace out".to_string())
 		.with_attribute(ATTR_FONT_SIZE, 36.)
 		.with_attribute(ATTR_LETTER_TILT, 12.)
 		.with_attribute(ATTR_MAX_WIDTH, 300.)
 		.with_attribute(ATTR_TEXT_ALIGN, text_nodes::TextAlign::JustifyAll)
-		.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(glam::DVec2::new(10., 10.)));
+		.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(glam::DVec2::new(10., 10.)))
+		.with_attribute(ATTR_APPEARANCE, black_fill);
 
-	let mut outlined = text_nodes::shape_text_item(&text, false).expect("the fallback font shapes the text");
-	let black_fill = Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(core_types::Color::BLACK)));
-	for index in 0..outlined.len() {
-		outlined.set_attribute(ATTR_APPEARANCE, index, black_fill.clone());
-	}
+	let outlined = text_nodes::shape_text_item(&text, false).expect("the fallback font shapes the text");
 	let text = List::new_from_item(text);
 
 	let render_params = RenderParams::default();
@@ -15582,12 +15581,12 @@ fn native_glyph_runs_match_outlined_text() {
 
 #[test]
 fn native_glyph_runs_paint_like_outlined_text() {
-	use core_types::list::{ATTR_APPEARANCE, Item, List};
+	use core_types::list::{Item, List};
 	use core_types::{ATTR_FONT_SIZE, ATTR_TRANSFORM};
 	use graphic_types::appearance::{CoverPlacement, stamp_coverage};
 	use graphic_types::vector_types::gradient::Gradient;
 	use graphic_types::vector_types::vector::style::Stroke as VectorStroke;
-	use graphic_types::{Appearance, Coverage, Graphic};
+	use graphic_types::{Coverage, Graphic};
 	use rendering::{Render, RenderParams};
 
 	let size = UVec2::new(320, 120);
@@ -15609,11 +15608,7 @@ fn native_glyph_runs_paint_like_outlined_text() {
 	let stroke_paint = Graphic::ColorList(List::new_from_element(core_types::Color::from_rgbaf32_unchecked(0., 0.6, 0., 1.)));
 	stamp_coverage(&mut text, Coverage::new_stroke(&stroke), stroke_paint, CoverPlacement::Above);
 
-	let appearance: Appearance = text.attribute_cloned_or_default(ATTR_APPEARANCE);
-	let mut outlined = text_nodes::shape_text_item(&text, false).expect("the fallback font shapes the text");
-	for index in 0..outlined.len() {
-		outlined.set_attribute(ATTR_APPEARANCE, index, appearance.clone());
-	}
+	let outlined = text_nodes::shape_text_item(&text, false).expect("the fallback font shapes the text");
 	let text = List::new_from_item(text);
 
 	let render_params = RenderParams::default();

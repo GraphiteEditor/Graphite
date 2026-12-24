@@ -10,7 +10,7 @@ pub use text_nodes::*;
 /// Produces a styled text string carrying all typographic attributes.
 ///
 /// Use the **Text to Vector** node to convert this into vector geometry if desired.
-#[node_macro::node(category("Text", "Typography", 1, 1), keywords("Font"), icon("NodeText"))]
+#[node_macro::node(category("Text", "Typography", 1, 1), keywords("Font"), icon("NodeText"), version(2))]
 fn text(
 	_: impl Ctx,
 	_primary: (),

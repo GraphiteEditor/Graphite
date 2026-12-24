@@ -7158,44 +7158,6 @@ fn add_gradient_item_outline_targets(item: ItemRef<'_, Gradient>, outlines: &mut
 	outlines.push(target);
 }
 
-/// Builds a `kurbo::BezPath` from a glyph outline, baking in the glyph origin (`ox`, `oy`) and faux-italic shear (`tilt_tan`).
-struct GlyphOutlinePen<'a> {
-	path: &'a mut BezPath,
-	ox: f64,
-	oy: f64,
-	tilt_tan: f64,
-}
-
-impl GlyphOutlinePen<'_> {
-	#[inline]
-	fn px(&self, x: f32, y: f32) -> f64 {
-		self.ox + x as f64 + (y as f64 * self.tilt_tan)
-	}
-
-	#[inline]
-	fn py(&self, y: f32) -> f64 {
-		self.oy - y as f64
-	}
-}
-
-impl OutlinePen for GlyphOutlinePen<'_> {
-	fn move_to(&mut self, x: f32, y: f32) {
-		self.path.move_to((self.px(x, y), self.py(y)));
-	}
-	fn line_to(&mut self, x: f32, y: f32) {
-		self.path.line_to((self.px(x, y), self.py(y)));
-	}
-	fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
-		self.path.quad_to((self.px(cx, cy), self.py(cy)), (self.px(x, y), self.py(y)));
-	}
-	fn curve_to(&mut self, cx1: f32, cy1: f32, cx2: f32, cy2: f32, x: f32, y: f32) {
-		self.path.curve_to((self.px(cx1, cy1), self.py(cy1)), (self.px(cx2, cy2), self.py(cy2)), (self.px(x, y), self.py(y)));
-	}
-	fn close(&mut self) {
-		self.path.close_path();
-	}
-}
-
 /// Records whether a glyph outline drawn into it has any geometry.
 #[derive(Default)]
 struct GeometryProbe {
@@ -7223,7 +7185,7 @@ fn synthesized_tilt_tan(run: &parley::Run<'_, ()>) -> f64 {
 	run.synthesis().skew().map_or(0., |angle| (angle as f64).to_radians().tan())
 }
 
-/// Positions the glyphs of `glyph_run` where [`draw_glyph_run_to_bezpaths`] places their outlines, for drawing as a native glyph run.
+/// Positions the glyphs of `glyph_run` where [`text_nodes::shape_text_item`] places their outlines, for drawing as a native glyph run.
 /// With a nonzero `space_extra`, blank glyphs advance by it for justified spacing, and they and glyphs missing from the font are left out.
 fn positioned_glyphs(glyph_run: &parley::GlyphRun<'_, ()>, x_offset: f32, space_extra: f32) -> Vec<glifo::Glyph> {
 	let mut run_x = glyph_run.offset() + x_offset;
@@ -7320,40 +7282,6 @@ fn draws_natively(fill: PaintKind, stroke: Option<&graphic_types::vector_types::
 		PaintKind::Clipped => false,
 		// Aligned strokes need the fill's area as a mask, and dashes might restart differently than along the compound outline
 		PaintKind::Brush => !stroke.align.is_not_centered() && stroke.dash_lengths.is_empty() && stroke_scale.is_some(),
-	}
-}
-
-/// Draws each glyph of `glyph_run` into a `BezPath` (with the run's position and faux-italic `tilt_tan` baked in)
-/// and calls `emit` for each non-empty glyph. Zero-geometry glyphs advance by `space_extra` for justified spacing.
-fn draw_glyph_run_to_bezpaths(glyph_run: &parley::GlyphRun<'_, ()>, x_offset: f32, space_extra: f32, tilt_tan: f64, mut emit: impl FnMut(&BezPath)) {
-	let mut run_x = glyph_run.offset() + x_offset;
-	let run_y = glyph_run.baseline();
-	let run = glyph_run.run();
-	let tilt_tan = tilt_tan + synthesized_tilt_tan(run);
-	let font = run.font();
-	let font_size_pts = run.font_size();
-	let normalized_coords: Vec<NormalizedCoord> = run.normalized_coords().iter().map(|c| NormalizedCoord::from_bits(c.to_bits())).collect();
-
-	let Ok(font_ref) = SkrifaFontRef::from_index(font.data.as_ref(), font.index) else { return };
-	let outlines = font_ref.outline_glyphs();
-
-	let mut bez_path = BezPath::new();
-	for glyph in glyph_run.glyphs() {
-		let ox = (run_x + glyph.x) as f64;
-		let oy = (run_y - glyph.y) as f64;
-		run_x += glyph.advance;
-
-		let Some(outline) = outlines.get(GlyphId::from(glyph.id)) else { continue };
-		let settings = DrawSettings::unhinted(Size::new(font_size_pts), LocationRef::new(&normalized_coords));
-
-		bez_path.truncate(0);
-		let path = &mut bez_path;
-		let mut pen = GlyphOutlinePen { path, ox, oy, tilt_tan };
-		if outline.draw(settings, &mut pen).is_ok() && !bez_path.elements().is_empty() {
-			emit(&bez_path);
-		} else if space_extra != 0. && glyph.advance > 0. {
-			run_x += space_extra;
-		}
 	}
 }
 
@@ -7886,7 +7814,7 @@ fn render_text_item_as_svg_text(item: ItemRef<'_, String>, render: &mut SvgRende
 	})
 }
 
-/// Emits one item of text content as SVG, laying out its glyphs and wrapping them in a styled group.
+/// Emits one item of text content as SVG, as text with its fonts embedded where the render keeps it, else as its outlines.
 fn render_text_item_svg(item: ItemRef<'_, String>, render: &mut SvgRender, render_params: &RenderParams) {
 	let Some(text) = item.element() else { return };
 	if text.is_empty() {
@@ -7897,111 +7825,10 @@ fn render_text_item_svg(item: ItemRef<'_, String>, render: &mut SvgRender, rende
 		return;
 	}
 
-	// Painted text draws through the vector renderer, which carries out every paint and stroke as SVG
-	if text_has_appearance(item, render_params) {
-		if let Some(vectors) = text_item_as_vectors(item, render_params) {
-			vectors.render_svg(render, render_params);
-		}
-		return;
+	// The vector renderer carries out every paint and stroke as SVG
+	if let Some(vectors) = text_item_as_vectors(item) {
+		vectors.render_svg(render, render_params);
 	}
-
-	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let compositing = item.compositing(render_params, transform);
-	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
-	let font: Resource = {
-		let f: Resource = item.attribute_cloned_or_default(ATTR_FONT);
-		if f.is_empty() { text_nodes::FALLBACK_FONT_RESOURCE.clone() } else { f }
-	};
-	let font_size: f64 = item.attribute_cloned_or(ATTR_FONT_SIZE, DEFAULT_FONT_SIZE);
-	let line_height: f64 = item.attribute_cloned_or(ATTR_LINE_HEIGHT, 1.2);
-	let letter_spacing: f64 = item.attribute_cloned_or(ATTR_LETTER_SPACING, 0.);
-	let max_width = item.attribute::<f64>(ATTR_MAX_WIDTH).copied().filter(|width| *width > 0.);
-	let max_height = item.attribute::<f64>(ATTR_MAX_HEIGHT).copied().filter(|height| *height > 0.);
-	let letter_tilt: f64 = item.attribute_cloned_or(ATTR_LETTER_TILT, 0.);
-	let align: text_nodes::TextAlign = item.attribute_cloned_or_default(ATTR_TEXT_ALIGN);
-
-	let typesetting = text_nodes::TypesettingConfig {
-		font_size,
-		line_height_ratio: line_height,
-		letter_spacing,
-		letter_tilt,
-		max_width,
-		max_height,
-		align,
-	};
-
-	let mut glyph_paths: Vec<String> = Vec::new();
-	let mut layout_bounds = RenderBoundingBox::None;
-
-	text_nodes::TextContext::with_thread_local(|ctx| {
-		let Some(layout) = ctx.layout_text(text, &font, typesetting) else { return };
-		let tilt_tan = letter_tilt.to_radians().tan();
-
-		// Padded by the font size, since glyphs can overhang their layout box
-		let alignment_width = max_width.unwrap_or(layout.full_width() as f64);
-		let padded = Quad::from_box([DVec2::splat(-font_size), DVec2::new(alignment_width, layout.height() as f64) + font_size]);
-		layout_bounds = RenderBoundingBox::Rectangle((transform * padded).bounding_box());
-
-		text_nodes::for_each_styled_glyph_run(&layout, text, typesetting, |glyph_run, x_offset, space_extra| {
-			draw_glyph_run_to_bezpaths(glyph_run, x_offset, space_extra, tilt_tan, |bez_path| {
-				glyph_paths.push(bez_path.to_svg());
-			});
-		});
-	});
-
-	if glyph_paths.is_empty() {
-		return;
-	}
-
-	let (deferred, compositing) = start_deferred_markup(render, render_params, &compositing, || layout_bounds, true, 0.);
-	let filters = compositing.svg_filters(render, render_params, || layout_bounds, |keeps| Graphic::Text(effects_content(item, text.clone(), keeps)));
-	let filtered = filters.is_some();
-
-	// Wrap all glyph <path> elements in a <g> with the item's transform/opacity/blend-mode, which a filter's wrapping group takes instead
-	render_svg_through_filters(render, filters, compositing.opacity, |render| {
-		render.parent_tag(
-			"g",
-			|attributes| {
-				let matrix = format_transform_matrix(transform);
-				if !matrix.is_empty() {
-					attributes.push("transform", matrix);
-				}
-				if filtered {
-					return;
-				}
-
-				let opacity = compositing.opacity_without_effects();
-				if opacity < 1. {
-					attributes.push("opacity", opacity.to_string());
-				}
-				if blend_mode_attr != BlendMode::default() {
-					attributes.push("style", blend_mode_attr.render());
-				}
-			},
-			|render| {
-				for path_d in &glyph_paths {
-					render.leaf_tag("path", |attributes| {
-						attributes.push("d", path_d.clone());
-						if let RenderMode::Outline = render_params.render_mode {
-							attributes.push("fill", "none");
-							attributes.push("stroke", "black");
-							attributes.push("stroke-width", "1");
-						} else {
-							attributes.push("fill", "black");
-							attributes.push("fill-rule", "nonzero");
-						}
-					});
-				}
-			},
-		);
-	});
-
-	finish_deferred_markup(render, deferred, render_params, blend_mode_attr, || Graphic::Text(without_opacity_and_blend_mode(item, text.clone())));
-}
-
-/// The appearance of text without one of its own or inherited from an ancestor, a black fill.
-fn default_text_appearance() -> Appearance {
-	Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::BLACK)))
 }
 
 /// The paints a text item draws with, resolved like a vector item's appearance.
@@ -8041,20 +7868,13 @@ fn with_text_paints<R>(item: ItemRef<'_, String>, render_params: &RenderParams, 
 	let compositing = item.compositing(render_params, content_transform);
 
 	let own_appearance = item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::declared);
-	let default_appearance;
-	let appearance = match own_appearance.or(render_params.inherited_appearance.as_ref()) {
-		Some(appearance) => appearance,
-		None => {
-			default_appearance = default_text_appearance();
-			&default_appearance
-		}
-	};
+	let appearance = own_appearance.or(render_params.inherited_appearance.as_ref());
 	let FillAndStroke {
 		stroke,
 		fill_paint,
 		stroke_paint,
 		stroke_below,
-	} = appearance.fill_and_stroke();
+	} = appearance.map(Appearance::fill_and_stroke).unwrap_or_default();
 	let stroke = stroke.filter(|stroke| stroke.has_renderable_stroke());
 
 	// Solid paints take leading adjustments into their colors rather than through an effects group
@@ -8092,7 +7912,7 @@ fn render_text_item_to_vello(item: ItemRef<'_, String>, scene: &mut VelloSceneBu
 
 	with_text_paints(item, render_params, multiplied_transform, |paints| {
 		if !scene.can_draw_glyphs() || !(outline_mode || paints.draw_natively()) {
-			if let Some(vectors) = text_item_as_vectors(item, render_params) {
+			if let Some(vectors) = text_item_as_vectors(item) {
 				vectors.render_to_vello(scene, transform, render_params);
 			}
 			return;
@@ -8183,42 +8003,17 @@ fn render_text_item_to_vello(item: ItemRef<'_, String>, scene: &mut VelloSceneBu
 	});
 }
 
-/// Whether text has an appearance of its own or inherited from an ancestor, without which it draws with [`default_text_appearance`].
-fn text_has_appearance(item: ItemRef<'_, String>, render_params: &RenderParams) -> bool {
-	item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::declared).is_some() || render_params.inherited_appearance.is_some()
-}
-
 /// One item of text content as its outlines, carrying the text item's attributes so they render like it as vector content.
-fn text_item_as_vectors(item: ItemRef<'_, String>, render_params: &RenderParams) -> Option<List<Vector>> {
+fn text_item_as_vectors(item: ItemRef<'_, String>) -> Option<List<Vector>> {
 	let text = item.element()?;
-	let text_attributes = item.clone_item_attributes();
 
-	let shaped = match text_nodes::shape_text_item(&Item::from_parts(text.clone(), text_attributes.clone()), false) {
-		Ok(shaped) => shaped,
+	match text_nodes::shape_text_item(&Item::from_parts(text.clone(), item.clone_item_attributes()), false) {
+		Ok(vectors) => Some(vectors),
 		Err(error) => {
 			log::warn!("Text can't be drawn as outlines: {error}");
-			return None;
+			None
 		}
-	};
-	let has_appearance = text_has_appearance(item, render_params);
-
-	let mut vectors = List::new();
-	for shaped_item in shaped.into_iter() {
-		let (vector, shaped_attributes) = shaped_item.into_parts();
-
-		// The shaped outlines' own attributes, like their paths and placement, override the text's
-		let mut attributes = text_attributes.clone();
-		for key in shaped_attributes.keys() {
-			attributes.insert_cloned_from(&shaped_attributes, key);
-		}
-		if !has_appearance {
-			attributes.insert(ATTR_APPEARANCE, default_text_appearance());
-		}
-
-		vectors.push(Item::from_parts(vector, attributes));
 	}
-
-	Some(vectors)
 }
 
 /// The metadata pass over a run of text items. Click targets are baked relative to the first item's transform,
@@ -8490,6 +8285,10 @@ mod tests {
 		render.svg.to_svg_string()
 	}
 
+	fn black_fill() -> Appearance {
+		Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::BLACK)))
+	}
+
 	/// The bounds of the ink an SVG document draws, laying out its text with the fallback font.
 	fn drawn_svg_bounds(svg: &str) -> [f32; 4] {
 		// Text reports its line box as its bounds, so its glyphs' paths are measured instead
@@ -8498,6 +8297,7 @@ mod tests {
 				match node {
 					usvg::Node::Group(group) => ink_bounds(group, bounds),
 					usvg::Node::Text(text) => ink_bounds(text.flattened(), bounds),
+					usvg::Node::Path(path) if path.fill().is_none() && path.stroke().is_none() => {}
 					usvg::Node::Path(path) => {
 						let path_bounds = path.abs_bounding_box();
 						*bounds = [
@@ -8529,6 +8329,7 @@ mod tests {
 			Item::new_from_element(text.to_string())
 				.with_attribute(ATTR_FONT_SIZE, 36.)
 				.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(10., 10.)))
+				.with_attribute(ATTR_APPEARANCE, black_fill())
 		};
 
 		// Each case alone in its document, so the feature it covers decides the bounds compared
@@ -8555,6 +8356,18 @@ mod tests {
 			for (text_edge, outline_edge) in text_bounds.iter().zip(outline_bounds) {
 				assert!((text_edge - outline_edge).abs() < 0.5, "the {case} text spans {text_bounds:?} but its outlines span {outline_bounds:?}");
 			}
+		}
+	}
+
+	#[test]
+	fn text_without_an_appearance_draws_nothing() {
+		let unpainted = Item::new_from_element("Unpainted".to_string());
+		let painted = unpainted.clone().with_attribute(ATTR_APPEARANCE, black_fill());
+
+		for embed_fonts in [true, false] {
+			let draws_ink = |item: &Item<String>| drawn_svg_bounds(&text_svg_document(&List::new_from_item(item.clone()), embed_fonts))[0].is_finite();
+			assert!(draws_ink(&painted), "filled text draws");
+			assert!(!draws_ink(&unpainted), "text draws only what its appearance paints, like vector content");
 		}
 	}
 
