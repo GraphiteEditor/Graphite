@@ -1154,6 +1154,7 @@ const ICON_24X24_TOOLS = {
 } as const;
 
 // Other graphics
+import GraphiteLogotypeWinter from "/../branding/assets/graphite-logotype-winter.svg";
 import GraphiteLogotype from "/../branding/assets/graphite-logotype.svg";
 
 // All icons
@@ -1166,6 +1167,7 @@ const ICON_LIST = {
 	...ICON_24X24_NODE_CATEGORIES,
 	...ICON_24X24_TOOLS,
 	GraphiteLogotype: { svg: GraphiteLogotype, size: undefined },
+	GraphiteLogotypeWinter: { svg: GraphiteLogotypeWinter, size: undefined },
 } as const;
 
 // Exported icons and types
