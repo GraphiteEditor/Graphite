@@ -174,6 +174,7 @@ fn filter<T: Send + Sync + Clone + 'static>(
 	)]
 	list: List<T>,
 	/// The list of true and false values that determines which corresponding items are kept (`true`) and discarded (`false`). The pattern may repeat if it is shorter than the list of data.
+	#[expose]
 	keep_pattern: List<bool>,
 ) -> List<T> {
 	// Tile the keep pattern over the items, so a short pattern repeats from the start

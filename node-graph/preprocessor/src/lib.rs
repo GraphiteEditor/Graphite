@@ -934,6 +934,23 @@ mod tests {
 		}
 	}
 
+	/// An empty pattern keeps every item, so adding a Filter node leaves the artwork alone until a pattern is wired in.
+	#[test]
+	fn filter_keep_pattern_defaults_to_an_exposed_empty_list() {
+		let node_registry = core_types::registry::NODE_REGISTRY.lock().unwrap();
+		let metadata_registry = core_types::registry::NODE_METADATA.lock().unwrap();
+
+		let identifier = graphene_std::graphic::filter::IDENTIFIER;
+		let implementations = node_registry.get(&identifier).expect("Filter should be registered");
+		let first_node_io = implementations.first().map(|(_, node_io)| node_io).expect("Filter should have at least one implementation");
+		let metadata = metadata_registry.get(&identifier).expect("Filter should have registered metadata");
+
+		let inputs = node_inputs(&metadata.fields, first_node_io);
+		let keep_pattern = inputs[1].as_value().expect("The keep pattern input should hold a value");
+		assert_eq!(*keep_pattern, TaggedValue::TypeDefault(core_types::list!(bool)));
+		assert!(inputs[1].is_exposed(), "The keep pattern input should be exposed so it can be wired");
+	}
+
 	/// A default that fails to parse falls back to the type's default value, so the node silently starts with the wrong value.
 	#[test]
 	fn every_declared_parameter_default_parses() {
