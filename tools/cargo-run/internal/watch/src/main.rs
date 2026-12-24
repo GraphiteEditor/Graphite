@@ -1,8 +1,8 @@
 use cargo_run::Error;
 use cargo_run::cmd::prelude::*;
-use notify::RecursiveMode;
 use notify::event::{EventKind, ModifyKind};
-use notify_debouncer_full::{Debouncer, RecommendedCache, new_debouncer, notify::RecommendedWatcher};
+use notify::{Config, RecursiveMode};
+use notify_debouncer_full::{DebounceEventHandler, Debouncer, NoCache, new_debouncer_opt, notify::RecommendedWatcher};
 use std::collections::HashSet;
 use std::path::Path;
 use std::process::ExitCode;
@@ -37,7 +37,7 @@ fn main() -> ExitCode {
 }
 
 struct WatchGuard {
-	_debouncer: Debouncer<RecommendedWatcher, RecommendedCache>,
+	_debouncer: Debouncer<RecommendedWatcher, NoCache>,
 }
 
 fn watch(steps: impl IntoIterator<Item = Expression>) -> Result<WatchGuard, Error> {
@@ -49,7 +49,7 @@ fn watch(steps: impl IntoIterator<Item = Expression>) -> Result<WatchGuard, Erro
 
 	let mut current: Option<Sequence> = None;
 
-	let mut debouncer = new_debouncer(DEBOUNCE, None, move |result: notify_debouncer_full::DebounceEventResult| match result {
+	let mut debouncer = debouncer(DEBOUNCE, move |result: notify_debouncer_full::DebounceEventResult| match result {
 		Ok(events) => {
 			let mut seen = HashSet::new();
 			let mut triggered = false;
@@ -91,6 +91,12 @@ fn watch(steps: impl IntoIterator<Item = Expression>) -> Result<WatchGuard, Erro
 	Ok(WatchGuard { _debouncer: debouncer })
 }
 
+/// A debouncer without the default cache of file IDs, which only pairs up the two halves of a rename.
+/// Filling it opens every file in the repo first, taking minutes with nested checkouts' build artifacts there.
+fn debouncer(debounce: Duration, handler: impl DebounceEventHandler) -> notify::Result<Debouncer<RecommendedWatcher, NoCache>> {
+	new_debouncer_opt(debounce, None, handler, NoCache::new(), Config::default())
+}
+
 fn is_excluded(path: &Path, root: &Path) -> bool {
 	if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| INCLUDED_EXTENSIONS.contains(&e)) {
 		return true;
@@ -121,7 +127,7 @@ mod tests {
 		let root = directory.canonicalize().unwrap();
 
 		let (sender, receiver) = std::sync::mpsc::channel();
-		let mut debouncer = new_debouncer(Duration::from_millis(100), None, move |result| {
+		let mut debouncer = debouncer(Duration::from_millis(100), move |result: notify_debouncer_full::DebounceEventResult| {
 			let _ = sender.send(result);
 		})
 		.unwrap();
