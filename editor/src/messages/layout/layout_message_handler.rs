@@ -335,6 +335,39 @@ impl LayoutMessageHandler {
 
 				responses.add(callback_message);
 			}
+			Widget::CornerRadiusInput(corner_radius_input) => {
+				let callback_message = match action {
+					WidgetValueAction::Commit => (corner_radius_input.on_commit.callback)(&()),
+					WidgetValueAction::Update => {
+						let Ok(update) = serde_json::from_value::<CornerRadiusInputUpdate>(value) else {
+							warn!("CornerRadiusInput update was not able to be parsed as CornerRadiusInputUpdate");
+							return;
+						};
+
+						match update {
+							CornerRadiusInputUpdate::Radius { corner, radius } => corner_radius_input.set_radius(corner as usize, radius.max(0.)),
+							CornerRadiusInputUpdate::RadiusText { corner, text } => {
+								let Some(radius) = evaluate_and_validate_number_input(&text, &NumberInput::default().min(0.)).filter(|radius| radius.is_finite()) else {
+									return;
+								};
+
+								let previous_radii = corner_radius_input.radii;
+								corner_radius_input.set_radius(corner as usize, radius);
+								if corner_radius_input.radii == previous_radii {
+									return;
+								}
+
+								// Typed text arrives with no commit before it, so the state to undo to is saved here
+								responses.add((corner_radius_input.on_commit.callback)(&()));
+							}
+						}
+
+						(corner_radius_input.on_update.callback)(corner_radius_input)
+					}
+				};
+
+				responses.add(callback_message);
+			}
 			Widget::DropdownInput(dropdown_input) => {
 				let callback_message = match action {
 					WidgetValueAction::Commit => {

@@ -77,7 +77,8 @@ pub fn rounded_rectangle_bezpath(corner1: DVec2, corner2: DVec2, corner_radii: [
 	use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 	let size = (corner2 - corner1).abs();
-	let corner_radii = corner_radii.map(|radius| radius.max(0.));
+	// Capped so infinite radii still have a finite sum to shrink by
+	let corner_radii = corner_radii.map(|radius| radius.max(0.).min(f64::MAX.sqrt()));
 
 	// Scale down overlapping adjacent radii to fit, following the CSS spec: <https://drafts.csswg.org/css-backgrounds/#corner-overlap>
 	let mut scale_factor: f64 = 1.;

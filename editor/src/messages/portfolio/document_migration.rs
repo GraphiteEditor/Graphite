@@ -3054,14 +3054,12 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 
 	// The corner radius became the `BoxCorners` value type; convert any already-shaped rectangle that still stores a legacy corner input
 	if reference == DefinitionIdentifier::ProtoNode(graphene_std::vector::generator_nodes::rectangle::IDENTIFIER)
-		&& let Some(corner_input) = node.input(graphene_std::vector::generator_nodes::rectangle::CornerRadiusInput)
+		&& let Some(corner_input) = node.input(graphene_std::vector::generator_nodes::rectangle::CornersInput)
 		&& let Some(migrated) = migrate_corner_radius_input(corner_input)
 	{
-		document.network_interface.set_input(
-			&InputConnector::node(*node_id, graphene_std::vector::generator_nodes::rectangle::CornerRadiusInput),
-			migrated,
-			network_path,
-		);
+		document
+			.network_interface
+			.set_input(&InputConnector::node(*node_id, graphene_std::vector::generator_nodes::rectangle::CornersInput), migrated, network_path);
 	}
 
 	// The rectangle lost its clamped toggle. Before that, its individual radii toggle, a `bool`, moved from index 3 to after the corner radius.

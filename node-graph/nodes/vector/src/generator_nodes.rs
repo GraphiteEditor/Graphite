@@ -139,20 +139,20 @@ fn ellipse(
 fn rectangle(
 	_: impl Ctx,
 	_primary: (),
-	/// How wide the rectangle is, centered on its origin. A negative width mirrors it, swapping the left and right corner radii.
+	/// How wide the rectangle is, centered on its origin. A negative width mirrors it, swapping its left and right corners.
 	#[unit(" px")]
 	#[default(100)]
 	width: Item<f64>,
-	/// How tall the rectangle is, centered on its origin. A negative height mirrors it, swapping the top and bottom corner radii.
+	/// How tall the rectangle is, centered on its origin. A negative height mirrors it, swapping its top and bottom corners.
 	#[unit(" px")]
 	#[default(100)]
 	height: Item<f64>,
-	/// How much to round the corners, as one value for all four or separate values clockwise from the top-left. Radii too large to fit along a side all shrink in proportion, as in CSS.
-	corner_radius: Item<BoxCorners>,
+	/// The radius that rounds each corner, as one value for all four or separate values clockwise from the top-left. If a radius is too large to fit along a side, every corner shrinks in proportion, like CSS `border-radius`.
+	corners: Item<BoxCorners>,
 	_individual_corner_radii: Item<bool>,
 ) -> Item<Vector> {
 	let size = DVec2::new(*width.element(), *height.element());
-	let radii = corner_radius.element().to_corner_values();
+	let radii = corners.element().to_corner_values();
 
 	let mirror = DVec2::new(if size.x < 0. { -1. } else { 1. }, if size.y < 0. { -1. } else { 1. });
 	let size = size.abs();
@@ -827,6 +827,9 @@ mod tests {
 		// Radii too large for the shorter side shrink in proportion, and negative ones count as zero
 		assert_eq!(anchors(&[100.]), anchors(&[25.]));
 		assert_eq!(anchors(&[-30., 10., 10., 10.]), anchors(&[0., 10., 10., 10.]));
+
+		let infinite = anchors(&[f64::INFINITY]);
+		assert!(infinite.iter().zip(anchors(&[25.])).all(|(anchor, largest)| anchor.distance(largest) < 1e-9), "{infinite:?}");
 	}
 
 	#[test]

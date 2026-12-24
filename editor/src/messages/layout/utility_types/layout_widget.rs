@@ -584,6 +584,7 @@ impl LayoutGroup {
 				| Widget::ParameterExposeButton(_)
 				| Widget::ColorComparisonInput(_)
 				| Widget::ColorPresetsInput(_)
+				| Widget::CornerRadiusInput(_)
 				| Widget::SliderInput(_)
 				| Widget::TransferCurveInput(_)
 				| Widget::VisualColorPickersInput(_) => continue,
@@ -971,6 +972,7 @@ pub enum Widget {
 	ColorComparisonInput(ColorComparisonInput),
 	ColorInput(ColorInput),
 	ColorPresetsInput(ColorPresetsInput),
+	CornerRadiusInput(CornerRadiusInput),
 	TransferCurveInput(TransferCurveInput),
 	DropdownInput(DropdownInput),
 	IconButton(IconButton),
@@ -1005,6 +1007,7 @@ impl Widget {
 			Self::ColorComparisonInput(widget) => &mut widget.disabled,
 			Self::ColorInput(widget) => &mut widget.disabled,
 			Self::ColorPresetsInput(widget) => &mut widget.disabled,
+			Self::CornerRadiusInput(widget) => &mut widget.disabled,
 			Self::TransferCurveInput(widget) => &mut widget.disabled,
 			Self::DropdownInput(widget) => &mut widget.disabled,
 			Self::IconButton(widget) => &mut widget.disabled,
@@ -1154,6 +1157,7 @@ impl DiffUpdate {
 				| Widget::WorkingColorsInput(_)
 				| Widget::ColorComparisonInput(_)
 				| Widget::ColorPresetsInput(_)
+				| Widget::CornerRadiusInput(_)
 				| Widget::SliderInput(_)
 				| Widget::TransferCurveInput(_)
 				| Widget::VisualColorPickersInput(_) => None,
