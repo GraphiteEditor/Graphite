@@ -327,7 +327,6 @@ mod test {
 			ValueNode(Item::new_from_element(2_f64)),
 			ValueNode(Item::new_from_element(BoxCorners::default())),
 			ValueNode(Item::new_from_element(false)),
-			ValueNode(Item::new_from_element(false)),
 		);
 
 		let positions = [DVec2::new(40., 20.), DVec2::ONE, DVec2::new(-42., 9.), DVec2::new(10., 345.)];

@@ -3436,6 +3436,7 @@ pub(crate) fn rectangle_inspector(node_id: NodeId, context: &mut NodeInspectorCo
 		} else {
 			NumberInput::default()
 				.value(Some(uniform_val))
+				.min(0.)
 				.unit(" px")
 				.tooltip_label("Corner Radius")
 				.tooltip_description("The radius that rounds all four corners.")
@@ -3452,15 +3453,11 @@ pub(crate) fn rectangle_inspector(node_id: NodeId, context: &mut NodeInspectorCo
 	// Size Y
 	let size_y = number_widget(ParameterWidgetsInfo::new(node_id, HeightInput, true, context), NumberInput::default());
 
-	// Clamped
-	let clamped = bool_widget(ParameterWidgetsInfo::new(node_id, ClampedInput, true, context), CheckboxInput::default());
-
 	vec![
 		LayoutGroup::row(size_x),
 		LayoutGroup::row(size_y),
 		LayoutGroup::row(corner_radius_row_1),
 		LayoutGroup::row(corner_radius_row_2),
-		LayoutGroup::row(clamped),
 	]
 }
 

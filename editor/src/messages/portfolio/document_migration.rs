@@ -3064,24 +3064,25 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		);
 	}
 
-	// The rectangle's corner radius became the `BoxCorners` value type and its hidden individual-radii toggle moved after the
-	// user-visible inputs. A legacy rectangle stores that toggle (a plain `bool`) at index 3, where the new shape stores the corner
-	// radius, so a `bool` value there identifies the old input order: [width, height, individual, corner_radius, clamped].
-	if reference == DefinitionIdentifier::ProtoNode(graphene_std::vector::generator_nodes::rectangle::IDENTIFIER)
-		&& let Some(toggle_input) = node.inputs.get(3)
-		&& matches!(toggle_input.as_value(), Some(TaggedValue::Bool(_)))
-	{
+	// The rectangle lost its clamped toggle. Before that, its individual radii toggle, a `bool`, moved from index 3 to after the corner radius.
+	if reference == DefinitionIdentifier::ProtoNode(graphene_std::vector::generator_nodes::rectangle::IDENTIFIER) && inputs_count == 6 {
+		let toggle_before_radius = matches!(node.inputs[3].as_value(), Some(TaggedValue::Bool(_)));
+		let (corner_radius_index, individual_index) = if toggle_before_radius { (4, 3) } else { (3, 5) };
+
 		let mut node_template = resolve_document_node_type(&reference)?.default_node_template();
 		let old_inputs = document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
 
-		let corner_radius = migrate_corner_radius_input(&old_inputs[4]).unwrap_or_else(|| old_inputs[4].clone());
+		let corner_radius = migrate_corner_radius_input(&old_inputs[corner_radius_index]).unwrap_or_else(|| old_inputs[corner_radius_index].clone());
 
 		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 0), old_inputs[0].clone(), network_path);
 		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 1), old_inputs[1].clone(), network_path);
 		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 2), old_inputs[2].clone(), network_path);
 		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 3), corner_radius, network_path);
-		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 4), old_inputs[5].clone(), network_path);
-		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 5), old_inputs[3].clone(), network_path);
+		document
+			.network_interface
+			.set_input(&InputConnector::node_at_index(*node_id, 4), old_inputs[individual_index].clone(), network_path);
+
+		inputs_count = 5;
 	}
 
 	// The Text to Vector node's runtime `separate_glyphs` toggle became the dedicated "Text to Vector Glyphs" node, leaving Text to Vector as a plain
@@ -6619,6 +6620,40 @@ mod tests {
 			let node = opened.network_interface.document_node(&node_id, &[]).expect("the node should still exist");
 			assert_eq!(node.implementation, DocumentNodeImplementation::ProtoNode(identifier.clone()), "{title}");
 			assert_eq!(opened.network_interface.display_name(&node_id, &[]), *title);
+		}
+	}
+
+	#[test]
+	fn rectangles_open_without_their_clamped_input() {
+		use crate::messages::portfolio::document_storage_io::load_legacy_document;
+		use graph_craft::application_io::resource::HashMapResourceStorage;
+		use graphene_std::vector::generator_nodes::rectangle;
+
+		let input = |value| NodeInput::value(value, false);
+		let size = [input(TaggedValue::None), input(TaggedValue::Number(20.)), input(TaggedValue::Number(10.))];
+		let (radius, clamped, individual) = (input(TaggedValue::BoxCorners(vec![3.])), input(TaggedValue::Bool(false)), input(TaggedValue::Bool(true)));
+
+		// Saved with the individual radii toggle before the corner radius, then after the clamped toggle
+		let mut document = DocumentMessageHandler::default();
+		let saved = [
+			[input(TaggedValue::Bool(true)), input(TaggedValue::Number(3.)), clamped.clone()],
+			[radius.clone(), clamped, individual.clone()],
+		];
+		for (index, corners) in saved.into_iter().enumerate() {
+			let node_template = NodeTemplate {
+				implementation: NodeTemplateImplementation::ProtoNode(rectangle::IDENTIFIER),
+				inputs: size.iter().cloned().chain(corners).collect(),
+				..Default::default()
+			};
+			document.network_interface.insert_node(NodeId(index as u64), node_template, &[]);
+		}
+
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new()).expect("the document should open");
+
+		let expected: Vec<_> = size.into_iter().chain([radius, individual]).collect();
+		for node_id in [NodeId(0), NodeId(1)] {
+			let node = opened.network_interface.document_node(&node_id, &[]).expect("the node should still exist");
+			assert_eq!(node.inputs, expected, "node {node_id}");
 		}
 	}
 
