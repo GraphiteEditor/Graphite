@@ -18,6 +18,8 @@ pub struct ExportDialogMessageHandler {
 	pub bounds_chosen: bool,
 	/// Exports text as the outlines of its glyphs, rather than as text that stays editable with its fonts embedded.
 	pub text_as_outlines: bool,
+	/// Whether the advanced options are shown.
+	pub advanced_expanded: bool,
 	/// Each artboard with its name, from the top of the Layers panel down.
 	pub artboards: Vec<(LayerNodeIdentifier, String)>,
 	pub has_selection: bool,
@@ -31,6 +33,7 @@ impl Default for ExportDialogMessageHandler {
 			bounds: Default::default(),
 			bounds_chosen: false,
 			text_as_outlines: false,
+			advanced_expanded: false,
 			artboards: Default::default(),
 			has_selection: false,
 		}
@@ -55,6 +58,7 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 				self.bounds_chosen = true;
 			}
 			ExportDialogMessage::TextAsOutlines { outlines } => self.text_as_outlines = outlines,
+			ExportDialogMessage::ToggleAdvanced => self.advanced_expanded = !self.advanced_expanded,
 
 			ExportDialogMessage::Submit => {
 				let bounds = self.current_bounds();
@@ -241,29 +245,49 @@ impl LayoutHolder for ExportDialogMessageHandler {
 				.widget_instance(),
 		];
 
-		// Only vector formats keep text as text, which raster formats draw as pixels either way
-		let keeps_text = self.file_type.is_vector();
-		let text = vec![
-			TextLabel::new("Text").table_align(true).sizing(WidgetSizing::fixed(100)).widget_instance(),
+		let advanced = vec![
+			TextLabel::new("").table_align(true).sizing(WidgetSizing::fixed(100)).widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-			RadioInput::new(vec![
-				RadioEntryData::new("Editable")
-					.label("Editable")
-					.tooltip_label("Editable")
-					.tooltip_description("Keeps text as text, with the fonts it uses embedded, so it stays editable and selectable.")
-					.on_update(|_| ExportDialogMessage::TextAsOutlines { outlines: false }.into()),
-				RadioEntryData::new("Outlines")
-					.label("Outlines")
-					.tooltip_label("Outlines")
-					.tooltip_description("Converts text into the paths of its glyphs, which look the same anywhere without needing its fonts.")
-					.on_update(|_| ExportDialogMessage::TextAsOutlines { outlines: true }.into()),
-			])
-			.selected_index(Some(self.text_as_outlines as u32))
-			.disabled(!keeps_text)
-			.widget_instance(),
+			ParameterChainToggle::new("Advanced")
+				.expanded(self.advanced_expanded)
+				.tooltip_label("Advanced")
+				.tooltip_description("Shows or hides the less common export options.")
+				.on_update(|_| ExportDialogMessage::ToggleAdvanced.into())
+				.widget_instance(),
 		];
 
-		Layout(vec![LayoutGroup::row(export_type), LayoutGroup::row(resolution), LayoutGroup::row(export_area), LayoutGroup::row(text)])
+		let outline_text_description = "
+			Converts text in an SVG or PDF into the paths of its letters, which look the same anywhere without needing the font. Otherwise, text stays editable and selectable, with its fonts embedded.\n\
+			\n\
+			Text only stays editable if the graph doesn't already convert it to vector shapes. New text layers do that with a 'Text to Vector' node, so remove it from a layer to export its text as editable.
+			"
+		.trim();
+		let checkbox_id = CheckboxId::new();
+		let outline_text = vec![
+			TextLabel::new("Outline Text")
+				.tooltip_label("Outline Text")
+				.tooltip_description(outline_text_description)
+				.table_align(true)
+				.sizing(WidgetSizing::fixed(100))
+				.for_checkbox(checkbox_id)
+				.widget_instance(),
+			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+			CheckboxInput::new(self.text_as_outlines)
+				// Only vector formats keep text as text, which raster formats draw as pixels either way
+				.disabled(!self.file_type.is_vector())
+				.tooltip_label("Outline Text")
+				.tooltip_description(outline_text_description)
+				.on_update(|checkbox_input: &CheckboxInput| ExportDialogMessage::TextAsOutlines { outlines: checkbox_input.checked }.into())
+				.for_label(checkbox_id)
+				.widget_instance(),
+		];
+
+		let mut rows = vec![LayoutGroup::row(export_type), LayoutGroup::row(resolution), LayoutGroup::row(export_area), LayoutGroup::row(advanced)];
+		if self.advanced_expanded {
+			rows.push(LayoutGroup::row(outline_text));
+		}
+
+		Layout(rows)
 	}
 }
 

@@ -8,6 +8,7 @@ pub enum ExportDialogMessage {
 	ScaleFactor { factor: f64 },
 	ExportBounds { bounds: ExportBounds },
 	TextAsOutlines { outlines: bool },
+	ToggleAdvanced,
 
 	Submit,
 }
