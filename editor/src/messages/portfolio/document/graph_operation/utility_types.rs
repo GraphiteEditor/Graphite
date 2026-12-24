@@ -223,6 +223,7 @@ impl<'a> ModifyInputsContext<'a> {
 			.default_node_template();
 
 		// Build the chain `Text -> Text to Vector -> Transform -> Fill -> layer`
+		// TODO: Leave out the 'Text to Vector' node, keeping the text native, once the new compiler is the default and converts text where vector content is needed
 		let text_id = NodeId::new();
 		self.network_interface.insert_node(text_id, text, &[]);
 		self.network_interface.move_node_to_chain_start(&text_id, layer, &[], self.import);

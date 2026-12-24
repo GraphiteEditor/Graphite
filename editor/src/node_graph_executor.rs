@@ -455,6 +455,7 @@ impl NodeGraphExecutor {
 			render_mode: document.render_mode,
 			for_export: false,
 			for_eyedropper: false,
+			text_as_outlines: false,
 		};
 
 		// Execute the node graph
@@ -522,6 +523,7 @@ impl NodeGraphExecutor {
 			render_mode,
 			for_export: false,
 			for_eyedropper: true,
+			text_as_outlines: false,
 		};
 
 		// Execute the node graph
@@ -578,6 +580,7 @@ impl NodeGraphExecutor {
 			render_mode: graphene_std::vector::style::RenderMode::Normal,
 			for_export: true,
 			for_eyedropper: false,
+			text_as_outlines: export_config.text_as_outlines,
 		};
 
 		let interface = &document.network_interface;
@@ -1005,6 +1008,7 @@ impl NodeGraphExecutor {
 			render_mode: document.render_mode,
 			for_export: false,
 			for_eyedropper: false,
+			text_as_outlines: false,
 		};
 		let execution_id = self.queue_execution(render_config, None);
 		self.futures.push_back((

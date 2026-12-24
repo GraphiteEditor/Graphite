@@ -2013,6 +2013,8 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 		}
 	}
 
+	fill_unconverted_text_with_black(document);
+
 	// Noise Pattern and Mandelbrot once drew images cut off at a square, 100 units for a clipped Noise Pattern and 1 for Mandelbrot, where their
 	// patterns now fill the plane. An old Noise Pattern has a Clip toggle, after the primary input or first from before that input existed,
 	// and an old Mandelbrot lacks the primary input. Each takes the current inputs, with a square filled by its pattern where it was cut off.
@@ -2131,6 +2133,72 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 	// recorded leaves the opened document as the baseline rather than as a pile of changes to itself.
 	document.network_interface.discard_deltas();
 	document.require_whole_document_stage();
+}
+
+/// Keeps the look of text from when it drew in black without an appearance, by a black Fill on each wire leaving a Text node that isn't converted to vector content.
+/// Wires already leading to a Fill or Stroke are left alone, so upgrading a document again changes nothing.
+fn fill_unconverted_text_with_black(document: &mut DocumentMessageHandler) {
+	let Some(fill_definition) = resolve_document_node_type(&DefinitionIdentifier::ProtoNode(graphene_std::vector_nodes::fill::IDENTIFIER)) else {
+		return;
+	};
+	let unfilled_by = [
+		graphene_std::text::text_to_vector::IDENTIFIER,
+		graphene_std::text::text_to_vector_glyphs::IDENTIFIER,
+		graphene_std::vector_nodes::fill::IDENTIFIER,
+		graphene_std::vector_nodes::stroke::IDENTIFIER,
+	]
+	.map(DefinitionIdentifier::ProtoNode);
+
+	let text_nodes: Vec<(NodeId, Vec<NodeId>)> = document
+		.network_interface
+		.document_network()
+		.recursive_nodes()
+		.filter(|(_, node, path)| {
+			matches!(&node.implementation, DocumentNodeImplementation::ProtoNode(identifier) if *identifier == graphene_std::text::text::IDENTIFIER) && !document.network_interface.is_read_only(path)
+		})
+		.map(|(node_id, _, path)| (*node_id, path))
+		.collect();
+
+	for (text_id, network_path) in &text_nodes {
+		let mut consumers: Vec<InputConnector> = document
+			.network_interface
+			.outward_wires(network_path)
+			.and_then(|wires| wires.get(&OutputConnector::node(*text_id, 0)))
+			.cloned()
+			.unwrap_or_default();
+		consumers.retain(|consumer| {
+			let reference = consumer.node_id().and_then(|node_id| document.network_interface.reference(&node_id, network_path));
+			!reference.is_some_and(|reference| unfilled_by.contains(&reference))
+		});
+		if consumers.is_empty() {
+			continue;
+		}
+
+		let was_in_chain = document.network_interface.is_chain(text_id, network_path);
+		let position = document.network_interface.position(text_id, network_path);
+
+		let fill_id = NodeId::new();
+		document.network_interface.insert_node(fill_id, fill_definition.default_node_template(), network_path);
+		document
+			.network_interface
+			.set_input(&InputConnector::node_at_index(fill_id, 0), NodeInput::node(*text_id, 0), network_path);
+		for consumer in &consumers {
+			document.network_interface.set_input(consumer, NodeInput::node(fill_id, 0), network_path);
+		}
+
+		// Hidden text passes on its empty primary input, which a Fill can't take
+		if !document.network_interface.is_visible(text_id, network_path) {
+			document.network_interface.set_visibility(&fill_id, network_path, false);
+		}
+
+		// The Fill takes the text's place, and the text moves before it
+		if was_in_chain {
+			document.network_interface.force_set_upstream_to_chain(&fill_id, network_path);
+		} else if let Some(position) = position {
+			document.network_interface.set_absolute_position(&fill_id, position, network_path);
+			document.network_interface.set_absolute_position(text_id, position + IVec2::new(-7, 0), network_path);
+		}
+	}
 }
 
 /// Splices a rectangle filled with the pattern node's output onto the wires leaving it, covering the square from the origin of the pattern's space out to `size`.
@@ -5520,6 +5588,51 @@ mod tests {
 					"shape {shape} lost its letter tilt"
 				);
 			}
+		}
+	}
+
+	#[test]
+	fn unconverted_text_gains_a_black_fill() {
+		use graphene_std::NodeParameter;
+		use graphene_std::text::{text, text_to_vector};
+		use graphene_std::transform_nodes::transform;
+		use graphene_std::vector_nodes::fill;
+
+		let template = |identifier, source: Option<NodeId>| {
+			let mut template = resolve_document_node_type(&DefinitionIdentifier::ProtoNode(identifier))
+				.expect("the definition should exist")
+				.default_node_template();
+			if let Some(source) = source {
+				template.inputs[0] = NodeInput::node(source, 0);
+			}
+			template
+		};
+		let (drawn_text, drawn, converted_text, converter) = (NodeId(1), NodeId(2), NodeId(3), NodeId(4));
+		let nodes = vec![
+			(drawn_text, template(text::IDENTIFIER, None)),
+			(drawn, template(transform::IDENTIFIER, Some(drawn_text))),
+			(converted_text, template(text::IDENTIFIER, None)),
+			(converter, template(text_to_vector::IDENTIFIER, Some(converted_text))),
+		];
+		let unchanged_ids = nodes.iter().map(|(node_id, _)| (*node_id, *node_id)).collect();
+		let mut document = DocumentMessageHandler::default();
+		document.network_interface.insert_node_group(nodes, unchanged_ids, &[]);
+
+		// Upgrading again changes nothing more
+		for _ in 0..2 {
+			migrate(&mut document);
+
+			let network = document.network_interface.document_network();
+			assert_eq!(network.nodes.len(), 5, "only the text drawn as text gains a node");
+			assert_eq!(network.nodes[&converter].inputs[0], NodeInput::node(converted_text, 0));
+
+			let NodeInput::Node { node_id: fill_id, .. } = network.nodes[&drawn].inputs[0] else {
+				panic!("the drawn text should still be read from a node");
+			};
+			let fill_node = &network.nodes[&fill_id];
+			assert_eq!(fill_node.implementation, DocumentNodeImplementation::ProtoNode(fill::IDENTIFIER));
+			assert_eq!(fill_node.inputs[0], NodeInput::node(drawn_text, 0));
+			assert_eq!(fill_node.inputs[fill::PaintInput::INDEX].as_value(), Some(&TaggedValue::Color(Color::BLACK)));
 		}
 	}
 

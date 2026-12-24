@@ -2,3 +2,4 @@
 
 mod rasterize_v1;
 mod renames;
+mod text_v1;

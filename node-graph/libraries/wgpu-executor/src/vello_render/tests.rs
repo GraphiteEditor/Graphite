@@ -15536,3 +15536,182 @@ fn bevels_zoomed_far_in_light_their_slopes_smoothly() {
 		}
 	}
 }
+
+#[test]
+fn native_glyph_runs_match_outlined_text() {
+	use core_types::list::{ATTR_APPEARANCE, Item, List};
+	use core_types::{ATTR_FONT_SIZE, ATTR_LETTER_TILT, ATTR_MAX_WIDTH, ATTR_TEXT_ALIGN, ATTR_TRANSFORM};
+	use graphic_types::{Appearance, Coverage, Graphic};
+	use rendering::{Render, RenderParams};
+
+	let size = UVec2::new(320, 120);
+
+	let black_fill = Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(core_types::Color::BLACK)));
+
+	// Tilted, and wrapped into a justified last line so blank glyphs take the extra spacing
+	let text = Item::new_from_element("Glyph runs\nspace out".to_string())
+		.with_attribute(ATTR_FONT_SIZE, 36.)
+		.with_attribute(ATTR_LETTER_TILT, 12.)
+		.with_attribute(ATTR_MAX_WIDTH, 300.)
+		.with_attribute(ATTR_TEXT_ALIGN, text_nodes::TextAlign::JustifyAll)
+		.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(glam::DVec2::new(10., 10.)))
+		.with_attribute(ATTR_APPEARANCE, black_fill);
+
+	let outlined = text_nodes::shape_text_item(&text, false).expect("the fallback font shapes the text");
+	let text = List::new_from_item(text);
+
+	let render_params = RenderParams::default();
+	let Some(native) = render(size, |scene| {
+		assert!(scene.can_draw_glyphs(), "renders through the executor draw glyph runs natively");
+		text.render_to_vello(scene, DAffine2::IDENTITY, &render_params);
+	}) else {
+		return;
+	};
+	let Some(reference) = render(size, |scene| outlined.render_to_vello(scene, DAffine2::IDENTITY, &render_params)) else {
+		return;
+	};
+
+	let coverage = |pixels: &[[u8; 4]]| pixels.iter().filter(|pixel| pixel[3] > 127).count();
+	assert!(coverage(&reference) > 500, "the reference draws the text");
+
+	// Both fill the same outlines, so only antialiasing along their edges may differ
+	let differing = native.iter().zip(&reference).filter(|(a, b)| a[3].abs_diff(b[3]) > 64).count();
+	assert!(differing * 50 < coverage(&reference), "{differing} pixels differ out of {} covered", coverage(&reference));
+}
+
+#[test]
+fn native_glyph_runs_paint_like_outlined_text() {
+	use core_types::list::{Item, List};
+	use core_types::{ATTR_FONT_SIZE, ATTR_TRANSFORM};
+	use graphic_types::appearance::{CoverPlacement, stamp_coverage};
+	use graphic_types::vector_types::gradient::Gradient;
+	use graphic_types::vector_types::vector::style::Stroke as VectorStroke;
+	use graphic_types::{Coverage, Graphic};
+	use rendering::{Render, RenderParams};
+
+	let size = UVec2::new(320, 120);
+
+	// Scaled evenly, so the stroke's width is measured in a space the glyphs reach by a uniform scale
+	let mut text = Item::new_from_element("Painted".to_string())
+		.with_attribute(ATTR_FONT_SIZE, 40.)
+		.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale_angle_translation(glam::DVec2::splat(1.5), 0.1, glam::DVec2::new(10., 5.)));
+
+	let gradient_placement = DAffine2::from_scale_angle_translation(glam::DVec2::new(160., 50.), 0., glam::DVec2::ZERO);
+	let gradient = Item::new_from_element(Gradient::from(vec![
+		core_types::Color::from_rgbaf32_unchecked(1., 0., 0., 1.),
+		core_types::Color::from_rgbaf32_unchecked(0., 0., 1., 1.),
+	]))
+	.with_attribute(ATTR_TRANSFORM, gradient_placement);
+	stamp_coverage(&mut text, Coverage::new_fill(), Graphic::Gradient(gradient), CoverPlacement::Above);
+
+	let stroke = VectorStroke { weight: 3., ..Default::default() };
+	let stroke_paint = Graphic::ColorList(List::new_from_element(core_types::Color::from_rgbaf32_unchecked(0., 0.6, 0., 1.)));
+	stamp_coverage(&mut text, Coverage::new_stroke(&stroke), stroke_paint, CoverPlacement::Above);
+
+	let outlined = text_nodes::shape_text_item(&text, false).expect("the fallback font shapes the text");
+	let text = List::new_from_item(text);
+
+	let render_params = RenderParams::default();
+	let Some(native) = render(size, |scene| text.render_to_vello(scene, DAffine2::IDENTITY, &render_params)) else {
+		return;
+	};
+	let Some(reference) = render(size, |scene| outlined.render_to_vello(scene, DAffine2::IDENTITY, &render_params)) else {
+		return;
+	};
+
+	let covered = reference.iter().filter(|pixel| pixel[3] > 127).count();
+	assert!(covered > 500, "the reference draws the text");
+
+	// Strokes expand per glyph rather than along the compound outline, so only antialiasing along their edges may differ
+	let differing = (native.iter().zip(&reference)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 64)).count();
+	assert!(differing * 50 < covered, "{differing} pixels differ out of {covered} covered");
+}
+
+/// Asserts that native text draws like its outlines in every channel, up to the antialiasing along their edges.
+#[track_caller]
+fn assert_native_text_matches_outlines(case: &str, size: UVec2, native: &impl rendering::Render, outlined: &impl rendering::Render) {
+	let render_params = rendering::RenderParams::default();
+	let Some(native) = render(size, |scene| native.render_to_vello(scene, DAffine2::IDENTITY, &render_params)) else {
+		return;
+	};
+	let Some(reference) = render(size, |scene| outlined.render_to_vello(scene, DAffine2::IDENTITY, &render_params)) else {
+		return;
+	};
+
+	let covered = reference.iter().filter(|pixel| pixel[3] > 64).count();
+	assert!(covered > 500, "the reference draws the {case}");
+
+	let differing = (native.iter().zip(&reference)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 32)).count();
+	assert!(differing * 50 < covered, "{differing} pixels of the {case} differ out of {covered} covered");
+}
+
+#[test]
+fn thick_strokes_on_translucent_native_text_are_whole() {
+	use core_types::list::{Item, List};
+	use core_types::{ATTR_FONT_SIZE, ATTR_OPACITY, ATTR_TRANSFORM};
+	use graphic_types::appearance::{CoverPlacement, stamp_coverage};
+	use graphic_types::vector_types::vector::style::{Stroke as VectorStroke, StrokeJoin};
+	use graphic_types::{Coverage, Graphic};
+
+	let size = UVec2::new(240, 200);
+
+	// The stroke reaches 50 past letters with a font size of 20
+	let mut text = Item::new_from_element("Thick".to_string())
+		.with_attribute(ATTR_FONT_SIZE, 20.)
+		.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(glam::DVec2::new(95., 85.)));
+	let stroke = VectorStroke {
+		weight: 100.,
+		join: StrokeJoin::Round,
+		..Default::default()
+	};
+	stamp_coverage(
+		&mut text,
+		Coverage::new_stroke(&stroke),
+		Graphic::ColorList(List::new_from_element(core_types::Color::BLACK)),
+		CoverPlacement::Above,
+	);
+
+	let faded = text.clone().with_attribute(ATTR_OPACITY, 0.5);
+	let outlined = text_nodes::shape_text_item(&faded, false).expect("the fallback font shapes the text");
+	assert_native_text_matches_outlines("faded text", size, &List::new_from_item(faded), &outlined);
+
+	let outlined = text_nodes::shape_text_item(&text, false).expect("the fallback font shapes the text");
+	let faded_group = |content: Graphic| List::new_from_item(Item::new_from_element(Graphic::GraphicList(List::new_from_element(content))).with_attribute(ATTR_OPACITY, 0.5));
+	assert_native_text_matches_outlines("faded group of text", size, &faded_group(Graphic::Text(text)), &faded_group(Graphic::VectorList(outlined)));
+}
+
+#[test]
+fn translucent_native_text_stays_even_where_letters_overlap() {
+	use core_types::list::{Item, List};
+	use core_types::{ATTR_FONT_SIZE, ATTR_LETTER_SPACING, ATTR_TRANSFORM, Color};
+	use graphic_types::appearance::{CoverPlacement, stamp_coverage};
+	use graphic_types::vector_types::gradient::Gradient;
+	use graphic_types::vector_types::vector::style::Stroke as VectorStroke;
+	use graphic_types::{Coverage, Graphic};
+
+	let size = UVec2::new(240, 120);
+	let solid = |color: Color| Graphic::ColorList(List::new_from_element(color));
+	let blue = Color::from_rgbaf32_unchecked(0., 0., 1., 0.5);
+	let gradient =
+		Item::new_from_element(Gradient::from(vec![Color::BLACK.with_alpha(0.3), Color::BLACK.with_alpha(0.7)])).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(glam::DVec2::new(200., 100.)));
+	let stroke = Coverage::new_stroke(&VectorStroke { weight: 6., ..Default::default() });
+
+	let cases = [
+		("fill", vec![(Coverage::new_fill(), solid(blue))]),
+		("stroke", vec![(stroke.clone(), solid(blue))]),
+		("fill and stroke", vec![(Coverage::new_fill(), solid(Color::BLACK.with_alpha(0.4))), (stroke, solid(blue))]),
+		("gradient fill", vec![(Coverage::new_fill(), Graphic::Gradient(gradient))]),
+	];
+	for (case, paints) in cases {
+		let mut text = Item::new_from_element("MWMW".to_string())
+			.with_attribute(ATTR_FONT_SIZE, 72.)
+			.with_attribute(ATTR_LETTER_SPACING, -24.)
+			.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(glam::DVec2::new(10., 10.)));
+		for (coverage, paint) in paints {
+			stamp_coverage(&mut text, coverage, paint, CoverPlacement::Above);
+		}
+
+		let outlined = text_nodes::shape_text_item(&text, false).expect("the fallback font shapes the text");
+		assert_native_text_matches_outlines(case, size, &List::new_from_item(text), &outlined);
+	}
+}
