@@ -314,7 +314,9 @@ fn recorded_operations() -> Vec<String> {
 
 	let mut sink = RecordingSink::default();
 	preprocessor.apply(&mut sink, edits).expect("the edits apply");
-	sink.operations
+
+	// The standard library's path to `Arc` depends on the version of Rust
+	sink.operations.iter().map(|operation| operation.replace("alloc::rcs::arc::Arc", "alloc::sync::Arc")).collect()
 }
 
 const EXPECTED: &[&str] = &[
