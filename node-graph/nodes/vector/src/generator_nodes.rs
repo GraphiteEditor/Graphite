@@ -135,48 +135,27 @@ fn ellipse(
 }
 
 /// Generates a rectangle shape with the chosen width and height. It may also have rounded corners if desired.
-#[node_macro::node(category("Vector", "Shape", 1, 3), keywords("Quadrilateral", "Square"), icon("NodeRectangle"), inspector("rectangle_inspector"))]
+#[node_macro::node(category("Vector", "Shape", 1, 3), keywords("Quadrilateral", "Square"), icon("NodeRectangle"), inspector("rectangle_inspector"), version(2))]
 fn rectangle(
 	_: impl Ctx,
 	_primary: (),
-	/// How wide the rectangle is, centered on its origin. A negative width mirrors it, swapping the left and right corner radii.
+	/// How wide the rectangle is, centered on its origin. A negative width mirrors it, swapping its left and right corners.
 	#[unit(" px")]
 	#[default(100)]
 	width: Item<f64>,
-	/// How tall the rectangle is, centered on its origin. A negative height mirrors it, swapping the top and bottom corner radii.
+	/// How tall the rectangle is, centered on its origin. A negative height mirrors it, swapping its top and bottom corners.
 	#[unit(" px")]
 	#[default(100)]
 	height: Item<f64>,
-	/// How much to round the corners, as one value for all four or separate values clockwise from the top-left.
-	corner_radius: Item<BoxCorners>,
-	/// Whether to shrink the corner radii in proportion when neighboring corners would overlap along a short side, as CSS does, and treat negative radii as zero.
-	#[default(true)]
-	clamped: Item<bool>,
+	/// The radius that rounds each corner, as one value for all four or separate values clockwise from the top-left. If a radius is too large to fit along a side, every corner shrinks in proportion, like CSS `border-radius`.
+	corners: Item<BoxCorners>,
 	_individual_corner_radii: Item<bool>,
 ) -> Item<Vector> {
 	let size = DVec2::new(*width.element(), *height.element());
-	let radii = corner_radius.element().to_corner_values();
+	let radii = corners.element().to_corner_values();
 
 	let mirror = DVec2::new(if size.x < 0. { -1. } else { 1. }, if size.y < 0. { -1. } else { 1. });
-	let size = size * mirror;
-
-	// Scale down overlapping adjacent radii to fit, following the CSS spec: <https://drafts.csswg.org/css-backgrounds/#corner-overlap>
-	let radii = if *clamped.element() {
-		let radii = radii.map(|radius| radius.max(0.));
-
-		let mut scale_factor: f64 = 1.;
-		for i in 0..4 {
-			let side_length = if i % 2 == 0 { size.x } else { size.y };
-			let adjacent_corner_radius_sum = radii[i] + radii[(i + 1) % 4];
-			if side_length < adjacent_corner_radius_sum {
-				scale_factor = scale_factor.min((side_length / adjacent_corner_radius_sum).max(0.));
-			}
-		}
-
-		radii.map(|radius| radius * scale_factor)
-	} else {
-		radii
-	};
+	let size = size.abs();
 
 	let mut bezpath = shapes::rounded_rectangle_bezpath(size / -2., size / 2., radii);
 	if mirror != DVec2::ONE {
@@ -803,22 +782,54 @@ mod tests {
 	// A radius small enough to underflow leaves no direction from its anchor to the corner to put the handle along
 	#[test]
 	fn rectangle_with_a_vanishing_corner_radius() {
-		let rectangle = rectangle((), (), item(100.), item(100.), item(BoxCorners::from(vec![1e-160, 10., 0., 0.])), item(false), item(true));
+		let rectangle = rectangle((), (), item(100.), item(100.), item(BoxCorners::from(vec![1e-160, 10., 0., 0.])), item(true));
 		assert!(rectangle.element().positions().all(|position| position.is_finite()));
 	}
 
-	// A negative width mirrors the rectangle, rounding its corners inward as at the positive width
+	// The radii differ, so mirroring swaps them between corners
 	#[test]
-	fn rectangle_with_a_negative_width_keeps_its_rounded_corners() {
-		let anchors = |width: f64, clamped: bool| {
-			let rectangle = rectangle((), (), item(width), item(100.), item(BoxCorners::from(vec![30.])), item(clamped), item(false));
+	fn rectangle_with_a_negative_size_is_mirrored() {
+		let anchors = |width: f64, height: f64| {
+			let rectangle = rectangle((), (), item(width), item(height), item(BoxCorners::from(vec![5., 10., 15., 20.])), item(true));
 			rectangle.element().anchor_positions(&shared_paths_from_item_attributes(&rectangle))
 		};
 
-		for clamped in [false, true] {
-			let mirrored: Vec<DVec2> = anchors(50., clamped).into_iter().map(|position| position * DVec2::new(-1., 1.)).collect();
-			assert_eq!(anchors(-50., clamped), mirrored);
+		for mirror in [DVec2::new(-1., 1.), DVec2::new(1., -1.), DVec2::new(-1., -1.)] {
+			let mirrored: Vec<DVec2> = anchors(50., 100.).into_iter().map(|position| position * mirror).collect();
+			assert_eq!(anchors(50. * mirror.x, 100. * mirror.y), mirrored);
 		}
+	}
+
+	// Animating the size, even through zero, leaves every anchor and handle in place for the nodes that read them
+	#[test]
+	fn rectangle_anchor_and_handle_counts_depend_only_on_the_radii() {
+		let counts = |width: f64, height: f64, radii: [f64; 4]| {
+			let rectangle = rectangle((), (), item(width), item(height), item(BoxCorners::from(radii.to_vec())), item(true));
+			let anchors = rectangle.element().anchor_positions(&shared_paths_from_item_attributes(&rectangle)).len();
+			(anchors, rectangle.element().positions().count() - anchors)
+		};
+
+		for (width, height) in [(50., 100.), (-50., 100.), (1., 100.), (0., 100.), (50., 0.), (0., 0.)] {
+			assert_eq!(counts(width, height, [0.; 4]), (4, 0), "{width} by {height}");
+			assert_eq!(counts(width, height, [30., 0., 0., 0.]), (5, 2), "{width} by {height}");
+			assert_eq!(counts(width, height, [0., 5., 10., 0.]), (6, 4), "{width} by {height}");
+			assert_eq!(counts(width, height, [30.; 4]), (8, 8), "{width} by {height}");
+		}
+	}
+
+	#[test]
+	fn rectangle_corner_radii_are_kept_within_its_sides() {
+		let anchors = |radii: &[f64]| {
+			let rectangle = rectangle((), (), item(50.), item(100.), item(BoxCorners::from(radii.to_vec())), item(true));
+			rectangle.element().anchor_positions(&shared_paths_from_item_attributes(&rectangle))
+		};
+
+		// Radii too large for the shorter side shrink in proportion, and negative ones count as zero
+		assert_eq!(anchors(&[100.]), anchors(&[25.]));
+		assert_eq!(anchors(&[-30., 10., 10., 10.]), anchors(&[0., 10., 10., 10.]));
+
+		let infinite = anchors(&[f64::INFINITY]);
+		assert!(infinite.iter().zip(anchors(&[25.])).all(|(anchor, largest)| anchor.distance(largest) < 1e-9), "{infinite:?}");
 	}
 
 	#[test]

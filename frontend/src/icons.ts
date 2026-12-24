@@ -32,6 +32,7 @@ import KeyboardShift from "/../branding/assets/12x12-ui-general/keyboard-shift.s
 import KeyboardSpace from "/../branding/assets/12x12-ui-general/keyboard-space.svg";
 import KeyboardTab from "/../branding/assets/12x12-ui-general/keyboard-tab.svg";
 import License12px from "/../branding/assets/12x12-ui-general/license-12px.svg";
+import LinkCorners from "/../branding/assets/12x12-ui-general/link-corners.svg";
 import Link from "/../branding/assets/12x12-ui-general/link.svg";
 import Overlays from "/../branding/assets/12x12-ui-general/overlays.svg";
 import Remove from "/../branding/assets/12x12-ui-general/remove.svg";
@@ -85,6 +86,7 @@ const ICON_12X12_UI_GENERAL = {
 	KeyboardTab: { svg: KeyboardTab, size: 12 },
 	License12px: { svg: License12px, size: 12 },
 	Link: { svg: Link, size: 12 },
+	LinkCorners: { svg: LinkCorners, size: 12 },
 	Overlays: { svg: Overlays, size: 12 },
 	Remove: { svg: Remove, size: 12 },
 	RenderModeNormal: { svg: RenderModeNormal, size: 12 },
