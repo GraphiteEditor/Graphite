@@ -2539,16 +2539,17 @@ impl DocumentMessageHandler {
 
 	/// The document's artboards with their names, called "Artboard" while left unnamed, from the top of the Layers panel down.
 	pub fn artboard_names(&self) -> Vec<(LayerNodeIdentifier, String)> {
-		(self.metadata().all_layers())
-			.filter(|&layer| self.network_interface.is_artboard(&layer.to_node(), &[]))
-			.map(|layer| {
-				let name = (self.network_interface.node_metadata(&layer.to_node(), &[]))
-					.map(|node| node.persistent_metadata.display_name.clone())
-					.filter(|name| !name.is_empty())
-					.unwrap_or_else(|| "Artboard".to_string());
-				(layer, name)
-			})
-			.collect()
+		self.artboards_with_given_names().map(|(layer, name)| (layer, name.unwrap_or_else(|| "Artboard".to_string()))).collect()
+	}
+
+	/// Each artboard's layer with the name the user gave it, or `None` if it's unnamed.
+	pub fn artboards_with_given_names(&self) -> impl Iterator<Item = (LayerNodeIdentifier, Option<String>)> + '_ {
+		(self.metadata().all_layers()).filter(|&layer| self.network_interface.is_artboard(&layer.to_node(), &[])).map(|layer| {
+			let name = (self.network_interface.node_metadata(&layer.to_node(), &[]))
+				.map(|node| node.persistent_metadata.display_name.clone())
+				.filter(|name| !name.is_empty());
+			(layer, name)
+		})
 	}
 
 	pub fn breadcrumb_network_path(&self) -> &[NodeId] {

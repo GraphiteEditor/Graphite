@@ -167,7 +167,16 @@ pub fn render_pdf_document(content: &(impl Render + ?Sized), page: &PdfPage, ren
 
 		if let Some(artboards) = artboards {
 			let artboard_indices = pages.iter().filter_map(|(_, artboard_index)| *artboard_index);
-			document.set_outline(artboard_bookmarks(artboards, artboard_indices, metadata));
+			let names = bookmark_names(artboards, artboard_indices, metadata);
+
+			if !names.is_empty() {
+				let mut outline = krilla::outline::Outline::new();
+				for (page, name) in names.into_iter().enumerate() {
+					let destination = krilla::destination::XyzDestination::new(page, Point::from_xy(0., 0.));
+					outline.push_child(krilla::outline::OutlineNode::new(name, destination));
+				}
+				document.set_outline(outline);
+			}
 		}
 	}
 
@@ -179,22 +188,27 @@ pub fn render_pdf_document(content: &(impl Render + ?Sized), page: &PdfPage, ren
 	document.finish().map_err(|error| format!("The PDF could not be written: {error:?}"))
 }
 
-/// The bookmarks of the pages that the artboards at `indices` are on in turn, named after each artboard.
-fn artboard_bookmarks(artboards: &List<Artboard>, indices: impl Iterator<Item = usize>, metadata: &graphene_application_io::ExportMetadata) -> krilla::outline::Outline {
-	let mut outline = krilla::outline::Outline::new();
+/// The bookmark of each page that the artboards at `indices` are on in turn, or none for a single page or if any artboard is unnamed.
+/// Artboards sharing a name are numbered.
+fn bookmark_names(artboards: &List<Artboard>, indices: impl Iterator<Item = usize>, metadata: &graphene_application_io::ExportMetadata) -> Vec<String> {
+	let names: Option<Vec<&str>> = indices
+		.map(|index| {
+			// An artboard's own layer ends the path of the layers it sits in
+			let path = artboards.attribute::<NodeIdPath>(ATTR_EDITOR_LAYER_PATH, index)?;
+			let layer = path.0.element(path.0.len().checked_sub(1)?)?;
+			metadata.artboard_names.iter().find(|(artboard_layer, _)| artboard_layer == layer).map(|(_, name)| name.as_str())
+		})
+		.collect();
 
-	for (page, index) in indices.enumerate() {
-		// An artboard's own layer ends the path of the layers it sits in
-		let layer = (artboards.attribute::<NodeIdPath>(ATTR_EDITOR_LAYER_PATH, index)).and_then(|path| path.0.element(path.0.len().checked_sub(1)?).copied());
-		let name = (metadata.artboard_names.iter())
-			.find(|(artboard_layer, _)| Some(*artboard_layer) == layer)
-			.map_or_else(|| format!("Artboard {}", page + 1), |(_, name)| name.clone());
+	let Some(names) = names.filter(|names| names.len() > 1) else { return Vec::new() };
 
-		let destination = krilla::destination::XyzDestination::new(page, Point::from_xy(0., 0.));
-		outline.push_child(krilla::outline::OutlineNode::new(name, destination));
-	}
-
-	outline
+	let uses_of = |name: &str, names: &[&str]| names.iter().filter(|other| **other == name).count();
+	(names.iter().enumerate())
+		.map(|(page, name)| match uses_of(name, &names) {
+			1 => name.to_string(),
+			_ => format!("{name} {}", uses_of(name, &names[..=page])),
+		})
+		.collect()
 }
 
 /// What drawing every part of a document shares, including the streams drawn for its masks.
@@ -1074,6 +1088,33 @@ mod tests {
 		assert!(top_page.is_some() && top_page < bottom_page, "the artboard on top comes first: {top_page:?} {bottom_page:?}");
 		assert!(count(&pdf, b"Front") > 0 && count(&pdf, b"Back") > 0, "each page is bookmarked by its artboard's name");
 		assert!(count(&pdf, b"Poster") > 0, "the document is titled");
+	}
+
+	#[test]
+	fn pages_are_bookmarked_only_if_every_artboard_is_named() {
+		// The layer of each page's artboard, or `None` for one made by a node without a layer
+		let bookmarks = |layers: &[Option<u64>], names: &[(u64, &str)]| {
+			let mut artboards = List::new();
+			for layer in layers {
+				let artboard = Item::new_from_element(Artboard::new(List::new()));
+				artboards.push(match layer {
+					Some(layer) => artboard.with_attribute(ATTR_EDITOR_LAYER_PATH, NodeIdPath::from(vec![NodeId(1), NodeId(*layer)])),
+					None => artboard,
+				});
+			}
+			let metadata = graphene_application_io::ExportMetadata {
+				artboard_names: names.iter().map(|(layer, name)| (NodeId(*layer), name.to_string())).collect(),
+				..Default::default()
+			};
+			bookmark_names(&artboards, 0..layers.len(), &metadata)
+		};
+
+		assert!(bookmarks(&[Some(10), Some(20), None], &[]).is_empty(), "no artboard is named");
+		assert!(bookmarks(&[Some(10), Some(20)], &[(10, "Front")]).is_empty(), "a layer is unnamed");
+		assert!(bookmarks(&[Some(10), None], &[(10, "Front")]).is_empty(), "an artboard has no layer to name it");
+		assert!(bookmarks(&[Some(10)], &[(10, "Front")]).is_empty(), "there's a single page");
+		assert_eq!(bookmarks(&[Some(10), Some(20)], &[(10, "Front"), (20, "Back")]), ["Front", "Back"]);
+		assert_eq!(bookmarks(&[Some(10), Some(20), Some(10)], &[(10, "Poster"), (20, "Back")]), ["Poster 1", "Back", "Poster 2"]);
 	}
 
 	/// Gives a solid image for each one asked for, noting their sizes.

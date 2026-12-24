@@ -587,7 +587,7 @@ impl NodeGraphExecutor {
 			text_as_outlines: export_config.text_as_outlines,
 			metadata: Some(graphene_std::application_io::ExportMetadata {
 				title: export_config.name.clone(),
-				artboard_names: (document.artboard_names().into_iter()).map(|(layer, name)| (layer.to_node(), name)).collect(),
+				artboard_names: document.artboards_with_given_names().filter_map(|(layer, name)| Some((layer.to_node(), name?))).collect(),
 				area: Some(bounds),
 			}),
 		};

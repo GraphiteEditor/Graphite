@@ -55,7 +55,7 @@ pub enum ExportFormat {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ExportMetadata {
 	pub title: String,
-	/// The names of the artboards by the IDs of their layers, which a PDF's bookmarks of their pages take.
+	/// The names given to artboards by the IDs of their layers, leaving out unnamed ones, which a PDF's bookmarks of their pages take.
 	pub artboard_names: Vec<(NodeId, String)>,
 	/// The export's area in the document, which a PDF's page spans whatever the scale its images are rendered at.
 	pub area: Option<[DVec2; 2]>,
