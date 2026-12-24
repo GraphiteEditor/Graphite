@@ -3737,6 +3737,14 @@ enum PaintBrush {
 }
 
 impl PaintBrush {
+	/// The brush with a solid color made opaque, and the opacity taken from it.
+	fn split_opacity(self) -> (Self, f32) {
+		match self {
+			Self::Solid(color) => (Self::Solid(color.with_alpha(1.)), color.components[3]),
+			brush => (brush, 1.),
+		}
+	}
+
 	/// Draws what the paint covers with, by `draw` given each brush and the transform placing it in the shape's space. Draws nothing for [`Self::Clipped`].
 	fn draw(&self, scene: &mut VelloSceneBuilder, draw: impl Fn(&mut VelloSceneBuilder, SceneBrush<'_>, Option<kurbo::Affine>)) {
 		match self {
@@ -7269,6 +7277,26 @@ fn similarity_scale(transform: DAffine2) -> Option<f64> {
 	(uniform && scale > 0.).then_some(scale)
 }
 
+/// The color of a paint that draws as one solid color, with its fading applied, or `None` for any other paint.
+fn solid_paint_color(paint: &Graphic, for_mask: bool) -> Option<Color> {
+	match paint {
+		Graphic::Color(item) if paint_draws_by_its_colors(paint) => faded_paint_color(ItemRef::Item(item), for_mask),
+		Graphic::ColorList(list) if paint_draws_by_its_colors(paint) => composite_paint_colors(list, for_mask),
+		_ => None,
+	}
+}
+
+/// Whether a paint's transparency varies across what it covers, as a gradient's can. Glyphs are painted one by one, so this would show wherever they overlap,
+/// where a solid paint's can instead be given to all the glyphs as a group.
+fn paint_transparency_varies(paint: &Graphic, for_mask: bool) -> bool {
+	let gradient = match paint {
+		Graphic::Gradient(item) => ItemRef::Item(item),
+		Graphic::GradientList(list) => ItemRef::ListItem(list, 0),
+		_ => return false,
+	};
+	painted_gradient(gradient, for_mask).is_some_and(|(stops, _, opacity)| opacity < 1. || stops.iter().any(|stop| stop.color.a() < 1.))
+}
+
 /// Whether native glyph runs (or SVG text) can draw a text's fill and stroke exactly as its outlines would draw as vector geometry.
 /// `stroke_scale` is the uniform scale of the stroke's space relative to the text's layout, or `None` if that space stretches or skews.
 fn draws_natively(fill: PaintKind, stroke: Option<&graphic_types::vector_types::vector::style::Stroke>, stroke_paint: PaintKind, stroke_scale: Option<f64>) -> bool {
@@ -7735,6 +7763,19 @@ fn render_text_item_as_svg_text(item: ItemRef<'_, String>, render: &mut SvgRende
 			return false;
 		}
 
+		// A translucent paint is given to its glyphs as a group, so it stays even where they overlap. One text element can't group its fill apart from its stroke.
+		let drawn = |paint: Option<&'_ Graphic>| paint_kind(paint) != PaintKind::Nothing;
+		let both_drawn = drawn(paints.fill_paint) && paints.stroke.is_some() && drawn(paints.stroke_paint);
+		let translucent_color = |paint: Option<&Graphic>| paint.and_then(|paint| solid_paint_color(paint, render_params.for_mask)).filter(|color| color.a() < 1.);
+		let (translucent_fill, translucent_stroke) = (translucent_color(paints.fill_paint), translucent_color(paints.stroke_paint.filter(|_| paints.stroke.is_some())));
+		let paint_opacity = translucent_fill.or(translucent_stroke).map_or(1., |color| color.a());
+		if paint_opacity < 1. && both_drawn {
+			return false;
+		}
+		let opaque_paint = |color: Color| Graphic::ColorList(List::new_from_element(color.with_alpha(1.)));
+		let (opaque_fill, opaque_stroke) = (translucent_fill.map(opaque_paint), translucent_stroke.map(opaque_paint));
+		let (fill_paint, stroke_paint) = (opaque_fill.as_ref().or(paints.fill_paint), opaque_stroke.as_ref().or(paints.stroke_paint));
+
 		let (font, typesetting) = text_item_typesetting(item);
 		let Some((runs, layout_size)) = text_nodes::TextContext::with_thread_local(|ctx| {
 			let layout = ctx.layout_text(text, &font, typesetting)?;
@@ -7778,9 +7819,9 @@ fn render_text_item_as_svg_text(item: ItemRef<'_, String>, render: &mut SvgRende
 				None => format!(r#" {}="none""#, target.paint_attr()),
 			};
 
-			let mut paint_attributes = paint(paints.fill_paint, render, render_params, PaintTarget::Fill);
+			let mut paint_attributes = paint(fill_paint, render, render_params, PaintTarget::Fill);
 			if let Some(local_stroke) = paints.local_stroke()
-				&& paints.stroke_paint.is_some()
+				&& stroke_paint.is_some()
 			{
 				let stroke_render_params = RenderParams {
 					stroke_below: paints.stroke_below,
@@ -7788,7 +7829,7 @@ fn render_text_item_as_svg_text(item: ItemRef<'_, String>, render: &mut SvgRende
 				};
 				let shape = local_stroke.render(render, item_transform, item_transform, DAffine2::IDENTITY, bounds, &stroke_render_params, PaintTarget::Stroke);
 				paint_attributes.push_str(&shape);
-				paint_attributes.push_str(&paint(paints.stroke_paint, render, &stroke_render_params, PaintTarget::Stroke));
+				paint_attributes.push_str(&paint(stroke_paint, render, &stroke_render_params, PaintTarget::Stroke));
 			}
 
 			render.parent_tag(
@@ -7811,8 +7852,14 @@ fn render_text_item_as_svg_text(item: ItemRef<'_, String>, render: &mut SvgRende
 					}
 				},
 				|render| {
-					for run in runs.iter().filter(|run| !run.characters.is_empty()) {
-						render.leaf_node(run.markup(&paint_attributes));
+					let write_runs = |render: &mut SvgRender| {
+						for run in runs.iter().filter(|run| !run.characters.is_empty()) {
+							render.leaf_node(run.markup(&paint_attributes));
+						}
+					};
+					match paint_opacity < 1. {
+						true => render.parent_tag("g", |attributes| attributes.push("opacity", ((paint_opacity * 1000.).round() / 1000.).to_string()), write_runs),
+						false => write_runs(render),
 					}
 				},
 			);
@@ -7852,12 +7899,14 @@ struct TextPaints<'a> {
 	stroke_below: bool,
 	/// The uniform scale from the text's layout space to its stroke's space, or `None` if that space stretches or skews.
 	stroke_scale: Option<f64>,
+	/// Whether the transparency of either paint varies (see [`paint_transparency_varies`]).
+	transparency_varies: bool,
 }
 
 impl TextPaints<'_> {
 	/// Whether native glyph runs (or SVG text) can draw these paints exactly as the text's outlines would.
 	fn draw_natively(&self) -> bool {
-		draws_natively(paint_kind(self.fill_paint), self.stroke.as_ref(), paint_kind(self.stroke_paint), self.stroke_scale)
+		!self.transparency_varies && draws_natively(paint_kind(self.fill_paint), self.stroke.as_ref(), paint_kind(self.stroke_paint), self.stroke_scale)
 	}
 
 	/// How far the paints can reach past the text's layout box, in its layout space: the font size, since glyphs can overhang the box, and the stroke around them.
@@ -7905,6 +7954,9 @@ fn with_text_paints<R>(item: ItemRef<'_, String>, render_params: &RenderParams, 
 		.filter(|transform| transform_is_invertible(*transform))
 		.unwrap_or(content_transform);
 
+	let drawn_paints = [fill_paint, stroke_paint.filter(|_| stroke.is_some())];
+	let transparency_varies = drawn_paints.into_iter().flatten().any(|paint| paint_transparency_varies(paint, render_params.for_mask));
+
 	draw(TextPaints {
 		compositing,
 		fill_paint,
@@ -7912,6 +7964,7 @@ fn with_text_paints<R>(item: ItemRef<'_, String>, render_params: &RenderParams, 
 		stroke,
 		stroke_below,
 		stroke_scale: similarity_scale(stroke_space),
+		transparency_varies,
 	})
 }
 
@@ -7972,7 +8025,8 @@ fn render_text_item_to_vello(item: ItemRef<'_, String>, scene: &mut VelloSceneBu
 
 		// Glyphs are drawn in the text's layout space, so their brushes are placed relative to the whole transform
 		let brush_for = |paint: Option<&Graphic>| paint.map_or(PaintBrush::Nothing, |paint| paint_brush(paint, multiplied_transform, multiplied_transform, render_params.for_mask));
-		let (fill_brush, stroke_brush) = (brush_for(paints.fill_paint), brush_for(paints.stroke_paint));
+		let (fill_brush, fill_opacity) = brush_for(paints.fill_paint).split_opacity();
+		let (stroke_brush, stroke_opacity) = brush_for(paints.stroke_paint).split_opacity();
 		let local_stroke = paints.local_stroke().map(|stroke| to_kurbo_stroke(&stroke));
 
 		compositing.draw_with_effects(
@@ -7989,16 +8043,23 @@ fn render_text_item_to_vello(item: ItemRef<'_, String>, scene: &mut VelloSceneBu
 					return;
 				}
 
-				let draw_fill = |scene: &mut VelloSceneBuilder| {
-					fill_brush.draw(scene, |scene, brush, brush_transform| {
-						runs.iter().for_each(|run| run.draw(scene, GlyphPaintMode::Fill, affine, brush, brush_transform));
+				// A translucent paint is given to its glyphs as a group, so it stays even where they overlap
+				let draw_glyphs = |scene: &mut VelloSceneBuilder, mode: GlyphPaintMode, brush: &PaintBrush, opacity: f32| {
+					let translucent = opacity < 1.;
+					if translucent {
+						scene.push_layer(peniko::Fill::NonZero, peniko::Mix::Normal, opacity, kurbo::Affine::IDENTITY, &transformed_bounds);
+					}
+					brush.draw(scene, |scene, brush, brush_transform| {
+						runs.iter().for_each(|run| run.draw(scene, mode, affine, brush, brush_transform));
 					});
+					if translucent {
+						scene.pop_layer();
+					}
 				};
+				let draw_fill = |scene: &mut VelloSceneBuilder| draw_glyphs(scene, GlyphPaintMode::Fill, &fill_brush, fill_opacity);
 				let draw_stroke = |scene: &mut VelloSceneBuilder| {
 					let Some(local_stroke) = &local_stroke else { return };
-					stroke_brush.draw(scene, |scene, brush, brush_transform| {
-						runs.iter().for_each(|run| run.draw(scene, GlyphPaintMode::Stroke(local_stroke), affine, brush, brush_transform));
-					});
+					draw_glyphs(scene, GlyphPaintMode::Stroke(local_stroke), &stroke_brush, stroke_opacity);
 				};
 
 				if paints.stroke_below {
@@ -8429,6 +8490,30 @@ mod tests {
 			CoverPlacement::Above,
 		);
 		assert!(!text_svg_document(&List::new_from_item(dashed), true).contains("<text"));
+	}
+
+	#[test]
+	fn exported_translucent_text_fades_as_a_group() {
+		use graphic_types::appearance::{CoverPlacement, stamp_coverage};
+		use graphic_types::vector_types::vector::style::Stroke;
+
+		let translucent = Graphic::ColorList(List::new_from_element(Color::BLACK.with_alpha(0.5)));
+		let mut item = Item::new_from_element("Faded".to_string());
+		stamp_coverage(&mut item, Coverage::new_fill(), translucent, CoverPlacement::Above);
+
+		let exported = text_svg_document(&List::new_from_item(item.clone()), true);
+		assert!(exported.contains("<text ") && exported.contains(r#"opacity="0.5""#), "the text stays text in {exported}");
+		assert!(!exported.contains("fill-opacity"), "overlapping glyphs don't each fade in {exported}");
+
+		// One text element can't fade its fill apart from its stroke, so the outlines draw both
+		let stroke = Stroke { weight: 2., ..Default::default() };
+		stamp_coverage(
+			&mut item,
+			Coverage::new_stroke(&stroke),
+			Graphic::ColorList(List::new_from_element(Color::WHITE)),
+			CoverPlacement::Above,
+		);
+		assert!(!text_svg_document(&List::new_from_item(item), true).contains("<text"));
 	}
 
 	#[test]

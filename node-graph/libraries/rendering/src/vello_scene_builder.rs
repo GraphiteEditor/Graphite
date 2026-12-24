@@ -94,6 +94,7 @@ pub struct GlyphRunStyle<'b> {
 }
 
 /// Whether a glyph run's outlines are filled or stroked.
+#[derive(Clone, Copy)]
 pub enum GlyphPaintMode<'b> {
 	Fill,
 	Stroke(&'b Stroke),

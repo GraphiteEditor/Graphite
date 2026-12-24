@@ -15679,3 +15679,39 @@ fn thick_strokes_on_translucent_native_text_are_whole() {
 	let faded_group = |content: Graphic| List::new_from_item(Item::new_from_element(Graphic::GraphicList(List::new_from_element(content))).with_attribute(ATTR_OPACITY, 0.5));
 	assert_native_text_matches_outlines("faded group of text", size, &faded_group(Graphic::Text(text)), &faded_group(Graphic::VectorList(outlined)));
 }
+
+#[test]
+fn translucent_native_text_stays_even_where_letters_overlap() {
+	use core_types::list::{Item, List};
+	use core_types::{ATTR_FONT_SIZE, ATTR_LETTER_SPACING, ATTR_TRANSFORM, Color};
+	use graphic_types::appearance::{CoverPlacement, stamp_coverage};
+	use graphic_types::vector_types::gradient::Gradient;
+	use graphic_types::vector_types::vector::style::Stroke as VectorStroke;
+	use graphic_types::{Coverage, Graphic};
+
+	let size = UVec2::new(240, 120);
+	let solid = |color: Color| Graphic::ColorList(List::new_from_element(color));
+	let blue = Color::from_rgbaf32_unchecked(0., 0., 1., 0.5);
+	let gradient =
+		Item::new_from_element(Gradient::from(vec![Color::BLACK.with_alpha(0.3), Color::BLACK.with_alpha(0.7)])).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(glam::DVec2::new(200., 100.)));
+	let stroke = Coverage::new_stroke(&VectorStroke { weight: 6., ..Default::default() });
+
+	let cases = [
+		("fill", vec![(Coverage::new_fill(), solid(blue))]),
+		("stroke", vec![(stroke.clone(), solid(blue))]),
+		("fill and stroke", vec![(Coverage::new_fill(), solid(Color::BLACK.with_alpha(0.4))), (stroke, solid(blue))]),
+		("gradient fill", vec![(Coverage::new_fill(), Graphic::Gradient(gradient))]),
+	];
+	for (case, paints) in cases {
+		let mut text = Item::new_from_element("MWMW".to_string())
+			.with_attribute(ATTR_FONT_SIZE, 72.)
+			.with_attribute(ATTR_LETTER_SPACING, -24.)
+			.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(glam::DVec2::new(10., 10.)));
+		for (coverage, paint) in paints {
+			stamp_coverage(&mut text, coverage, paint, CoverPlacement::Above);
+		}
+
+		let outlined = text_nodes::shape_text_item(&text, false).expect("the fallback font shapes the text");
+		assert_native_text_matches_outlines(case, size, &List::new_from_item(text), &outlined);
+	}
+}
