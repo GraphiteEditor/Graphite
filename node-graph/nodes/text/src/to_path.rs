@@ -1,14 +1,22 @@
 use super::TypesettingConfig;
 use super::text_context::{TextContext, TextToVectorError};
-use core_types::blending::BlendMode;
-use core_types::list::{Item, List, NodeIdPath};
-use core_types::{
-	ATTR_BLEND_MODE, ATTR_EDITOR_LAYER_PATH, ATTR_FONT, ATTR_FONT_SIZE, ATTR_LETTER_SPACING, ATTR_LETTER_TILT, ATTR_LINE_HEIGHT, ATTR_MAX_HEIGHT, ATTR_MAX_WIDTH, ATTR_OPACITY, ATTR_OPACITY_FILL,
-	ATTR_TEXT_ALIGN, ATTR_TRANSFORM,
-};
+use core_types::list::{Item, ItemAttributeValues, List};
+use core_types::{ATTR_FONT, ATTR_FONT_SIZE, ATTR_LETTER_SPACING, ATTR_LETTER_TILT, ATTR_LINE_HEIGHT, ATTR_MAX_HEIGHT, ATTR_MAX_WIDTH, ATTR_TEXT_ALIGN, ATTR_TRANSFORM};
 use glam::{DAffine2, DVec2};
 use graphene_resource::Resource;
 use vector_types::Vector;
+
+/// The attributes that lay text out, which its outlines have no use for.
+const TYPOGRAPHY_ATTRIBUTES: [&str; 8] = [
+	ATTR_FONT,
+	ATTR_FONT_SIZE,
+	ATTR_LINE_HEIGHT,
+	ATTR_LETTER_SPACING,
+	ATTR_LETTER_TILT,
+	ATTR_MAX_WIDTH,
+	ATTR_MAX_HEIGHT,
+	ATTR_TEXT_ALIGN,
+];
 
 pub fn to_path(text: &str, font: &Resource, typesetting: TypesettingConfig, per_glyph_items: bool) -> Result<List<Vector>, TextToVectorError> {
 	TextContext::with_thread_local(|ctx| ctx.to_path(text, font, typesetting, per_glyph_items))
@@ -58,9 +66,9 @@ pub fn text_item_layout_bounds(item: &Item<String>) -> Option<[DVec2; 2]> {
 	(size != DVec2::ZERO).then_some([DVec2::ZERO, size])
 }
 
-/// Shapes a single styled string item into vector geometry, reading its font and typesetting from the item's
-/// attributes (as set by the 'Text' node) and re-applying its transform and blending attributes onto the produced
-/// paths. With `separate_glyphs`, each glyph becomes its own item; otherwise a single compound path is produced.
+/// Shapes a single styled string item into vector geometry, reading its font and typesetting from the item's attributes (as set by the 'Text' node)
+/// and carrying its other attributes, like its appearance and effects, onto the produced paths.
+/// With `separate_glyphs`, each glyph becomes its own item; otherwise a single compound path is produced.
 pub fn shape_text_item(item: &Item<String>, separate_glyphs: bool) -> Result<List<Vector>, TextToVectorError> {
 	let text = item.element();
 	if text.is_empty() {
@@ -70,30 +78,27 @@ pub fn shape_text_item(item: &Item<String>, separate_glyphs: bool) -> Result<Lis
 	let (font, typesetting) = item_font_and_typesetting(item)?;
 	let vectors = to_path(text, &font, typesetting, separate_glyphs)?;
 	let transform = item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
-	let layer_path = item.attribute::<NodeIdPath>(ATTR_EDITOR_LAYER_PATH).cloned();
-	let blend_mode = item.attribute::<BlendMode>(ATTR_BLEND_MODE).copied();
-	let opacity = item.attribute::<f64>(ATTR_OPACITY).copied();
-	let opacity_fill = item.attribute::<f64>(ATTR_OPACITY_FILL).copied();
+
+	let mut carried_attributes = ItemAttributeValues::new();
+	for key in item.attributes().keys().filter(|key| !TYPOGRAPHY_ATTRIBUTES.contains(key)) {
+		carried_attributes.insert_cloned_from(item.attributes(), key);
+	}
 
 	let mut result = List::new();
-	for mut produced in vectors.into_iter() {
+	for produced in vectors.into_iter() {
+		let local_transform = produced.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
+		let (vector, produced_attributes) = produced.into_parts();
+
+		// The outlines' own attributes, like their paths, override the text's
+		let mut attributes = carried_attributes.clone();
+		for key in produced_attributes.keys() {
+			attributes.insert_cloned_from(&produced_attributes, key);
+		}
 		if transform != DAffine2::IDENTITY {
-			let local = produced.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
-			produced.set_attribute(ATTR_TRANSFORM, transform * local);
+			attributes.insert(ATTR_TRANSFORM, transform * local_transform);
 		}
-		if let Some(layer_path) = &layer_path {
-			produced.set_attribute(ATTR_EDITOR_LAYER_PATH, layer_path.clone());
-		}
-		if let Some(blend_mode) = blend_mode {
-			produced.set_attribute(ATTR_BLEND_MODE, blend_mode);
-		}
-		if let Some(opacity) = opacity {
-			produced.set_attribute(ATTR_OPACITY, opacity);
-		}
-		if let Some(opacity_fill) = opacity_fill {
-			produced.set_attribute(ATTR_OPACITY_FILL, opacity_fill);
-		}
-		result.push(produced);
+
+		result.push(Item::from_parts(vector, attributes));
 	}
 
 	Ok(result)
@@ -111,4 +116,34 @@ pub fn shape_text_list(strings: &List<String>, separate_glyphs: bool) -> Result<
 	}
 
 	Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use core_types::ATTR_OPACITY;
+
+	#[test]
+	fn outlines_carry_every_attribute_but_the_typography() {
+		let transform = DAffine2::from_translation(DVec2::new(30., 20.));
+		let text = Item::new_from_element("Ab".to_string())
+			.with_attribute(ATTR_FONT_SIZE, 36.)
+			.with_attribute(ATTR_OPACITY, 0.5)
+			.with_attribute("custom", 7.)
+			.with_attribute(ATTR_TRANSFORM, transform);
+
+		for separate_glyphs in [false, true] {
+			let outlines = shape_text_item(&text, separate_glyphs).expect("the fallback font shapes the text");
+			assert_eq!(outlines.len(), if separate_glyphs { 2 } else { 1 });
+
+			for index in 0..outlines.len() {
+				assert_eq!(outlines.attribute::<f64>(ATTR_OPACITY, index), Some(&0.5));
+				assert_eq!(outlines.attribute::<f64>("custom", index), Some(&7.));
+				assert_eq!(outlines.attribute::<f64>(ATTR_FONT_SIZE, index), None);
+			}
+		}
+
+		let outline = shape_text_item(&text, false).expect("the fallback font shapes the text");
+		assert_eq!(outline.attribute::<DAffine2>(ATTR_TRANSFORM, 0), Some(&transform));
+	}
 }

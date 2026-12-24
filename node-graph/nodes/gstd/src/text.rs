@@ -1,8 +1,10 @@
 use core_types::consts::{DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT};
 use core_types::list::{Item, List};
-use core_types::{ATTR_FONT, ATTR_FONT_SIZE, ATTR_LETTER_SPACING, ATTR_LETTER_TILT, ATTR_LINE_HEIGHT, ATTR_MAX_HEIGHT, ATTR_MAX_WIDTH, ATTR_TEXT_ALIGN, Ctx};
+use core_types::{ATTR_FONT, ATTR_FONT_SIZE, ATTR_LETTER_SPACING, ATTR_LETTER_TILT, ATTR_LINE_HEIGHT, ATTR_MAX_HEIGHT, ATTR_MAX_WIDTH, ATTR_TEXT_ALIGN, ATTR_TRANSFORM, Ctx};
+use glam::DAffine2;
 use graph_craft::application_io::resource::Resource;
 use graphic_types::Vector;
+use graphic_types::graphic::bake_transform_into_attributes;
 pub use text_nodes::*;
 
 /// Produces a styled text string carrying all typographic attributes.
@@ -125,5 +127,19 @@ fn text_to_vector_glyphs(
 	/// A styled text string produced by the **Text** node (or any other string source).
 	string: Item<String>,
 ) -> Result<List<Vector>, TextToVectorError> {
-	shape_text_item(&string, true)
+	let text_transform: DAffine2 = string.attribute_cloned_or_default(ATTR_TRANSFORM);
+	let glyphs = shape_text_item(&string, true)?;
+	if !text_transform.matrix2.determinant().is_normal() {
+		return Ok(glyphs);
+	}
+
+	// Each glyph sits at its own origin, so the text's paints and effects are moved back by it to stay in place across the whole text
+	Ok(glyphs
+		.into_iter()
+		.map(|mut glyph| {
+			let glyph_origin = text_transform.inverse() * glyph.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
+			bake_transform_into_attributes(glyph.attributes_mut(), glyph_origin.inverse());
+			glyph
+		})
+		.collect())
 }
