@@ -4644,7 +4644,7 @@ impl Render for Graphic {
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => collect_gradient_items_metadata(std::iter::once(ItemRef::Item(item)), metadata, element_id),
 			Graphic::Generator(_) => (),
-			Graphic::Text(item) => collect_text_items_metadata(std::iter::once(ItemRef::Item(item)), metadata, footprint, element_id),
+			Graphic::Text(item) => collect_text_items_metadata(std::iter::once(ItemRef::Item(item)), metadata, footprint, element_id, inherited_appearance),
 			Graphic::GraphicList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
 			Graphic::VectorList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
 			Graphic::ImageList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
@@ -4667,7 +4667,7 @@ impl Render for Graphic {
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => add_gradient_item_click_targets(ItemRef::Item(item), click_targets),
 			Graphic::Generator(_) => (),
-			Graphic::Text(item) => add_text_item_click_targets(ItemRef::Item(item), click_targets),
+			Graphic::Text(item) => add_text_item_click_targets(ItemRef::Item(item), click_targets, inherited_appearance),
 			Graphic::GraphicList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
 			Graphic::VectorList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
 			Graphic::ImageList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
@@ -4690,7 +4690,7 @@ impl Render for Graphic {
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => add_gradient_item_outline_targets(ItemRef::Item(item), outlines),
 			Graphic::Generator(_) => (),
-			Graphic::Text(item) => add_text_item_click_targets(ItemRef::Item(item), outlines),
+			Graphic::Text(item) => add_text_item_outline_targets(ItemRef::Item(item), outlines, inherited_appearance),
 			Graphic::GraphicList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
 			Graphic::VectorList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
 			Graphic::ImageList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
@@ -5692,7 +5692,7 @@ fn collect_vector_items_metadata<'a>(
 
 			// Outlines trace the source geometry as drawn (actual letterforms, open paths left open)
 			let mut outlines_unwrapped = Vec::new();
-			extend_targets_from_vector(&mut outlines_unwrapped, appearance, item, item_relative_transform, false);
+			extend_outline_targets_from_vector(&mut outlines_unwrapped, appearance, item, item_relative_transform);
 			let outlines: Vec<Arc<ClickTarget>> = outlines_unwrapped.into_iter().map(Arc::new).collect();
 
 			// Use click-target override if the item provides one (e.g. 'Text' node's per-glyph bboxes), otherwise the click targets are the outlines, closed where filled
@@ -5766,10 +5766,26 @@ fn add_vector_item_click_targets(item: ItemRef<'_, Vector>, click_targets: &mut 
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
 
-	// Use click-target override geometry if the item provides one (e.g. 'Text' node's per-glyph bounding boxes)
+	extend_click_targets_from_vector(click_targets, appearance, item, transform);
+}
+
+/// Appends where an item is clicked: its click-target override if it provides one (e.g. 'Text' node's per-glyph bounding boxes), otherwise its geometry, closed where filled.
+fn extend_click_targets_from_vector(targets: &mut Vec<ClickTarget>, appearance: Option<&Appearance>, item: ItemRef<'_, Vector>, transform: DAffine2) {
 	match item.attribute::<BezPath>(ATTR_EDITOR_CLICK_TARGET) {
-		Some(override_path) => extend_targets_from_bezpaths(click_targets, appearance, &split_bezpath_contours(override_path), transform),
-		None => extend_targets_from_vector(click_targets, appearance, item, transform, true),
+		Some(override_path) => extend_targets_from_bezpaths(targets, appearance, &split_bezpath_contours(override_path), transform),
+		None => extend_targets_from_vector(targets, appearance, item, transform, true),
+	}
+}
+
+/// Appends an item's geometry as drawn, or its click-target override if it has no geometry to outline, like text of only spaces.
+fn extend_outline_targets_from_vector(targets: &mut Vec<ClickTarget>, appearance: Option<&Appearance>, item: ItemRef<'_, Vector>, transform: DAffine2) {
+	let target_count = targets.len();
+	extend_targets_from_vector(targets, appearance, item, transform, false);
+
+	if targets.len() == target_count
+		&& let Some(override_path) = item.attribute::<BezPath>(ATTR_EDITOR_CLICK_TARGET)
+	{
+		extend_targets_from_bezpaths(targets, appearance, &split_bezpath_contours(override_path), transform);
 	}
 }
 
@@ -5778,7 +5794,7 @@ fn add_vector_item_outline_targets(item: ItemRef<'_, Vector>, outlines: &mut Vec
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
 
-	extend_targets_from_vector(outlines, appearance, item, transform, false);
+	extend_outline_targets_from_vector(outlines, appearance, item, transform);
 }
 
 impl Render for List<Vector> {
@@ -8093,10 +8109,17 @@ fn text_item_as_vectors(item: ItemRef<'_, String>) -> Option<List<Vector>> {
 
 /// The metadata pass over a run of text items. Click targets are baked relative to the first item's transform,
 /// which `Graphic::collect_metadata` records as `local_transforms[element_id]`.
-fn collect_text_items_metadata<'a>(items: impl Iterator<Item = ItemRef<'a, String>>, metadata: &mut RenderMetadata, footprint: Footprint, caller_element_id: Option<NodeId>) {
+fn collect_text_items_metadata<'a>(
+	items: impl Iterator<Item = ItemRef<'a, String>>,
+	metadata: &mut RenderMetadata,
+	footprint: Footprint,
+	caller_element_id: Option<NodeId>,
+	inherited_appearance: Option<&Appearance>,
+) {
 	let mut item_zero_transform = None;
 
 	let mut accumulated_click_targets: HashMap<NodeId, Vec<Arc<ClickTarget>>> = HashMap::new();
+	let mut accumulated_outlines: HashMap<NodeId, Vec<Arc<ClickTarget>>> = HashMap::new();
 
 	for item in items {
 		// The first item's transform is the reference all targets bake against
@@ -8113,27 +8136,62 @@ fn collect_text_items_metadata<'a>(items: impl Iterator<Item = ItemRef<'a, Strin
 		let Some((size, item_transform)) = text_item_size_and_transform(item) else { continue };
 		let item_to_item_zero = transform_relative_to(item_zero_transform, item_transform);
 
-		let mut target = ClickTarget::new_with_path(rectangle_path(DVec2::ZERO, size), 0.);
-		target.apply_transform(item_to_item_zero);
-		accumulated_click_targets.entry(element_id).or_default().push(Arc::new(target));
+		let TextTargets { click_targets, outlines } = text_item_targets(item, inherited_appearance, size, item_to_item_zero);
+		accumulated_click_targets.entry(element_id).or_default().extend(click_targets.into_iter().map(Arc::new));
+		accumulated_outlines.entry(element_id).or_default().extend(outlines.into_iter().map(Arc::new));
 
 		// Surfaced like the outlines' `editor:text_frame` so tools treat the layer as text, with the first item's frame for the Text tool's drag cage
 		metadata.text_frames.entry(element_id).or_insert(item_to_item_zero * DAffine2::from_scale(size));
 	}
 
-	// One rectangle per text item, reused for the selection outline (there's no letterform geometry to outline at this stage).
 	for (element_id, targets) in accumulated_click_targets {
-		metadata.outlines.insert(element_id, targets.clone());
 		metadata.click_targets.insert(element_id, targets);
+	}
+	for (element_id, targets) in accumulated_outlines {
+		metadata.outlines.insert(element_id, targets);
 	}
 }
 
-/// Collects one text item's laid-out rectangle as a click target.
-fn add_text_item_click_targets(item: ItemRef<'_, String>, click_targets: &mut Vec<ClickTarget>) {
+/// Where a text item is clicked, and the outlines it's drawn with when selected.
+struct TextTargets {
+	click_targets: Vec<ClickTarget>,
+	outlines: Vec<ClickTarget>,
+}
+
+/// The targets of a text item laid out in a box of `size` that `transform` places, the same as its letters have as vector content.
+/// Empty text, or text its font can't shape, is clicked and outlined by its box.
+fn text_item_targets(item: ItemRef<'_, String>, inherited_appearance: Option<&Appearance>, size: DVec2, transform: DAffine2) -> TextTargets {
+	let appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
+	let (mut click_targets, mut outlines) = (Vec::new(), Vec::new());
+
+	let letters = text_item_as_vectors(item).unwrap_or_default();
+	for index in 0..letters.len() {
+		let letters = ItemRef::ListItem(&letters, index);
+		extend_click_targets_from_vector(&mut click_targets, appearance, letters, transform);
+		extend_outline_targets_from_vector(&mut outlines, appearance, letters, transform);
+	}
+
+	let layout_box = || {
+		let mut target = ClickTarget::new_with_path(rectangle_path(DVec2::ZERO, size), 0.);
+		target.apply_transform(transform);
+		vec![target]
+	};
+	TextTargets {
+		click_targets: if click_targets.is_empty() { layout_box() } else { click_targets },
+		outlines: if outlines.is_empty() { layout_box() } else { outlines },
+	}
+}
+
+/// Collects the click targets of one text item's letters.
+fn add_text_item_click_targets(item: ItemRef<'_, String>, click_targets: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
 	let Some((size, transform)) = text_item_size_and_transform(item) else { return };
-	let mut target = ClickTarget::new_with_path(rectangle_path(DVec2::ZERO, size), 0.);
-	target.apply_transform(transform);
-	click_targets.push(target);
+	click_targets.extend(text_item_targets(item, inherited_appearance, size, transform).click_targets);
+}
+
+/// Collects one text item's letters as outline targets.
+fn add_text_item_outline_targets(item: ItemRef<'_, String>, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	let Some((size, transform)) = text_item_size_and_transform(item) else { return };
+	outlines.extend(text_item_targets(item, inherited_appearance, size, transform).outlines);
 }
 
 impl Render for List<String> {
@@ -8147,13 +8205,25 @@ impl Render for List<String> {
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, caller_element_id: Option<NodeId>, _inherited_appearance: Option<&Appearance>) {
-		collect_text_items_metadata((0..self.len()).map(|index| ItemRef::ListItem(self, index)), metadata, footprint, caller_element_id);
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, caller_element_id: Option<NodeId>, inherited_appearance: Option<&Appearance>) {
+		collect_text_items_metadata(
+			(0..self.len()).map(|index| ItemRef::ListItem(self, index)),
+			metadata,
+			footprint,
+			caller_element_id,
+			inherited_appearance,
+		);
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, _inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
 		for index in 0..self.len() {
-			add_text_item_click_targets(ItemRef::ListItem(self, index), click_targets);
+			add_text_item_click_targets(ItemRef::ListItem(self, index), click_targets, inherited_appearance);
+		}
+	}
+
+	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+		for index in 0..self.len() {
+			add_text_item_outline_targets(ItemRef::ListItem(self, index), outlines, inherited_appearance);
 		}
 	}
 }
@@ -8431,6 +8501,43 @@ mod tests {
 			for (text_edge, outline_edge) in text_bounds.iter().zip(outline_bounds) {
 				assert!((text_edge - outline_edge).abs() < 0.5, "the {case} text spans {text_bounds:?} but its outlines span {outline_bounds:?}");
 			}
+		}
+	}
+
+	#[test]
+	fn text_is_clicked_and_outlined_like_its_letters() {
+		let layer = NodeId(1);
+		fn metadata_of(content: &impl Render, layer: NodeId) -> RenderMetadata {
+			let mut metadata = RenderMetadata::default();
+			content.collect_metadata(&mut metadata, Footprint::default(), Some(layer), None);
+			metadata
+		}
+		let bounds = |targets: &HashMap<NodeId, Vec<Arc<ClickTarget>>>| targets[&layer].iter().filter_map(|target| target.bounding_box()).reduce(Quad::combine_bounds).unwrap();
+		let hits = |metadata: &RenderMetadata, point: DVec2| metadata.click_targets[&layer].iter().any(|target| target.intersect_point(point, DAffine2::IDENTITY));
+
+		// The second line is short, leaving most of its width empty
+		let text = Item::new_from_element("no caps\nno".to_string())
+			.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(10., 10.)))
+			.with_attribute(ATTR_APPEARANCE, black_fill());
+		let letters = text_nodes::shape_text_item(&text, false).expect("the fallback font shapes the text");
+		let (of_text, of_letters) = (metadata_of(&List::new_from_item(text), layer), metadata_of(&letters, layer));
+		assert_eq!(bounds(&of_text.outlines), bounds(&of_letters.outlines));
+		assert_eq!(bounds(&of_text.click_targets), bounds(&of_letters.click_targets));
+		assert!(of_text.text_frames[&layer].abs_diff_eq(of_letters.text_frames[&layer], 1e-6));
+
+		let frame = of_text.text_frames[&layer];
+		for (corner, expected) in [(DVec2::new(0.1, 0.35), true), (DVec2::new(0.9, 0.85), false)] {
+			let point = frame.transform_point2(corner);
+			assert_eq!((hits(&of_text, point), hits(&of_letters, point)), (expected, expected), "clicking at {corner} of the text area");
+		}
+
+		// Spaces have no letters, so their whole area is clicked and outlined
+		let spaces = Item::new_from_element("   ".to_string());
+		let letters = text_nodes::shape_text_item(&spaces, false).expect("the fallback font shapes the text");
+		for metadata in [metadata_of(&List::new_from_item(spaces), layer), metadata_of(&letters, layer)] {
+			let area = (metadata.text_frames[&layer] * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box();
+			assert!(area[1].x > 1., "spaces take up room");
+			assert_eq!((bounds(&metadata.click_targets), bounds(&metadata.outlines)), (area, area));
 		}
 	}
 
