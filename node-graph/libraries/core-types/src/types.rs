@@ -203,8 +203,13 @@ fn migrate_type_name<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resul
 		("raster_types::raster_types::Raster<raster_types::raster_types::gpu::GPU>", "raster_types::raster_types::gpu::Brushwork"),
 	];
 
+	// The standard library's path to `Arc` depends on the version of Rust, so whichever was stored becomes the one this build uses
+	const ARC_PATHS: [&str; 2] = ["alloc::sync::Arc", "alloc::rcs::arc::Arc"];
+	let current_arc_path = std::any::type_name::<std::sync::Arc<()>>().trim_end_matches("<()>");
+	let arc_replacements = ARC_PATHS.iter().map(|path| (*path, current_arc_path));
+
 	let name = String::deserialize(deserializer)?;
-	Ok(Cow::Owned(RENAMED.iter().fold(name, |name, (old, new)| name.replace(old, new))))
+	Ok(Cow::Owned(RENAMED.into_iter().chain(arc_replacements).fold(name, |name, (old, new)| name.replace(old, new))))
 }
 
 impl std::hash::Hash for TypeDescriptor {
@@ -539,6 +544,20 @@ impl std::fmt::Display for Type {
 			Type::Fn(_, return_value) => write!(f, "{return_value}"),
 			Type::Item(element) => write!(f, "{element}"),
 			Type::List(element) => write!(f, "{element}[]"),
+		}
+	}
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn stored_call_arguments_match_whichever_version_of_rust_named_them() {
+		for arc_path in ["alloc::sync::Arc", "alloc::rcs::arc::Arc"] {
+			let stored = format!(r#"{{"Concrete":{{"name":"core::option::Option<{arc_path}<core_types::context::OwnedContextImpl>>","alias":null}}}}"#);
+			let call_argument: Type = serde_json::from_str(&stored).expect("the stored type deserializes");
+			assert_eq!(call_argument, concrete!(crate::Context), "stored by a build naming it `{arc_path}`");
 		}
 	}
 }

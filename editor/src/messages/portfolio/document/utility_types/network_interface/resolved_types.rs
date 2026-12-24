@@ -318,7 +318,8 @@ impl NodeNetworkInterface {
 						self.potential_valid_input_types(input_connector, network_path)
 							.into_iter()
 							.min_by_key(|ty| ty.nested_type().identifier_name())
-					}).unwrap_or(concrete!(()))
+					})
+					.unwrap_or(concrete!(()))
 			}
 			TypeSource::Error(e) => {
 				log::error!("Error getting tagged_value_from_input for {input_connector:?} {e}");

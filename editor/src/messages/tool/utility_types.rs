@@ -308,54 +308,63 @@ impl ToolData {
 
 		let tool_groups_layout = list_tools_in_groups()
 			.iter()
-			.map(|tool_group|
+			.map(|tool_group| {
 				tool_group
 					.iter()
 					.filter_map(|tool_availability| {
-						if !brush_tool && let ToolRole::Normal(tool) = tool_availability && tool.tool_type() == ToolType::Brush {
+						if !brush_tool
+							&& let ToolRole::Normal(tool) = tool_availability
+							&& tool.tool_type() == ToolType::Brush
+						{
 							return None;
 						}
 
 						Some(match tool_availability {
-							ToolRole::Normal(tool) =>
-								ToolEntry::new(tool.tool_type(), tool.icon_name())
-									.tooltip_label(tool.tooltip_label())
-									.tooltip_description(tool.tooltip_description())
-									.tooltip_shortcut(action_shortcut!(tool_type_to_activate_tool_message(tool.tool_type()))),
-							ToolRole::Shape(shape) =>
-								ToolEntry::new(shape.tool_type(), shape.icon_name())
-									.tooltip_label(shape.tooltip_label())
-									.tooltip_description(shape.tooltip_description())
-									.tooltip_shortcut(action_shortcut!(tool_type_to_activate_tool_message(shape.tool_type()))),
+							ToolRole::Normal(tool) => ToolEntry::new(tool.tool_type(), tool.icon_name())
+								.tooltip_label(tool.tooltip_label())
+								.tooltip_description(tool.tooltip_description())
+								.tooltip_shortcut(action_shortcut!(tool_type_to_activate_tool_message(tool.tool_type()))),
+							ToolRole::Shape(shape) => ToolEntry::new(shape.tool_type(), shape.icon_name())
+								.tooltip_label(shape.tooltip_label())
+								.tooltip_description(shape.tooltip_description())
+								.tooltip_shortcut(action_shortcut!(tool_type_to_activate_tool_message(shape.tool_type()))),
 						})
 					})
 					.collect::<Vec<_>>()
-			)
+			})
 			.filter(|group| !group.is_empty())
 			.flat_map(|group| {
 				let separator = std::iter::once(Separator::new(SeparatorStyle::Section).direction(SeparatorDirection::Vertical).widget_instance());
-				let buttons = group.into_iter().map(|ToolEntry { tooltip_label, tooltip_description, tooltip_shortcut, tool_type, icon_name }| {
-					IconButton::new(icon_name, 32)
-						.disabled(false)
-						.emphasized(match tool_type {
-							ToolType::Line | ToolType::Ellipse | ToolType::Rectangle => { self.active_shape_type.is_some() && active_tool == tool_type }
-							_ => active_tool == tool_type,
-						})
-						.tooltip_label(tooltip_label.clone())
-						.tooltip_description(tooltip_description)
-						.tooltip_shortcut(tooltip_shortcut)
-						.on_update(move |_| {
-							match tool_type {
-								ToolType::Line => ToolMessage::ActivateToolShapeLine.into(),
-								ToolType::Rectangle => ToolMessage::ActivateToolShapeRectangle.into(),
-								ToolType::Ellipse => ToolMessage::ActivateToolShapeEllipse.into(),
-								ToolType::Shape => ToolMessage::ActivateToolShape.into(),
-								_ => ToolMessage::ActivateTool { tool_type }.into(),
-								// _ => if !tooltip_description.contains("Coming soon.") { ToolMessage::ActivateTool { tool_type }.into() } else { Message::NoOp },
-							}
-						})
-						.widget_instance()
-				});
+				let buttons = group.into_iter().map(
+					|ToolEntry {
+					     tooltip_label,
+					     tooltip_description,
+					     tooltip_shortcut,
+					     tool_type,
+					     icon_name,
+					 }| {
+						IconButton::new(icon_name, 32)
+							.disabled(false)
+							.emphasized(match tool_type {
+								ToolType::Line | ToolType::Ellipse | ToolType::Rectangle => self.active_shape_type.is_some() && active_tool == tool_type,
+								_ => active_tool == tool_type,
+							})
+							.tooltip_label(tooltip_label.clone())
+							.tooltip_description(tooltip_description)
+							.tooltip_shortcut(tooltip_shortcut)
+							.on_update(move |_| {
+								match tool_type {
+									ToolType::Line => ToolMessage::ActivateToolShapeLine.into(),
+									ToolType::Rectangle => ToolMessage::ActivateToolShapeRectangle.into(),
+									ToolType::Ellipse => ToolMessage::ActivateToolShapeEllipse.into(),
+									ToolType::Shape => ToolMessage::ActivateToolShape.into(),
+									_ => ToolMessage::ActivateTool { tool_type }.into(),
+									// _ => if !tooltip_description.contains("Coming soon.") { ToolMessage::ActivateTool { tool_type }.into() } else { Message::NoOp },
+								}
+							})
+							.widget_instance()
+					},
+				);
 
 				separator.chain(buttons)
 			})
