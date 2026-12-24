@@ -2,6 +2,7 @@ use crate::messages::frontend::utility_types::{ExportBounds, FileType};
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::prelude::*;
+use graphene_std::renderer::pdf::DEFERRED_IMAGE_DPI;
 
 #[derive(ExtractField)]
 pub struct ExportDialogMessageContext<'a> {
@@ -12,7 +13,10 @@ pub struct ExportDialogMessageContext<'a> {
 #[derive(Debug, Clone, ExtractField)]
 pub struct ExportDialogMessageHandler {
 	pub file_type: FileType,
+	/// How many pixels a raster export gives each document unit.
 	pub scale_factor: f64,
+	/// The resolution, in dots per inch, of the images in a PDF export.
+	pub pdf_resolution: f64,
 	pub bounds: ExportBounds,
 	/// Whether the bounds were picked in the dialog, rather than left at the default of the file type, which a change of file type replaces.
 	pub bounds_chosen: bool,
@@ -30,6 +34,7 @@ impl Default for ExportDialogMessageHandler {
 		Self {
 			file_type: Default::default(),
 			scale_factor: 1.,
+			pdf_resolution: DEFERRED_IMAGE_DPI,
 			bounds: Default::default(),
 			bounds_chosen: false,
 			text_as_outlines: false,
@@ -53,6 +58,7 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 				}
 			}
 			ExportDialogMessage::ScaleFactor { factor } => self.scale_factor = factor,
+			ExportDialogMessage::PdfResolution { dots_per_inch } => self.pdf_resolution = dots_per_inch,
 			ExportDialogMessage::ExportBounds { bounds } => {
 				self.bounds = bounds;
 				self.bounds_chosen = true;
@@ -70,7 +76,10 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 				responses.add_front(PortfolioMessage::SubmitDocumentExport {
 					name: portfolio.active_document().map(|document| document.name.clone()).unwrap_or_default(),
 					file_type: self.file_type,
-					scale_factor: self.scale_factor,
+					scale_factor: match self.file_type {
+						FileType::Pdf => self.pdf_resolution / DEFERRED_IMAGE_DPI,
+						_ => self.scale_factor,
+					},
 					bounds,
 					text_as_outlines: self.text_as_outlines,
 					artboard_name,
@@ -173,27 +182,43 @@ impl LayoutHolder for ExportDialogMessageHandler {
 				.widget_instance(),
 		];
 
-		let scale_factor_description = match self.file_type {
-			FileType::Pdf => "Resolution of the images of effects and other content a PDF can't draw itself, where 1 is 300 DPI.",
-			_ => "Multiplies the pixel width and height of a raster export, where 1 gives one pixel per document unit.",
+		let (resolution_label, resolution_description) = match self.file_type {
+			FileType::Pdf => (
+				"Resolution",
+				"Resolution of the images of effects and other content a PDF can't draw itself. Vector shapes and text stay sharp at any size.",
+			),
+			_ => ("Scale Factor", "Multiplies the pixel width and height of a raster export, where 1 gives one pixel per document unit."),
+		};
+		let resolution_input = match self.file_type {
+			FileType::Pdf => NumberInput::new(Some(self.pdf_resolution))
+				.unit(" DPI")
+				.min(1.)
+				.increment_step(50.)
+				.on_update(|number_input: &NumberInput| {
+					ExportDialogMessage::PdfResolution {
+						dots_per_inch: number_input.value.unwrap(),
+					}
+					.into()
+				}),
+			_ => NumberInput::new(Some(self.scale_factor))
+				.unit("")
+				.min(0.)
+				.increment_step(0.5)
+				.disabled(self.file_type == FileType::Svg)
+				.on_update(|number_input: &NumberInput| ExportDialogMessage::ScaleFactor { factor: number_input.value.unwrap() }.into()),
 		};
 		let resolution = vec![
-			TextLabel::new("Scale Factor")
-				.tooltip_label("Scale Factor")
-				.tooltip_description(scale_factor_description)
+			TextLabel::new(resolution_label)
+				.tooltip_label(resolution_label)
+				.tooltip_description(resolution_description)
 				.table_align(true)
 				.sizing(WidgetSizing::fixed(100))
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-			NumberInput::new(Some(self.scale_factor))
-				.unit("")
-				.min(0.)
+			resolution_input
 				.max((1_u64 << f64::MANTISSA_DIGITS) as f64)
-				.increment_step(0.5)
-				.disabled(self.file_type == FileType::Svg)
-				.tooltip_label("Scale Factor")
-				.tooltip_description(scale_factor_description)
-				.on_update(|number_input: &NumberInput| ExportDialogMessage::ScaleFactor { factor: number_input.value.unwrap() }.into())
+				.tooltip_label(resolution_label)
+				.tooltip_description(resolution_description)
 				.sizing(WidgetSizing::default().min_width(200))
 				.widget_instance(),
 		];
@@ -296,6 +321,29 @@ mod tests {
 	use super::*;
 	use crate::test_utils::EditorTestUtils;
 	use graphene_std::uuid::NodeId;
+
+	#[test]
+	fn a_pdf_keeps_its_resolution_apart_from_the_scale_factor() {
+		let editor = EditorTestUtils::create();
+		let portfolio = editor.portfolio_message_handler();
+		let mut dialog = ExportDialogMessageHandler::default();
+
+		let mut exported_scale_factor = |messages: Vec<ExportDialogMessage>| {
+			let mut responses = VecDeque::new();
+			for message in messages.into_iter().chain([ExportDialogMessage::Submit]) {
+				dialog.process_message(message, &mut responses, ExportDialogMessageContext { portfolio });
+			}
+			responses.into_iter().find_map(|message| match message {
+				Message::Portfolio(PortfolioMessage::SubmitDocumentExport { scale_factor, .. }) => Some(scale_factor),
+				_ => None,
+			})
+		};
+
+		let file_type = |file_type| ExportDialogMessage::FileType { file_type };
+		assert_eq!(exported_scale_factor(vec![ExportDialogMessage::ScaleFactor { factor: 3. }, file_type(FileType::Pdf)]), Some(1.));
+		assert_eq!(exported_scale_factor(vec![ExportDialogMessage::PdfResolution { dots_per_inch: 600. }]), Some(2.));
+		assert_eq!(exported_scale_factor(vec![file_type(FileType::Png)]), Some(3.));
+	}
 
 	#[test]
 	fn a_pdf_defaults_to_every_artboard_as_a_page() {
