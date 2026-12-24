@@ -28,10 +28,11 @@ pub(super) fn layer_change(beneath: &[u8], blended: &[u8]) -> Vec<u8> {
 		let (beneath_alpha, blended_alpha) = (unit(beneath[3]), unit(blended[3]));
 		let channels: [(f32, f32); 3] = std::array::from_fn(|channel| (unit(beneath[channel]) * beneath_alpha, unit(blended[channel]) * blended_alpha));
 
-		// Drawn over what lies beneath, premultiplied: blended = change + beneath × (1 − alpha), where the change lies between 0 and its alpha
+		// Drawn over what lies beneath, premultiplied: blended = change + beneath × (1 − alpha), where the change lies between 0 and its alpha.
+		// What shows may be brighter by the rounding, since a faint color rounding to none would otherwise take an opaque change to hide.
 		let from_alpha = (blended_alpha - beneath_alpha) / (1. - beneath_alpha);
 		let alpha = channels.iter().fold(from_alpha, |alpha, &(beneath, blended)| {
-			let darkens = if beneath > 0. { 1. - blended / beneath } else { 0. };
+			let darkens = if beneath > 0. { 1. - (blended + unit(ROUNDING)) / beneath } else { 0. };
 			let lightens = (blended - beneath) / (1. - beneath);
 			alpha.max(darkens).max(lightens)
 		});
@@ -114,6 +115,15 @@ mod tests {
 			for (shown, blended) in shown.iter().zip(blended) {
 				assert!((shown - blended as f32).abs() <= 2., "over {beneath:?} it shows {shown} rather than {blended}");
 			}
+		}
+	}
+
+	#[test]
+	fn faint_colors_rounding_to_none_keep_the_blend_translucent() {
+		for (beneath, blended) in [([10, 10, 10, 3], [0, 0, 0, 52]), ([255, 255, 255, 1], [0, 0, 0, 128])] {
+			let change = layer_change(&beneath, &blended);
+			let shown = over([change[0], change[1], change[2], change[3]], beneath);
+			assert!((shown[3] - blended[3] as f32).abs() <= 1., "over {beneath:?} its alpha is {} rather than {}", shown[3], blended[3]);
 		}
 	}
 

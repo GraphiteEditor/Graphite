@@ -79,10 +79,10 @@ fn repeated_stops(stops: &RampStops, spread: GradientSpread, end: f64) -> Option
 	Some(repeated)
 }
 
-/// Whether the stops begin or end with two differing colors at the same position, a hard edge right at the end of the gradient's range.
+/// Whether the stops begin or end with differing colors at the same position, a hard edge right at the end of the gradient's range.
 fn ends_on_hard_edge(stops: &RampStops) -> bool {
-	let hard_edge = |(position, color): &(f64, [f32; 4]), (other_position, other_color): &(f64, [f32; 4])| position == other_position && color != other_color;
-	matches!(stops.as_slice(), [first, second, ..] if hard_edge(first, second)) || matches!(stops.as_slice(), [.., second_last, last] if hard_edge(second_last, last))
+	let hard_edge_at = |(end, end_color): &(f64, [f32; 4])| stops.iter().any(|(position, color)| position == end && color != end_color);
+	stops.first().is_some_and(hard_edge_at) || stops.last().is_some_and(hard_edge_at)
 }
 
 /// The color at `position` along the stops, extending their end colors beyond them. At a hard edge, it's the color on the side `position` is approached from.
@@ -142,5 +142,10 @@ mod tests {
 
 		assert_eq!((ramp.start, ramp.end), (0., 4.));
 		assert_eq!(ramp.stops, [(0., WHITE), (0.25, WHITE), (0.25, [0.; 4]), (1., [0.; 4])]);
+
+		// Also where the outer color's stop is doubled
+		assert!(ends_on_hard_edge(&vec![(0., WHITE), (1., WHITE), (1., BLACK), (1., BLACK)]));
+		assert!(ends_on_hard_edge(&vec![(0., BLACK), (0., BLACK), (0., WHITE), (1., WHITE)]));
+		assert!(!ends_on_hard_edge(&vec![(0., WHITE), (0.5, WHITE), (0.5, BLACK), (1., BLACK), (1., BLACK)]));
 	}
 }

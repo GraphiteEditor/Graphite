@@ -1,5 +1,4 @@
 use core_types::WasmNotSend;
-use core_types::ops::ConvertAsync;
 use core_types::runtime::Runtime;
 use core_types::transform::Footprint;
 use core_types::{CacheHash, Poll, RuntimeHandle, SourceId};
@@ -12,7 +11,7 @@ use rendering::pdf::{PdfImages, PdfPage, render_pdf_document};
 use rendering::{Render, RenderParams, SvgRender, SvgRenderOutput};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use wgpu_executor::{NoGpuError, WgpuExecutor, svg_placeholders_in_view};
+use wgpu_executor::{CompleteRenderError, NoGpuError, WgpuExecutor, svg_placeholders_in_view};
 
 /// The latest SVG of content drawing only the part of it in view, which evaluations for the same content and view (like those its readbacks wake) reuse,
 /// keeping the IDs of its placeholders as content drawing all of itself keeps those of its cached intermediate SVG.
@@ -180,7 +179,7 @@ impl ReadbackSlot {
 	}
 
 	/// The PDF of `content` with the images the GPU renders of what the PDF can't draw itself, partial without them while a task reads them back.
-	/// The task landing evaluates the render node again through its `source`. Without a GPU to render the images, the export fails rather than leaving them out.
+	/// The task landing evaluates the render node again through its `source`. Without a GPU to render the images, or if it fails to, the export fails rather than leaving them out.
 	pub fn poll_pdf(
 		&self,
 		content: Arc<dyn Render + Send + Sync>,
@@ -218,23 +217,26 @@ impl ReadbackSlot {
 			let mut rendered = RenderedImages {
 				executor: &executor,
 				textures: Vec::new(),
+				failure: None,
 			};
 			if let Err(error) = render_pdf_document(content.as_ref(), &page, &render_params, &mut rendered) {
 				return ReadbackStart::Without(Poll::error(error));
 			}
-			let textures = rendered.textures;
+			let RenderedImages { textures, failure, .. } = rendered;
+			if let Some(failure) = failure {
+				return ReadbackStart::Without(Poll::error(failure));
+			}
 
 			ReadbackStart::Task(async move {
-				let mut rasters = Vec::with_capacity(textures.len());
+				let mut images = Vec::with_capacity(textures.len());
 				for texture in textures {
-					let raster = match texture {
-						Some(texture) => Some(Brushwork::new(texture).convert(executor.clone()).await),
-						None => None,
-					};
-					rasters.push(raster);
+					match executor.try_download(Brushwork::new(texture)).await {
+						Ok(image) => images.push(image),
+						Err(error) => return Poll::error(error),
+					}
 				}
 
-				match render_pdf_document(content.as_ref(), &page, &render_params, &mut ReadBackImages(rasters.into_iter())) {
+				match render_pdf_document(content.as_ref(), &page, &render_params, &mut ReadBackImages(images.into_iter())) {
 					Ok(data) => Poll::Final(RenderOutputType::Pdf { data }),
 					Err(error) => Poll::error(error),
 				}
@@ -328,30 +330,30 @@ impl PdfImages for CountedImages {
 /// Renders the images a PDF asks for on the GPU, for reading back before the PDF is drawn again.
 struct RenderedImages<'a> {
 	executor: &'a WgpuExecutor,
-	/// The images in the order they're asked for, with `None` for one that failed to render.
-	textures: Vec<Option<Texture>>,
+	/// The images in the order they're asked for, up to any failure.
+	textures: Vec<Texture>,
+	/// Why the first image that didn't render whole failed, after which no more are rendered.
+	failure: Option<CompleteRenderError>,
 }
 
 impl PdfImages for RenderedImages<'_> {
 	fn image(&mut self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut dyn RenderBackend)) -> Option<Image> {
-		let texture = match self.executor.render_vello(size, view, &mut |scene| draw(scene)) {
-			Ok(texture) => Some(texture),
-			Err(error) => {
-				log::error!("Failed to render an image of content a PDF can't draw itself: {error}");
-				None
+		if self.failure.is_none() {
+			match self.executor.try_render_vello(size, view, &mut |scene| draw(scene)) {
+				Ok(texture) => self.textures.push(texture),
+				Err(error) => self.failure = Some(error),
 			}
-		};
-		self.textures.push(texture);
+		}
 		None
 	}
 }
 
 /// The images read back for a PDF, in the order it asks for them.
-struct ReadBackImages(std::vec::IntoIter<Option<Image>>);
+struct ReadBackImages(std::vec::IntoIter<Image>);
 
 impl PdfImages for ReadBackImages {
 	fn image(&mut self, _size: UVec2, _view: DAffine2, _draw: &mut dyn FnMut(&mut dyn RenderBackend)) -> Option<Image> {
-		self.0.next().flatten()
+		self.0.next()
 	}
 }
 
@@ -664,13 +666,14 @@ mod tests {
 			let mut rendered = RenderedImages {
 				executor: &executor,
 				textures: Vec::new(),
+				failure: None,
 			};
 			let page = PdfPage::new(DVec2::splat(20.), DAffine2::IDENTITY, 1.);
 			render_pdf_document(&content, &page, &RenderParams::default(), &mut rendered).expect("the PDF is written");
 
 			let middles: Vec<[u8; 4]> = (rendered.textures.into_iter())
 				.map(|texture| {
-					let image: Image = futures::executor::block_on(Brushwork::new(texture.expect("the image renders")).convert(executor.clone()));
+					let image: Image = futures::executor::block_on(executor.try_download(Brushwork::new(texture))).expect("the image reads back");
 					let (pixels, width, height) = image.to_flat_u8();
 					let middle = 4 * (height / 2 * width + width / 2) as usize;
 					std::array::from_fn(|channel| pixels[middle + channel])

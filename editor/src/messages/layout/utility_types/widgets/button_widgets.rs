@@ -170,7 +170,7 @@ pub struct ParameterExposeButton {
 	pub on_commit: WidgetCallback<()>,
 }
 
-/// A name that shows or hides what it stands for, such as the sections of the chain feeding a parameter in the Inspector, or a dialog's advanced options.
+/// A labeled toggle that shows or hides the content its name stands for, such as the sections of the chain feeding a parameter in the Inspector, or a dialog's advanced options.
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[derive(Clone, serde::Serialize, serde::Deserialize, Derivative, Default, WidgetBuilder)]
 #[derivative(Debug, PartialEq)]
