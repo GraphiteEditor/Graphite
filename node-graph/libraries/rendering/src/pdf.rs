@@ -442,8 +442,7 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 	fn stroke(&mut self, path: &StrokedPath, stroke: &Stroke, transform: DAffine2, paint: &Paint) {
 		self.beneath.stroke(path, stroke, transform, paint);
 
-		// Generously covers the stroke's joins and caps
-		let reach = stroke.width / 2. * stroke.miter_limit.max(std::f64::consts::SQRT_2);
+		let reach = stroke_reach(stroke);
 		let bounded_path = self.bounded_path(path.path(), transform, Some(reach));
 		let bounds = bounded_path.bounding_box().inflate(reach, reach);
 		let Some((krilla_paint, opacity)) = to_krilla_paint(paint, transform, self.covered_area(bounds, transform)) else {
@@ -496,10 +495,14 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 			})
 			.collect();
 
-		// Padded by the font size around the glyphs' origins, since glyphs reach past them
+		// Padded by the font size around the glyphs' origins, since glyphs reach past them, and by the stroke around the glyphs
 		let origins = run.glyphs.iter().map(|glyph| DVec2::new(glyph.x as f64, glyph.y as f64));
 		let (min, max) = origins.fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(min, max), origin| (min.min(origin), max.max(origin)));
-		let padding = font_size as f64;
+		let padding = font_size as f64
+			+ match mode {
+				GlyphPaintMode::Fill => 0.,
+				GlyphPaintMode::Stroke(stroke) => stroke_reach(stroke),
+			};
 		let bounds = Rect::new(min.x - padding, min.y - padding, max.x + padding, max.y + padding);
 
 		let Some((krilla_paint, opacity)) = to_krilla_paint(paint, transform * glyph_space, self.covered_area(bounds, transform)) else {
@@ -690,6 +693,11 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 		self.draw_image_of(bounds, group.opacity, group.blend_mode, &mut |backend| backend.effects(&flattened, draw_paint, content));
 		self.beneath.effects(group, draw_paint, content);
 	}
+}
+
+/// How far a stroke can reach past the path it follows, generously covering its joins and caps.
+fn stroke_reach(stroke: &Stroke) -> f64 {
+	stroke.width / 2. * stroke.miter_limit.max(std::f64::consts::SQRT_2)
 }
 
 fn normalized(value: f32) -> NormalizedF32 {
@@ -1108,6 +1116,31 @@ mod tests {
 			assert_eq!(images[0], images[1]);
 			assert!(images[0].x < 15 * 300 / 96, "only the blended square is rendered: {:?}", images[0]);
 		}
+	}
+
+	#[test]
+	fn images_of_text_strokes_cover_the_whole_stroke() {
+		use core_types::{ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_START_CURVATURE};
+		use graphic_types::vector_types::gradient_standard::radius_curvature;
+
+		// Contours of equal radii make a gradient that PDF has no shading for
+		let gradient = Item::new_from_element(Gradient::from(vec![Color::RED, Color::BLUE]))
+			.with_attribute(ATTR_GRADIENT_START_CURVATURE, radius_curvature(0.6))
+			.with_attribute(ATTR_GRADIENT_END_CURVATURE, radius_curvature(0.6))
+			.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(50.)));
+		let stroke = VectorStroke { weight: 100., ..Default::default() };
+		let mut text = Item::new_from_element("i".to_string())
+			.with_attribute(ATTR_FONT_SIZE, 20.)
+			.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(200.)));
+		stamp_coverage(&mut text, Coverage::new_stroke(&stroke), Graphic::Gradient(gradient), CoverPlacement::Above);
+
+		let mut images = SolidImages::default();
+		let page = PdfPage::new(DVec2::splat(400.), DAffine2::IDENTITY, 1.);
+		let content = List::new_from_element(Graphic::Text(text));
+		render_pdf_document(&content, &page, &keeping_text(), &mut images).expect("the PDF is written");
+
+		assert_eq!(images.0.len(), 1, "the stroke is one image");
+		assert!(images.0[0].x >= 100 * 300 / 96, "the image is at least as wide as the stroke: {:?}", images.0[0]);
 	}
 
 	#[test]
