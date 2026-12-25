@@ -85,6 +85,10 @@ pub enum PortfolioMessage {
 		document_id: DocumentId,
 		available: bool,
 	},
+	/// Another window claimed `document_id` before this one could decode it.
+	StoredDocumentHeld {
+		document_id: DocumentId,
+	},
 	/// Another window opened, closed or moved a tab, or joined.
 	TabsArrived,
 	/// The window writing `document_id` never answered its join, so it waits as a tab again.
@@ -188,10 +192,14 @@ pub enum PortfolioMessage {
 		file_type: FileType,
 		scale_factor: f64,
 		bounds: ExportBounds,
+		text_as_outlines: bool,
 		artboard_name: Option<String>,
 		artboard_count: usize,
 	},
 	SubmitActiveGraphRender,
+	UseNewCompiler {
+		enabled: bool,
+	},
 	SubmitGraphRender {
 		document_id: DocumentId,
 		ignore_hash: bool,

@@ -51,7 +51,7 @@ async fn stored_documents_are_discovered_without_session_state() {
 		state.documents[0].name, state.documents[1].name,
 		"names are not stored in the legacy file, so discovered documents get distinct generated ones"
 	);
-	assert_eq!(portfolio(&editor).documents.len(), 2);
+	assert_eq!(portfolio(&editor).documents.len(), 1, "only the selected document is decoded");
 	assert!(portfolio(&editor).active_document().is_some());
 }
 
@@ -139,7 +139,7 @@ async fn saving_writes_a_zip_archive_with_the_graphite_extension() {
 
 #[tokio::test]
 async fn opening_a_file_moves_its_resources_into_the_resource_storage() {
-	use graphene_std::raster::{Color, Image};
+	use graphene_std::raster::{Color, PixelGrid};
 
 	fn save(editor: &mut EditorTestUtils) -> Vec<u8> {
 		let saved = dispatch(editor, DocumentMessage::SaveDocumentAs);
@@ -159,7 +159,7 @@ async fn opening_a_file_moves_its_resources_into_the_resource_storage() {
 
 	let mut editor = EditorTestUtils::create();
 	let id = new_document(&mut editor, "Saved");
-	editor.create_raster_image(Image::new(2, 2, Color::WHITE), None).await;
+	editor.create_raster_image(PixelGrid::new(2, 2, Color::WHITE), None).await;
 	let content = save(&mut editor);
 	let resources = saved_resources(&content).await;
 	assert!(!resources.is_empty(), "the file carries the document's resources");
@@ -178,6 +178,30 @@ async fn opening_a_file_moves_its_resources_into_the_resource_storage() {
 	let container = container(&editor, opened).await;
 	assert_eq!(container.list("resources").await.unwrap_or_default(), Vec::<String>::new(), "the working copy keeps no resources");
 	assert_eq!(saved_resources(&save(&mut editor)).await, resources, "saving writes them from the resource storage");
+}
+
+#[tokio::test]
+async fn an_opened_demo_reloads_before_its_first_edit() {
+	let content = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../demo-artwork/procedural-string-lights.graphite")).unwrap();
+	let mut editor = EditorTestUtils::create();
+	editor
+		.handle_message(PortfolioMessage::OpenDocumentFile {
+			document_name: Some("Lights".into()),
+			document_path: None,
+			content,
+			fresh_identity: true,
+		})
+		.await;
+
+	// Upgrades made on opening aren't in history yet, so a reload has to make them again
+	let nodes = |editor: &EditorTestUtils| editor.active_document().network_interface.document_network().recursive_nodes().count();
+	let opened = nodes(&editor);
+	for _ in 0..2 {
+		let state = portfolio(&editor).persisted_state_snapshot();
+		restart(&mut editor, state);
+		editor.eval_graph_until_finished().await.expect("the reloaded document renders");
+		assert_eq!(nodes(&editor), opened);
+	}
 }
 
 #[tokio::test]

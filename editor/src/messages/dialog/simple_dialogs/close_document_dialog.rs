@@ -22,9 +22,9 @@ impl DialogLayoutHolder for CloseDocumentDialog {
 			widgets.push(
 				TextButton::new("Save")
 					.emphasized(true)
-					.on_update(|_| {
+					.on_update(move |_| {
 						DialogMessage::CloseAndThen {
-							followups: vec![DocumentMessage::SaveDocument.into()],
+							followups: vec![PortfolioMessage::SelectDocument { document_id }.into(), DocumentMessage::SaveDocument.into()],
 						}
 						.into()
 					})

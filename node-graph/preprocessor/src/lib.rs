@@ -46,12 +46,18 @@ pub struct Preprocessor {
 	substitutions: HashMap<ProtoNodeIdentifier, Substitution>,
 	inject_scopes: HashMap<ProtoNodeIdentifier, (DocumentNode, Type)>,
 	compile_metadata: HashMap<ProtoNodeIdentifier, NodeCompileMetadata>,
+	unset_defaults: HashMap<ProtoNodeIdentifier, Vec<(usize, TaggedValue)>>,
 }
 
 impl Preprocessor {
 	pub fn preprocess(&self, network: &mut NodeNetwork, resolve_resource: &dyn Fn(ResourceId) -> Option<ResourceHash>) -> Result<(), PreprocessorError> {
 		network.validate_definitions().map_err(PreprocessorError::Definition)?;
 		self.insert_inject_scopes(network);
+
+		self.fill_unset_inputs(network);
+		for definition in network.definitions.values_mut() {
+			self.fill_unset_inputs(definition);
+		}
 
 		self.replace_inputs_with_producer_nodes(network, resolve_resource);
 		for definition in network.definitions.values_mut() {
@@ -147,6 +153,29 @@ impl Preprocessor {
 		}
 	}
 
+	/// Gives the inputs a document leaves at `()` the typed default the legacy compiler needs, since it can't convert an unset value to the type a node takes.
+	fn fill_unset_inputs(&self, network: &mut NodeNetwork) {
+		for node in network.nodes.values_mut() {
+			let identifier = match &mut node.implementation {
+				DocumentNodeImplementation::Network(nested) => {
+					self.fill_unset_inputs(nested);
+					continue;
+				}
+				DocumentNodeImplementation::ProtoNode(identifier) => identifier.clone(),
+				DocumentNodeImplementation::Definition(_) => continue,
+			};
+			let Some(defaults) = self.unset_defaults.get(&identifier) else { continue };
+
+			for (index, default) in defaults {
+				if let Some(NodeInput::Value { tagged_value, exposed }) = node.inputs.get(*index)
+					&& **tagged_value == TaggedValue::None
+				{
+					node.inputs[*index] = NodeInput::value(default.clone(), *exposed);
+				}
+			}
+		}
+	}
+
 	/// Replaces each proto node that has a substitution with the table entry `substitutes` holds for its identifier and compile metadata.
 	fn expand_network(&self, network: &mut NodeNetwork, substitutes: &mut HashMap<NetworkId, NodeNetwork>) {
 		for node in network.nodes.values_mut() {
@@ -194,6 +223,7 @@ impl Preprocessor {
 		let mut substitutions = HashMap::new();
 		let mut compile_metadata = HashMap::new();
 		let mut inject_scopes = HashMap::new();
+		let mut unset_defaults = HashMap::new();
 		// We pre initialize the node registry here to avoid a deadlock
 		let into_node_registry = &*interpreted_executor::node_registry::NODE_REGISTRY;
 		let node_registry = core_types::registry::NODE_REGISTRY.lock().unwrap();
@@ -238,8 +268,19 @@ impl Preprocessor {
 			let Some(implementations) = node_registry.get(&id) else { continue };
 			let valid_call_args: HashSet<_> = implementations.iter().map(|(_, node_io)| node_io.call_argument.clone()).collect();
 			let first_node_io = implementations.first().map(|(_, node_io)| node_io).unwrap_or(const { &NodeIOTypes::empty() });
+
+			let defaults: Vec<(usize, TaggedValue)> = fields
+				.iter()
+				.enumerate()
+				.filter(|(_, field)| field.default_type == Some(concrete!(())))
+				.filter_map(|(index, _)| Some((index, TaggedValue::from_type(first_node_io.inputs.get(index)?)?)))
+				.collect();
+			if !defaults.is_empty() {
+				unset_defaults.insert(id.clone(), defaults);
+			}
+
 			let mut node_io_types = vec![HashSet::new(); fields.len()];
-			for (_, node_io) in implementations.iter() {
+			for (_, node_io) in implementations.iter().filter(|(_, node_io)| !is_unset_row(node_io)) {
 				for (i, ty) in node_io.inputs.iter().enumerate() {
 					node_io_types[i].insert(ty.clone());
 				}
@@ -323,17 +364,17 @@ impl Preprocessor {
 
 			let output_fields = output_fields.as_ref();
 
-			// A multi-output node's outputs share one evaluation through a Memoize node
+			// A multi-output node's outputs share one evaluation through a Cache node
 			let memoize = *memoize || output_fields.is_some();
 			debug_assert!(
 				output_fields.is_none()
-					|| into_node_registry.get(&graphene_core::memo::memoize::IDENTIFIER).is_some_and(|memoize_implementations| {
+					|| into_node_registry.get(&graphene_core::memo::cache::IDENTIFIER).is_some_and(|cache_implementations| {
 						implementations.iter().all(|(_, node_io)| {
 							let struct_type = node_io.return_value.nested_type();
-							memoize_implementations.keys().any(|memoize_io| memoize_io.return_value.nested_type() == struct_type)
+							cache_implementations.keys().any(|cache_io| cache_io.return_value.nested_type() == struct_type)
 						})
 					}),
-				"The multi-output node {} has no Memoize implementation for the struct it returns",
+				"The multi-output node {} has no Cache implementation for the struct it returns",
 				id.as_str()
 			);
 
@@ -352,18 +393,18 @@ impl Preprocessor {
 			let wrapped_node_id = NodeId(input_count as u64);
 			nodes.insert(wrapped_node_id, document_node);
 
-			// If memoize is requested, append a Memoize node after the main node and redirect the export through it
+			// If memoize is requested, append a Cache node after the main node and redirect the export through it
 			let export_node_id = if memoize {
-				let memoize_node_id = NodeId(input_count as u64 + 1);
-				let memoize_node = DocumentNode {
+				let cache_node_id = NodeId(input_count as u64 + 1);
+				let cache_node = DocumentNode {
 					inputs: vec![NodeInput::node(wrapped_node_id, 0)],
-					implementation: DocumentNodeImplementation::ProtoNode(graphene_core::memo::memoize::IDENTIFIER.clone()),
+					implementation: DocumentNodeImplementation::ProtoNode(graphene_core::memo::cache::IDENTIFIER.clone()),
 					visible: true,
 					compile_metadata: forwarding,
 					..Default::default()
 				};
-				nodes.insert(memoize_node_id, memoize_node);
-				memoize_node_id
+				nodes.insert(cache_node_id, cache_node);
+				cache_node_id
 			} else {
 				wrapped_node_id
 			};
@@ -426,8 +467,15 @@ impl Preprocessor {
 			substitutions,
 			compile_metadata,
 			inject_scopes,
+			unset_defaults,
 		}
 	}
+}
+
+/// The implementation of a generic node for inputs that are all unset, which only the new compiler selects.
+fn is_unset_row(node_io: &NodeIOTypes) -> bool {
+	let unset = concrete!(());
+	node_io.return_value == unset && !node_io.inputs.is_empty() && node_io.inputs.iter().all(|input| matches!(input, Type::Fn(_, output) if **output == unset))
 }
 
 pub fn node_inputs(fields: &[registry::FieldMetadata], first_node_io: &NodeIOTypes) -> Vec<NodeInput> {
@@ -606,15 +654,15 @@ mod destructure_tests {
 		assert!(generated.generated, "The substituted network must be marked as generated so it stays out of node paths");
 		assert_eq!(generated.exports.len(), destructure.number_of_outputs());
 
-		// The struct is computed once and shared through a Memoize node
+		// The struct is computed once and shared through a Cache node
 		let Some(NodeInput::Node { node_id: struct_source_id, .. }) = generated.exports.first() else {
 			panic!("Export 0 should come from a node")
 		};
 		let struct_source = generated.nodes.get(struct_source_id).unwrap();
-		assert_eq!(struct_source.implementation, DocumentNodeImplementation::ProtoNode(graphene_core::memo::memoize::IDENTIFIER));
+		assert_eq!(struct_source.implementation, DocumentNodeImplementation::ProtoNode(graphene_core::memo::cache::IDENTIFIER));
 
 		let Some(NodeInput::Node { node_id: main_node_id, .. }) = struct_source.inputs.first() else {
-			panic!("The Memoize node should pull from the struct-producing node")
+			panic!("The Cache node should pull from the struct-producing node")
 		};
 		let main_node = generated.nodes.get(main_node_id).unwrap();
 		assert_eq!(main_node.implementation, DocumentNodeImplementation::ProtoNode(vec2_to_numbers_identifier));
@@ -823,6 +871,34 @@ mod tests {
 
 	/// A default that fails to parse falls back to the type's default value, so the node silently starts with the wrong value.
 	#[test]
+	fn inputs_left_unset_get_the_typed_default_of_the_first_implementation() {
+		let identifier = graphene_std::graphic_nodes::graphic::map::IDENTIFIER;
+		let metadata = core_types::registry::NODE_METADATA.lock().unwrap();
+		assert!(
+			metadata[&identifier].fields.iter().all(|field| field.default_type == Some(concrete!(()))),
+			"the Map node's inputs should default to unset"
+		);
+		drop(metadata);
+
+		let unset = || NodeInput::value(TaggedValue::None, false);
+		let node = DocumentNode {
+			inputs: vec![unset(), unset()],
+			implementation: DocumentNodeImplementation::ProtoNode(identifier),
+			..Default::default()
+		};
+		let mut network = NodeNetwork {
+			exports: vec![NodeInput::node(NodeId(0), 0)],
+			nodes: [(NodeId(0), node)].into_iter().collect(),
+			..Default::default()
+		};
+
+		Preprocessor::new().preprocess(&mut network, &|_| None).expect("the network preprocesses");
+
+		let inputs = &network.nodes[&NodeId(0)].inputs;
+		assert!(inputs.iter().all(|input| input.as_value().is_some_and(|value| *value != TaggedValue::None)), "{inputs:?}");
+	}
+
+	#[test]
 	fn every_declared_parameter_default_parses() {
 		let node_registry = core_types::registry::NODE_REGISTRY.lock().unwrap();
 		let metadata_registry = core_types::registry::NODE_METADATA.lock().unwrap();
@@ -894,13 +970,13 @@ mod tests {
 			panic!("The substitution network should export a node");
 		};
 		let export = &substitution.nodes[&export_id];
-		assert_eq!(export.implementation, DocumentNodeImplementation::ProtoNode(graphene_core::memo::memoize::IDENTIFIER));
+		assert_eq!(export.implementation, DocumentNodeImplementation::ProtoNode(graphene_core::memo::cache::IDENTIFIER));
 		let export_compile_metadata = export.compile_metadata.unwrap_or_default();
-		assert!(export_compile_metadata.forwards_input, "The generated memoize node should forward its input");
+		assert!(export_compile_metadata.forwards_input, "The generated Cache node should forward its input");
 		assert_eq!(
 			export_compile_metadata.extract,
 			ContextFeatures::empty(),
-			"The memoize node should not take over the wrapped node's context features"
+			"The Cache node should not take over the wrapped node's context features"
 		);
 	}
 
@@ -920,7 +996,7 @@ mod tests {
 			assert_eq!(info.constant_inputs.count_ones(), 1, "{identifier:?} should only require its name to be constant");
 		}
 
-		for identifier in [graphene_core::memo::memoize::IDENTIFIER, ops::passthrough::IDENTIFIER] {
+		for identifier in [graphene_core::memo::cache::IDENTIFIER, ops::passthrough::IDENTIFIER] {
 			assert!(compile_metadata(&identifier).forwards_input, "{identifier:?} should forward its input");
 		}
 	}

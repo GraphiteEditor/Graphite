@@ -15,7 +15,7 @@ use core_types::{
 };
 use dyn_any::DynAny;
 use glam::{DAffine2, DVec2};
-use raster_types::{CPU, GPU, Raster};
+use raster_types::{Brushwork, Image};
 pub use vector_types::Vector;
 use vector_types::gradient_standard::GradientShape;
 use vector_types::vector::{Path, no_paths, paths_from_item_attributes, paths_from_list_row_attributes};
@@ -28,8 +28,8 @@ pub enum Graphic {
 	None(Item<none::None>),
 	Graphic(Box<Item<Graphic>>),
 	Vector(Box<Item<Vector>>),
-	RasterCPU(Box<Item<Raster<CPU>>>),
-	RasterGPU(Item<Raster<GPU>>),
+	Image(Box<Item<Image>>),
+	Brushwork(Item<Brushwork>),
 	Color(Item<Color>),
 	Gradient(Item<Gradient>),
 	Generator(Item<Generator>),
@@ -37,8 +37,8 @@ pub enum Graphic {
 	NoneList(List<none::None>),
 	GraphicList(List<Graphic>),
 	VectorList(List<Vector>),
-	RasterCPUList(List<Raster<CPU>>),
-	RasterGPUList(List<Raster<GPU>>),
+	ImageList(List<Image>),
+	BrushworkList(List<Brushwork>),
 	ColorList(List<Color>),
 	GradientList(List<Gradient>),
 	GeneratorList(List<Generator>),
@@ -73,38 +73,38 @@ impl From<List<Vector>> for Graphic {
 
 // Note: List<Vector> -> List<Graphic> conversion handled by blanket impl in gcore
 
-// Raster<CPU>
-impl From<Raster<CPU>> for Graphic {
-	fn from(raster: Raster<CPU>) -> Self {
-		Graphic::RasterCPU(Box::new(Item::new_from_element(raster)))
+// Image
+impl From<Image> for Graphic {
+	fn from(raster: Image) -> Self {
+		Graphic::Image(Box::new(Item::new_from_element(raster)))
 	}
 }
-impl From<Item<Raster<CPU>>> for Graphic {
-	fn from(raster: Item<Raster<CPU>>) -> Self {
-		Graphic::RasterCPU(Box::new(raster))
+impl From<Item<Image>> for Graphic {
+	fn from(raster: Item<Image>) -> Self {
+		Graphic::Image(Box::new(raster))
 	}
 }
-impl From<List<Raster<CPU>>> for Graphic {
-	fn from(raster: List<Raster<CPU>>) -> Self {
-		Graphic::RasterCPUList(raster)
+impl From<List<Image>> for Graphic {
+	fn from(raster: List<Image>) -> Self {
+		Graphic::ImageList(raster)
 	}
 }
 // Note: List conversions handled by blanket impl in gcore
 
-// Raster<GPU>
-impl From<Raster<GPU>> for Graphic {
-	fn from(raster: Raster<GPU>) -> Self {
-		Graphic::RasterGPU(Item::new_from_element(raster))
+// Brushwork
+impl From<Brushwork> for Graphic {
+	fn from(raster: Brushwork) -> Self {
+		Graphic::Brushwork(Item::new_from_element(raster))
 	}
 }
-impl From<Item<Raster<GPU>>> for Graphic {
-	fn from(raster: Item<Raster<GPU>>) -> Self {
-		Graphic::RasterGPU(raster)
+impl From<Item<Brushwork>> for Graphic {
+	fn from(raster: Item<Brushwork>) -> Self {
+		Graphic::Brushwork(raster)
 	}
 }
-impl From<List<Raster<GPU>>> for Graphic {
-	fn from(raster: List<Raster<GPU>>) -> Self {
-		Graphic::RasterGPUList(raster)
+impl From<List<Brushwork>> for Graphic {
+	fn from(raster: List<Brushwork>) -> Self {
+		Graphic::BrushworkList(raster)
 	}
 }
 // Note: List conversions handled by blanket impl in gcore
@@ -345,15 +345,15 @@ pub fn bake_transform_into_attributes(attributes: &mut ItemAttributeValues, tran
 		match graphic {
 			Graphic::Graphic(item) => bake_item_transform(item, transform),
 			Graphic::Vector(item) => bake_item_transform(item, transform),
-			Graphic::RasterCPU(item) => bake_item_transform(item, transform),
-			Graphic::RasterGPU(item) => bake_item_transform(item, transform),
+			Graphic::Image(item) => bake_item_transform(item, transform),
+			Graphic::Brushwork(item) => bake_item_transform(item, transform),
 			Graphic::Gradient(item) => bake_item_transform(item, transform),
 			Graphic::Generator(item) => bake_item_transform(item, transform),
 			Graphic::Text(item) => bake_item_transform(item, transform),
 			Graphic::GraphicList(list) => bake_list_transform(list, transform),
 			Graphic::VectorList(list) => bake_list_transform(list, transform),
-			Graphic::RasterCPUList(list) => bake_list_transform(list, transform),
-			Graphic::RasterGPUList(list) => bake_list_transform(list, transform),
+			Graphic::ImageList(list) => bake_list_transform(list, transform),
+			Graphic::BrushworkList(list) => bake_list_transform(list, transform),
 			Graphic::GradientList(list) => bake_list_transform(list, transform),
 			Graphic::GeneratorList(list) => bake_list_transform(list, transform),
 			Graphic::TextList(list) => bake_list_transform(list, transform),
@@ -389,11 +389,11 @@ impl TryFromGraphic for Vector {
 	}
 }
 
-impl TryFromGraphic for Raster<CPU> {
+impl TryFromGraphic for Image {
 	fn try_from_graphic(graphic: Graphic) -> Option<List<Self>> {
 		match graphic {
-			Graphic::RasterCPU(item) => Some(List::new_from_item(*item)),
-			Graphic::RasterCPUList(list) => Some(list),
+			Graphic::Image(item) => Some(List::new_from_item(*item)),
+			Graphic::ImageList(list) => Some(list),
 			_ => None,
 		}
 	}
@@ -472,15 +472,15 @@ impl IntoGraphicList for List<Vector> {
 	}
 }
 
-impl IntoGraphicList for List<Raster<CPU>> {
+impl IntoGraphicList for List<Image> {
 	fn into_graphic_list(self) -> List<Graphic> {
-		List::new_from_element(Graphic::RasterCPUList(self))
+		List::new_from_element(Graphic::ImageList(self))
 	}
 }
 
-impl IntoGraphicList for List<Raster<GPU>> {
+impl IntoGraphicList for List<Brushwork> {
 	fn into_graphic_list(self) -> List<Graphic> {
-		List::new_from_element(Graphic::RasterGPUList(self))
+		List::new_from_element(Graphic::BrushworkList(self))
 	}
 }
 
@@ -584,16 +584,16 @@ impl Graphic {
 		}
 	}
 
-	pub fn as_raster_cpu_list(&self) -> Option<&List<Raster<CPU>>> {
+	pub fn as_image_list(&self) -> Option<&List<Image>> {
 		match self {
-			Graphic::RasterCPUList(raster) => Some(raster),
+			Graphic::ImageList(raster) => Some(raster),
 			_ => None,
 		}
 	}
 
-	pub fn as_raster_cpu_list_mut(&mut self) -> Option<&mut List<Raster<CPU>>> {
+	pub fn as_image_list_mut(&mut self) -> Option<&mut List<Image>> {
 		match self {
-			Graphic::RasterCPUList(raster) => Some(raster),
+			Graphic::ImageList(raster) => Some(raster),
 			_ => None,
 		}
 	}
@@ -611,8 +611,8 @@ impl Graphic {
 			Graphic::None(item) => item_clipped(item),
 			Graphic::Graphic(item) => item_clipped(item),
 			Graphic::Vector(item) => item_clipped(item),
-			Graphic::RasterCPU(item) => item_clipped(item),
-			Graphic::RasterGPU(item) => item_clipped(item),
+			Graphic::Image(item) => item_clipped(item),
+			Graphic::Brushwork(item) => item_clipped(item),
 			Graphic::Color(item) => item_clipped(item),
 			Graphic::Gradient(item) => item_clipped(item),
 			Graphic::Generator(item) => item_clipped(item),
@@ -620,8 +620,8 @@ impl Graphic {
 			Graphic::NoneList(list) => all_clipped(list),
 			Graphic::VectorList(list) => all_clipped(list),
 			Graphic::GraphicList(list) => all_clipped(list),
-			Graphic::RasterCPUList(list) => all_clipped(list),
-			Graphic::RasterGPUList(list) => all_clipped(list),
+			Graphic::ImageList(list) => all_clipped(list),
+			Graphic::BrushworkList(list) => all_clipped(list),
 			Graphic::ColorList(list) => all_clipped(list),
 			Graphic::GradientList(list) => all_clipped(list),
 			Graphic::GeneratorList(list) => all_clipped(list),
@@ -673,8 +673,8 @@ impl Graphic {
 						)
 					})
 			}
-			Graphic::RasterCPU(_) | Graphic::RasterCPUList(_) => false,
-			Graphic::RasterGPU(_) | Graphic::RasterGPUList(_) => false,
+			Graphic::Image(_) | Graphic::ImageList(_) => false,
+			Graphic::Brushwork(_) | Graphic::BrushworkList(_) => false,
 			Graphic::Generator(_) | Graphic::GeneratorList(_) => false,
 			Graphic::Color(item) => item_opacity_is_full(item) && !item_effects_may_change_alpha(item) && item.element().is_opaque(),
 			Graphic::ColorList(list) => !list.is_empty() && every_item_has_full_opacity(list) && !list_effects_may_change_alpha(list) && list.iter_element_values().all(|color| color.is_opaque()),
@@ -738,12 +738,12 @@ impl Graphic {
 					|| (!list_effects_may_change_alpha(list) && list.iter_element_values().all(|stops| !stops.is_empty() && stops.iter().all(|stop| stop.color.a() == 0.)))
 			}
 			// Their content is never inspected, so zeroed opacity is the only invisibility these can report
-			Graphic::RasterCPU(item) => item_opacity_is_zero(item),
-			Graphic::RasterGPU(item) => item_opacity_is_zero(item),
+			Graphic::Image(item) => item_opacity_is_zero(item),
+			Graphic::Brushwork(item) => item_opacity_is_zero(item),
 			Graphic::Generator(item) => item_opacity_is_zero(item),
 			Graphic::Text(item) => item_opacity_is_zero(item),
-			Graphic::RasterCPUList(list) => every_item_has_zero_opacity(list),
-			Graphic::RasterGPUList(list) => every_item_has_zero_opacity(list),
+			Graphic::ImageList(list) => every_item_has_zero_opacity(list),
+			Graphic::BrushworkList(list) => every_item_has_zero_opacity(list),
 			Graphic::GeneratorList(list) => every_item_has_zero_opacity(list),
 			Graphic::TextList(list) => every_item_has_zero_opacity(list),
 			Graphic::StrokeList(list) => every_item_has_zero_opacity(list),
@@ -760,14 +760,14 @@ impl Graphic {
 		match self {
 			// A leaf always holds exactly one element, so only the none-typed content is truly empty
 			Graphic::None(_) | Graphic::NoneList(_) => true,
-			Graphic::Graphic(_) | Graphic::Vector(_) | Graphic::RasterCPU(_) | Graphic::RasterGPU(_) | Graphic::Color(_) | Graphic::Gradient(_) | Graphic::Generator(_) | Graphic::Text(_) => false,
+			Graphic::Graphic(_) | Graphic::Vector(_) | Graphic::Image(_) | Graphic::Brushwork(_) | Graphic::Color(_) | Graphic::Gradient(_) | Graphic::Generator(_) | Graphic::Text(_) => false,
 			Graphic::GraphicList(list) => list.is_empty(),
 			Graphic::VectorList(list) => list.is_empty(),
 			Graphic::ColorList(list) => list.is_empty(),
 			Graphic::GradientList(list) => list.is_empty(),
 			Graphic::GeneratorList(list) => list.is_empty(),
-			Graphic::RasterCPUList(list) => list.is_empty(),
-			Graphic::RasterGPUList(list) => list.is_empty(),
+			Graphic::ImageList(list) => list.is_empty(),
+			Graphic::BrushworkList(list) => list.is_empty(),
 			Graphic::TextList(list) => list.is_empty(),
 			Graphic::StrokeList(list) => list.is_empty(),
 		}
@@ -775,16 +775,14 @@ impl Graphic {
 
 	/// Whether this graphic draws nothing at all, such as an empty list or an image without pixels.
 	pub fn draws_nothing(&self) -> bool {
-		use raster_types::Storage;
-
-		let no_pixels = |raster: &Raster<CPU>| raster.width == 0 || raster.height == 0;
+		let no_pixels = |raster: &Image| raster.width == 0 || raster.height == 0;
 		match self {
 			Graphic::Graphic(item) => item.element().draws_nothing(),
 			Graphic::GraphicList(list) => list.iter_element_values().all(Graphic::draws_nothing),
-			Graphic::RasterCPU(item) => no_pixels(item.element()),
-			Graphic::RasterCPUList(list) => list.iter_element_values().all(no_pixels),
-			Graphic::RasterGPU(item) => item.element().is_empty(),
-			Graphic::RasterGPUList(list) => list.iter_element_values().all(Raster::<GPU>::is_empty),
+			Graphic::Image(item) => no_pixels(item.element()),
+			Graphic::ImageList(list) => list.iter_element_values().all(no_pixels),
+			Graphic::Brushwork(item) => item.element().is_empty(),
+			Graphic::BrushworkList(list) => list.iter_element_values().all(Brushwork::is_empty),
 			graphic => graphic.is_empty(),
 		}
 	}
@@ -974,15 +972,15 @@ impl BoundingBox for Graphic {
 			Graphic::None(_) | Graphic::NoneList(_) => RenderBoundingBox::None,
 			Graphic::Graphic(item) => item.bounding_box(transform, include_stroke),
 			Graphic::Vector(item) => vector_item_bounding_box(item, transform, include_stroke),
-			Graphic::RasterCPU(item) => item.bounding_box(transform, include_stroke),
-			Graphic::RasterGPU(item) => item.bounding_box(transform, include_stroke),
+			Graphic::Image(item) => item.bounding_box(transform, include_stroke),
+			Graphic::Brushwork(item) => item.bounding_box(transform, include_stroke),
 			Graphic::Color(item) => item.bounding_box(transform, include_stroke),
 			Graphic::Gradient(item) => item.bounding_box(transform, include_stroke),
 			Graphic::Generator(item) => item.bounding_box(transform, include_stroke),
 			Graphic::Text(item) => item.bounding_box(transform, include_stroke),
 			Graphic::VectorList(list) => vector_list_bounding_box(list, transform, include_stroke),
-			Graphic::RasterCPUList(list) => list.bounding_box(transform, include_stroke),
-			Graphic::RasterGPUList(list) => list.bounding_box(transform, include_stroke),
+			Graphic::ImageList(list) => list.bounding_box(transform, include_stroke),
+			Graphic::BrushworkList(list) => list.bounding_box(transform, include_stroke),
 			Graphic::GraphicList(list) => list.bounding_box(transform, include_stroke),
 			Graphic::ColorList(list) => list.bounding_box(transform, include_stroke),
 			Graphic::GradientList(list) => list.bounding_box(transform, include_stroke),
@@ -997,15 +995,15 @@ impl BoundingBox for Graphic {
 			Graphic::None(_) | Graphic::NoneList(_) => RenderBoundingBox::None,
 			Graphic::Graphic(item) => item.thumbnail_bounding_box(transform, include_stroke),
 			Graphic::Vector(item) => vector_item_bounding_box(item, transform, include_stroke),
-			Graphic::RasterCPU(item) => item.thumbnail_bounding_box(transform, include_stroke),
-			Graphic::RasterGPU(item) => item.thumbnail_bounding_box(transform, include_stroke),
+			Graphic::Image(item) => item.thumbnail_bounding_box(transform, include_stroke),
+			Graphic::Brushwork(item) => item.thumbnail_bounding_box(transform, include_stroke),
 			Graphic::Color(item) => item.thumbnail_bounding_box(transform, include_stroke),
 			Graphic::Gradient(item) => item.thumbnail_bounding_box(transform, include_stroke),
 			Graphic::Generator(item) => item.thumbnail_bounding_box(transform, include_stroke),
 			Graphic::Text(item) => item.thumbnail_bounding_box(transform, include_stroke),
 			Graphic::VectorList(vector) => vector_list_bounding_box(vector, transform, include_stroke),
-			Graphic::RasterCPUList(raster) => raster.thumbnail_bounding_box(transform, include_stroke),
-			Graphic::RasterGPUList(raster) => raster.thumbnail_bounding_box(transform, include_stroke),
+			Graphic::ImageList(raster) => raster.thumbnail_bounding_box(transform, include_stroke),
+			Graphic::BrushworkList(raster) => raster.thumbnail_bounding_box(transform, include_stroke),
 			Graphic::GraphicList(list) => list.thumbnail_bounding_box(transform, include_stroke),
 			Graphic::ColorList(color) => color.thumbnail_bounding_box(transform, include_stroke),
 			Graphic::GradientList(gradient) => gradient.thumbnail_bounding_box(transform, include_stroke),

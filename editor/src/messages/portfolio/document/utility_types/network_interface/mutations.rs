@@ -54,14 +54,14 @@ impl NodeNetworkInterface {
 		self.invalidate_import_export(network_path);
 	}
 
-	pub fn vector_modify(&mut self, node_id: &NodeId, modification_type: VectorModificationType) {
+	pub fn vector_modify(&mut self, node_id: &NodeId, modification_types: &[VectorModificationType]) {
 		let mut modified = false;
 		self.edit_input_value(&InputConnector::node_at_index(*node_id, 1), &[], |value| {
 			let TaggedValue::VectorModification(modification) = value else {
 				log::error!("Path node {node_id} does not have a modification input");
 				return false;
 			};
-			modification.modify(&modification_type);
+			modification_types.iter().for_each(|modification_type| modification.modify(modification_type));
 			modified = true;
 			true
 		});
@@ -899,6 +899,24 @@ impl NodeNetworkInterface {
 		let Some(wire) = self.input_wires(input_connector, network_path).get(item).copied() else { return };
 		self.disconnect_input(&wire, network_path);
 		self.remove_orphaned_dots(network_path);
+	}
+
+	// TODO: Eventually remove this document upgrade code
+	// TODO: This un-ships variadic inputs from user documents saved on dev between the feature landing (2026-12-19) and being disabled (2026-12-21)
+	/// Leaves only the last wire into each input fed by several, as if each wire had replaced the one before it.
+	pub fn drop_all_but_last_wires(&mut self) {
+		let variadic_extends = self
+			.document_network()
+			.recursive_nodes()
+			.filter(|(_, node, _)| matches!(&node.implementation, DocumentNodeImplementation::ProtoNode(identifier) if *identifier == variadic_extend::IDENTIFIER))
+			.map(|(node_id, _, network_path)| (*node_id, network_path))
+			.collect::<Vec<_>>();
+
+		// Removing the hidden node left with one wire passes that wire on to the input it fed
+		for (node_id, network_path) in variadic_extends {
+			self.disconnect_input(&InputConnector::node(node_id, variadic_extend::BaseInput), &network_path);
+			self.remove_orphaned_dots(&network_path);
+		}
 	}
 
 	/// Splits the wire feeding the input with a new redirect dot centered on a grid point.

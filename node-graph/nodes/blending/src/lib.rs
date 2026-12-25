@@ -8,16 +8,16 @@ pub mod masks;
 use core_types::list::Item;
 use core_types::{ATTR_BLEND_MODE, ATTR_CLIPPING_MASK, ATTR_OPACITY, ATTR_OPACITY_FILL, BlendMode, Color, Ctx};
 use graphic_types::Vector;
-use graphic_types::raster_types::{CPU, GPU, Raster};
+use graphic_types::raster_types::{Brushwork, Image};
 use graphic_types::{Generator, Graphic};
 use vector_types::Gradient;
 
 /// Applies the blend mode to the input graphics. Setting this allows for customizing how overlapping content is composited together.
-#[node_macro::node(category("Graphic"), icon("NodeBlendMode"))]
+#[node_macro::node(category("Compositing", "Blending", 2, 1), icon("NodeBlendMode"))]
 fn blend_mode<T>(
 	_: impl Ctx,
 	/// The content that will be composited when rendering.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Brushwork, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The choice of equation that controls how brightness and color blends between overlapping pixels.
 	blend_mode: Item<BlendMode>,
@@ -32,11 +32,11 @@ fn blend_mode<T>(
 /// Modifies the opacity and/or fill of the input graphics by multiplying the existing values by these percentages.
 /// Opacity affects the transparency of the content (together with anything above which is clipped to it).
 /// Fill affects the transparency of the content itself, independent of any content clipped to it.
-#[node_macro::node(category("Graphic"), keywords("Transparency", "Alpha", "Fade", "Translucency"), icon("NodeOpacity"))]
+#[node_macro::node(category("Compositing", "Blending", 1, 1), keywords("Transparency", "Alpha", "Fade", "Translucency"), icon("NodeOpacity"))]
 fn opacity<T>(
 	_: impl Ctx,
 	/// The content that will be composited when rendering.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Brushwork, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// Whether the *Opacity* property is enabled, multiplying the existing opacity by the chosen percentage.
 	#[widget(ParsedWidgetOverride::Hidden)]
@@ -79,11 +79,11 @@ fn opacity<T>(
 }
 
 /// Sets whether the input graphics inherit the alpha of the content beneath them, "clipping" them to that content.
-#[node_macro::node(category("Graphic"), keywords("Inherit Alpha"), icon("NodeClippingMask"))]
+#[node_macro::node(category("Compositing", "Blending", 3, 2), keywords("Inherit Alpha"), icon("NodeClippingMask"))]
 fn clipping_mask<T>(
 	_: impl Ctx,
 	/// The content that will be composited when rendering.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Brushwork, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// Whether the content inherits the alpha of the content beneath it.
 	clip: Item<bool>,

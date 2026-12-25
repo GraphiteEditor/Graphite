@@ -1,15 +1,20 @@
 use core_types::list::Item;
 use core_types::{Color, Ctx};
-use graphic_types::raster_types::{CPU, GPU, Raster};
+use graphic_types::raster_types::Image;
 use graphic_types::{Adjustment, Effect, EffectOperation, Generator, Graphic, MinimumMaximumMode, NoiseDistribution, Vector, stamp_effect};
 use vector_types::Gradient;
 
 /// Recolors each pixel of the input graphics from the pixels around it, weighted by a kernel of numbers, for sharpening, blurring, edge-finding, and embossing filters of your own design.
-#[node_macro::node(category("Raster: Filter"), keywords("Convolve", "Custom Convolution", "Custom Filter", "Custom Kernel"), version(2))]
+#[node_macro::node(
+	category("Raster", "Filter", 4, 4),
+	keywords("Convolve", "Custom Convolution", "Custom Filter", "Custom Kernel"),
+	icon("NodeConvolutionKernel"),
+	version(2)
+)]
 fn convolution_kernel<T>(
 	_: impl Ctx,
 	/// The content to filter.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The weight of each pixel around the one being recolored, written as one row of the kernel per line, with the numbers in a row separated by spaces or commas. Shorter rows end in zeros, and numbers that can't be read count as zero.
 	///
@@ -41,11 +46,11 @@ fn convolution_kernel<T>(
 }
 
 /// Turns the input graphics gray and raises their edges in relief, as if lit from one side, with each color showing where it changes.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster", "Filter", 2, 3), icon("NodeEmboss"))]
 fn emboss<T>(
 	_: impl Ctx,
 	/// The content to emboss.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The direction the light comes from, counterclockwise from the right. An edge comes out light where the content is lighter on its side toward the light, so light shapes look pressed in and dark ones raised.
 	#[unit("°")]
@@ -81,11 +86,11 @@ fn emboss<T>(
 }
 
 /// Traces the edges of the input graphics in dark lines over white, darker where their colors change more steeply.
-#[node_macro::node(category("Raster: Filter"), keywords("Edge Detection", "Sobel"))]
+#[node_macro::node(category("Raster", "Filter", 2, 4), keywords("Edge Detection", "Sobel"), icon("NodeFindEdges"))]
 fn find_edges<T>(
 	_: impl Ctx,
 	/// The content to trace the edges of.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 ) -> Item<T> {
 	let mut content = content;
@@ -94,11 +99,11 @@ fn find_edges<T>(
 }
 
 /// Inverts each color channel of the input graphics past its midpoint, so both its darkest and lightest values turn dark, like film exposed to light while developing.
-#[node_macro::node(category("Raster: Filter"), keywords("Sabattier"))]
+#[node_macro::node(category("Raster", "Adjustment", 4, 2), keywords("Sabattier"), icon("NodeSolarize"))]
 fn solarize<T>(
 	_: impl Ctx,
 	/// The content to solarize.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 ) -> Item<T> {
 	let mut content = content;
@@ -107,11 +112,11 @@ fn solarize<T>(
 }
 
 /// Spreads the darkest or lightest colors of the input graphics, giving each pixel the darkest or lightest color in a square around it, separately for each channel.
-#[node_macro::node(name("Minimum/Maximum"), category("Raster: Filter"), keywords("Erode", "Dilate"))]
+#[node_macro::node(name("Minimum/Maximum"), category("Raster", "Filter", 4, 3), keywords("Erode", "Dilate"), icon("NodeMinimumMaximum"))]
 fn minimum_maximum<T>(
 	_: impl Ctx,
 	/// The content to spread the darkest or lightest colors of.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// Whether the darkest or the lightest colors spread.
 	mode: Item<MinimumMaximumMode>,
@@ -136,11 +141,11 @@ fn minimum_maximum<T>(
 // TODO: For PSD interop, import the Sharpen and Sharpen More filters as 'Convolution Kernel' nodes with Apply to Alpha and the automatic Scale, since both kernels sum to 4.
 // Sharpen's rows are `0 -1 0`, `-1 8 -1`, `0 -1 0`, and Sharpen More's `-1 -1 -1`, `-1 12 -1`, `-1 -1 -1`. Sharpen Edges is this node at 100% with Edges Only.
 /// Sharpens the input graphics by exaggerating how much each pixel differs from a blur of the pixels around it, deepening the contrast along edges and details.
-#[node_macro::node(category("Raster: Filter"), keywords("Unsharp Mask", "Sharpen Edges"), inspector("sharpen_inspector"))]
+#[node_macro::node(category("Raster", "Filter", 2, 1), keywords("Unsharp Mask", "Sharpen Edges"), icon("NodeSharpen"), inspector("sharpen_inspector"))]
 fn sharpen<T>(
 	_: impl Ctx,
 	/// The content to sharpen.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How much each pixel's difference is exaggerated.
 	#[unit("%")]
@@ -177,11 +182,11 @@ fn sharpen<T>(
 }
 
 /// Keeps only the fine details of the input graphics, how much each pixel differs from a blur of those around it, around middle gray where they're flat.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster", "Filter", 2, 2), icon("NodeHighPass"))]
 fn high_pass<T>(
 	_: impl Ctx,
 	/// The content to keep the details of.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How far the blur reaches, so details narrower than this are kept.
 	#[unit(" px")]
@@ -197,11 +202,11 @@ fn high_pass<T>(
 }
 
 /// Scatters random offsets across the colors of the input graphics, like film grain, fixed in place on the content.
-#[node_macro::node(category("Raster: Filter"), keywords("Add Noise", "Grain", "White Noise"), version(2))]
+#[node_macro::node(category("Raster", "Filter", 3, 1), keywords("Add Noise", "Grain", "White Noise"), icon("NodeSpeckle"), version(2))]
 fn speckle<T>(
 	_: impl Ctx,
 	/// The content to speckle.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How strong the noise is, as a percentage of full brightness: the most a color shifts for uniform noise, or the standard deviation of its shifts for Gaussian noise.
 	#[unit("%")]
@@ -232,11 +237,11 @@ fn speckle<T>(
 }
 
 /// Shows a random scattering of the pixels of the input graphics fully opaque and hides the rest, showing more where the content is more opaque, fixed in place on the content.
-#[node_macro::node(category("Raster: Filter"), keywords("Opacity"))]
+#[node_macro::node(category("Compositing", "Blending", 1, 2), keywords("Opacity"), icon("NodeDissolve"))]
 fn dissolve<T>(
 	_: impl Ctx,
 	/// The content to dissolve.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The percentage of pixels shown where the content is fully opaque.
 	#[unit("%")]

@@ -381,6 +381,7 @@ impl<L: Layout> Gdd<L> {
 		}
 		// Node migrations read values stored in blobs, so load them first
 		gdd.load_blobs().await;
+		gdd.drop_incomplete_hot_ops()?;
 
 		#[cfg(feature = "migrations")]
 		{
@@ -393,6 +394,11 @@ impl<L: Layout> Gdd<L> {
 
 		if bootstrapped || gdd.migrated {
 			gdd.persist_all().await?;
+		}
+
+		// TODO: Remove once documents that still hold the blob files of drag frames are no longer expected
+		if let Err(error) = gdd.remove_unnamed_blobs().await {
+			log::warn!("Removing unnamed blobs failed: {error}");
 		}
 
 		Ok(gdd)

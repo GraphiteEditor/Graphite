@@ -1,22 +1,23 @@
 use brush_types::Stroke;
 use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::list::{AttributeValueDyn, Item, List, ListDyn, NodeIdPath};
+use core_types::path::{PathSegment, parse_path};
 use core_types::{ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_EFFECTS, ATTR_TRANSFORM, AnyHash, CacheHash, CloneVarArgs, Color, Context, Ctx, ExtractAll, Interrupt, OwnedContextImpl};
 use glam::{DAffine2, DVec2};
 use graphic_types::graphic::{Graphic, IntoGraphicList, is_lone_anonymous_leaf};
-use graphic_types::{Artboard, Effects, Generator, Vector};
+use graphic_types::{Appearance, Artboard, Coverage, Effects, Generator, Vector};
 use rand::SeedableRng;
 use rand::seq::SliceRandom;
 use raster_kernels::value_effects;
-use raster_types::{CPU, GPU, Raster};
-use std::any::Any;
+use raster_types::{Brushwork, Image};
+use std::any::{Any, TypeId};
 use std::cmp::Ordering;
 use vector_types::{Gradient, ReferencePoint};
 
 /// Returns the list with the item at the specified index removed. Negative indices count from the end of the list, where -1 is the last.
 /// If no value exists at that index, the list is returned unchanged.
 #[node_macro::node(
-	category("Data: List"),
+	category("List", 2, 6),
 	keywords("Cull Index", "Omit Element", "Delete Item", "Delete from List", "Remove from List", "Remove Item"),
 	icon("NodeRemoveAtIndex"),
 	name("Remove at Index"),
@@ -34,8 +35,7 @@ fn remove_at_index<T: graphic_types::graphic::OmitIndex + Clone + Default>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
-		List<Raster<GPU>>,
+		List<Image>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -57,7 +57,7 @@ fn remove_at_index<T: graphic_types::graphic::OmitIndex + Clone + Default>(
 /// Returns the item at the specified index in a list, keeping its attributes. Negative indices count from the end of the list, where -1 is the last.
 /// If no value exists at that index, the element type's default is returned.
 #[node_macro::node(
-	category("Data: List"),
+	category("List", 2, 5),
 	keywords("Sample Index", "Extract Element", "Index Elements", "Get Item", "Get at Index", "Get Nth", "First", "Last", "Nth Item"),
 	icon("NodeItemAtIndex"),
 	name("Item at Index"),
@@ -75,7 +75,7 @@ fn item_at_index<T: Clone + Default + Send + Sync + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -99,8 +99,61 @@ fn item_at_index<T: Clone + Default + Send + Sync + 'static>(
 	list.clone_item(resolved).unwrap_or_default()
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum IndexOfItemError {
+	#[error("The item isn't in the list")]
+	NotFound,
+}
+
+// TODO: Return i64 instead of f64 once automatic type conversion is implemented for nodes with generic type inputs, so an integer output doesn't wall this index off from the generic math nodes.
+/// Finds the index of the first item in a list equal to the one searched for, or the last with *From End*, comparing the items themselves and not their attributes. If no item is equal, it produces an error which a **Fallback** node can turn into a substitute value.
+#[node_macro::node(
+	category("List", 2, 4),
+	keywords("Position", "Find", "Find Item", "Search", "Lookup", "Contains"),
+	icon("NodeIndexOfItem"),
+	name("Index of Item"),
+	footprint_invariant
+)]
+fn index_of_item<T: PartialEq + Send + Sync + 'static>(
+	_: impl Ctx,
+	/// The list to search.
+	#[implementations(
+		List<String>,
+		List<bool>,
+		List<f64>,
+		List<i64>,
+		List<DVec2>,
+		List<DAffine2>,
+		List<Vector>,
+		List<Graphic>,
+		List<Image>,
+		List<Color>,
+		List<Gradient>,
+		List<Generator>,
+		List<Artboard>,
+	)]
+	list: List<T>,
+	/// The item to find, equal to it exactly, like a color picked from the same list or computed the same way.
+	#[expose]
+	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Image, Color, Gradient, Generator, Artboard)]
+	item: Item<T>,
+	/// Whether to search from the last item backwards, finding the last equal item instead of the first. The index still counts from the start of the list.
+	from_end: Item<bool>,
+) -> Result<Item<f64>, IndexOfItemError> {
+	let item = item.element();
+	let mut candidates = list.iter_element_values();
+	let index = if from_end.into_element() {
+		candidates.rposition(|candidate| candidate == item)
+	} else {
+		candidates.position(|candidate| candidate == item)
+	};
+	let index = index.ok_or(IndexOfItemError::NotFound)?;
+
+	Ok(Item::new_from_element(index as f64))
+}
+
 /// Keeps chosen items from a list (those corresponding to `true` values) and discards the others (those corresponding to `false` values) based on the *Keep Pattern* `Bool` list. A short pattern is repeated over the remainder of the filtered list, allowing a pattern like `[true, false]` to keep every other item starting from the first. An empty pattern keeps all items.
-#[node_macro::node(category("Data: List"), keywords("Cull Pattern", "Dispatch", "Cull"), icon("NodeFilter"), footprint_invariant)]
+#[node_macro::node(category("List", 2, 2), keywords("Cull Pattern", "Dispatch", "Cull"), icon("NodeFilter"), footprint_invariant)]
 fn filter<T: Send + Sync + Clone + 'static>(
 	_: impl Ctx,
 	/// The list of data to filter.
@@ -113,8 +166,7 @@ fn filter<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
-		List<Raster<GPU>>,
+		List<Image>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -134,7 +186,7 @@ fn filter<T: Send + Sync + Clone + 'static>(
 }
 
 /// Reverses the order of the items in a list, so the last item comes first and the first comes last.
-#[node_macro::node(category("Data: List"), keywords("Reverse Order"), icon("NodeReverse"))]
+#[node_macro::node(category("List", 1, 2), keywords("Reverse Order"), icon("NodeReverse"))]
 fn reverse<T: Send + Sync + Clone + 'static>(
 	_: impl Ctx,
 	/// The list of data to reverse.
@@ -147,8 +199,7 @@ fn reverse<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
-		List<Raster<GPU>>,
+		List<Image>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -160,7 +211,7 @@ fn reverse<T: Send + Sync + Clone + 'static>(
 }
 
 /// Shifts the items in a list by a number of positions. With wrapping, items pushed off one end reappear at the other. Otherwise they are dropped, shortening the list.
-#[node_macro::node(category("Data: List"), keywords("Offset List", "Wrap List"), icon("NodeShift"), footprint_invariant)]
+#[node_macro::node(category("List", 1, 5), keywords("Offset List", "Wrap List"), icon("NodeShift"), footprint_invariant)]
 fn shift<T: Send + Sync + Clone + 'static>(
 	_: impl Ctx,
 	/// The list of data to shift.
@@ -173,8 +224,7 @@ fn shift<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
-		List<Raster<GPU>>,
+		List<Image>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -206,7 +256,7 @@ fn shift<T: Send + Sync + Clone + 'static>(
 }
 
 /// Randomly reorders the items in a list. The same seed always produces the same ordering.
-#[node_macro::node(category("Data: List"), keywords("Jitter", "Random Order", "Randomize List"), icon("NodeShuffle"), footprint_invariant)]
+#[node_macro::node(category("List", 1, 4), keywords("Jitter", "Random Order", "Randomize List"), icon("NodeShuffle"), footprint_invariant)]
 fn shuffle<T: Send + Sync + Clone + 'static>(
 	_: impl Ctx,
 	/// The list to have its items randomly reordered.
@@ -219,8 +269,7 @@ fn shuffle<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
-		List<Raster<GPU>>,
+		List<Image>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -242,7 +291,7 @@ fn shuffle<T: Send + Sync + Clone + 'static>(
 
 /// Generates a list of evenly spaced numbers, starting at a value and progressing by a step (which may be positive, negative, or zero) for a given count.
 #[node_macro::node(
-	category("Data: List"),
+	category("List", 3, 3),
 	keywords("Series", "Counter", "Integers", "Sequential Numbers", "Number List"),
 	icon("NodeNumberSequence"),
 	name("Number Sequence")
@@ -268,7 +317,7 @@ fn number_sequence(
 // TODO: Return i64 instead of f64 once automatic type conversion is implemented for nodes with generic type inputs, so an integer output doesn't wall these indices off from the generic math nodes.
 // TODO: (Currently automatic type conversion only works for concrete types, via the Graphene preprocessor and not the full Graphene type system.)
 /// Counts out the index of each item in a list (0, 1, 2, and so on), producing a list of numbers with one for each item.
-#[node_macro::node(category("Data: List"), keywords("Enumerate", "Element Numbers"), icon("NodeIndices"), footprint_invariant)]
+#[node_macro::node(category("List", 3, 2), keywords("Enumerate", "Element Numbers"), icon("NodeIndices"), footprint_invariant)]
 fn indices(
 	_: impl Ctx,
 	/// The list whose items are counted.
@@ -284,7 +333,7 @@ fn indices(
 /// Extracts a portion of a list, starting at "Start" and ending before "End".
 ///
 /// Negative indices count from the end of the list. If the index of "Start" equals or exceeds "End", the result is an empty list.
-#[node_macro::node(category("Data: List"), keywords("Sub List", "Split List"), icon("NodeSlice"), footprint_invariant)]
+#[node_macro::node(category("List", 2, 3), keywords("Sub List", "Split List"), icon("NodeSlice"), footprint_invariant)]
 fn slice<T: Send + Sync + Clone + 'static>(
 	_: impl Ctx,
 	/// The list of data to take a portion of.
@@ -297,8 +346,7 @@ fn slice<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
-		List<Raster<GPU>>,
+		List<Image>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -354,8 +402,8 @@ impl ElementOrder for DVec2 {}
 impl ElementOrder for DAffine2 {}
 impl ElementOrder for Vector {}
 impl ElementOrder for Graphic {}
-impl ElementOrder for Raster<CPU> {}
-impl ElementOrder for Raster<GPU> {}
+impl ElementOrder for Image {}
+impl ElementOrder for Brushwork {}
 impl ElementOrder for Color {}
 impl ElementOrder for Gradient {}
 impl ElementOrder for Artboard {}
@@ -367,22 +415,22 @@ pub enum SortError {
 }
 
 /// Reorders a list's items from smallest to largest, either by each item's own value or by a parallel list of sortable values in the *Sort Order* input. The sort is stable, so items with the same sort order retain their relative positions.
-#[node_macro::node(category("Data: List"), keywords("Sort Elements"), icon("NodeSort"), footprint_invariant)]
+#[node_macro::node(category("List", 1, 3), keywords("Sort Elements"), icon("NodeSort"), footprint_invariant)]
 fn sort<T: ElementOrder + Clone + Send + Sync + 'static, U: ElementOrder + Send + Sync + 'static>(
 	_: impl Ctx,
 	/// The list of data to reorder.
 	#[implementations(
-		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
-		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
-		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
+		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Image>, List<Color>, List<Gradient>, List<Artboard>,
+		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Image>, List<Color>, List<Gradient>, List<Artboard>,
+		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Image>, List<Color>, List<Gradient>, List<Artboard>,
 	)]
 	list: List<T>,
 	/// The optional list of orderable values, corresponding item-to-item with the input list, to sort by instead of the items' own values.
 	#[expose]
 	#[implementations(
-		List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>,
-		List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>,
-		List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>,
+		List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>,
+		List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>,
+		List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>,
 	)]
 	sort_order: List<U>,
 	/// Reverses the sorted list order, following descending order instead of ascending (numbers largest-to-smallest, strings Z-to-A, etc.).
@@ -424,7 +472,7 @@ fn sort<T: ElementOrder + Clone + Send + Sync + 'static, U: ElementOrder + Send 
 /// Runs the *Mapped* steps once for each item in the list and joins all their results into one list. Inside the steps, a **Read Item** node reads the current item, and **Read Index** reads its position in the list.
 ///
 /// Since the steps return a list for each item, one item can become none, one, or several items in the output.
-#[node_macro::node(category("Data: List"), keywords("Map Vector", "Loop", "String Map"), icon("NodeMap"), footprint_invariant, version(2))]
+#[node_macro::node(category("List", 1, 1), keywords("Map Vector", "Loop", "String Map"), icon("NodeMap"), footprint_invariant, version(2))]
 fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
 	/// The list whose items are each fed through the steps, in order.
@@ -437,7 +485,7 @@ fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -454,7 +502,7 @@ fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 		Context -> List<DAffine2>,
 		Context -> List<Vector>,
 		Context -> List<Graphic>,
-		Context -> List<Raster<CPU>>,
+		Context -> List<Image>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
 		Context -> List<Generator>,
@@ -476,11 +524,11 @@ fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 }
 
 /// Feeds the content through the same steps over and over, each time starting from the previous result. Inside the steps, a **Read Item** node reads the result so far, and **Read Index** reads how many times around it has been.
-#[node_macro::node(category("Routing"), keywords("Recursion", "Repeater", "For Loop", "Loop"), icon("NodeIterate"))]
+#[node_macro::node(category("Value", "Routing", 1, 2), keywords("Recursion", "Repeater", "For Loop", "Loop"), icon("NodeIterate"))]
 fn iterate<T: AnyHash + Send + Sync + CacheHash + Clone>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
 	/// The starting value, which the steps rework each time around.
-	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Raster<CPU>, Color, Gradient, Artboard)]
+	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Image, Color, Gradient, Artboard)]
 	content: Item<T>,
 	/// The steps applied each time around, reading the result so far with a **Read Item** node.
 	#[expose]
@@ -493,7 +541,7 @@ fn iterate<T: AnyHash + Send + Sync + CacheHash + Clone>(
 		Context -> Item<DAffine2>,
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
-		Context -> Item<Raster<CPU>>,
+		Context -> Item<Image>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Artboard>,
@@ -544,25 +592,17 @@ impl HasText for Graphic {
 	}
 }
 impl HasText for Vector {}
-impl HasText for Raster<CPU> {}
-impl HasText for Raster<GPU> {}
+impl HasText for Image {}
+impl HasText for Brushwork {}
 impl HasText for Color {}
 impl HasText for Gradient {}
 
 /// Reflects the content across a mirror line, outputting a list of the original (if kept) followed by its mirror image. The line passes through a chosen point on the content's bounding box, and its angle and offset place the reflection beside or across the original.
-#[node_macro::node(category("Graphic"), keywords("Flip", "Reflect", "Symmetry"), icon("NodeMirror"), footprint_invariant)]
+#[node_macro::node(category("Transform", "Repeat", 1, 5), keywords("Flip", "Reflect", "Symmetry"), icon("NodeMirror"), footprint_invariant)]
 fn mirror<T: BoundingBox + HasText + Send + Clone>(
 	_: impl Ctx,
 	/// The content to reflect, such as a group, vector shape, raster, color, gradient, or text.
-	#[implementations(
-		Graphic,
-		Vector,
-		Raster<CPU>,
-		Raster<GPU>,
-		Color,
-		Gradient,
-		String,
-	)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String)]
 	content: Item<T>,
 	/// Which point of the content's bounding box (strokes left out) the mirror line passes through. None mirrors across the origin instead, which text, colors, and gradients need since they have no bounds.
 	#[default(ReferencePoint::Center)]
@@ -638,7 +678,7 @@ fn path_of_subgraph(_: impl Ctx, node_path: Item<NodeIdPath>) -> Item<NodeIdPath
 #[node_macro::node(category(""))]
 fn write_layer_path<T: 'static + Send>(
 	_: impl Ctx,
-	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Raster<CPU>, Raster<GPU>, Color, Gradient, Generator, Artboard, Stroke)] content: Item<T>,
+	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Image, Brushwork, Color, Gradient, Generator, Artboard, Stroke)] content: Item<T>,
 	/// How many entries to drop from the end of this node's path, itself included, to reach the layer or else the network holding it.
 	levels_up: Item<i64>,
 	/// The layer's ID if the network holding it was reached, which is empty if the layer itself was.
@@ -662,7 +702,7 @@ fn write_layer_path<T: 'static + Send>(
 /// The value is type-erased into an `Item<AttributeValueDyn>` by the auto-inserted input adapter, so this node only
 /// monomorphizes over `T` instead of the cartesian product `(T, U)`.
 #[node_macro::node(
-	category("Data: Attribute"),
+	category("Value", "Attribute", 1, 2),
 	keywords("Store Named Attribute", "Capture Attribute", "Attribute Create", "Set Attribute", "Add Attribute"),
 	icon("NodeWriteAttribute")
 )]
@@ -678,7 +718,7 @@ fn write_attribute<T: AnyHash + Clone + Send + Sync + CacheHash>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -703,43 +743,261 @@ fn write_attribute<T: AnyHash + Clone + Send + Sync + CacheHash>(
 	Ok(content)
 }
 
-/// Reads a named attribute from every item of the input list, outputting the values as a new list of the chosen *Output Type*.
-#[node_macro::node(category("Data: Attribute"), keywords("Named Attribute", "Bind", "Get Attribute"), icon("NodeReadAttribute"), version(2))]
+#[derive(Debug, thiserror::Error)]
+pub enum ReadAttributeError {
+	#[error("\"{0}\" isn't a valid attribute path. Write a name like `weight`, or a path like `appearance[0].paint`")]
+	InvalidPath(String),
+}
+
+/// Reads an attribute from every item of the input list, outputting the values as a new list of the chosen *Output Type*. A path reads values nested inside attributes, like a fill's paint.
+#[node_macro::node(
+	category("Value", "Attribute", 1, 1),
+	keywords("Named Attribute", "Bind", "Get Attribute", "Query Attribute"),
+	icon("NodeReadAttribute"),
+	version(3)
+)]
 fn read_attribute<T: Clone + Send + Sync + 'static>(
 	_: impl Ctx,
 	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped, while an item storing a whole list adds all its items.
 	content: ListDyn,
-	/// The attribute name (key) to read.
+	/// The attribute name (key) to read, or a path to a value nested inside it, read from each item.
+	///
+	/// The path syntax is like the **Query JSON** node's: `.name` or `["name"]` reads an attribute, `[0]` (or `[-1]` from the end) steps into one item of the list or other content reached, and `[]` into all of them.
+	///
+	/// Examples:
+	/// `transform` reads each item's transform.
+	/// `appearance[0].paint` reads the paint of each item's first appearance pass, like a vector's fill color.
+	/// `appearance[].paint` reads the paints of all its passes.
 	#[constant]
 	name: Item<String>,
-	/// The type of value the attribute holds. Number also reads Integer attributes.
-	#[implementations(f64, i64, bool, String, DVec2, DAffine2, Vector, Graphic, Raster<CPU>, Color, Gradient, Artboard)]
+	/// The type of value to read. Number also reads Integer attributes, and a value wrapped as a graphic or list reads as what it holds, like a fill paint as a Color.
+	#[implementations(f64, i64, bool, String, DVec2, DAffine2, Vector, Graphic, Image, Color, Gradient, Artboard)]
 	#[widget(ParsedWidgetOverride::Custom = "type_choice")]
 	#[name("Output Type")]
 	output_type: Item<T>,
-) -> List<T> {
+) -> Result<List<T>, ReadAttributeError> {
 	// The output type input is a type witness: its type selects the implementation, and its value is never read
 	let _ = output_type;
 
-	let name = name.into_element();
+	let path = name.into_element();
+	let segments = parse_path(path.trim()).ok_or_else(|| ReadAttributeError::InvalidPath(path.trim().to_string()))?;
+
 	let mut result = List::with_capacity(content.len());
 	for index in 0..content.len() {
-		if let Some(list) = content.attribute::<List<T>>(&name, index) {
-			result.extend(list.clone());
-		} else if let Some(value) = content.attribute::<T>(&name, index) {
-			result.push(Item::new_from_element(value.clone()));
-		} else if let Some(&integer) = content.attribute::<i64>(&name, index)
-			&& let Some(number) = (&(integer as f64) as &dyn Any).downcast_ref::<T>()
-		{
-			// An integer can also be read as a number
-			result.push(Item::new_from_element(number.clone()));
+		let mut places = vec![Place::Row(&content, index)];
+		for segment in &segments {
+			let mut next = Vec::new();
+			for place in places {
+				step(place, segment, &mut next);
+			}
+			places = next;
+		}
+
+		for place in places {
+			match place {
+				Place::Value(value) => collect(value, &mut result),
+				Place::Row(rows, row) => collect_row(rows, row, &mut result),
+			}
 		}
 	}
-	result
+	Ok(result)
+}
+
+/// Where an attribute path has reached: one row of some content, or a value read from an attribute.
+#[derive(Clone, Copy)]
+enum Place<'a> {
+	Row(&'a dyn Rows, usize),
+	Value(&'a dyn Any),
+}
+
+/// Content made of rows, each carrying attributes and usually an element: a list, or a lone item as its only row.
+trait Rows {
+	fn len(&self) -> usize;
+	fn attribute(&self, key: &str, row: usize) -> Option<&dyn Any>;
+	fn element(&self, row: usize) -> Option<&dyn Any>;
+	/// A copy of the item at `row`, its element with its attributes, if the element's type is `element`.
+	fn clone_item_of(&self, row: usize, element: TypeId) -> Option<Box<dyn Any>>;
+	/// Whether this is a lone item, whose attributes a path reads without first stepping into its row.
+	fn is_item(&self) -> bool {
+		false
+	}
+}
+
+impl<T: Clone + 'static> Rows for List<T> {
+	fn len(&self) -> usize {
+		List::len(self)
+	}
+
+	fn attribute(&self, key: &str, row: usize) -> Option<&dyn Any> {
+		self.attribute_any(key, row)
+	}
+
+	fn element(&self, row: usize) -> Option<&dyn Any> {
+		List::element(self, row).map(|element| element as &dyn Any)
+	}
+
+	fn clone_item_of(&self, row: usize, element: TypeId) -> Option<Box<dyn Any>> {
+		if TypeId::of::<T>() != element {
+			return None;
+		}
+		self.clone_item(row).map(|item| Box::new(item) as Box<dyn Any>)
+	}
+}
+
+impl<T: Clone + 'static> Rows for Item<T> {
+	fn len(&self) -> usize {
+		1
+	}
+
+	fn attribute(&self, key: &str, row: usize) -> Option<&dyn Any> {
+		(row == 0).then(|| self.attributes().get_any(key)).flatten()
+	}
+
+	fn element(&self, row: usize) -> Option<&dyn Any> {
+		(row == 0).then_some(Item::element(self) as &dyn Any)
+	}
+
+	fn clone_item_of(&self, row: usize, element: TypeId) -> Option<Box<dyn Any>> {
+		(row == 0 && TypeId::of::<T>() == element).then(|| Box::new(self.clone()) as Box<dyn Any>)
+	}
+
+	fn is_item(&self) -> bool {
+		true
+	}
+}
+
+impl Rows for ListDyn {
+	fn len(&self) -> usize {
+		ListDyn::len(self)
+	}
+
+	fn attribute(&self, key: &str, row: usize) -> Option<&dyn Any> {
+		self.attribute_any(key, row)
+	}
+
+	fn element(&self, _: usize) -> Option<&dyn Any> {
+		None
+	}
+
+	fn clone_item_of(&self, _: usize, _: TypeId) -> Option<Box<dyn Any>> {
+		None
+	}
+}
+
+/// The rows of a value a path can step into: a list or item of a type attributes hold, a graphic's content, or an appearance's passes.
+fn as_rows(value: &dyn Any) -> Option<&dyn Rows> {
+	if let Some(appearance) = value.downcast_ref::<Appearance>() {
+		return Some(&appearance.0);
+	}
+	if let Some(graphic) = value.downcast_ref::<Graphic>() {
+		return Some(graphic_rows(graphic));
+	}
+
+	macro_rules! lists_and_items {
+		($($element:ty),*) => {$(
+			if let Some(list) = value.downcast_ref::<List<$element>>() {
+				return Some(list);
+			}
+			if let Some(item) = value.downcast_ref::<Item<$element>>() {
+				return Some(item);
+			}
+		)*};
+	}
+	lists_and_items!(
+		Graphic, Vector, Image, Brushwork, Color, Gradient, Generator, Artboard, String, f64, i64, bool, DVec2, DAffine2, Coverage
+	);
+
+	None
+}
+
+fn graphic_rows(graphic: &Graphic) -> &dyn Rows {
+	match graphic {
+		Graphic::None(item) => item,
+		Graphic::Graphic(item) => &**item,
+		Graphic::Vector(item) => &**item,
+		Graphic::Image(item) => &**item,
+		Graphic::Brushwork(item) => item,
+		Graphic::Color(item) => item,
+		Graphic::Gradient(item) => item,
+		Graphic::Generator(item) => item,
+		Graphic::Text(item) => item,
+		Graphic::NoneList(list) => list,
+		Graphic::GraphicList(list) => list,
+		Graphic::VectorList(list) => list,
+		Graphic::ImageList(list) => list,
+		Graphic::BrushworkList(list) => list,
+		Graphic::ColorList(list) => list,
+		Graphic::GradientList(list) => list,
+		Graphic::GeneratorList(list) => list,
+		Graphic::TextList(list) => list,
+		Graphic::StrokeList(list) => list,
+	}
+}
+
+/// Follows one path segment from `place`, adding where it leads to `next`.
+fn step<'a>(place: Place<'a>, segment: &PathSegment, next: &mut Vec<Place<'a>>) {
+	if let PathSegment::Key(key) = segment {
+		let (rows, row) = match place {
+			Place::Row(rows, row) => (rows, row),
+			Place::Value(value) => match as_rows(value) {
+				Some(rows) if rows.is_item() => (rows, 0),
+				_ => return,
+			},
+		};
+		next.extend(rows.attribute(key, row).map(Place::Value));
+		return;
+	}
+
+	// Indexing steps into the content of a row's element or of a value
+	let content = match place {
+		Place::Row(rows, row) => rows.element(row),
+		Place::Value(value) => Some(value),
+	};
+	let Some(rows) = content.and_then(as_rows) else { return };
+
+	match *segment {
+		PathSegment::Index(index) => {
+			let len = rows.len() as i64;
+			let index = if index < 0 { len + i64::from(index) } else { i64::from(index) };
+			if (0..len).contains(&index) {
+				next.push(Place::Row(rows, index as usize));
+			}
+		}
+		_ => next.extend((0..rows.len()).map(|row| Place::Row(rows, row))),
+	}
+}
+
+/// Adds `value` to `result` if it is of the output type, or each value it holds that is, keeping a whole list's items with their attributes.
+fn collect<T: Clone + 'static>(value: &dyn Any, result: &mut List<T>) {
+	if let Some(value) = value.downcast_ref::<T>() {
+		result.push(Item::new_from_element(value.clone()));
+	} else if let Some(item) = value.downcast_ref::<Item<T>>() {
+		result.push(item.clone());
+	} else if let Some(list) = value.downcast_ref::<List<T>>() {
+		result.extend(list.clone());
+	} else if let Some(&integer) = value.downcast_ref::<i64>()
+		&& let Some(number) = (&(integer as f64) as &dyn Any).downcast_ref::<T>()
+	{
+		// An integer can also be read as a number
+		result.push(Item::new_from_element(number.clone()));
+	} else if let Some(rows) = as_rows(value) {
+		for row in 0..rows.len() {
+			collect_row(rows, row, result);
+		}
+	}
+}
+
+/// Adds the item at `row` with its attributes to `result` if it is of the output type, or else each value its element holds that is.
+fn collect_row<T: Clone + 'static>(rows: &dyn Rows, row: usize, result: &mut List<T>) {
+	if let Some(item) = rows.clone_item_of(row, TypeId::of::<T>()).and_then(|item| item.downcast::<Item<T>>().ok()) {
+		result.push(*item);
+	} else if let Some(element) = rows.element(row) {
+		collect(element, result);
+	}
 }
 
 /// Joins two lists of the same type, extending the base list with the items from the new list.
-#[node_macro::node(category("Data: List"), keywords("Merge", "Append", "Concatenate", "Push"), icon("NodeExtend"), memoize)]
+#[node_macro::node(category("List", 2, 1), keywords("Merge", "Append", "Concatenate", "Push"), icon("NodeExtend"), memoize)]
 fn extend<T: Send + Clone>(
 	_: impl Ctx,
 	/// The list whose items will appear at the start of the extended list.
@@ -752,8 +1010,8 @@ fn extend<T: Send + Clone>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
-		List<Raster<GPU>>,
+		List<Image>,
+		List<Brushwork>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -772,8 +1030,8 @@ fn extend<T: Send + Clone>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
-		List<Raster<GPU>>,
+		List<Image>,
+		List<Brushwork>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -800,8 +1058,8 @@ fn variadic_extend<T: Send + Clone>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
-		List<Raster<GPU>>,
+		List<Image>,
+		List<Brushwork>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -819,8 +1077,8 @@ fn variadic_extend<T: Send + Clone>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
-		List<Raster<GPU>>,
+		List<Image>,
+		List<Brushwork>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -841,9 +1099,9 @@ fn variadic_extend<T: Send + Clone>(
 #[node_macro::node(category(""))]
 fn legacy_layer_extend<T: Send + Clone>(
 	_: impl Ctx,
-	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Generator>)] base: List<T>,
+	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Image>, List<Brushwork>, List<Color>, List<Gradient>, List<Generator>)] base: List<T>,
 	#[expose]
-	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Generator>)]
+	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Image>, List<Brushwork>, List<Color>, List<Gradient>, List<Generator>)]
 	new: List<T>,
 	nested_node_path: Item<NodeIdPath>,
 ) -> List<T> {
@@ -864,16 +1122,16 @@ fn legacy_layer_extend<T: Send + Clone>(
 }
 
 /// Nests the input graphical content in a wrapper graphic, collecting it all into a single group.
-/// The inverse of this node is 'Flatten Graphic'.
-#[node_macro::node(category("Graphic"), keywords("Pack", "Wrap Graphic"), icon("NodeGroup"))]
-fn into_group<T: Into<Graphic>>(
+/// The inverse of this node is **Ungroup**.
+#[node_macro::node(category("Compositing", 2, 1), keywords("Into Group", "Pack", "Wrap Graphic"), icon("NodeGroup"), version(2))]
+fn group<T: Into<Graphic>>(
 	_: impl Ctx,
 	/// The list of content to wrap, of any graphical type. The whole list becomes the group's contents, each item keeping its own transform inside it.
 	#[implementations(
 		List<Graphic>,
 		List<Vector>,
-		List<Raster<CPU>>,
-		List<Raster<GPU>>,
+		List<Image>,
+		List<Brushwork>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -888,9 +1146,9 @@ fn into_group<T: Into<Graphic>>(
 }
 
 /// Type-asserts a value to be graphical content, converting each item of other content types into its matching form.
-/// Use the 'Into Group' node instead to collect the content into a single group.
+/// Use the **Group** node instead to collect the content into a single group.
 #[node_macro::node(
-	category("Data: Type Assertion"),
+	category("Value", "Type Assertion", 2, 1),
 	keywords("To Graphic", "Cast to Graphic", "Convert to Graphic", "As Group", "Cast to Group", "Convert to Group", "To Group"),
 	icon("NodeAsGraphic")
 )]
@@ -902,59 +1160,60 @@ fn as_graphic(
 	value
 }
 
-/// Removes a level of nesting from a `Graphic[]`, or all nesting if "Fully Flatten" is enabled.
-#[node_macro::node(category("Graphic"), keywords("Ungroup", "Unpack"), icon("NodeUngroup"))]
-fn flatten_graphic(
+/// Removes one level of nesting from a `Graphic[]`, lifting the contents out of each group while any groups within them stay as they are. The **Flatten Graphic** node removes every level instead.
+#[node_macro::node(category("Compositing", 2, 2), keywords("Unpack"), icon("NodeUngroup"), version(3))]
+fn ungroup(
 	_: impl Ctx,
-	/// The nested graphics to flatten. Items lifted out of a group take on its transform so they stay in place, but the group's other attributes, like opacity and blend mode, are dropped.
+	/// The graphics to lift out of their groups. Each one takes on its group's transform so it stays in place, but the group's other attributes, like opacity and blend mode, are dropped.
 	content: List<Graphic>,
-	/// Whether to unwrap groups at every depth, leaving no groups at all, instead of removing only the outermost level of nesting.
-	fully_flatten: Item<bool>,
 ) -> List<Graphic> {
-	let fully_flatten = fully_flatten.into_element();
-
-	// TODO: Avoid mutable reference, instead return a new List<Graphic>?
-	fn flatten_list(output_graphic_list: &mut List<Graphic>, current_graphic_list: List<Graphic>, fully_flatten: bool, recursion_depth: usize) {
-		for index in 0..current_graphic_list.len() {
-			let Some(current_element) = current_graphic_list.element(index) else { continue };
-			let current_element = current_element.clone();
-			let current_transform: DAffine2 = current_graphic_list.attribute_cloned_or_default(ATTR_TRANSFORM, index);
-
-			let recurse = fully_flatten || recursion_depth == 0;
-
-			// A boxed single graphic is the rank-0 spelling of the same nesting, so it flattens through the list path
-			let current_element = match current_element {
-				Graphic::Graphic(item) if recurse => Graphic::GraphicList(List::new_from_item(*item)),
-				element => element,
-			};
-
-			match current_element {
-				// If we're allowed to recurse, flatten any graphics we encounter
-				Graphic::GraphicList(mut current_element) if recurse => {
-					// Apply the parent graphic's transform to all child elements
-					for graphic_transform in current_element.iter_attribute_values_mut_or_default::<DAffine2>(ATTR_TRANSFORM) {
-						*graphic_transform = current_transform * *graphic_transform;
-					}
-
-					flatten_list(output_graphic_list, current_element, fully_flatten, recursion_depth + 1);
-				}
-				// Push any leaf element: a group beyond the recursion depth, or any non-group variant
-				_ => {
-					let attributes = current_graphic_list.clone_item_attributes(index);
-					output_graphic_list.push(Item::from_parts(current_element, attributes));
-				}
-			}
-		}
-	}
-
 	let mut output = List::new();
-	flatten_list(&mut output, content, fully_flatten, 0);
-
+	lift_out_of_groups(content, false, &mut output);
 	output
 }
 
+/// Converts a nested `Graphic[]` into a flat one by deeply flattening every group it contains, keeping content of every type. The **Ungroup** node removes only the outermost level of nesting instead.
+#[node_macro::node(category("Value", "Type Flatten", 1, 1), keywords("Flatten Group"), icon("NodeFlattenGraphic"), version(2))]
+fn flatten_graphic(
+	_: impl Ctx,
+	/// The graphics to lift out of their groups at every depth of nesting. Each one takes on its groups' transforms so it stays in place, but the groups' other attributes, like opacity and blend mode, are dropped.
+	content: List<Graphic>,
+) -> List<Graphic> {
+	let mut output = List::new();
+	lift_out_of_groups(content, true, &mut output);
+	output
+}
+
+/// Adds the `content` to the `output` with each group replaced by its contents, placed by its transform. With `every_depth`, the groups within them are replaced too.
+fn lift_out_of_groups(content: List<Graphic>, every_depth: bool, output: &mut List<Graphic>) {
+	for item in content.into_iter() {
+		let group_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
+
+		// A boxed single graphic is the rank-0 spelling of the same nesting
+		let (element, attributes) = item.into_parts();
+		let mut contents = match element {
+			Graphic::Graphic(item) => List::new_from_item(*item),
+			Graphic::GraphicList(list) => list,
+			leaf => {
+				output.push(Item::from_parts(leaf, attributes));
+				continue;
+			}
+		};
+
+		for transform in contents.iter_attribute_values_mut_or_default::<DAffine2>(ATTR_TRANSFORM) {
+			*transform = group_transform * *transform;
+		}
+
+		if every_depth {
+			lift_out_of_groups(contents, every_depth, output);
+		} else {
+			output.extend(contents);
+		}
+	}
+}
+
 /// Converts a `Graphic[]` into a `Vector[]` by deeply flattening any vector content it contains, and discarding any non-vector content.
-#[node_macro::node(category("Graphic"), icon("NodeFlattenVector"))]
+#[node_macro::node(category("Value", "Type Flatten", 1, 2), icon("NodeFlattenVector"))]
 pub fn flatten_vector(
 	_: impl Ctx,
 	/// The graphics to search for vector shapes at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out.
@@ -990,40 +1249,40 @@ pub fn flatten_vector(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum FlattenRasterError {
+pub enum FlattenImageError {
 	#[error("GPU rasters such as brush strokes can't be flattened yet, so they were left out")]
 	GpuRasters,
 }
 
-/// Whether the content holds GPU rasters, which flattening to CPU rasters leaves out.
+/// Whether the content holds GPU rasters, which flattening to images leaves out.
 fn has_gpu_raster(graphic: &Graphic) -> bool {
 	match graphic {
-		Graphic::RasterGPU(_) => true,
-		Graphic::RasterGPUList(list) => !list.is_empty(),
+		Graphic::Brushwork(_) => true,
+		Graphic::BrushworkList(list) => !list.is_empty(),
 		Graphic::Graphic(item) => has_gpu_raster(item.element()),
 		Graphic::GraphicList(list) => list.iter_element_values().any(has_gpu_raster),
 		_ => false,
 	}
 }
 
-/// Converts a `Graphic[]` into a `Raster[]` by deeply flattening any raster content it contains, and discarding any non-raster content.
-#[node_macro::node(category("Graphic"), icon("NodeFlattenRaster"))]
-fn flatten_raster(
+/// Converts a `Graphic[]` into an `Image[]` by deeply flattening any image content it contains, and discarding any non-image content.
+#[node_macro::node(category("Value", "Type Flatten", 2, 1), icon("NodeFlattenImage"), version(2))]
+fn flatten_image(
 	_: impl Ctx,
-	/// The graphics to search for raster images at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out. Known issue: brush strokes and other GPU rasters are left out with a warning.
+	/// The graphics to search for images at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out. Known issue: brush strokes and other GPU rasters are left out with a warning.
 	content: List<Graphic>,
-) -> Result<List<Raster<CPU>>, (List<Raster<CPU>>, FlattenRasterError)> {
+) -> Result<List<Image>, (List<Image>, FlattenImageError)> {
 	let has_gpu_rasters = content.iter_element_values().any(has_gpu_raster);
 	let rasters = content.into_flattened_list();
 
 	if has_gpu_rasters {
-		return Err((rasters, FlattenRasterError::GpuRasters));
+		return Err((rasters, FlattenImageError::GpuRasters));
 	}
 	Ok(rasters)
 }
 
 /// Converts a `Graphic[]` into a `Color[]` by deeply flattening any color content it contains, and discarding any non-color content.
-#[node_macro::node(category("Graphic"), icon("NodeFlattenColor"))]
+#[node_macro::node(category("Value", "Type Flatten", 2, 2), icon("NodeFlattenColor"))]
 fn flatten_color(
 	_: impl Ctx,
 	/// The graphics to search for colors at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out.
@@ -1033,7 +1292,7 @@ fn flatten_color(
 }
 
 /// Converts a `Graphic[]` into a `Gradient[]` by deeply flattening any gradient content it contains, and discarding any non-gradient content.
-#[node_macro::node(category("Graphic"), icon("NodeFlattenGradient"))]
+#[node_macro::node(category("Value", "Type Flatten", 2, 3), icon("NodeFlattenGradient"))]
 fn flatten_gradient(
 	_: impl Ctx,
 	/// The graphics to search for gradients at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out.
@@ -1043,7 +1302,7 @@ fn flatten_gradient(
 }
 
 /// Constructs a gradient from a `Color[]`, where each color becomes a gradient stop. A `position` attribute on the colors places their stops along the ramp and a `midpoint` attribute skews each transition, while colors carrying neither are distributed evenly across the 0 to 1 range.
-#[node_macro::node(category("Gradient"), keywords("Construct Gradient"), icon("NodeColorsToGradient"), name("Colors to Gradient"))]
+#[node_macro::node(category("Gradient", 2, 1), keywords("Construct Gradient"), icon("NodeColorsToGradient"), name("Colors to Gradient"))]
 fn colors_to_gradient(
 	_: impl Ctx,
 	/// The colors to turn into stops, in order from the gradient's start to its end. Each color's own effects and opacity are applied first, and any content other than colors is ignored.
@@ -1055,7 +1314,12 @@ fn colors_to_gradient(
 }
 
 /// Unwraps a gradient into a `Color[]` of its stops, keeping any `position` and `midpoint` attributes that place them along the ramp. Attributes belonging to the gradient as a whole (like spread and interpolation), rather than its individual color stops, are not preserved.
-#[node_macro::node(category("Gradient"), keywords("Gradient Stop Colors", "Deconstruct Gradient"), icon("NodeGradientToColors"), name("Gradient to Colors"))]
+#[node_macro::node(
+	category("Gradient", 2, 2),
+	keywords("Gradient Stop Colors", "Deconstruct Gradient"),
+	icon("NodeGradientToColors"),
+	name("Gradient to Colors")
+)]
 fn gradient_to_colors(
 	_: impl Ctx,
 	/// The gradient whose stops become colors. Any adjustments or other effects applied to the gradient are baked into each stop's color.
@@ -1121,6 +1385,28 @@ mod test {
 	}
 
 	#[test]
+	fn ungroup_lifts_out_one_level_and_flatten_graphic_lifts_out_every_level() {
+		let moved = |graphic: Graphic, x: f64| Item::new_from_element(graphic).with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(x, 0.)));
+		let color = || Graphic::Color(Item::new_from_element(Color::RED));
+
+		// A color beside a group holding another color and a boxed color, each moved over by its own amount
+		let inner = Graphic::Graphic(Box::new(moved(color(), 1.)));
+		let group = Graphic::GraphicList([moved(color(), 10.), moved(inner, 20.)].into_iter().collect());
+		let content: List<Graphic> = [moved(color(), 100.), moved(group, 200.)].into_iter().collect();
+
+		let shape = |list: List<Graphic>| -> Vec<(bool, f64)> {
+			(0..list.len())
+				.map(|index| {
+					let is_group = matches!(list.element(index), Some(Graphic::Graphic(_) | Graphic::GraphicList(_)));
+					(is_group, list.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, index).translation.x)
+				})
+				.collect()
+		};
+		assert_eq!(shape(ungroup((), content.clone())), [(false, 100.), (false, 210.), (true, 220.)]);
+		assert_eq!(shape(flatten_graphic((), content)), [(false, 100.), (false, 210.), (false, 221.)]);
+	}
+
+	#[test]
 	fn reads_every_item_of_a_stored_vector_list_with_its_attributes() {
 		let placement = DAffine2::from_translation(DVec2::new(3., 4.));
 		let shapes: List<Vector> = [placement, DAffine2::IDENTITY]
@@ -1129,7 +1415,7 @@ mod test {
 			.collect();
 		let content: List<f64> = Item::new_from_element(0.).with_attribute("shapes", shapes).into();
 
-		let read = read_attribute((), content.into(), Item::new_from_element("shapes".to_string()), Item::new_from_element(Vector::default()));
+		let read = read_attribute((), content.into(), Item::new_from_element("shapes".to_string()), Item::new_from_element(Vector::default())).unwrap();
 
 		assert_eq!(read.len(), 2);
 		assert_eq!(read.attribute::<DAffine2>(ATTR_TRANSFORM, 0), Some(&placement));
@@ -1139,7 +1425,7 @@ mod test {
 	fn reads_a_lone_gradient_attribute() {
 		let content: List<f64> = Item::new_from_element(0.).with_attribute("ramp", Gradient::default()).into();
 
-		let read = read_attribute((), content.into(), Item::new_from_element("ramp".to_string()), Item::new_from_element(Gradient::default()));
+		let read = read_attribute((), content.into(), Item::new_from_element("ramp".to_string()), Item::new_from_element(Gradient::default())).unwrap();
 
 		assert_eq!(read.len(), 1);
 	}
@@ -1148,18 +1434,53 @@ mod test {
 	fn reads_every_item_of_a_stored_list() {
 		let words = list_of(["a".to_string(), "b".to_string()]);
 		let content: List<f64> = Item::new_from_element(0.).with_attribute("words", words).into();
-		let read = read_attribute((), content.into(), Item::new_from_element("words".to_string()), Item::new_from_element(String::new()));
+		let read = read_attribute((), content.into(), Item::new_from_element("words".to_string()), Item::new_from_element(String::new())).unwrap();
 		assert_eq!(elements(&read), ["a", "b"]);
 
 		let weights = list_of([1., 3.]);
 		let content: List<f64> = Item::new_from_element(0.).with_attribute("weights", weights).into();
-		let read = read_attribute((), content.into(), Item::new_from_element("weights".to_string()), Item::new_from_element(0.));
+		let read = read_attribute((), content.into(), Item::new_from_element("weights".to_string()), Item::new_from_element(0.)).unwrap();
 		assert_eq!(elements(&read), [1., 3.]);
 	}
 
 	#[test]
+	fn unwrapped_values_keep_their_items_attributes() {
+		let labeled = |color: Color| Item::new_from_element(color).with_attribute("label", "skin".to_string());
+		let colors: List<Color> = [labeled(Color::RED), labeled(Color::GREEN)].into_iter().collect();
+		let content: List<f64> = Item::new_from_element(0.)
+			.with_attribute("paint", Graphic::Color(labeled(Color::BLUE)))
+			.with_attribute("colors", colors)
+			.into();
+
+		let read = |path: &str| read_attribute((), content.clone().into(), Item::new_from_element(path.to_string()), Item::new_from_element(Color::BLACK)).unwrap();
+		for (path, color) in [("paint", Color::BLUE), ("colors[-1]", Color::GREEN)] {
+			let read = read(path);
+			assert_eq!(elements(&read), [color]);
+			assert_eq!(read.attribute::<String>("label", 0).map(String::as_str), Some("skin"));
+		}
+	}
+
+	#[test]
+	fn reads_a_paint_nested_in_the_appearance_by_path() {
+		let square = vector_types::kurbo::Shape::to_path(&vector_types::kurbo::Rect::new(0., 0., 2., 2.), 0.1);
+		let mut vector = Vector::item_from_bezpath(&square);
+		graphic_types::stamp_coverage(&mut vector, Coverage::new_fill(), Graphic::from(Color::RED), graphic_types::CoverPlacement::Above);
+		let outline = vector_types::vector::style::Stroke::new(1.);
+		graphic_types::stamp_coverage(&mut vector, Coverage::new_stroke(&outline), Graphic::from(Color::BLUE), graphic_types::CoverPlacement::Above);
+		let content: List<Vector> = vector.into();
+
+		let read = |path: &str| read_attribute((), content.clone().into(), Item::new_from_element(path.to_string()), Item::new_from_element(Color::BLACK));
+		assert_eq!(elements(&read("appearance[0].paint").unwrap()), [Color::RED]);
+		assert_eq!(elements(&read(".appearance[-1][\"paint\"]").unwrap()), [Color::BLUE]);
+		assert_eq!(elements(&read("appearance[].paint").unwrap()), [Color::RED, Color::BLUE]);
+		assert!(read("appearance[2].paint").unwrap().is_empty());
+		assert!(read("appearance[0..").is_err());
+		assert!(read("appearance[0").is_err());
+	}
+
+	#[test]
 	fn reads_integer_attributes_as_numbers_and_skips_other_types() {
-		let read_number = |weight: Item<f64>| read_attribute((), List::<f64>::from(weight).into(), Item::new_from_element("weight".to_string()), Item::new_from_element(0.));
+		let read_number = |weight: Item<f64>| read_attribute((), List::<f64>::from(weight).into(), Item::new_from_element("weight".to_string()), Item::new_from_element(0.)).unwrap();
 
 		assert_eq!(elements(&read_number(Item::new_from_element(0.).with_attribute("weight", 2_i64))), [2.]);
 		assert!(read_number(Item::new_from_element(0.).with_attribute("weight", true)).is_empty());
@@ -1282,6 +1603,16 @@ mod test {
 	fn number_sequence_generates_evenly_spaced_numbers() {
 		let sequence = number_sequence((), (), Item::new_from_element(0.), Item::new_from_element(2.), Item::new_from_element(4_i64));
 		assert_eq!(elements(&sequence), [0., 2., 4., 6.]);
+	}
+
+	#[test]
+	fn index_of_item_finds_the_first_or_last_equal_item_or_fails() {
+		let colors = list_of([Color::RED, Color::GREEN, Color::BLUE, Color::GREEN]);
+		let find = |color: Color, from_end: bool| index_of_item((), colors.clone(), Item::new_from_element(color), Item::new_from_element(from_end)).map(Item::into_element);
+		assert_eq!(find(Color::GREEN, false).ok(), Some(1.));
+		assert_eq!(find(Color::GREEN, true).ok(), Some(3.));
+		assert!(find(Color::BLACK, false).is_err());
+		assert!(find(Color::BLACK, true).is_err());
 	}
 
 	#[test]

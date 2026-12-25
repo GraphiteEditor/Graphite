@@ -1,14 +1,13 @@
-use crate::TokioSpawner;
+use crate::{GraphOutput, TokioSpawner};
 use graph_craft::document::value::{DAffine2, DVec2, RenderOutputType, TaggedValue, UVec2};
 use graphene_std::application_io::{ExportFormat, RenderConfig, TimingInformation};
 use graphene_std::core_types::ops::ConvertAsync;
 use graphene_std::core_types::transform::Footprint;
-use graphene_std::raster_types::{CPU, GPU, Raster};
+use graphene_std::raster_types::{Brushwork, Image};
 use graphene_std::runtime::AsyncRuntime;
 use graphene_std::vector::{no_paths, paths_from_item_attributes};
 use graphene_std::{NodeError, Poll};
 use image::ImageFormat;
-use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle};
 use std::error::Error;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -17,6 +16,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileType {
 	Svg,
+	Pdf,
 	Png,
 	Jpg,
 	Webp,
@@ -28,7 +28,7 @@ pub enum FileType {
 }
 
 impl FileType {
-	/// The image format of a file type encoded from a single image, which excludes SVG and GIF.
+	/// The image format of a file type encoded from a single image, which excludes SVG, PDF, and GIF.
 	fn raster_format(self) -> Option<ImageFormat> {
 		match self {
 			FileType::Png => Some(ImageFormat::Png),
@@ -38,7 +38,7 @@ impl FileType {
 			FileType::Bmp => Some(ImageFormat::Bmp),
 			FileType::Tga => Some(ImageFormat::Tga),
 			FileType::Ico => Some(ImageFormat::Ico),
-			FileType::Svg | FileType::Gif => None,
+			FileType::Svg | FileType::Pdf | FileType::Gif => None,
 		}
 	}
 }
@@ -46,6 +46,7 @@ impl FileType {
 pub fn detect_file_type(path: &Path) -> Result<FileType, String> {
 	match path.extension().and_then(|s| s.to_str()) {
 		Some("svg") => Ok(FileType::Svg),
+		Some("pdf") => Ok(FileType::Pdf),
 		Some("png") => Ok(FileType::Png),
 		Some("jpg" | "jpeg") => Ok(FileType::Jpg),
 		Some("webp") => Ok(FileType::Webp),
@@ -54,13 +55,14 @@ pub fn detect_file_type(path: &Path) -> Result<FileType, String> {
 		Some("tga") => Ok(FileType::Tga),
 		Some("ico") => Ok(FileType::Ico),
 		Some("gif") => Ok(FileType::Gif),
-		_ => Err("Unsupported file extension. Supported formats: .svg, .png, .jpg, .webp, .tiff, .bmp, .tga, .ico, .gif".to_string()),
+		_ => Err("Unsupported file extension. Supported formats: .svg, .pdf, .png, .jpg, .webp, .tiff, .bmp, .tga, .ico, .gif".to_string()),
 	}
 }
 
-/// One rendered frame of the document, as SVG text or as 8-bit RGBA pixels with straight alpha.
+/// One rendered frame of the document, as SVG text, a PDF document, or 8-bit RGBA pixels with straight alpha.
 pub enum RenderedFrame {
 	Svg(String),
+	Pdf(Vec<u8>),
 	Raster { data: Vec<u8>, width: u32, height: u32 },
 }
 
@@ -87,12 +89,12 @@ pub struct Framing {
 impl ExportSettings {
 	/// Frame the artwork as it is at time zero, unless a size was given.
 	/// Every frame of an animation shares this framing, so they all have one size.
-	pub async fn framed(mut self, executor: &DynamicExecutor, output: &OutputHandle, runtime: &AsyncRuntime, spawner: &TokioSpawner) -> Result<Self, Box<dyn Error>> {
+	pub async fn framed(mut self, graph: GraphOutput<'_>, runtime: &AsyncRuntime, spawner: &TokioSpawner) -> Result<Self, Box<dyn Error>> {
 		if self.size.0.is_some() && self.size.1.is_some() {
 			return Ok(self);
 		}
 
-		let [min, max] = artwork_bounds(executor, output, runtime, spawner).await?.ok_or("The document has no artwork to export")?;
+		let [min, max] = artwork_bounds(graph, runtime, spawner).await?.ok_or("The document has no artwork to export")?;
 		let resolution = ((max - min) * self.scale).round().max(DVec2::ONE).as_uvec2();
 		self.framing = Some(Framing {
 			transform: DAffine2::from_translation(min).inverse(),
@@ -104,7 +106,7 @@ impl ExportSettings {
 
 /// The document-space bounds of every layer including its stroke, artboards included, from the metadata of an SVG render.
 /// Content an artboard clips away still counts, since this has no layer tree to tell which artboard holds it.
-async fn artwork_bounds(executor: &DynamicExecutor, output: &OutputHandle, runtime: &AsyncRuntime, spawner: &TokioSpawner) -> Result<Option<[DVec2; 2]>, Box<dyn Error>> {
+async fn artwork_bounds(graph: GraphOutput<'_>, runtime: &AsyncRuntime, spawner: &TokioSpawner) -> Result<Option<[DVec2; 2]>, Box<dyn Error>> {
 	// An identity viewport, since the default one is degenerate and its transforms come out NaN
 	let render_config = RenderConfig {
 		viewport: Footprint {
@@ -117,7 +119,7 @@ async fn artwork_bounds(executor: &DynamicExecutor, output: &OutputHandle, runti
 		for_export: true,
 		..Default::default()
 	};
-	let TaggedValue::RenderOutput(output) = execute_until_settled(executor, output, runtime, spawner, render_config).await? else {
+	let TaggedValue::RenderOutput(output) = execute_until_settled(graph, runtime, spawner, render_config).await? else {
 		return Err("The document did not render".into());
 	};
 
@@ -149,10 +151,9 @@ fn combine_bounds([a_min, a_max]: [DVec2; 2], [b_min, b_max]: [DVec2; 2]) -> [DV
 	[a_min.min(b_min), a_max.max(b_max)]
 }
 
-/// Renders the document at the given animation time, as SVG text for an SVG export and as pixels for every other file type.
+/// Renders the document at the given animation time, as SVG text for an SVG export, a PDF document for a PDF export, and as pixels for every other file type.
 pub(crate) async fn render_frame(
-	executor: &DynamicExecutor,
-	output: &OutputHandle,
+	graph: GraphOutput<'_>,
 	wgpu_executor: &wgpu_executor::WgpuExecutor,
 	settings: ExportSettings,
 	animation_time: Duration,
@@ -165,7 +166,14 @@ pub(crate) async fn render_frame(
 		size: (width, height),
 		..
 	} = settings;
-	let export_format = if file_type == FileType::Svg { ExportFormat::Svg } else { ExportFormat::Raster };
+	let export_format = match file_type {
+		FileType::Svg => ExportFormat::Svg,
+		// Each artboard goes on a page of its own, as the editor exports all the artwork, unless the page is given an explicit size
+		FileType::Pdf => ExportFormat::Pdf {
+			artboards_as_pages: width.is_none() && height.is_none(),
+		},
+		_ => ExportFormat::Raster,
+	};
 
 	// Create render config with export settings and the animation time
 	let mut render_config = RenderConfig {
@@ -187,19 +195,20 @@ pub(crate) async fn render_frame(
 	}
 
 	// Execute the graph and extract its output
-	match execute_until_settled(executor, output, runtime, spawner, render_config).await? {
+	match execute_until_settled(graph, runtime, spawner, render_config).await? {
 		TaggedValue::RenderOutput(output) => match output.data {
 			RenderOutputType::Svg { svg, .. } => Ok(RenderedFrame::Svg(svg)),
+			RenderOutputType::Pdf { data } => Ok(RenderedFrame::Pdf(data)),
 			RenderOutputType::Texture(texture) => {
 				// Convert GPU texture to CPU buffer
-				let gpu_raster = Raster::<GPU>::new_gpu(texture);
-				let cpu_raster: Raster<CPU> = gpu_raster.convert(wgpu_executor.clone()).await;
-				let (data, width, height) = cpu_raster.to_flat_u8();
+				let gpu_raster = Brushwork::new(texture);
+				let image: Image = gpu_raster.convert(wgpu_executor.clone()).await;
+				let (data, width, height) = image.to_flat_u8();
 				Ok(RenderedFrame::Raster { data, width, height })
 			}
 			RenderOutputType::Buffer { data, width, height } => Ok(RenderedFrame::Raster { data, width, height }),
 			#[cfg(target_family = "wasm")]
-			other => Err(format!("Unexpected render output type: {other:?}. Expected Texture, Buffer for raster export or Svg for SVG export.").into()),
+			other => Err(format!("Unexpected render output type: {other:?}. Expected Texture or Buffer for raster export, Svg for SVG export, or Pdf for PDF export.").into()),
 		},
 		other => Err(format!("Expected RenderOutput, got: {other:?}").into()),
 	}
@@ -209,6 +218,7 @@ pub(crate) async fn render_frame(
 fn write_frame(path: &Path, settings: ExportSettings, frame: RenderedFrame) -> Result<(), Box<dyn Error>> {
 	let contents = match frame {
 		RenderedFrame::Svg(svg) => svg.into_bytes(),
+		RenderedFrame::Pdf(pdf) => pdf,
 		RenderedFrame::Raster { data, width, height } => encode_raster(settings.file_type, data, width, height, settings.transparent)?,
 	};
 	std::fs::write(path, contents)?;
@@ -262,15 +272,14 @@ fn encode_raster(file_type: FileType, data: Vec<u8>, width: u32, height: u32, tr
 }
 
 pub async fn export_document(
-	executor: &DynamicExecutor,
-	output: &OutputHandle,
+	graph: GraphOutput<'_>,
 	wgpu_executor: &wgpu_executor::WgpuExecutor,
 	output_path: PathBuf,
 	settings: ExportSettings,
 	runtime: &AsyncRuntime,
 	spawner: &TokioSpawner,
 ) -> Result<(), Box<dyn Error>> {
-	let frame = render_frame(executor, output, wgpu_executor, settings, Duration::ZERO, runtime, spawner).await?;
+	let frame = render_frame(graph, wgpu_executor, settings, Duration::ZERO, runtime, spawner).await?;
 	write_frame(&output_path, settings, frame)?;
 
 	log::info!("Exported to: {}", output_path.display());
@@ -308,8 +317,7 @@ impl AnimationParams {
 /// Export an animated GIF by rendering multiple frames at different animation times
 #[allow(clippy::too_many_arguments)]
 pub async fn export_gif(
-	executor: &DynamicExecutor,
-	output: &OutputHandle,
+	graph: GraphOutput<'_>,
 	wgpu_executor: &wgpu_executor::WgpuExecutor,
 	output_path: PathBuf,
 	settings: ExportSettings,
@@ -337,7 +345,7 @@ pub async fn export_gif(
 
 		log::debug!("Rendering frame {}/{} at time {:?}", frame_idx + 1, animation.frames, animation_time);
 
-		let RenderedFrame::Raster { data, width, height } = render_frame(executor, output, wgpu_executor, settings, animation_time, runtime, spawner).await? else {
+		let RenderedFrame::Raster { data, width, height } = render_frame(graph, wgpu_executor, settings, animation_time, runtime, spawner).await? else {
 			return Err("A GIF frame must render as pixels".into());
 		};
 
@@ -360,8 +368,7 @@ pub async fn export_gif(
 /// Export an animation as one numbered file per frame beside the output path (`name_000.png`, `name_001.png`, ..., zero-padded to fit the frame count).
 #[allow(clippy::too_many_arguments)]
 pub async fn export_image_sequence(
-	executor: &DynamicExecutor,
-	output: &OutputHandle,
+	graph: GraphOutput<'_>,
 	wgpu_executor: &wgpu_executor::WgpuExecutor,
 	output_path: PathBuf,
 	settings: ExportSettings,
@@ -383,7 +390,7 @@ pub async fn export_image_sequence(
 		// Print progress to stderr (overwrites previous line)
 		eprint!("\rRendering frame {}/{}...", frame_idx + 1, animation.frames);
 
-		let frame = render_frame(executor, output, wgpu_executor, settings, animation_time, runtime, spawner).await?;
+		let frame = render_frame(graph, wgpu_executor, settings, animation_time, runtime, spawner).await?;
 		let frame_path = directory.join(format!("{stem}_{frame_idx:0digits$}.{extension}"));
 		write_frame(&frame_path, settings, frame)?;
 	}
@@ -395,14 +402,8 @@ pub async fn export_image_sequence(
 	Ok(())
 }
 
-pub async fn execute_until_settled(
-	executor: &DynamicExecutor,
-	output: &OutputHandle,
-	runtime: &AsyncRuntime,
-	spawner: &TokioSpawner,
-	render_config: RenderConfig,
-) -> Result<TaggedValue, Box<dyn Error>> {
-	let execute = || executor.execute(output, render_config.into_context_with_generations(runtime.snapshot()));
+pub async fn execute_until_settled(graph: GraphOutput<'_>, runtime: &AsyncRuntime, spawner: &TokioSpawner, render_config: RenderConfig) -> Result<TaggedValue, Box<dyn Error>> {
+	let execute = || graph.execute(render_config.clone().into_context_with_generations(runtime.snapshot()));
 	let mut frame = execute()?;
 	while spawner.join().await {
 		frame = execute()?;
@@ -480,6 +481,7 @@ mod tests {
 		assert_eq!(detect_file_type(Path::new("frame.tif")), Ok(FileType::Tiff));
 		assert_eq!(detect_file_type(Path::new("frame.jpeg")), Ok(FileType::Jpg));
 		assert_eq!(detect_file_type(Path::new("frame.webp")), Ok(FileType::Webp));
+		assert_eq!(detect_file_type(Path::new("frame.pdf")), Ok(FileType::Pdf));
 		assert!(detect_file_type(Path::new("frame.exr")).is_err());
 		assert!(detect_file_type(Path::new("frame")).is_err());
 	}

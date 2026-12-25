@@ -10,10 +10,9 @@ pub enum FrontendGraphDataType {
 	Number,
 	Artboard,
 	Graphic,
-	Raster,
 	Vector,
-	Color,
-	Gradient,
+	/// Color, Gradient, and Image: a color sampled over zero, one, or two dimensions.
+	Sampler,
 	Typography,
 	Invalid,
 }
@@ -29,15 +28,12 @@ impl FrontendGraphDataType {
 
 		match element.as_str() {
 			"Vector" => Self::Vector,
-			"Graphic" => Self::Graphic,
+			// A generator is placed content, like any graphic
+			"Graphic" | "Generator" => Self::Graphic,
 			"Artboard" => Self::Artboard,
-			"Color" => Self::Color,
-			"Gradient" => Self::Gradient,
+			"Color" | "Gradient" | "Image" => Self::Sampler,
 			"String" => Self::Typography,
 			"f64" | "i64" | "bool" | "DVec2" | "DAffine2" => Self::Number,
-			// A generator draws pixels like an image, at whatever resolution is needed
-			"Generator" => Self::Raster,
-			raster if raster.starts_with("Raster") => Self::Raster,
 			_ => Self::General,
 		}
 	}
@@ -75,6 +71,8 @@ pub struct FrontendNodeType {
 	pub identifier: String,
 	pub name: String,
 	pub category: String,
+	/// The node's group within its category and its position within that group.
+	pub catalog_position: (u32, u32),
 	pub input_types: Vec<InputTypeConstraint>,
 }
 
@@ -92,6 +90,9 @@ pub struct DragStart {
 pub enum ContextMenuData {
 	ModifyNode {
 		node_id: NodeId,
+		previewed: bool,
+		/// Whether it can be previewed, which would change nothing for the node already feeding the graph's output, or can stop being previewed.
+		can_toggle_preview: bool,
 		can_be_layer: bool,
 		currently_is_node: bool,
 		has_selected_layers: bool,

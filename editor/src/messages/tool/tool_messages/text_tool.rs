@@ -614,22 +614,13 @@ impl TextToolData {
 
 		responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![self.layer.to_node()] });
 
-		// Defer TransformSet until after the graph has run so that downstream_transform_to_viewport
-		// has correct metadata for the new layer (needed for proper placement in transformed parents).
-		let layer = self.layer;
-		responses.add(NodeGraphMessage::RunDocumentGraph);
-		responses.add(DeferMessage::AfterGraphRun {
-			messages: vec![
-				GraphOperationMessage::TransformSet {
-					layer,
-					transform,
-					transform_in: TransformIn::Viewport,
-					skip_rerender: false,
-				}
-				.into(),
-				NodeGraphMessage::RunDocumentGraph.into(),
-			],
+		responses.add(GraphOperationMessage::TransformSet {
+			layer: self.layer,
+			transform,
+			transform_in: TransformIn::Viewport,
+			skip_rerender: false,
 		});
+		responses.add(NodeGraphMessage::RunDocumentGraph);
 	}
 
 	fn check_click(document: &DocumentMessageHandler, input: &InputPreprocessorMessageHandler, fonts: &FontsMessageHandler, responses: &mut VecDeque<Message>) -> Option<LayerNodeIdentifier> {

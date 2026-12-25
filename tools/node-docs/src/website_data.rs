@@ -8,7 +8,7 @@ use std::path::Path;
 /// Every book page's sidebar reads the outline's names and order, so the larger details are kept in a separate file.
 pub fn write_website_data(categories: &[Category], output_directory: &Path) -> std::io::Result<()> {
 	let mut category_outlines = Map::new();
-	let mut node_names = Map::new();
+	let mut node_outlines = Map::new();
 	let mut node_details = Map::new();
 
 	for (index, category) in categories.iter().enumerate() {
@@ -25,11 +25,11 @@ pub fn write_website_data(categories: &[Category], output_directory: &Path) -> s
 			category_outlines.entry(folder_parts[..depth].join("/")).or_insert(group);
 		}
 
-		for (identifier, metadata) in &category.nodes {
+		for (index, (identifier, metadata)) in category.nodes.iter().enumerate() {
 			let key = format!("{}/{}", category.folder, metadata.function_name);
 			let interface = node_interface(identifier, metadata);
 
-			node_names.insert(key.clone(), metadata.display_name.into());
+			node_outlines.insert(key.clone(), json!({ "name": metadata.display_name, "order": index + 1 }));
 			node_details.insert(
 				key,
 				json!({
@@ -43,7 +43,7 @@ pub fn write_website_data(categories: &[Category], output_directory: &Path) -> s
 		}
 	}
 
-	let outline = json!({ "categories": category_outlines, "nodes": node_names });
+	let outline = json!({ "categories": category_outlines, "nodes": node_outlines });
 
 	std::fs::create_dir_all(output_directory)?;
 	std::fs::write(output_directory.join("node-catalog-outline.json"), serde_json::to_string_pretty(&outline)?)?;

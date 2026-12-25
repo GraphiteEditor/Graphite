@@ -11,18 +11,18 @@ use core_types::list::{ATTR_COLOR, ATTR_DIAMETER, ATTR_FLOW, ATTR_HARDNESS, Item
 use core_types::{ATTR_TRANSFORM, Ctx, ExtractFootprint};
 use graphic_types::Graphic;
 use pipeline::{BasicBrushPipeline, BasicBrushPipelineArgs};
-use raster_types::{GPU, Raster};
+use raster_types::Brushwork;
 use wgpu_executor::{WgpuExecutor, WgpuPipelineCache, WgpuPipelineError};
 
 /// Paints brush strokes, as bundled by **Brush Strokes** nodes, into an image rendered at the resolution of the current view so they stay sharp as you zoom in.
-#[node_macro::node(category("Raster"), icon("NodeBasicBrush"))]
+#[node_macro::node(category(""), icon("NodeBasicBrush"), version(2))]
 fn basic_brush(
 	ctx: impl Ctx + ExtractFootprint,
 	/// The brush strokes to paint, including those nested in groups, each with its own color, diameter, hardness, and flow. Any other graphics are ignored.
 	strokes: List<Graphic>,
 	#[widget(ParsedWidgetOverride::Hidden)] _cache: Item<BrushCache>,
 	#[scope(basic_brush_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
-) -> Result<List<Raster<GPU>>, WgpuPipelineError> {
+) -> Result<List<Brushwork>, WgpuPipelineError> {
 	let (cache, pipeline) = (_cache.into_element(), pipeline.into_element());
 	let mut stack = vec![strokes.into_iter()];
 	let mut strokes = Vec::new();
@@ -62,7 +62,7 @@ fn basic_brush(
 	let Some((texture, transform)) = pipeline.run::<BasicBrushPipeline>(&args)? else {
 		return Ok(List::new());
 	};
-	let raster = Raster::<GPU>::new_gpu(texture);
+	let raster = Brushwork::new(texture);
 	Ok(List::new_from_item(Item::new_from_element(raster).with_attribute(ATTR_TRANSFORM, transform)))
 }
 

@@ -11,6 +11,8 @@ pub(crate) struct NodeSource {
 	pub identifier: String,
 	pub version: u32,
 	pub transient: bool,
+	/// Whether its category keeps it out of the node catalog: empty or starting with `_` (hidden), or `Debug` (development only).
+	pub hidden: bool,
 	pub function: String,
 	pub file: PathBuf,
 	/// The parameters and output as written, without their attributes or `#[data]` fields. Comparing it tells whether stored inputs still fit.
@@ -86,6 +88,8 @@ fn walk_file(file: &Path, children: &Path, module_path: &[String], nodes: &mut V
 fn walk_items(items: &[syn::Item], file: &Path, children: &Path, module_path: &[String], nodes: &mut Vec<NodeSource>) {
 	for item in items {
 		match item {
+			// Test-only nodes never reach documents
+			syn::Item::Fn(syn::ItemFn { attrs, .. }) | syn::Item::Mod(syn::ItemMod { attrs, .. }) if is_test_only(attrs) => {}
 			syn::Item::Fn(function) => {
 				if let Some(node) = node_source(function, file, module_path) {
 					nodes.push(node);
@@ -111,6 +115,13 @@ fn walk_items(items: &[syn::Item], file: &Path, children: &Path, module_path: &[
 	}
 }
 
+/// Whether the attributes include `#[cfg(test)]`.
+fn is_test_only(attributes: &[syn::Attribute]) -> bool {
+	attributes
+		.iter()
+		.any(|attribute| attribute.path().is_ident("cfg") && attribute.parse_args::<syn::Ident>().is_ok_and(|predicate| predicate == "test"))
+}
+
 fn node_source(function: &syn::ItemFn, file: &Path, module_path: &[String]) -> Option<NodeSource> {
 	let attribute = function.attrs.iter().find(|attribute| {
 		let segments: Vec<String> = attribute.path().segments.iter().map(|segment| segment.ident.to_string()).collect();
@@ -121,6 +132,7 @@ fn node_source(function: &syn::ItemFn, file: &Path, module_path: &[String]) -> O
 	let mut path = module_path.join("::");
 	let mut version = 1;
 	let mut transient = false;
+	let mut hidden = false;
 	for argument in arguments {
 		transient |= argument.path().is_ident("transient");
 		let syn::Meta::List(list) = argument else { continue };
@@ -130,6 +142,13 @@ fn node_source(function: &syn::ItemFn, file: &Path, module_path: &[String]) -> O
 			&& let Ok(literal) = syn::parse2::<syn::LitInt>(list.tokens.clone())
 		{
 			version = literal.base10_parse().ok()?;
+		} else if list.path.is_ident("category")
+			&& let Ok(arguments) = list.parse_args_with(Punctuated::<syn::Lit, syn::Token![,]>::parse_terminated)
+			&& let Some(syn::Lit::Str(category)) = arguments.first()
+		{
+			// Mirrors the registry's `is_hidden_category` and `is_development_category`
+			let category = category.value();
+			hidden = category.is_empty() || category.starts_with('_') || category == "Debug";
 		}
 	}
 
@@ -151,6 +170,7 @@ fn node_source(function: &syn::ItemFn, file: &Path, module_path: &[String]) -> O
 		identifier: format!("{path}::{}Node", function_name.to_case(Case::Pascal)),
 		version,
 		transient,
+		hidden,
 		function: function_name,
 		file: file.to_path_buf(),
 		signature,
@@ -164,7 +184,7 @@ mod tests {
 	#[test]
 	fn data_fields_are_left_out_of_the_signature() {
 		let function: syn::ItemFn = syn::parse_quote! {
-			#[node_macro::node(category("Raster"))]
+			#[node_macro::node(category("Raster", 1, 1))]
 			fn lookup(_: impl Ctx, image: Item<Color>, #[data] cache: Cache) -> Item<Color> {
 				image
 			}
@@ -194,5 +214,52 @@ mod tests {
 
 		assert!(node(&transient).transient);
 		assert!(!node(&saved).transient);
+	}
+
+	#[test]
+	fn categories_kept_out_of_the_catalog_are_read() {
+		let in_category = |category: &str| {
+			let function: syn::ItemFn = syn::parse_quote! {
+				#[node_macro::node(category(#category))]
+				fn draw(_: impl Ctx) -> List<Vector> {
+					List::new()
+				}
+			};
+			node_source(&function, Path::new("lib.rs"), &["drawing".to_string()]).expect("the function is a node").hidden
+		};
+
+		assert!(in_category(""));
+		assert!(in_category("_Context Nullification"));
+		assert!(in_category("Debug"));
+		assert!(!in_category("Raster: Filter"));
+	}
+
+	#[test]
+	fn test_only_nodes_are_skipped() {
+		let file: syn::File = syn::parse_quote! {
+			#[node_macro::node(category(""))]
+			fn saved(_: impl Ctx) -> Item<f64> {
+				Item::default()
+			}
+
+			#[cfg(test)]
+			#[node_macro::node(category(""))]
+			fn fixture(_: impl Ctx) -> Item<f64> {
+				Item::default()
+			}
+
+			#[cfg(test)]
+			mod tests {
+				#[node_macro::node(category(""))]
+				fn nested_fixture(_: impl Ctx) -> Item<f64> {
+					Item::default()
+				}
+			}
+		};
+		let mut nodes = Vec::new();
+		walk_items(&file.items, Path::new("lib.rs"), Path::new(""), &["math_nodes".to_string()], &mut nodes);
+
+		let identifiers: Vec<&str> = nodes.iter().map(|node| node.identifier.as_str()).collect();
+		assert_eq!(identifiers, ["math_nodes::SavedNode"]);
 	}
 }

@@ -32,6 +32,8 @@ export function createPersistenceManager(subscriptions: SubscriptionsRouter, edi
 
 	subscriptions.subscribeFrontendMessage("TriggerPersistenceReadState", () => enqueue(() => readPersistedState(editor)));
 
+	subscriptions.subscribeFrontendMessage("TriggerReloadPage", () => enqueue(async () => window.location.reload()));
+
 	subscriptions.subscribeFrontendMessage("TriggerOpenLaunchDocuments", async () => {
 		// TODO: Could be used to load documents from URL params or similar on launch
 	});
@@ -45,6 +47,7 @@ export function destroyPersistenceManager() {
 	subscriptions.unsubscribeFrontendMessage("TriggerLoadPreferences");
 	subscriptions.unsubscribeFrontendMessage("TriggerPersistenceWriteState");
 	subscriptions.unsubscribeFrontendMessage("TriggerPersistenceReadState");
+	subscriptions.unsubscribeFrontendMessage("TriggerReloadPage");
 	subscriptions.unsubscribeFrontendMessage("TriggerOpenLaunchDocuments");
 }
 

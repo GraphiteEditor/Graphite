@@ -90,8 +90,8 @@ fn grid_overlay_rectangular_dot(overlay_context: &mut OverlayContext, view: &Doc
 		}
 	}
 
-	overlay_context.dots(&minor, DOT_SIZE, Some(&faded_color(color, MINOR_LINE_OPACITY)));
-	overlay_context.dots(&major, DOT_SIZE, Some(color));
+	overlay_context.dots(&minor, DOT_SIZE, &faded_color(color, MINOR_LINE_OPACITY));
+	overlay_context.dots(&major, DOT_SIZE, color);
 }
 
 fn grid_overlay_isometric(document: &DocumentMessageHandler, overlay_context: &mut OverlayContext, view: &DocumentView, origin: DVec2, y_axis_spacing: f64, angle_a: f64, angle_b: f64) {
@@ -140,7 +140,7 @@ fn grid_overlay_isometric_dot(document: &DocumentMessageHandler, overlay_context
 		}
 	}
 
-	overlay_context.dots(&dots, DOT_SIZE, Some(grid_color));
+	overlay_context.dots(&dots, DOT_SIZE, grid_color);
 }
 
 pub fn grid_overlay(document: &DocumentMessageHandler, overlay_context: &mut OverlayContext) {

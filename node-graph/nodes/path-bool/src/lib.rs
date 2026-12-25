@@ -30,7 +30,7 @@ pub enum BooleanOperationError {
 
 /// Combines the geometric forms of one or more closed paths into a new vector path that results from cutting or joining the paths by the chosen method.
 #[node_macro::node(
-	category("Vector: Path"),
+	category("Vector", "Path", 2, 1),
 	keywords("Unite", "Subtract", "Exclude", "Difference", "Pathfinder", "Cut Shapes", "Intersect", "Union", "Unify", "Join", "Trim"),
 	icon("NodeBooleanOperation"),
 	memoize,
@@ -291,8 +291,8 @@ fn flatten_vector(graphic_list: &List<Graphic>) -> Result<List<Vector>, BooleanO
 					}
 				}
 				// Rasters, colors, gradients, and generators bound no region, so they contribute no operand
-				Graphic::None(_) | Graphic::NoneList(_) | Graphic::RasterCPU(_) | Graphic::RasterGPU(_) | Graphic::Color(_) | Graphic::Gradient(_) | Graphic::Generator(_) => Vec::new(),
-				Graphic::RasterCPUList(_) | Graphic::RasterGPUList(_) | Graphic::ColorList(_) | Graphic::GradientList(_) | Graphic::GeneratorList(_) => Vec::new(),
+				Graphic::None(_) | Graphic::NoneList(_) | Graphic::Image(_) | Graphic::Brushwork(_) | Graphic::Color(_) | Graphic::Gradient(_) | Graphic::Generator(_) => Vec::new(),
+				Graphic::ImageList(_) | Graphic::BrushworkList(_) | Graphic::ColorList(_) | Graphic::GradientList(_) | Graphic::GeneratorList(_) => Vec::new(),
 				// Strokes have no vector outline representation; a brush node renders them to rasters
 				Graphic::StrokeList(_) => Vec::new(),
 				// Normalized to GraphicList above

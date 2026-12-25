@@ -24,7 +24,7 @@ pub enum PaintTarget {
 }
 
 impl PaintTarget {
-	fn paint_attr(self) -> &'static str {
+	pub(crate) fn paint_attr(self) -> &'static str {
 		match self {
 			Self::Fill => "fill",
 			Self::Stroke => "stroke",
@@ -322,13 +322,13 @@ impl RenderExt for Graphic {
 			| Graphic::Gradient(_)
 			| Graphic::Graphic(_)
 			| Graphic::Vector(_)
-			| Graphic::RasterCPU(_)
-			| Graphic::RasterGPU(_)
+			| Graphic::Image(_)
+			| Graphic::Brushwork(_)
 			| Graphic::Generator(_)
 			| Graphic::Text(_)
 			| Graphic::VectorList(_)
-			| Graphic::RasterCPUList(_)
-			| Graphic::RasterGPUList(_)
+			| Graphic::ImageList(_)
+			| Graphic::BrushworkList(_)
 			| Graphic::GeneratorList(_)
 			| Graphic::GraphicList(_)
 			| Graphic::GradientList(_)

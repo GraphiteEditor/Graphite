@@ -7,12 +7,12 @@ pub const GUIDES_FOLDER: &str = "website/content/learn/node-catalog";
 
 /// Guides allowed without a node in the registry, for the nodes the editor defines as networks rather than functions.
 const EDITOR_DEFINED_NODES: &[&str] = &[
-	"graphic/merge",
-	"graphic/artboard",
+	"compositing/merge",
+	"compositing/artboard",
 	"vector/deform/blend",
 	"vector/path/origins_to_polyline",
-	"data/io/load_image",
-	"string/regex/regex_find",
+	"image/load_image",
+	"text/regex/regex_find",
 ];
 
 /// The folders that contain a folder, such as `vector` for `vector/deform`.

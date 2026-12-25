@@ -144,7 +144,7 @@ pub fn text_item_size<'a>(text: &str, attribute: impl Fn(&str) -> Option<&'a dyn
 
 	TextContext::with_thread_local(|context| {
 		context.layout_text(text, &font, typesetting).map(|layout| {
-			let width = max_width.unwrap_or_else(|| layout.width() as f64);
+			let width = max_width.unwrap_or_else(|| layout.full_width() as f64);
 			let height = max_height.unwrap_or_else(|| layout.height() as f64);
 			DVec2::new(width, height)
 		})
@@ -221,8 +221,8 @@ pub enum StringCapitalization {
 }
 
 /// Constructs a string value which may be set to any plain text.
-#[node_macro::node(category("Value"), keywords("Text Value"), icon("NodeStringValue"))]
-fn string_value(
+#[node_macro::node(category("Value", 2, 1), keywords("String Value", "Text Value"), icon("NodeString"), version(2))]
+fn string(
 	_: impl Ctx,
 	_primary: (),
 	/// The text to output, which may span multiple lines. It's used exactly as typed, so a sequence like `\n` stays as those two characters rather than becoming a line break.
@@ -259,7 +259,7 @@ impl From<TextDenomination> for ipsum::Unit {
 }
 
 /// Generates *Lorem Ipsum* placeholder text of a desired length. The classic "Lorem ipsum dolor sit amet…" intro may be included up to its full four-sentence (or one-paragraph) length, or used in part or not at all, after which the randomized Latin-like text continues producing paragraphs until the requested length is reached.
-#[node_macro::node(category("String"), keywords("Placeholder Text", "Dummy Text", "Temporary Text"), icon("NodeLoremIpsum"))]
+#[node_macro::node(category("Text", "String", 5, 1), keywords("Placeholder Text", "Dummy Text", "Temporary Text"), icon("NodeLoremIpsum"))]
 fn lorem_ipsum(
 	_: impl Ctx,
 	_primary: (),
@@ -298,7 +298,7 @@ fn lorem_ipsum(
 }
 
 /// Type-asserts a value to be a string.
-#[node_macro::node(category("Data: Type Assertion"), keywords("To String", "Cast to String", "Convert to String"), icon("NodeAsString"))]
+#[node_macro::node(category("Value", "Type Assertion", 2, 3), keywords("To String", "Cast to String", "Convert to String"), icon("NodeAsString"))]
 fn as_string(
 	_: impl Ctx,
 	/// The text to pass along as a `String`, pinning down the type of a wire whose type is still undecided, such as from a generic node.
@@ -309,7 +309,7 @@ fn as_string(
 
 /// Joins two strings together.
 #[node_macro::node(
-	category("String"),
+	category("Text", "String", 3, 3),
 	keywords("Join Strings", "Combine Strings", "Join Text", "Combine Text", "Concatenate Text"),
 	icon("NodeStringConcatenate")
 )]
@@ -329,7 +329,7 @@ fn string_concatenate(
 
 /// Replaces all occurrences of "From" with "To" in the input string.
 #[node_macro::node(
-	category("String"),
+	category("Text", "String", 2, 2),
 	keywords("Substitute", "Find and Replace", "Substitute String", "Substitute Text", "Text Replace"),
 	icon("NodeStringReplace")
 )]
@@ -355,7 +355,7 @@ fn string_replace(
 ///
 /// Negative indices count from the end of the string. If the index of "Start" equals or exceeds "End", the result is an empty string.
 #[node_macro::node(
-	category("String"),
+	category("Text", "String", 1, 3),
 	keywords(
 		"Text Fragment",
 		"Substring",
@@ -399,7 +399,7 @@ fn string_slice(
 }
 
 /// Clips the string to a maximum character length, optionally appending a suffix (like "…") when truncation occurs. Strings already within the limit are not modified.
-#[node_macro::node(category("String"), keywords("Ellipsis", "Text Truncate"), icon("NodeStringTruncate"))]
+#[node_macro::node(category("Text", "String", 1, 4), keywords("Ellipsis", "Text Truncate"), icon("NodeStringTruncate"))]
 fn string_truncate(
 	_: impl Ctx,
 	/// The string to truncate.
@@ -432,7 +432,7 @@ fn string_truncate(
 
 /// Formats a number as a string with control over decimal places, decimal separator, and thousands grouping.
 #[node_macro::node(
-	category("Math"),
+	category("Numeric", "Number", 1, 2),
 	keywords("Value to String", "To Fixed", "Decimal Places", "Number to String", "Number to Text", "Value to Text"),
 	icon("NodeFormatNumber"),
 	inspector("format_number_inspector")
@@ -545,7 +545,7 @@ fn format_number(
 }
 
 /// Parses a string into a number. Falls back to the chosen value if the string is not a valid number.
-#[node_macro::node(category("Math"), keywords("String to Value", "Parse Number"), icon("NodeStringToNumber"), name("String to Number"))]
+#[node_macro::node(category("Numeric", "Number", 1, 1), keywords("String to Value", "Parse Number"), icon("NodeStringToNumber"), name("String to Number"))]
 fn string_to_number(
 	_: impl Ctx,
 	/// The string containing a number. Surrounding whitespace is ignored, a decimal point (.) may be included, sign prefixes (+/-) are respected, scientific notation (e.g. "1e-3") is supported, and infinity may be written "inf", "infinity", or "∞".
@@ -559,7 +559,7 @@ fn string_to_number(
 }
 
 /// Parses a string like `"3, 4.5"` into a Vec2, using a comma and/or whitespace as separators. Falls back to the chosen value if the string is not a valid pair of numbers.
-#[node_macro::node(category("Math: Vec2"), keywords("Parse Vec2"), icon("NodeStringToVec2"), name("String to Vec2"))]
+#[node_macro::node(category("Numeric", "Vec2", 1, 1), keywords("Parse Vec2"), icon("NodeStringToVec2"), name("String to Vec2"))]
 fn string_to_vec2(
 	_: impl Ctx,
 	/// The string containing two numbers separated by a comma or whitespace, like `"3, 4.5"`, optionally wrapped in `(`parentheses`)` or `[`square brackets`]`. Each number follows the same rules as the "String to Number" node.
@@ -585,7 +585,7 @@ fn string_to_vec2(
 }
 
 /// Removes leading and/or trailing whitespace from a string. Common whitespace characters include spaces, tabs, and newlines.
-#[node_macro::node(category("String"), keywords("Strip Whitespace", "Strip String", "Strip Text", "Text Trim"), icon("NodeStringTrim"))]
+#[node_macro::node(category("Text", "String", 1, 2), keywords("Strip Whitespace", "Strip String", "Strip Text", "Text Trim"), icon("NodeStringTrim"))]
 fn string_trim(
 	_: impl Ctx,
 	/// The string that may contain leading and trailing whitespace that should be removed.
@@ -615,7 +615,7 @@ fn string_trim(
 ///
 /// Unescape: `\n` (newline), `\r` (carriage return), `\t` (tab), `\0` (null), and `\\` (backslash) are converted into the actual special characters.
 /// Escape: the actual special characters are converted back into their escape sequence representations.
-#[node_macro::node(category("String"), keywords("Special Characters", "Text Escape", "Escape Sequence"), icon("NodeStringEscape"))]
+#[node_macro::node(category("Text", "String", 2, 3), keywords("Special Characters", "Text Escape", "Escape Sequence"), icon("NodeStringEscape"))]
 fn string_escape(
 	_: impl Ctx,
 	/// The string that contains either literal escape sequences or control characters to be converted to the opposite representation.
@@ -634,7 +634,11 @@ fn string_escape(
 }
 
 /// Reverses the sequence of characters making up the string so it reads back-to-front. ("Backwards text" becomes "txet sdrawkcaB".)
-#[node_macro::node(category("String"), keywords("Text Reverse", "Reverse Characters", "Reverse Letters", "Back to Front"), icon("NodeStringReverse"))]
+#[node_macro::node(
+	category("Text", "String", 1, 1),
+	keywords("Text Reverse", "Reverse Characters", "Reverse Letters", "Back to Front"),
+	icon("NodeStringReverse")
+)]
 fn string_reverse(
 	_: impl Ctx,
 	/// The string to be reversed.
@@ -655,7 +659,7 @@ pub enum TextTooLongError {
 }
 
 /// Repeats the string a given number of times, optionally with a separator between each repetition.
-#[node_macro::node(category("String"), keywords("Text Repeat"), icon("NodeStringRepeat"))]
+#[node_macro::node(category("Text", "String", 1, 6), keywords("Text Repeat"), icon("NodeStringRepeat"))]
 fn string_repeat(
 	_: impl Ctx,
 	/// The string to be repeated.
@@ -699,7 +703,7 @@ fn string_repeat(
 
 /// Pads the string to a target length by filling with the given repeated substring. If the string already meets or exceeds the target length, it is returned unchanged.
 #[node_macro::node(
-	category("String"),
+	category("Text", "String", 1, 5),
 	keywords(
 		"Leading Zeros",
 		"Left Pad",
@@ -794,7 +798,7 @@ fn string_pad(
 
 /// Checks whether the string contains the given substring. Optionally restricts the match to only the start and/or end of the string.
 #[node_macro::node(
-	category("String"),
+	category("Text", "String", 4, 1),
 	keywords(
 		"Match String",
 		"String Includes",
@@ -835,7 +839,7 @@ fn string_contains(
 
 /// Similar to the **String Contains** node, this searches within the input string for the first (or last) occurrence of a substring and returns the index of where that begins, or -1 if not found.
 #[node_macro::node(
-	category("String"),
+	category("Text", "String", 4, 4),
 	keywords(
 		"String Index Of",
 		"Text Index Of",
@@ -884,7 +888,7 @@ fn string_find_index(
 
 /// Counts the number of occurrences of a substring within the string.
 #[node_macro::node(
-	category("String"),
+	category("Text", "String", 4, 2),
 	keywords(
 		"Count Occurrences",
 		"Number of Substrings",
@@ -969,7 +973,7 @@ fn string_occurrences(
 
 /// Converts a string's capitalization style to another of the common upper and lower case patterns, optionally joining words with a chosen separator.
 #[node_macro::node(
-	category("String"),
+	category("Text", "String", 2, 1),
 	keywords(
 		"Set String Case",
 		"Title Case",
@@ -1082,7 +1086,7 @@ fn string_capitalization(
 // TODO: (Currently automatic type conversion only works for concrete types, via the Graphene preprocessor and not the full Graphene type system.)
 /// Counts the number of characters in a string.
 #[node_macro::node(
-	category("String"),
+	category("Text", "String", 4, 3),
 	keywords("Character Count", "Letter Count", "Number of Characters", "Number of Letters", "Text Length"),
 	icon("NodeStringLength")
 )]
@@ -1099,7 +1103,11 @@ fn string_length(
 /// Splits a string into a list of substrings based on the specified delimiter. This is the inverse of the **String Join** node.
 ///
 /// For example, splitting "a, b, c" with delimiter ", " produces `["a", "b", "c"]`.
-#[node_macro::node(category("String"), keywords("Text Split", "Explode String", "Explode Text", "Chop String", "Chop Text"), icon("NodeStringSplit"))]
+#[node_macro::node(
+	category("Text", "String", 3, 1),
+	keywords("Text Split", "Explode String", "Explode Text", "Chop String", "Chop Text"),
+	icon("NodeStringSplit")
+)]
 fn string_split(
 	_: impl Ctx,
 	/// The string to split into substrings.
@@ -1121,7 +1129,7 @@ fn string_split(
 /// Joins a list of strings together with a separator between each pair. This is the inverse of the **String Split** node.
 ///
 /// For example, joining `["a", "b", "c"]` with separator ", " produces "a, b, c".
-#[node_macro::node(category("String"), keywords("Fuse Strings", "Fuse Text", "Text Join"), icon("NodeStringJoin"), footprint_invariant)]
+#[node_macro::node(category("Text", "String", 3, 2), keywords("Fuse Strings", "Fuse Text", "Text Join"), icon("NodeStringJoin"), footprint_invariant)]
 fn string_join(
 	_: impl Ctx,
 	/// The list of strings to join together.

@@ -25,10 +25,10 @@ use graphene_std::animation::RealTimeMode;
 use graphene_std::color::SRGBA8;
 use graphene_std::graphene_core::poll::FallbackTrigger;
 use graphene_std::raster::{
-	AdjustmentChannel, BlendMode, CellularDistanceFunction, CellularReturnType, Color, DesaturateMethod, DomainWarpType, FractalType, HueSaturationRange, MandelbrotExterior, MandelbrotFractal,
+	AdjustmentChannel, BlendMode, CellularDistanceFunction, CellularReturnType, Color, DesaturateMethod, DomainWarpType, FractalType, HueSaturationRange, Image, MandelbrotExterior, MandelbrotFractal,
 	MandelbrotInterior, NoiseType, RedGreenBlue, RelativeAbsolute, SelectiveColorChoice, TonalRange,
 };
-use graphene_std::raster_types::{CPU, GPU, Image, Raster};
+use graphene_std::raster_types::{Brushwork, PixelGrid};
 use graphene_std::text::{Font, TextAlign};
 use graphene_std::text_nodes::{StringCapitalization, TextDenomination};
 use graphene_std::transfer_curve::TransferCurve;
@@ -51,14 +51,6 @@ use std::path::PathBuf;
 pub(crate) fn string_inspector(text: &str) -> Vec<LayoutGroup> {
 	let widget = TextLabel::new(text).widget_instance();
 	vec![LayoutGroup::row(vec![widget])]
-}
-
-fn optionally_update_value<T>(
-	value: impl Fn(&T) -> Option<TaggedValue> + 'static + Send + Sync,
-	node_id: NodeId,
-	parameter: impl Into<ParameterRef>,
-) -> impl Fn(&T) -> Message + 'static + Send + Sync {
-	optionally_update_value_at_index(value, node_id, parameter.into().input_index)
 }
 
 fn optionally_update_value_at_index<T>(value: impl Fn(&T) -> Option<TaggedValue> + 'static + Send + Sync, node_id: NodeId, input_index: usize) -> impl Fn(&T) -> Message + 'static + Send + Sync {
@@ -426,7 +418,7 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 				Some(x) if id_is::<Font>(x) => font_widget(default_info),
 				Some(x) if id_is::<TransferCurve>(x) => transfer_curve_widget(default_info),
 				Some(x) if id_is::<Box<VectorModification>>(x) => vector_modification_widget(default_info).into(),
-				Some(x) if id_is::<Image<Color>>(x) => image_data_widget(default_info).into(),
+				Some(x) if id_is::<PixelGrid<Color>>(x) => image_data_widget(default_info).into(),
 				Some(x) if id_is::<Resource>(x) => resource_widget(default_info, Vec::new()).into(),
 				// ===============================
 				// MANUALLY IMPLEMENTED ENUM TYPES
@@ -493,6 +485,22 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 				// =====
 				// OTHER
 				// =====
+				Some(x) if id_is::<()>(x) => {
+					let is_exposed = default_info.is_exposed();
+
+					let mut widgets = start_widgets(&default_info);
+					if !is_exposed {
+						widgets.extend_from_slice(&[
+							Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+							TextLabel::new("Unset")
+								.tooltip_label("Unset")
+								.tooltip_description("Nothing is connected to this input, so it takes the type of the node that consumes the output.")
+								.widget_instance(),
+						]);
+					}
+
+					LayoutGroup::from(widgets)
+				}
 				_ => return Err(unsupported_widgets(default_info, concrete_type.to_string())),
 			}
 		}
@@ -1240,7 +1248,7 @@ pub fn number_widget(parameter_widgets_info: ParameterWidgetsInfo, number_props:
 		Some(&TaggedValue::DVec2(dvec2)) => widgets.extend_from_slice(&[
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			number_props
-			// We use an arbitrary `y` instead of an arbitrary `x` here because the "Grid" node's "Spacing" value's height should be used from rectangular mode when transferred to "Y Spacing" in isometric mode
+				// We use an arbitrary `y` instead of an arbitrary `x` here because the "Grid" node's "Spacing" value's height should be used from rectangular mode when transferred to "Y Spacing" in isometric mode
 				.value(Some(dvec2.y))
 				.on_update(parameter_widgets_info.update_value(move |x: &NumberInput| TaggedValue::Number(x.value.unwrap())))
 				.on_commit(commit_value)
@@ -1364,8 +1372,8 @@ fn type_choice_sections(offered: &[Type]) -> Vec<Vec<Type>> {
 		vec![
 			concrete!(Graphic),
 			concrete!(Vector),
-			concrete!(Raster<CPU>),
-			concrete!(Raster<GPU>),
+			concrete!(Image),
+			concrete!(Brushwork),
 			concrete!(Color),
 			concrete!(Gradient),
 			concrete!(String),
@@ -3330,122 +3338,74 @@ pub(crate) fn gradient_curvature_inspector(node_id: NodeId, context: &mut NodeIn
 pub(crate) fn rectangle_inspector(node_id: NodeId, context: &mut NodeInspectorContext) -> Vec<LayoutGroup> {
 	use graphene_std::vector::generator_nodes::rectangle::*;
 
-	// Corner Radius
-	let mut corner_radius_row_1 = start_widgets(&ParameterWidgetsInfo::new(node_id, CornerRadiusInput, true, context));
-	corner_radius_row_1.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
-
-	let mut corner_radius_row_2 = vec![Separator::new(SeparatorStyle::Unrelated).widget_instance()];
-	corner_radius_row_2.push(TextLabel::new("").widget_instance());
-	add_blank_assist(&mut corner_radius_row_2);
-
-	let document_node = match get_document_node(node_id, context) {
-		Ok(document_node) => document_node,
-		Err(err) => {
-			log::error!("Could not get document node in rectangle_inspector: {err}");
-			return Vec::new();
-		}
-	};
-	let Some(input) = document_node.input(IndividualCornerRadiiInput) else {
-		log::warn!("A widget failed to be built because its node's input index is invalid.");
-		return vec![];
-	};
-	if let Some(&TaggedValue::Bool(is_individual)) = input.as_non_exposed_value() {
-		// Values
-		let Some(input) = document_node.input(CornerRadiusInput) else {
-			log::warn!("A widget failed to be built because its node's input index is invalid.");
-			return vec![];
-		};
-		let corner_values = match input.as_non_exposed_value() {
-			Some(TaggedValue::BoxCorners(values)) => BoxCorners::from(values.clone()).to_corner_values(),
-			_ => [0.; 4],
-		};
-		let uniform_val = corner_values[0];
-
-		// Uniform/individual radio input widget
-		let uniform = RadioEntryData::new("Uniform")
-			.label("Uniform")
-			.tooltip_description("One radius rounds all four corners.")
-			.on_update(move |_| Message::Batched {
-				messages: Box::new([
-					NodeGraphMessage::SetInputValue {
-						node_id,
-						input_index: IndividualCornerRadiiInput::INDEX,
-						value: TaggedValue::Bool(false).into(),
-					}
-					.into(),
-					NodeGraphMessage::SetInputValue {
-						node_id,
-						input_index: CornerRadiusInput::INDEX,
-						value: TaggedValue::BoxCorners(vec![uniform_val]).into(),
-					}
-					.into(),
-				]),
-			})
-			.on_commit(commit_value);
-		let individual = RadioEntryData::new("Individual")
-			.label("Individual")
-			.tooltip_description("Each corner gets its own radius, listed clockwise from the top left.")
-			.on_update(move |_| Message::Batched {
-				messages: Box::new([
-					NodeGraphMessage::SetInputValue {
-						node_id,
-						input_index: IndividualCornerRadiiInput::INDEX,
-						value: TaggedValue::Bool(true).into(),
-					}
-					.into(),
-					NodeGraphMessage::SetInputValue {
-						node_id,
-						input_index: CornerRadiusInput::INDEX,
-						value: TaggedValue::BoxCorners(corner_values.to_vec()).into(),
-					}
-					.into(),
-				]),
-			})
-			.on_commit(commit_value);
-		let radio_input = RadioInput::new(vec![uniform, individual]).selected_index(Some(is_individual as u32)).widget_instance();
-		corner_radius_row_1.push(radio_input);
-
-		// Radius value input widget
-		let input_widget = if is_individual {
-			TextInput::default()
-				.value(corner_values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", "))
-				.tooltip_label("Corner Radii")
-				.tooltip_description("Radii clockwise from the top left corner, separated by commas. Fewer than four values repeat by the rules of the CSS border-radius shorthand.")
-				.on_update(optionally_update_value(
-					move |x: &TextInput| Some(TaggedValue::BoxCorners(graphene_std::core_types::misc::parse_f64_list(&x.value))),
-					node_id,
-					CornerRadiusInput,
-				))
-				.widget_instance()
-		} else {
-			NumberInput::default()
-				.value(Some(uniform_val))
-				.unit(" px")
-				.tooltip_label("Corner Radius")
-				.tooltip_description("The radius that rounds all four corners.")
-				.on_update(update_value(move |x: &NumberInput| TaggedValue::BoxCorners(vec![x.value.unwrap()]), node_id, CornerRadiusInput))
-				.on_commit(commit_value)
-				.widget_instance()
-		};
-		corner_radius_row_2.push(input_widget);
-	}
-
-	// Size X
 	let size_x = number_widget(ParameterWidgetsInfo::new(node_id, WidthInput, true, context), NumberInput::default());
-
-	// Size Y
 	let size_y = number_widget(ParameterWidgetsInfo::new(node_id, HeightInput, true, context), NumberInput::default());
 
-	// Clamped
-	let clamped = bool_widget(ParameterWidgetsInfo::new(node_id, ClampedInput, true, context), CheckboxInput::default());
+	let individual = get_document_node(node_id, context)
+		.ok()
+		.and_then(|node| node.input(IndividualCornerRadiiInput))
+		.and_then(|input| input.as_non_exposed_value());
+	let uniform = !matches!(individual, Some(TaggedValue::Bool(true)));
 
-	vec![
-		LayoutGroup::row(size_x),
-		LayoutGroup::row(size_y),
-		LayoutGroup::row(corner_radius_row_1),
-		LayoutGroup::row(corner_radius_row_2),
-		LayoutGroup::row(clamped),
-	]
+	let corners = corner_radius_widget(ParameterWidgetsInfo::new(node_id, CornersInput, false, context), uniform, IndividualCornerRadiiInput::INDEX);
+
+	vec![LayoutGroup::row(size_x), LayoutGroup::row(size_y), LayoutGroup::row(corners)]
+}
+
+/// One radius for all four corners or one for each, by a checkbox in the assist area which the input at `individual_index` stores inverted.
+fn corner_radius_widget(parameter_widgets_info: ParameterWidgetsInfo, uniform: bool, individual_index: usize) -> Vec<WidgetInstance> {
+	let mut widgets = start_widgets(&parameter_widgets_info);
+
+	let Some(TaggedValue::BoxCorners(values)) = parameter_widgets_info.input().and_then(|input| input.as_non_exposed_value()) else {
+		return widgets;
+	};
+	let radii = BoxCorners::from(values.clone()).to_corner_values();
+	let (node_id, radii_index) = (parameter_widgets_info.node_id, parameter_widgets_info.index);
+
+	let set_input = move |input_index, value: TaggedValue| {
+		NodeGraphMessage::SetInputValue {
+			node_id,
+			input_index,
+			value: value.into(),
+		}
+		.into()
+	};
+
+	let radius_input = if uniform {
+		NumberInput::new(Some(radii[0]))
+			.min(0.)
+			.unit(" px")
+			.tooltip_label("Corner Radius")
+			.on_update(move |input: &NumberInput| set_input(radii_index, TaggedValue::BoxCorners(vec![input.value.unwrap_or_default()])))
+			.on_commit(commit_value)
+			.widget_instance()
+	} else {
+		CornerRadiusInput::new(radii)
+			.on_update(move |input: &CornerRadiusInput| set_input(radii_index, TaggedValue::BoxCorners(input.radii.to_vec())))
+			.on_commit(commit_value)
+			.widget_instance()
+	};
+
+	widgets.extend_from_slice(&[
+		Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+		Separator::new(SeparatorStyle::Related).widget_instance(),
+		CheckboxInput::new(uniform)
+			.icon("LinkCorners")
+			.tooltip_label("Uniform Corners")
+			.tooltip_description("Uses the top left corner's radius for every corner.")
+			.on_update(move |checkbox: &CheckboxInput| Message::Batched {
+				messages: Box::new([
+					set_input(individual_index, TaggedValue::Bool(!checkbox.checked)),
+					set_input(radii_index, TaggedValue::BoxCorners(if checkbox.checked { vec![radii[0]] } else { radii.to_vec() })),
+				]),
+			})
+			.on_commit(commit_value)
+			.widget_instance(),
+		Separator::new(SeparatorStyle::Related).widget_instance(),
+		Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+		radius_input,
+	]);
+	widgets
 }
 
 pub(crate) fn generate_node_inspector(node_id: NodeId, context: &mut NodeInspectorContext) -> LayoutGroup {

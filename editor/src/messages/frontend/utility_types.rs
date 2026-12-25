@@ -28,6 +28,30 @@ pub enum SessionStatus {
 	Disconnected,
 }
 
+/// How far a document joining a session got, shown over its canvas until the host's state is rendered.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum JoinStage {
+	Connecting,
+	/// Another window of the same browser holds the document and is sending it.
+	ConnectingToWindow,
+	/// The host's state is arriving. Larger integers than `u32` reach the frontend as BigInts.
+	Receiving {
+		received: u32,
+		total: u32,
+	},
+	Building,
+	/// The session runs an older build and was offered to reload.
+	AwaitingUpdate,
+}
+
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(large_number_types_as_bigints))]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct JoiningDocument {
+	pub document_id: DocumentId,
+	pub stage: JoinStage,
+}
+
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(large_number_types_as_bigints))]
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PersistedState {
@@ -81,6 +105,7 @@ pub enum FileType {
 	Tga,
 	Ico,
 	Svg,
+	Pdf,
 }
 
 impl FileType {
@@ -94,7 +119,13 @@ impl FileType {
 			FileType::Tga => "tga",
 			FileType::Ico => "ico",
 			FileType::Svg => "svg",
+			FileType::Pdf => "pdf",
 		}
+	}
+
+	/// Whether the file holds vector content rather than an image of the export's area.
+	pub fn is_vector(self) -> bool {
+		matches!(self, FileType::Svg | FileType::Pdf)
 	}
 
 	pub fn file_filter(self) -> FileFilter {
@@ -107,6 +138,7 @@ impl FileType {
 			FileType::Tga => "TGA Image",
 			FileType::Ico => "ICO Image",
 			FileType::Svg => "SVG Image",
+			FileType::Pdf => "PDF Document",
 		};
 		FileFilter {
 			name: name.into(),
@@ -132,7 +164,7 @@ impl FileType {
 			FileType::Bmp => ImageFormat::Bmp,
 			FileType::Tga => ImageFormat::Tga,
 			FileType::Ico => ImageFormat::Ico,
-			FileType::Svg => return Err("SVG cannot be exported from an image buffer".to_string()),
+			FileType::Svg | FileType::Pdf => return Err(format!("{} cannot be exported from an image buffer", self.extension().to_uppercase())),
 		};
 		if self == FileType::Ico && (width > 256 || height > 256) {
 			return Err("An ICO image can be at most 256 pixels wide and tall. Lower the scale factor or choose a smaller export area.".to_string());
@@ -167,6 +199,8 @@ pub enum ExportBounds {
 	#[default]
 	AllArtwork,
 	Selection,
+	/// Each artboard as its own page, for a file type that holds pages.
+	AllArtboards,
 	Artboard(LayerNodeIdentifier),
 }
 
@@ -206,7 +240,7 @@ pub struct FileDialogOptions {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use graphene_std::raster::Image;
+	use graphene_std::raster::PixelGrid;
 
 	#[test]
 	fn every_raster_file_type_encodes_an_image_that_reads_back() {
@@ -215,7 +249,7 @@ mod tests {
 
 		for file_type in [FileType::Png, FileType::Jpg, FileType::Webp, FileType::Tiff, FileType::Bmp, FileType::Tga, FileType::Ico] {
 			let encoded = file_type.encode(2, 1, pixels.clone()).unwrap_or_else(|error| panic!("{file_type:?}: {error}"));
-			let decoded = Image::from_encoded(&encoded).unwrap_or_else(|error| panic!("{file_type:?} should read back: {error}"));
+			let decoded = PixelGrid::from_encoded(&encoded).unwrap_or_else(|error| panic!("{file_type:?} should read back: {error}"));
 			assert_eq!((decoded.width, decoded.height), (2, 1), "{file_type:?}");
 
 			// Only JPG lacks transparency, so it lands on white
@@ -231,6 +265,7 @@ mod tests {
 	#[test]
 	fn file_types_that_cannot_hold_the_image_say_so() {
 		assert!(FileType::Svg.encode(1, 1, vec![0; 4]).is_err());
+		assert!(FileType::Pdf.encode(1, 1, vec![0; 4]).is_err());
 		assert!(FileType::Png.encode(2, 2, vec![0; 4]).is_err());
 
 		let too_large = FileType::Ico.encode(257, 1, vec![0; 257 * 4]).unwrap_err();

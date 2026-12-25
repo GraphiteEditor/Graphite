@@ -37,7 +37,7 @@ pub fn node(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// 	pub y: Item<f64>,
 /// }
 ///
-/// #[node_macro::node(category("Math: Vec2"), name("Vec2 to Numbers"))]
+/// #[node_macro::node(category("Numeric", "Vec2", 1, 1), name("Vec2 to Numbers"))]
 /// fn vec2_to_numbers(_: impl Ctx, vec2: Item<DVec2>) -> Vec2Components {
 /// 	let (vec2, attributes) = vec2.into_parts();
 ///

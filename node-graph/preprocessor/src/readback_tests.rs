@@ -9,7 +9,7 @@ use glam::{DAffine2, DVec2};
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
 use graph_craft::graphene_compiler::Compiler;
 use graphene_std::platform_application_io::Resource;
-use graphene_std::raster::{CPU, Image, Raster};
+use graphene_std::raster::{Image, PixelGrid};
 use graphene_std::vector::style::StrokeAlign;
 use graphic_types::{Adjustment, Effect, EffectOperation, Graphic, stamp_effect};
 use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle};
@@ -17,8 +17,8 @@ use interpreted_executor::util::wrap_network_in_scope;
 use std::sync::{Arc, Mutex};
 
 /// A 2 by 2 black image, inverted by an effect if `inverted`, which reads back as white.
-fn black_image(inverted: bool) -> Item<Raster<CPU>> {
-	let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(2.)));
+fn black_image(inverted: bool) -> Item<Image> {
+	let mut image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(2.)));
 	if inverted {
 		stamp_effect(&mut image, Effect::new(&EffectOperation::Adjustment(Adjustment::Invert)));
 	}
@@ -27,26 +27,26 @@ fn black_image(inverted: bool) -> Item<Raster<CPU>> {
 
 /// A black image and one inverted to white by its effect, as a list, like the output of Rasterize.
 #[node_macro::node(category(""))]
-fn black_and_inverted_images(_: impl Ctx, _primary: ()) -> List<Raster<CPU>> {
+fn black_and_inverted_images(_: impl Ctx, _primary: ()) -> List<Image> {
 	[black_image(false), black_image(true)].into_iter().collect()
 }
 
 /// A black image inverted to white by its effect.
 #[node_macro::node(category(""))]
-fn inverted_image(_: impl Ctx, _primary: ()) -> Item<Raster<CPU>> {
+fn inverted_image(_: impl Ctx, _primary: ()) -> Item<Image> {
 	black_image(true)
 }
 
 /// A 4 by 4 image lighter for a higher index in its context, outlined so it reads back through a render. It lands a task after it's asked for, as a load in the browser does.
 #[node_macro::node(category(""))]
-async fn indexed_image(ctx: impl Ctx + ExtractIndex, _primary: ()) -> Item<Raster<CPU>> {
+async fn indexed_image(ctx: impl Ctx + ExtractIndex, _primary: ()) -> Item<Image> {
 	YieldOnce(false).await;
 
 	let index = ctx.try_index().and_then(|mut indices| indices.next()).unwrap_or_default();
 	let gray = index as f32 / 4.;
 	let color = Color::from_rgbaf32_unchecked(gray, gray, gray, 1.);
 
-	let mut image = Item::new_from_element(Raster::new_cpu(Image::new(4, 4, color))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(4.)));
+	let mut image = Item::new_from_element(Image::new(PixelGrid::new(4, 4, color))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(4.)));
 	stamp_effect(&mut image, Effect::new(&outline()));
 	image
 }
@@ -64,7 +64,7 @@ fn outline() -> EffectOperation {
 
 /// The image wired into it with its effects baked, as a reader for these tests.
 #[node_macro::node(category(""))]
-fn read_pixels(_: impl Ctx, #[baked] pixels: Item<Raster<CPU>>) -> Item<Raster<CPU>> {
+fn read_pixels(_: impl Ctx, #[baked] pixels: Item<Image>) -> Item<Image> {
 	pixels
 }
 
@@ -73,7 +73,7 @@ static RECORDED_SIZES: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 
 /// The image wired into it with its effects baked, as a reader recording the size of each image it's given.
 #[node_macro::node(category(""))]
-fn recorded_pixels(_: impl Ctx, #[baked] pixels: Item<Raster<CPU>>) -> Item<Raster<CPU>> {
+fn recorded_pixels(_: impl Ctx, #[baked] pixels: Item<Image>) -> Item<Image> {
 	RECORDED_SIZES.lock().unwrap().push((pixels.element().width, pixels.element().height));
 
 	pixels
@@ -81,7 +81,7 @@ fn recorded_pixels(_: impl Ctx, #[baked] pixels: Item<Raster<CPU>>) -> Item<Rast
 
 /// The image it's given, passed on as another node of a second output.
 #[node_macro::node(category(""))]
-fn same_image(_: impl Ctx, image: Item<Raster<CPU>>) -> Item<Raster<CPU>> {
+fn same_image(_: impl Ctx, image: Item<Image>) -> Item<Image> {
 	image
 }
 
@@ -232,7 +232,7 @@ fn wire() -> NodeInput {
 }
 
 /// The first pixel of each image, as the gamma-encoded red channel and alpha.
-fn first_pixels(images: &List<Raster<CPU>>) -> Vec<(f32, f32)> {
+fn first_pixels(images: &List<Image>) -> Vec<(f32, f32)> {
 	images.iter_element_values().map(|image| (image.data[0].r(), image.data[0].a())).collect()
 }
 
@@ -269,7 +269,7 @@ fn an_item_wire_reads_back_the_image_with_its_effects() {
 	};
 
 	let (output, _) = compiled.evaluate(None);
-	let image = output.downcast::<Item<Raster<CPU>>>().expect("the reader should output an image");
+	let image = output.downcast::<Item<Image>>().expect("the reader should output an image");
 	assert!(image.element().data.iter().all(|color| *color == Color::WHITE), "the black image reads back inverted to white");
 }
 
@@ -280,7 +280,7 @@ fn a_list_wire_reads_back_each_image() {
 	};
 
 	let (output, _) = compiled.evaluate(None);
-	let images = output.downcast::<List<Raster<CPU>>>().expect("the reader should output a list of images");
+	let images = output.downcast::<List<Image>>().expect("the reader should output a list of images");
 	assert_eq!(first_pixels(&images), [(0., 1.), (1., 1.)]);
 }
 
@@ -289,7 +289,7 @@ fn an_unwired_input_reads_back_no_pixels() {
 	let inputs = default_inputs(&read_pixels::IDENTIFIER);
 	assert_eq!(
 		inputs[0].as_value(),
-		Some(&TaggedValue::TypeDefault(core_types::item!(Raster<CPU>))),
+		Some(&TaggedValue::TypeDefault(core_types::item!(Image))),
 		"an unwired input holds the empty image"
 	);
 
@@ -301,7 +301,7 @@ fn an_unwired_input_reads_back_no_pixels() {
 	let Some(compiled) = Compiled::new(reader) else { return };
 
 	let (output, _) = compiled.evaluate(None);
-	let image = output.downcast::<Item<Raster<CPU>>>().expect("the reader should output an image");
+	let image = output.downcast::<Item<Image>>().expect("the reader should output an image");
 	assert!(image.element().data.is_empty());
 }
 
@@ -313,7 +313,7 @@ fn the_read_back_finishes_under_each_context_in_turn_and_keeps_its_result() {
 	};
 	let read_back = |index: usize| {
 		let (output, evaluations) = compiled.evaluate(Some(index));
-		let image = output.downcast::<Item<Raster<CPU>>>().expect("the reader should output an image");
+		let image = output.downcast::<Item<Image>>().expect("the reader should output an image");
 		let raster = image.element();
 		let middle = raster.data[(raster.height / 2 * raster.width + raster.width / 2) as usize];
 		(raster.buffer_id(), middle.r(), evaluations)
@@ -373,7 +373,7 @@ fn readbacks_pending_under_several_contexts_for_two_outputs_finish_together() {
 	let buffer_ids = |output: &OutputHandle| -> Vec<u64> {
 		(0..3)
 			.map(|index| match compiled.evaluate_once(output, Some(index)) {
-				Poll::Final(value) => value.downcast::<Item<Raster<CPU>>>().expect("the reader should output an image").element().buffer_id(),
+				Poll::Final(value) => value.downcast::<Item<Image>>().expect("the reader should output an image").element().buffer_id(),
 				_ => panic!("index {index} should be final once its image landed"),
 			})
 			.collect()
@@ -402,7 +402,7 @@ fn a_reader_without_a_gpu_fails() {
 }
 
 /// An image of 32 by 32 pixels with a dark disc and a red band on a light ground, enough for every reader to find shapes and colors in, inverted by an effect if `inverted`.
-fn varied_image(inverted: bool) -> Item<Raster<CPU>> {
+fn varied_image(inverted: bool) -> Item<Image> {
 	let data = (0..32 * 32)
 		.map(|index| {
 			let (x, y) = ((index % 32) as f64, (index / 32) as f64);
@@ -416,7 +416,7 @@ fn varied_image(inverted: bool) -> Item<Raster<CPU>> {
 		})
 		.collect();
 
-	let mut image = Item::new_from_element(Raster::new_cpu(Image { width: 32, height: 32, data })).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(32.)));
+	let mut image = Item::new_from_element(Image::new(PixelGrid { width: 32, height: 32, data })).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(32.)));
 	if inverted {
 		stamp_effect(&mut image, Effect::new(&EffectOperation::Adjustment(Adjustment::Invert)));
 	}
@@ -425,13 +425,13 @@ fn varied_image(inverted: bool) -> Item<Raster<CPU>> {
 
 /// The varied image as it is.
 #[node_macro::node(category(""))]
-fn plain_varied_image(_: impl Ctx, _primary: ()) -> Item<Raster<CPU>> {
+fn plain_varied_image(_: impl Ctx, _primary: ()) -> Item<Image> {
 	varied_image(false)
 }
 
 /// The varied image inverted by its effect.
 #[node_macro::node(category(""))]
-fn inverted_varied_image(_: impl Ctx, _primary: ()) -> Item<Raster<CPU>> {
+fn inverted_varied_image(_: impl Ctx, _primary: ()) -> Item<Image> {
 	varied_image(true)
 }
 
@@ -449,7 +449,7 @@ fn outputs_equal(a: &core_types::registry::Any, b: &core_types::registry::Any) -
 			}
 		)*};
 	}
-	compare_as!(Item<Raster<CPU>>, List<Raster<CPU>>, List<Color>, List<Graphic>);
+	compare_as!(Item<Image>, List<Image>, List<Color>, List<Graphic>);
 
 	// Resources compare by their bytes
 	if let (Some(a), Some(b)) = (a.downcast_ref::<Item<Resource>>(), b.downcast_ref::<Item<Resource>>()) {
@@ -504,7 +504,7 @@ fn every_baked_input_gets_the_image_with_its_effects() {
 
 /// A 96 by 96 image of gray noise, outlined so it reads back through a render, which Vectorize traces over several evaluations.
 #[node_macro::node(category(""))]
-fn outlined_noise(_: impl Ctx, _primary: ()) -> Item<Raster<CPU>> {
+fn outlined_noise(_: impl Ctx, _primary: ()) -> Item<Image> {
 	// Pseudo-random grays from an xorshift sequence, so the trace finds many small regions
 	let mut state = 0x2545_f491_u32;
 	let data = (0..96 * 96)
@@ -517,7 +517,7 @@ fn outlined_noise(_: impl Ctx, _primary: ()) -> Item<Raster<CPU>> {
 		})
 		.collect();
 
-	let mut image = Item::new_from_element(Raster::new_cpu(Image { width: 96, height: 96, data })).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(96.)));
+	let mut image = Item::new_from_element(Image::new(PixelGrid { width: 96, height: 96, data })).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(96.)));
 	stamp_effect(&mut image, Effect::new(&outline()));
 	image
 }
@@ -547,7 +547,7 @@ fn evaluate_on_two_images<T: 'static>(identifier: ProtoNodeIdentifier, inputs: V
 #[test]
 fn dehaze_reads_back_each_image_of_a_list() {
 	let inputs = vec![wire(), NodeInput::value(TaggedValue::Number(0.), false)];
-	let Some(images) = evaluate_on_two_images::<List<Raster<CPU>>>(graphene_std::raster_nodes::dehaze::dehaze::IDENTIFIER, inputs) else {
+	let Some(images) = evaluate_on_two_images::<List<Image>>(graphene_std::raster_nodes::dehaze::dehaze::IDENTIFIER, inputs) else {
 		return;
 	};
 	let sizes: Vec<_> = images.iter_element_values().map(|image| (image.width, image.height)).collect();

@@ -132,27 +132,81 @@ impl<L: Layout> Gdd<L> {
 		&self.blobs.bytes
 	}
 
-	/// Hold staged blobs and queue their records before the hot frames that name them.
-	/// Returns the records so peers can receive them with the ops.
-	pub(crate) fn keep_blobs(&mut self, blobs: NewBlobs) -> Result<Vec<(BlobHash, Vec<u8>)>, ContainerError> {
-		let records = self.blobs.insert_all(blobs);
-
-		for (index, (hash, record)) in records.iter().enumerate() {
-			if let Err(error) = self.working.write_non_blocking(&self.layout.blob_path(hash), record) {
-				// Forget the unwritten blobs so that staging them again writes them
-				records[index..].iter().for_each(|(hash, _)| self.blobs.forget(hash));
-				return Err(error);
-			}
-		}
-		Ok(records)
+	/// Hold staged blobs. Returns the records so peers can receive them with the ops.
+	pub(crate) fn keep_blobs(&mut self, blobs: NewBlobs) -> Vec<(BlobHash, Vec<u8>)> {
+		self.blobs.insert_all(blobs)
 	}
 
-	/// Like [`keep_blobs`](Self::keep_blobs), but waits until the records are written.
-	/// A migration needs this before it replaces the old records.
+	/// Hold blobs and wait until their records are written. A migration needs this before it replaces the old records.
 	#[cfg(feature = "migrations")]
 	pub(crate) async fn keep_blobs_durably(&mut self, blobs: NewBlobs) -> Result<(), ContainerError> {
 		for (hash, record) in self.blobs.insert_all(blobs) {
 			self.working.write(&self.layout.blob_path(&hash), &record).await?;
+			self.blobs.mark_written(hash, record);
+		}
+		Ok(())
+	}
+
+	pub(crate) fn write_retired_blobs(&mut self) -> Result<(), ContainerError> {
+		let unwritten: Vec<_> = self.blobs.unwritten().collect();
+		self.write_retired_blobs_among(unwritten)
+	}
+
+	pub(crate) fn write_retired_blobs_among(&mut self, hashes: impl IntoIterator<Item = BlobHash>) -> Result<(), ContainerError> {
+		let retired = self.session.retired_blob_hashes();
+		let records = self.blobs.unwritten_records(hashes.into_iter().filter(|hash| retired.contains(hash)));
+
+		for (hash, record) in records {
+			self.working.write_non_blocking(&self.layout.blob_path(&hash), &record)?;
+			self.blobs.mark_written(hash, record);
+		}
+		Ok(())
+	}
+
+	pub(crate) fn forget_unnamed_blobs(&mut self) {
+		let unretired = self.session.unretired_blob_hashes();
+		let retired = self.session.retired_blob_hashes();
+		self.blobs.forget_unwritten(|hash| unretired.contains(hash) || retired.contains(hash));
+	}
+
+	pub(crate) async fn remove_unnamed_blobs(&mut self) -> Result<(), ContainerError> {
+		let mut keep = self.session.all_blob_hashes();
+		keep.extend(self.session.retired_registry().blob_hashes());
+
+		let kept_blob_failed_to_load = keep.iter().any(|hash| !self.blobs.bytes.contains_key(hash));
+		if kept_blob_failed_to_load {
+			return Ok(());
+		}
+
+		let rebased_records = self.blobs.retain_and_rebase(&keep);
+		for (hash, record) in rebased_records {
+			self.working.write(&self.layout.blob_path(&hash), &record).await?;
+			self.blobs.mark_written(hash, record);
+		}
+
+		let directory = self.layout.blobs_dir();
+		if !self.working.list_dirs("").await?.iter().any(|name| name == directory) {
+			return Ok(());
+		}
+
+		for path in self.working.list(directory).await? {
+			let file_name = path.strip_prefix(directory).and_then(|rest| rest.strip_prefix('/'));
+			let hash = file_name.and_then(|name| name.parse::<ResourceHash>().ok());
+			if hash.is_some_and(|hash| !keep.contains(&BlobHash(hash))) {
+				self.working.remove_non_blocking(&path)?;
+			}
+		}
+		Ok(())
+	}
+
+	/// Drop an interaction that's missing part of what it stored, and what came after it. Its ops depend on each other, such as a wire on
+	/// the node it comes from, so none of them are kept without the rest.
+	pub(crate) fn drop_incomplete_hot_ops(&mut self) -> Result<(), Error> {
+		let is_missing = |hash: BlobHash| !self.blobs.bytes.contains_key(&hash);
+		if self.session.drop_incomplete_hot_ops(self.shared, |op| op.blob_hashes().any(is_missing)) {
+			// The dropped ops' sequence numbers are noted as used before the ops are gone, along with any taken back
+			self.persist_session_state()?;
+			self.rewrite_hot_log()?;
 		}
 		Ok(())
 	}

@@ -22,8 +22,9 @@ pub struct Session {
 	remote_tips: HashMap<PeerId, Rev>,
 	/// The base of local diffs, so peers' edits to the working registry aren't diffed away.
 	runtime_base: Option<Registry>,
-	/// What the ops this peer took back named. A retirement racing the take-back may still name them, and this peer may
-	/// hold the only copy, so they stay garbage collection roots for the life of the session.
+	/// The resources and blobs the ops this peer took back named. A retirement racing the take-back may still name them,
+	/// redoing the ops needs them, and this peer may hold the only copy, so they stay garbage collection roots for the
+	/// life of the session.
 	taken_back_resources: HashSet<ResourceHash>,
 	/// The name of this peer's open interaction, for its closing marker to carry.
 	action: Option<String>,
@@ -407,6 +408,7 @@ impl Session {
 		}
 		let (touched, taken) = self.document.retract_hot_ops(&ids);
 		self.taken_back_resources.extend(taken.iter().filter_map(|hot_op| hot_op.op.resource_hash()));
+		self.taken_back_resources.extend(taken.iter().flat_map(|hot_op| hot_op.op.blob_hashes()).map(ResourceHash::from));
 		let ops = taken.into_iter().map(|hot_op| hot_op.op).filter(|op| !matches!(op, RegistryDelta::Meta)).collect();
 		Ok(Some(Retraction { ids, touched, ops }))
 	}
@@ -415,6 +417,56 @@ impl Session {
 	pub fn retract_hot_ops(&mut self, ids: &[HotOpId]) -> Touched {
 		self.runtime_base = None;
 		self.document.retract_hot_ops(ids).0
+	}
+
+	/// Drop the [incomplete hot ops](Self::incomplete_hot_ops), and return whether there were any. If the document `is_shared`, they're only
+	/// forgotten, so whoever else holds them can send them again in full. Otherwise, this peer's own are taken back for good.
+	pub fn drop_incomplete_hot_ops(&mut self, is_shared: bool, lacks_content: impl Fn(&RegistryDelta) -> bool) -> bool {
+		let mut dropped_any = false;
+		let mut gone_for_good = HashSet::new();
+
+		// Dropping one peer's ops can leave another's wired to a node that's now missing
+		loop {
+			let incomplete = self.incomplete_hot_ops(&gone_for_good, &lacks_content);
+			if incomplete.is_empty() {
+				return dropped_any;
+			}
+			dropped_any = true;
+
+			let (taken_back, forgotten): (Vec<_>, Vec<_>) = incomplete.into_iter().partition(|id| !is_shared && id.peer == self.document.peer);
+			self.runtime_base = None;
+			let (_, taken) = self.document.retract_hot_ops(&taken_back);
+			gone_for_good.extend(taken.iter().filter_map(|hot_op| match hot_op.op {
+				RegistryDelta::AddNode { id, .. } => Some(id),
+				_ => None,
+			}));
+			self.document.forget_hot_ops(&forgotten);
+		}
+	}
+
+	/// Each peer's first interaction that's only stored in part, along with every hot op of theirs after it began, since those can build on it.
+	/// Part is missing if an op `lacks_content` or wires up a node that was never added. Another peer's node may only be on its way,
+	/// so unless it's `gone_for_good`, their wire is kept if it left a placeholder, without which the document couldn't be read.
+	fn incomplete_hot_ops(&self, gone_for_good: &HashSet<NodeId>, lacks_content: impl Fn(&RegistryDelta) -> bool) -> Vec<HotOpId> {
+		let registry = &self.document.working_registry;
+		let never_added = crate::repair::never_added_nodes(registry);
+		let may_arrive = |id: &NodeId| registry.removed_nodes.contains_key(id) && !gone_for_good.contains(id);
+		let never_arriving = never_added.iter().copied().filter(|id| !may_arrive(id)).collect();
+		let missing_for = |hot_op: &HotOp| if hot_op.timestamp.peer == self.document.peer { &never_added } else { &never_arriving };
+		let is_incomplete = |hot_op: &HotOp| lacks_content(&hot_op.op) || crate::repair::names_any(&hot_op.op, missing_for(hot_op));
+
+		let mut by_author: HashMap<PeerId, Vec<&HotOp>> = HashMap::new();
+		for hot_op in &self.document.hot_log {
+			by_author.entry(hot_op.timestamp.peer).or_default().push(hot_op);
+		}
+
+		let incomplete_of_author = |mut hot_ops: Vec<&HotOp>| {
+			hot_ops.sort_by_key(|hot_op| hot_op.sequence);
+			let incomplete = hot_ops.iter().position(|hot_op| is_incomplete(hot_op))?;
+			let start = hot_ops[..incomplete].iter().rposition(|hot_op| hot_op.ends_interaction()).map_or(0, |end| end + 1);
+			Some(hot_ops[start..].iter().map(|hot_op| hot_op.id()).collect::<Vec<_>>())
+		};
+		by_author.into_values().filter_map(incomplete_of_author).flatten().collect()
 	}
 
 	/// The last delta of this person's latest retired interaction on the head's line, authored on any of their peers.
@@ -1288,9 +1340,21 @@ impl Session {
 	}
 
 	fn blob_hashes(&self) -> impl Iterator<Item = BlobHash> + '_ {
-		let history = self.document.history.iter().flat_map(Delta::blob_hashes);
+		let history = self.document.history.blob_hashes().iter().copied();
 		let hot_log = self.document.hot_log.iter().flat_map(|hot_op| hot_op.op.blob_hashes());
 		self.document.working_registry.blob_hashes().chain(history).chain(hot_log)
+	}
+
+	/// The blobs that history names, its priors included.
+	pub fn retired_blob_hashes(&self) -> &HashSet<BlobHash> {
+		self.document.history.blob_hashes()
+	}
+
+	/// The blobs that hot ops or the ops this peer took back name.
+	pub fn unretired_blob_hashes(&self) -> HashSet<BlobHash> {
+		let hot_log = self.document.hot_log.iter().flat_map(|hot_op| hot_op.op.blob_hashes());
+		let taken_back = self.taken_back_resources.iter().map(|&hash| BlobHash(hash));
+		hot_log.chain(taken_back).collect()
 	}
 
 	/// Every referenced resource hash plus what the ops this peer took back named. Garbage collection must keep these.

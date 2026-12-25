@@ -614,3 +614,213 @@ impl ToolMessageHandler {
 		list
 	}
 }
+
+#[cfg(test)]
+mod test_drawing_ahead_of_the_graph {
+	use crate::messages::input_mapper::utility_types::pointer::{EditorPointerState, MouseKeys};
+	use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
+	use crate::test_utils::test_prelude::*;
+	use glam::{DAffine2, DVec2};
+
+	const DRAWING_TOOLS: [ToolType; 6] = [ToolType::Rectangle, ToolType::Ellipse, ToolType::Line, ToolType::Shape, ToolType::Spline, ToolType::Freehand];
+
+	/// The inputs that draw something with the tool.
+	fn gesture(tool: ToolType) -> Vec<InputPreprocessorMessage> {
+		let modifier_keys = ModifierKeys::empty();
+		let pointer = |editor_position: DVec2, mouse_keys: MouseKeys| EditorPointerState {
+			editor_position,
+			mouse_keys,
+			..Default::default()
+		};
+		let pointer_move = |position, mouse_keys| InputPreprocessorMessage::PointerMove {
+			editor_mouse_state: pointer(position, mouse_keys),
+			modifier_keys,
+			earlier: Vec::new(),
+		};
+		let press = |position| InputPreprocessorMessage::PointerDown {
+			editor_mouse_state: pointer(position, MouseKeys::LEFT),
+			modifier_keys,
+		};
+		let release = |position| InputPreprocessorMessage::PointerUp {
+			editor_mouse_state: pointer(position, MouseKeys::empty()),
+			modifier_keys,
+		};
+
+		// The Spline tool places a point with each click, and the others draw with one drag
+		let [start, middle, end] = [DVec2::new(120., 110.), DVec2::new(170., 180.), DVec2::new(260., 190.)];
+		if tool == ToolType::Spline {
+			let clicks = [start, middle, end].into_iter();
+			let clicks = clicks.flat_map(|position| [pointer_move(position, MouseKeys::empty()), press(position), release(position)]);
+			let confirm = InputPreprocessorMessage::KeyDown {
+				key: Key::Enter,
+				modifier_keys,
+				key_repeat: false,
+				time: None,
+			};
+			clicks.chain([confirm]).collect()
+		} else {
+			let hover = pointer_move(start, MouseKeys::empty());
+			vec![hover, press(start), pointer_move(middle, MouseKeys::LEFT), pointer_move(end, MouseKeys::LEFT), release(end)]
+		}
+	}
+
+	/// Evaluates the graph and returns the anchors of what was drawn, in the document.
+	async fn drawn_anchors(editor: &mut EditorTestUtils, tool: ToolType) -> Vec<DVec2> {
+		editor.eval_graph_until_finished().await.expect("The graph should evaluate");
+
+		let document = editor.active_document();
+		assert!(document.metadata().placed_layers.is_empty(), "{tool:?} left its layer's transform unread from the render");
+		let mut drawn = document
+			.metadata()
+			.all_layers()
+			.filter(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[]))
+			.filter_map(|layer| {
+				let to_document = document.metadata().transform_to_document_if_feeds(layer, &document.network_interface);
+				let vector = document.network_interface.compute_modified_vector(layer)?;
+				Some(vector.anchor_positions().into_iter().map(|anchor| to_document.transform_point2(anchor)).collect::<Vec<_>>())
+			});
+		let anchors = drawn.next().unwrap_or_default();
+		assert!(anchors.len() > 1, "{tool:?} should have drawn a path, not {anchors:?}");
+		anchors
+	}
+
+	/// Draws something with the tool, evaluating the graph after each input if `settled`, or else leaving it for later.
+	async fn draw(tool: ToolType, zoom_factor: f64, artboard_transform: Option<DAffine2>, settled: bool) -> EditorTestUtils {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		if let Some(transform) = artboard_transform {
+			editor.drag_tool(ToolType::Artboard, 60., 40., 500., 500., ModifierKeys::empty()).await;
+			let layer = editor.active_document().metadata().all_layers().next().unwrap();
+			let transform_in = TransformIn::Local;
+			let skip_rerender = false;
+			editor
+				.handle_message(GraphOperationMessage::TransformSet {
+					layer,
+					transform,
+					transform_in,
+					skip_rerender,
+				})
+				.await;
+		}
+
+		editor.handle_message(NavigationMessage::CanvasZoomSet { zoom_factor }).await;
+		editor.select_tool(tool).await;
+
+		for input in gesture(tool) {
+			if settled {
+				editor.input(input).await;
+			} else {
+				editor.dispatch(Message::InputPreprocessor(input));
+			}
+		}
+		editor
+	}
+
+	fn assert_same_anchors(tool: ToolType, settled: Vec<DVec2>, hurried: Vec<DVec2>) {
+		let matches = settled.len() == hurried.len() && settled.iter().zip(&hurried).all(|(a, b)| a.abs_diff_eq(*b, 1e-6));
+		assert!(matches, "{tool:?} settled at {settled:?} but hurried at {hurried:?}");
+	}
+
+	async fn assert_hurried_matches_settled(zoom_factor: f64, artboard_transform: Option<DAffine2>) {
+		for tool in DRAWING_TOOLS {
+			let settled = drawn_anchors(&mut draw(tool, zoom_factor, artboard_transform, true).await, tool).await;
+			let hurried = drawn_anchors(&mut draw(tool, zoom_factor, artboard_transform, false).await, tool).await;
+			assert_same_anchors(tool, settled, hurried);
+		}
+	}
+
+	#[tokio::test]
+	async fn two_paths_drawn_in_an_artboard_before_any_is_evaluated_both_land_where_the_pointer_went() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		let modifier_keys = ModifierKeys::empty();
+		let pointer = |position: (f64, f64), mouse_keys: MouseKeys| EditorPointerState {
+			editor_position: position.into(),
+			mouse_keys,
+			..Default::default()
+		};
+		let drags = [
+			(ToolType::Artboard, (60., 40.), (500., 400.)),
+			(ToolType::Freehand, (100., 100.), (150., 180.)),
+			(ToolType::Freehand, (300., 120.), (380., 260.)),
+		];
+		for (tool_type, start, end) in drags {
+			editor.dispatch(ToolMessage::ActivateTool { tool_type });
+			editor.dispatch(InputPreprocessorMessage::PointerDown {
+				editor_mouse_state: pointer(start, MouseKeys::LEFT),
+				modifier_keys,
+			});
+			editor.dispatch(InputPreprocessorMessage::PointerMove {
+				editor_mouse_state: pointer(end, MouseKeys::LEFT),
+				modifier_keys,
+				earlier: Vec::new(),
+			});
+			editor.dispatch(InputPreprocessorMessage::PointerUp {
+				editor_mouse_state: pointer(end, MouseKeys::empty()),
+				modifier_keys,
+			});
+		}
+		editor.eval_graph_until_finished().await.expect("The graph should evaluate");
+
+		let metadata = editor.active_document().metadata();
+		let bounds: Vec<_> = metadata.all_layers().filter_map(|layer| metadata.bounding_box_viewport(layer)).collect();
+		for (_, start, end) in drags {
+			let expected = [DVec2::from(start), DVec2::from(end)];
+			let is_there = bounds.iter().any(|bounds| bounds.iter().zip(&expected).all(|(a, b)| a.abs_diff_eq(*b, 1e-6)));
+			assert!(is_there, "nothing is at {expected:?} among {bounds:?}");
+		}
+	}
+
+	#[tokio::test]
+	async fn what_is_drawn_stays_put_as_the_view_moves_during_its_first_render() {
+		for tool in DRAWING_TOOLS {
+			let settled = drawn_anchors(&mut draw(tool, 1., None, true).await, tool).await;
+
+			let mut editor = draw(tool, 1., None, false).await;
+			editor.render_without_applying().await;
+			editor.dispatch(NavigationMessage::CanvasPan { delta: DVec2::new(40., -25.) });
+			editor.dispatch(NavigationMessage::CanvasZoomSet { zoom_factor: 2. });
+			assert_same_anchors(tool, settled, drawn_anchors(&mut editor, tool).await);
+		}
+	}
+
+	#[tokio::test]
+	async fn an_edit_undone_before_the_first_render_stays_undone() {
+		let tool = ToolType::Rectangle;
+		let settled = drawn_anchors(&mut draw(tool, 1., None, true).await, tool).await;
+
+		let mut editor = draw(tool, 1., None, false).await;
+		let placed_at = |editor: &EditorTestUtils| {
+			let placed: Vec<_> = editor.active_document().metadata().placed_layers.values().map(|placed| placed.to_document.translation).collect();
+			placed[0]
+		};
+		let drawn_at = placed_at(&editor);
+		editor.dispatch(DocumentMessage::NudgeSelectedLayers {
+			delta_x: 10.,
+			delta_y: 0.,
+			resize: Key::Alt,
+			resize_opposite: Key::Control,
+		});
+		assert!(placed_at(&editor).abs_diff_eq(drawn_at + DVec2::new(10., 0.), 1e-6), "the nudge should have moved the rectangle");
+		editor.dispatch(DocumentMessage::Undo);
+		assert_same_anchors(tool, settled, drawn_anchors(&mut editor, tool).await);
+	}
+
+	#[tokio::test]
+	async fn what_is_drawn_before_the_graph_keeps_up_lands_where_the_pointer_went() {
+		assert_hurried_matches_settled(1., None).await;
+	}
+
+	#[tokio::test]
+	async fn what_is_drawn_in_a_zoomed_view_before_the_graph_keeps_up_lands_where_the_pointer_went() {
+		assert_hurried_matches_settled(2.5, Some(DAffine2::IDENTITY)).await;
+	}
+
+	#[tokio::test]
+	async fn what_is_drawn_in_a_transformed_artboard_before_the_graph_keeps_up_lands_where_the_pointer_went() {
+		let transform = DAffine2::from_scale_angle_translation(DVec2::new(1.5, 0.8), 0.3, DVec2::new(10., -5.));
+		assert_hurried_matches_settled(1., Some(transform)).await;
+	}
+}

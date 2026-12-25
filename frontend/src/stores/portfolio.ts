@@ -5,7 +5,7 @@ import type { SubscriptionsRouter } from "/src/subscriptions-router";
 import { acceptStringFromFilters, downloadFile, upload } from "/src/utility-functions/files";
 import { createLayout } from "/src/utility-functions/layout-state.svelte";
 import { deepEqual, patchLayout } from "/src/utility-functions/widgets";
-import type { EditorWrapper, DocumentInfo, LayerPanelEntry, LayerStructureEntry, Layout, WorkspacePanelLayout } from "/wrapper/pkg/graphite_wasm_wrapper";
+import type { EditorWrapper, DocumentInfo, JoinStage, LayerPanelEntry, LayerStructureEntry, Layout, WorkspacePanelLayout } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 export type PortfolioStore = ReturnType<typeof createPortfolioStore>;
 
@@ -13,8 +13,11 @@ type PortfolioStoreState = {
 	unsaved: boolean;
 	documents: DocumentInfo[];
 	loadingDocuments: Set<bigint>;
+	joiningDocuments: Map<bigint, JoinStage>;
 	activeDocumentIndex: number;
 	requestedDocumentId: bigint | undefined;
+	// The document whose tab should start being renamed, until its panel does so
+	documentToRename: bigint | undefined;
 	panelLayout: WorkspacePanelLayout;
 	layerCache: SvelteMap<string, LayerPanelEntry>;
 	layerStructure: LayerStructureEntry[];
@@ -23,8 +26,10 @@ const initialState: PortfolioStoreState = {
 	unsaved: false,
 	documents: [],
 	loadingDocuments: new Set(),
+	joiningDocuments: new Map(),
 	activeDocumentIndex: 0,
 	requestedDocumentId: undefined,
+	documentToRename: undefined,
 	panelLayout: {},
 	layerCache: new SvelteMap<string, LayerPanelEntry>(),
 	layerStructure: [],
@@ -64,11 +69,25 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 
 	subscriptionsRouter = subscriptions;
 
+	// A store kept across a hot reload gains the fields added since
+	update((state) => ({ ...initialState, ...state }));
+
 	subscriptions.subscribeFrontendMessage("UpdateOpenDocumentsList", (data) => {
 		update((state) => {
+			const activeDocumentId = state.documents[state.activeDocumentIndex]?.id;
 			state.documents = data.openDocuments;
 			state.loadingDocuments = new Set(data.loadingDocuments);
-			if (state.documents.length === 0) state.activeDocumentIndex = 0;
+
+			const movedActiveIndex = state.documents.findIndex((doc) => doc.id === activeDocumentId);
+			if (movedActiveIndex !== -1) state.activeDocumentIndex = movedActiveIndex;
+			else state.activeDocumentIndex = Math.max(0, Math.min(state.activeDocumentIndex, state.documents.length - 1));
+			return state;
+		});
+	});
+
+	subscriptions.subscribeFrontendMessage("UpdateJoiningDocuments", (data) => {
+		update((state) => {
+			state.joiningDocuments = new Map(data.joiningDocuments.map((joining) => [joining.document_id, joining.stage]));
 			return state;
 		});
 	});
@@ -79,6 +98,13 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 			const activeId = state.documents.findIndex((doc) => doc.id === data.documentId);
 			state.activeDocumentIndex = activeId;
 			state.requestedDocumentId = undefined;
+			return state;
+		});
+	});
+
+	subscriptions.subscribeFrontendMessage("TriggerDocumentTabRename", (data) => {
+		update((state) => {
+			state.documentToRename = data.documentId;
 			return state;
 		});
 	});
@@ -187,7 +213,19 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 		});
 	}
 
-	return { subscribe, selectDocument };
+	/// Gives the document whose tab should start being renamed, only once per request.
+	function takeDocumentToRename(): bigint | undefined {
+		const documentId = get(store).documentToRename;
+		if (documentId !== undefined) {
+			update((state) => {
+				state.documentToRename = undefined;
+				return state;
+			});
+		}
+		return documentId;
+	}
+
+	return { subscribe, selectDocument, takeDocumentToRename };
 }
 
 // Keeps only the given layers' details (by ID string), the only ones the backend keeps current, or none if those kept were for another document
@@ -206,7 +244,9 @@ export function destroyPortfolioStore() {
 	if (!subscriptions) return;
 
 	subscriptions.unsubscribeFrontendMessage("UpdateOpenDocumentsList");
+	subscriptions.unsubscribeFrontendMessage("UpdateJoiningDocuments");
 	subscriptions.unsubscribeFrontendMessage("UpdateActiveDocument");
+	subscriptions.unsubscribeFrontendMessage("TriggerDocumentTabRename");
 	subscriptions.unsubscribeFrontendMessage("TriggerFetchAndOpenDocument");
 	subscriptions.unsubscribeFrontendMessage("TriggerBrowse");
 	subscriptions.unsubscribeFrontendMessage("TriggerSaveDocument");

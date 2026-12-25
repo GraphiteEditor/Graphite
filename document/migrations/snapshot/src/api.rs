@@ -64,7 +64,8 @@ fn api_problems(baseline: &[NodeSource], current: &[NodeSource], migrations: &[M
 		let version = old.version;
 
 		let Some(new) = current_by_identifier.get(identifier.as_str()) else {
-			if migrations.iter().any(|step| step.source == (identifier.clone(), version)) {
+			// Like a transient node, one kept out of the node catalog can be removed without a migration
+			if old.hidden || migrations.iter().any(|step| step.source == (identifier.clone(), version)) {
 				continue;
 			}
 
@@ -127,6 +128,7 @@ mod tests {
 			identifier: identifier.to_string(),
 			version,
 			transient: false,
+			hidden: false,
 			function: identifier.rsplit("::").next().unwrap_or(identifier).to_string(),
 			file: PathBuf::from("lib.rs"),
 			signature: signature.to_string(),
@@ -170,6 +172,26 @@ mod tests {
 	fn a_removed_node_needs_a_migration() {
 		let problems = api_problems(&[node("a::gone", 1, "(x: f64)")], &[], &[]);
 		assert!(problems[0].contains("disappeared without a migration"), "{}", problems[0]);
+	}
+
+	#[test]
+	fn a_removed_node_kept_out_of_the_catalog_needs_no_migration() {
+		let hidden = NodeSource {
+			hidden: true,
+			..node("a::gone", 1, "(x: f64)")
+		};
+		assert!(api_problems(&[hidden], &[], &[]).is_empty());
+
+		// Its API still can't change without a bump while it remains
+		let changed = NodeSource {
+			hidden: true,
+			..node("a::kept", 1, "(x: f64, y: f64)")
+		};
+		let original = NodeSource {
+			hidden: true,
+			..node("a::kept", 1, "(x: f64)")
+		};
+		assert_eq!(api_problems(&[original], &[changed], &[]).len(), 1);
 	}
 
 	#[test]

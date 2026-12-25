@@ -729,6 +729,48 @@ pub enum ColorPresetsInputUpdate {
 	EyedropperColorCode(String),
 }
 
+/// Four corner radii in pixels.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Clone, Derivative, serde::Serialize, serde::Deserialize, WidgetBuilder)]
+#[derivative(Debug, PartialEq, Default)]
+pub struct CornerRadiusInput {
+	// Content
+	/// Clockwise from the top left.
+	#[widget_builder(constructor)]
+	pub radii: [f64; 4],
+	pub disabled: bool,
+
+	// Callbacks
+	#[serde(skip)]
+	#[derivative(Debug = "ignore", PartialEq = "ignore")]
+	pub on_update: WidgetCallback<CornerRadiusInput>,
+	#[serde(skip)]
+	#[derivative(Debug = "ignore", PartialEq = "ignore")]
+	pub on_commit: WidgetCallback<()>,
+}
+
+impl CornerRadiusInput {
+	pub fn set_radius(&mut self, corner: usize, radius: f64) {
+		if let Some(corner_radius) = self.radii.get_mut(corner) {
+			*corner_radius = radius;
+		}
+	}
+}
+
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum CornerRadiusInputUpdate {
+	Radius {
+		corner: u32,
+		radius: f64,
+	},
+	/// Typed text, evaluated as a math expression.
+	RadiusText {
+		corner: u32,
+		text: String,
+	},
+}
+
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[derive(Clone, Derivative, serde::Serialize, serde::Deserialize, WidgetBuilder)]
 #[derivative(Debug, PartialEq, Default)]

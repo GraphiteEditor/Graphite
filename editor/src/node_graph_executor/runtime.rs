@@ -10,14 +10,14 @@ use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::CompileError;
 use graph_craft::proto::GraphErrors;
 use graph_craft::runtime_delta::RuntimeDelta;
-use graph_executor::{DocumentOverlay, GraphExecutor, GraphHandle, HostValues, Wrapping};
+use graph_executor::{DocumentOverlay, GraphExecutor, GraphHandle, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor, Wrapping};
 use graph_ui::scene::{GraphUiScene, GraphUiSceneDelta};
 use graphene_hash::CacheHash;
 use graphene_std::application_io::{ApplicationIo, ExportFormat, Texture};
 use graphene_std::ops::ConvertAsync;
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
 use graphene_std::platform_application_io::canvas_utils::{Canvas, CanvasSurface, CanvasSurfaceHandle};
-use graphene_std::raster_types::Raster;
+use graphene_std::raster_types::{Brushwork, Image};
 use graphene_std::runtime::AsyncRuntime;
 use graphene_std::vector::style::RenderMode;
 use graphene_std::{Context, NodeError, Poll};
@@ -132,6 +132,14 @@ pub enum GraphRuntimeRequest {
 		observation: Option<Observation>,
 	},
 	GraphUi(GraphUiSceneDelta),
+	UseNewCompiler(bool),
+}
+
+fn new_executor(new_compiler: bool) -> Box<dyn GraphExecutor> {
+	match new_compiler {
+		true => Box::new(GraphRuntimeExecutor::default()),
+		false => Box::new(LegacyGraphExecutor::default()),
+	}
 }
 
 #[derive(Debug)]
@@ -175,13 +183,15 @@ pub struct ExportConfig {
 	pub file_type: FileType,
 	pub scale_factor: f64,
 	pub bounds: ExportBounds,
+	/// Exports text as the outlines of its glyphs, rather than as text that stays editable with its fonts embedded.
+	pub text_as_outlines: bool,
 	pub artboard_name: Option<String>,
 	pub artboard_count: usize,
 }
 
 impl NodeRuntime {
 	pub fn new(receiver: Receiver<GraphRuntimeRequest>, sender: Sender<NodeGraphUpdate>, editor_wake: Wake) -> Self {
-		let mut executor: Box<dyn GraphExecutor> = Box::new(graph_executor::LegacyGraphExecutor::default());
+		let mut executor = new_executor(false);
 		let viewport = executor.register_graph(Wrapping::Render);
 		let graph_ui = executor.register_graph(Wrapping::Raw);
 
@@ -244,6 +254,17 @@ impl NodeRuntime {
 		}
 	}
 
+	fn replace_executor(&mut self, mut executor: Box<dyn GraphExecutor>) {
+		for (id, _, _) in std::mem::take(&mut self.exports) {
+			self.send_export(id, ExecutionResult::Uncompiled);
+		}
+
+		self.viewport = executor.register_graph(Wrapping::Render);
+		self.graph_ui = executor.register_graph(Wrapping::Raw);
+		self.graph_ui_network_hash = None;
+		self.executor = executor;
+	}
+
 	pub fn update(&mut self) {
 		let mut graph_update = None;
 
@@ -301,6 +322,10 @@ impl NodeRuntime {
 					}
 				}
 				GraphRuntimeRequest::GraphUi(delta) => self.graph_ui_scene.apply(delta),
+				GraphRuntimeRequest::UseNewCompiler(enabled) => {
+					self.replace_executor(new_executor(enabled));
+					graph_update = None;
+				}
 			}
 		}
 
@@ -463,7 +488,7 @@ impl NodeRuntime {
 			self.async_runtime().update_sources(&self.executor.sources());
 		}
 
-		let context = graph_ui::render_config(&config, request.render_config).into_context();
+		let context = graph_ui::render_config(&config, request.render_config.clone()).into_context();
 		self.graph_ui_texture = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.execute(&self.graph_ui, context))) {
 			Ok(Ok(Poll::Final(TaggedValue::RenderOutput(RenderOutput {
 				data: RenderOutputType::Texture(frame),
@@ -530,7 +555,7 @@ impl NodeRuntime {
 	}
 
 	async fn run_export(&mut self, id: u64, render_config: RenderConfig, output: GraphHandle) {
-		let mut result = self.execute(&output, render_config);
+		let mut result = self.execute(&output, render_config.clone());
 		if matches!(result, ExecutionResult::Pending | ExecutionResult::Partial(_)) {
 			self.exports.push((id, render_config, output));
 			return;
@@ -638,7 +663,7 @@ impl NodeRuntime {
 				Some(RenderOutput { data, .. }) => match data {
 					RenderOutputType::Texture(_) => true,
 					RenderOutputType::Svg { .. } => request.render_config.export_format == ExportFormat::Raster,
-					RenderOutputType::Buffer { .. } => false,
+					RenderOutputType::Buffer { .. } | RenderOutputType::Pdf { .. } => false,
 				},
 				None => request.graph_ui_config.is_some(),
 			})
@@ -671,10 +696,10 @@ impl NodeRuntime {
 		self.sender.send(NodeGraphUpdate::ExecutionResponse(Box::new(response))).expect("Failed to send response");
 	}
 
-	async fn read_back(&self, texture: Texture) -> Raster<CPU> {
+	async fn read_back(&self, texture: Texture) -> Image {
 		let application_io = self.editor_api.application_io.as_ref().unwrap();
 		let executor = application_io.gpu_executor().expect("GPU executor should be available when we receive a texture");
-		Raster::new_gpu(texture).convert(executor.clone()).await
+		Brushwork::new(texture).convert(executor.clone()).await
 	}
 
 	#[cfg(test)]
@@ -856,6 +881,10 @@ mod tests {
 
 	/// Sends a request to export the document, as the editor does for an export.
 	fn send_export(editor: &mut EditorTestUtils, file_type: FileType) {
+		send_export_of(editor, file_type, ExportBounds::AllArtwork);
+	}
+
+	fn send_export_of(editor: &mut EditorTestUtils, file_type: FileType, bounds: ExportBounds) {
 		let portfolio = editor.portfolio_message_handler_mut();
 		let document_id = portfolio.active_document_id.unwrap();
 		let (executor, documents) = (&mut portfolio.executor, &mut portfolio.documents);
@@ -864,7 +893,7 @@ mod tests {
 			name: "export".to_string(),
 			file_type,
 			scale_factor: 1.,
-			bounds: ExportBounds::AllArtwork,
+			bounds,
 			..Default::default()
 		};
 		executor.submit_document_export(document, export_config).unwrap();
@@ -884,11 +913,11 @@ mod tests {
 	async fn add_traced_noise_layer(editor: &mut EditorTestUtils) -> NodeId {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 		use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, OutputConnector};
-		use graphene_std::raster::Image;
+		use graphene_std::raster::PixelGrid;
 		use graphene_std::raster::color::Color;
 
 		// Pseudo-random grays from an xorshift sequence, so the trace finds many small regions
-		let mut noise = Image::new(64, 64, Color::BLACK);
+		let mut noise = PixelGrid::new(64, 64, Color::BLACK);
 		let mut state = 0x2545_f491_u32;
 		for pixel in &mut noise.data {
 			state ^= state << 13;
@@ -1101,7 +1130,7 @@ mod tests {
 	async fn a_resource_that_loads_recompiles_the_unchanged_network() {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 		use crate::messages::portfolio::document::utility_types::network_interface::OutputConnector;
-		use crate::test_utils::test_prelude::{Color, Image};
+		use crate::test_utils::test_prelude::{Color, PixelGrid};
 		use graph_craft::application_io::resource::{DataSource, ResourceHash, ResourceId};
 		use graphene_std::raster_nodes::std_nodes::image;
 
@@ -1124,6 +1153,7 @@ mod tests {
 			width: 100.,
 			height: 100.,
 			scale: 1.,
+			inset: (0., 0.),
 		});
 
 		// The layer shows an 'Image' node whose image is known only by where to load it from
@@ -1144,24 +1174,23 @@ mod tests {
 		let failed = ResourceMessage::ResolveFailed { resource_id }.into();
 		image_drawn_after(&mut editor, PortfolioMessage::DocumentPassMessage { document_id, message: failed }).await;
 
-		let data: Arc<[u8]> = Image::new(2, 2, Color::BLACK).to_png().into();
+		let data: Arc<[u8]> = PixelGrid::new(2, 2, Color::BLACK).to_png().into();
 		let hash = ResourceHash::from(data.as_ref());
 		editor.dispatch(ResourceStorageMessage::Store { data });
 		let resolved = ResourceMessage::Resolved { resource_id, source, hash }.into();
 		assert!(image_drawn_after(&mut editor, PortfolioMessage::DocumentPassMessage { document_id, message: resolved }).await);
 	}
 
-	#[tokio::test]
-	async fn a_missing_resource_renders_with_an_error_traced_through_its_node() {
+	async fn assert_missing_resource_error(new_compiler: bool, is_expected: impl Fn(&(dyn std::error::Error + Send + Sync + 'static)) -> bool) {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 		use crate::messages::portfolio::document::utility_types::network_interface::OutputConnector;
+		use crate::messages::preferences::PreferencesMessage;
 		use graph_craft::application_io::resource::ResourceId;
-		use graphene_std::platform_application_io::MissingResourceError;
 		use graphene_std::raster_nodes::std_nodes::image;
 
 		let mut editor = editor().await;
+		editor.dispatch(PreferencesMessage::NewCompiler { enabled: new_compiler });
 
-		// The layer shows an 'Image' node holding an image the document has no record of
 		let image_node = NodeId::new();
 		let missing_image = NodeInput::value(TaggedValue::Resource(ResourceId::new()), false);
 		let template = resolve_proto_node_type(image::IDENTIFIER).unwrap().node_template_input_override([None, Some(missing_image)]);
@@ -1178,17 +1207,27 @@ mod tests {
 		assert!(evaluated(&mut editor));
 
 		let errors = editor.portfolio_message_handler_mut().executor.take_evaluation_errors().unwrap();
-		assert!(
-			errors
-				.iter()
-				.any(|(error, trace)| error.is::<MissingResourceError>() && trace.iter().flatten().any(|path| **path == [image_node])),
-			"{errors:?}"
-		);
+		let traced_through_image = errors.iter().any(|(error, trace)| is_expected(error) && trace.iter().flatten().any(|path| **path == [image_node]));
+		assert!(traced_through_image, "{errors:?}");
+	}
+
+	#[tokio::test]
+	async fn a_missing_resource_renders_with_an_error_traced_through_its_node() {
+		use graphene_std::platform_application_io::MissingResourceError;
+
+		assert_missing_resource_error(false, |error| error.is::<MissingResourceError>()).await;
+	}
+
+	#[tokio::test]
+	async fn the_new_compiler_resolves_a_missing_resource_to_an_error_traced_through_its_node() {
+		use graphene_std::platform_application_io::ResolveResourceError;
+
+		assert_missing_resource_error(true, |error| matches!(error.downcast_ref::<ResolveResourceError>(), Some(ResolveResourceError::Missing(_)))).await;
 	}
 
 	#[tokio::test]
 	async fn a_raster_export_shows_the_artwork_whatever_the_render_mode() {
-		use crate::test_utils::test_prelude::{Color, Image};
+		use crate::test_utils::test_prelude::{Color, PixelGrid};
 
 		for render_mode in [RenderMode::Normal, RenderMode::Outline, RenderMode::SvgPreview] {
 			let mut editor = EditorTestUtils::create();
@@ -1206,10 +1245,121 @@ mod tests {
 			});
 			let Some(png) = png else { panic!("the export in {render_mode:?} should save a PNG") };
 
-			let image = Image::from_encoded(&png).expect("the export should be a valid PNG");
+			let image = PixelGrid::from_encoded(&png).expect("the export should be a valid PNG");
 			let center = image.data[(image.height / 2 * image.width + image.width / 2) as usize];
 			assert_eq!(center, Color::WHITE, "the export in {render_mode:?} should show the rectangle's fill");
 		}
+	}
+
+	#[tokio::test]
+	async fn a_pdf_export_saves_a_pdf_document() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+
+		send_export(&mut editor, FileType::Pdf);
+		editor.runtime.update();
+		editor.runtime.run().await;
+
+		let saved = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+			FrontendMessage::TriggerSaveFile { name, content, .. } => Some((name, content)),
+			_ => None,
+		});
+		let Some((name, content)) = saved else { panic!("the export should save a file") };
+
+		assert!(name.ends_with(".pdf"), "the file should be named as a PDF: {name}");
+		assert!(content.starts_with(b"%PDF-"), "the file should hold a PDF document");
+	}
+
+	#[tokio::test]
+	async fn a_pdf_export_of_all_artboards_gives_each_artboard_its_own_page() {
+		use crate::messages::input_mapper::utility_types::keyboard::ModifierKeys;
+		use crate::messages::tool::utility_types::ToolType;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		// Two differently sized artboards, named for their pages' bookmarks
+		for (index, [left, top, right, bottom]) in [[200., 0., 400., 100.], [500., 50., 600., 300.]].into_iter().enumerate() {
+			editor.drag_tool(ToolType::Artboard, left, top, right, bottom, ModifierKeys::empty()).await;
+			let artboard = editor.get_selected_layer().await.expect("the drawn artboard should be selected");
+			editor
+				.handle_message(NodeGraphMessage::SetDisplayName {
+					node_id: artboard.to_node(),
+					network_path: Vec::new(),
+					alias: format!("Page {}", index + 1),
+					skip_adding_history_step: false,
+				})
+				.await;
+		}
+
+		// Pages follow the artboards from the top of the Layers panel down, so the last one drawn comes first
+		let document = editor.active_document();
+		let pages: Vec<_> = (document.artboard_names().into_iter())
+			.map(|(layer, name)| {
+				let [min, max] = document.metadata().bounding_box_document(layer).unwrap();
+				(name, (max - min) * 0.75)
+			})
+			.collect();
+		assert_eq!(pages.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Page 2", "Page 1"]);
+
+		let media_boxes_of_export = async |editor: &mut EditorTestUtils, bounds| {
+			send_export_of(editor, FileType::Pdf, bounds);
+			editor.runtime.update();
+			editor.runtime.run().await;
+			let content = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+				FrontendMessage::TriggerSaveFile { content, .. } => Some(String::from_utf8_lossy(&content).into_owned()),
+				_ => None,
+			});
+			let content = content.expect("the export should save a file");
+			let media_boxes: Vec<String> = content.split("/MediaBox[").skip(1).map(|rest| rest.split(']').next().unwrap_or_default().to_string()).collect();
+			(media_boxes, content)
+		};
+
+		let (media_boxes, content) = media_boxes_of_export(&mut editor, ExportBounds::AllArtboards).await;
+		let expected_media_boxes: Vec<String> = pages.iter().map(|(_, size)| format!("0 0 {} {}", size.x, size.y)).collect();
+		assert_eq!(media_boxes, expected_media_boxes);
+		for (name, _) in &pages {
+			assert!(content.contains(&format!("/Title({name})")), "{name} should be bookmarked");
+		}
+
+		// All the artwork goes on one page
+		let (media_boxes, _) = media_boxes_of_export(&mut editor, ExportBounds::AllArtwork).await;
+		assert_eq!(media_boxes.len(), 1);
+	}
+
+	#[tokio::test]
+	async fn a_pdf_export_draws_effects_as_images_the_gpu_renders() {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
+		use graphene_std::blending_nodes::effects::drop_shadow;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+
+		let layer = editor.active_document().metadata().all_layers().next().unwrap();
+		let node_type = DefinitionIdentifier::ProtoNode(drop_shadow::IDENTIFIER);
+		editor.handle_message(NodeGraphMessage::CreateNodeInLayerWithTransaction { node_type, layer }).await;
+
+		// The export waits for the render node to read the image of the shadowed rectangle back into the PDF
+		send_export(&mut editor, FileType::Pdf);
+		let mut saved = None;
+		for _ in 0..100 {
+			editor.runtime.update();
+			editor.runtime.run().await;
+			saved = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+				FrontendMessage::TriggerSaveFile { content, .. } => Some(content),
+				_ => None,
+			});
+			if saved.is_some() {
+				break;
+			}
+		}
+		let Some(saved) = saved else { panic!("the export never finished") };
+
+		assert!(saved.starts_with(b"%PDF-"), "the file should hold a PDF document");
+		let embeds_image = saved.windows(b"/Subtype/Image".len()).any(|window| window == b"/Subtype/Image");
+		assert!(embeds_image, "the shadowed rectangle should be an image the GPU rendered");
 	}
 
 	#[tokio::test]
@@ -1254,14 +1404,14 @@ mod tests {
 	async fn an_svg_export_of_a_generator_settles_once_its_image_is_read_back() {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 		use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, OutputConnector};
-		use graphene_std::raster::Image;
+		use graphene_std::raster::PixelGrid;
 		use graphene_std::raster::color::Color;
 
 		// A Mandelbrot layer, made from an image layer by feeding the fractal into its content instead, over a rectangle framing the export
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		editor.draw_rect(0., 0., 64., 64.).await;
-		editor.create_raster_image(Image::new(1, 1, Color::BLACK), None).await;
+		editor.create_raster_image(PixelGrid::new(1, 1, Color::BLACK), None).await;
 		let layer = editor.get_selected_layer().await.expect("the pasted image should be selected").to_node();
 		let mandelbrot = NodeId::new();
 		editor.dispatch(NodeGraphMessage::CreateNodeFromContextMenu {

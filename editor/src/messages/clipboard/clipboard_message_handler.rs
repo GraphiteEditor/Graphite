@@ -152,6 +152,10 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 			}
 			ClipboardMessage::CutLayers => {
 				let Some(active_document) = portfolio.active_document() else { return };
+				// Like the other commands on the selection, this waits while a new node follows the pointer
+				if active_document.node_graph_handler.placing_node.is_some() {
+					return;
+				}
 
 				let SelectionParts { layers, chain_nodes, other_nodes } = active_document.partition_selection();
 				responses.add(ClipboardMessage::CopyLayers);
@@ -693,7 +697,7 @@ mod test {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		editor.draw_rect(0., 0., 64., 64.).await;
-		editor.create_raster_image(graphene_std::raster::Image::new(1, 1, Color::BLACK), None).await;
+		editor.create_raster_image(graphene_std::raster::PixelGrid::new(1, 1, Color::BLACK), None).await;
 		let layer = editor.active_document().metadata().all_layers().next().expect("the image layer").to_node();
 		let mandelbrot = NodeId::new();
 		editor.dispatch(NodeGraphMessage::CreateNodeFromContextMenu {
@@ -858,7 +862,7 @@ mod test {
 	async fn cutting_an_embedded_image_carries_its_svg_and_bytes() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		editor.create_raster_image(Image::new(2, 2, Color::RED), None).await;
+		editor.create_raster_image(PixelGrid::new(2, 2, Color::RED), None).await;
 		let layers = editor.active_document().metadata().all_layers().map(|layer| layer.to_node()).collect();
 		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: layers }).await;
 
@@ -929,7 +933,7 @@ mod test {
 		let after_svg = layer_count(&editor);
 		assert!(after_svg > 0, "pasting an SVG should add it as a layer");
 
-		let data = Image::new(2, 2, Color::RED).to_png();
+		let data = PixelGrid::new(2, 2, Color::RED).to_png();
 		editor
 			.paste_from_clipboard(
 				TransferData::Raster {

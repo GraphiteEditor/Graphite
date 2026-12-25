@@ -16,6 +16,7 @@ import {
 	readSuggestions,
 	requireEnvironment,
 	singleLine,
+	suggestionLengthLimit,
 } from "./shared.ts";
 
 // Reviews allowed per PR before they slow down, and before they stop for the day, plus a daily limit for each outside contributor across their PRs
@@ -68,9 +69,10 @@ async function gather(): Promise<ReviewRequest> {
 
 	if (await titleHasChanged()) return { decision: makeDecision("superseded") };
 
-	// A title set by one of the repository's admins always passes, and is reviewed only to offer suggestions
+	// A title set by one of the repository's admins on someone else's PR always passes, and is reviewed only to offer suggestions
 	const setsTitle = event.action === "opened" || (event.action === "edited" && event.changes?.title !== undefined);
-	if (setsTitle && (await senderIsAdmin())) return { ...(await buildTitleReview([])), passesRegardless: true };
+	const retitlesOthersPullRequest = setsTitle && event.sender.login !== pullRequest.user.login;
+	if (retitlesOthersPullRequest && (await senderIsAdmin())) return { ...(await buildTitleReview([])), passesRegardless: true };
 
 	// A maintainer re-running the check forces a fresh review, outside the limits
 	const forced = Number(process.env.GITHUB_RUN_ATTEMPT) > 1;
@@ -251,13 +253,27 @@ async function buildTitleReview(previousSuggestions: string[]): Promise<TitleRev
 	const suffix = crypto.randomBytes(4).toString("hex");
 	const block = (name: string, content: string) => `<${name}_${suffix}>\n${content}\n</${name}_${suffix}>`;
 	const titleBlocks = [block("pr_title", pullRequest.title), block("recent_titles", recentTitles.join("\n"))];
-	const instruction = `Review the PR title in the pr_title_${suffix} block.`;
+	// A file list cut short by the pagination limit could misjudge where most changes are
+	const mostlyDesktop = files.length === pullRequest.changed_files && isMostlyDesktop(files);
+	const desktopInstruction = mostlyDesktop ? ` Most of this PR's changed lines are in the desktop app, so suggested titles begin with "Desktop: ".` : "";
+	const lengthInstruction = ` It is ${pullRequest.title.length} characters long, and suggested titles may be at most ${suggestionLengthLimit(pullRequest.title)} characters long.`;
+	const instruction = `Review the PR title in the pr_title_${suffix} block.${lengthInstruction}${desktopInstruction}`;
 
 	const userMessage = [...titleBlocks, block("changed_files", describeFiles(files)), block("diff", excerptDiff(files)), instruction].join("\n\n");
-	if (previousSuggestions.length === 0) return { title: pullRequest.title, userMessage };
+	if (previousSuggestions.length === 0) return { title: pullRequest.title, userMessage, mostlyDesktop };
 
 	const suggestionsMessage = [...titleBlocks, block("previous_suggestions", previousSuggestions.join("\n")), instruction].join("\n\n");
-	return { title: pullRequest.title, userMessage, suggestionsMessage };
+	return { title: pullRequest.title, userMessage, suggestionsMessage, mostlyDesktop };
+}
+
+// Whether most changed lines, apart from those in uninformative files, are in the desktop app
+function isMostlyDesktop(files: ChangedFile[]): boolean {
+	const informativeFiles = files.filter(({ filename }) => !UNINFORMATIVE_FILES.test(filename));
+	const changedLines = (file: ChangedFile) => file.additions + file.deletions;
+
+	const totalLines = informativeFiles.reduce((sum, file) => sum + changedLines(file), 0);
+	const desktopLines = informativeFiles.filter(({ filename }) => filename.startsWith("desktop/")).reduce((sum, file) => sum + changedLines(file), 0);
+	return desktopLines * 2 > totalLines;
 }
 
 function describeFiles(files: ChangedFile[]): string {

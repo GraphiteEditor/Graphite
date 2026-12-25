@@ -411,11 +411,11 @@ impl<'de> serde::Deserialize<'de> for ResourceData {
 mod tests {
 	use super::*;
 	use graphene_std::Color;
-	use graphene_std::raster::Image;
+	use graphene_std::raster::PixelGrid;
 
 	#[test]
 	fn data_type_from_content() {
-		assert_eq!(DataType::from_content(&Image::new(1, 1, Color::WHITE).to_png()), DataType::Raster(ImageFormat::Png));
+		assert_eq!(DataType::from_content(&PixelGrid::new(1, 1, Color::WHITE).to_png()), DataType::Raster(ImageFormat::Png));
 		assert_eq!(DataType::from_content(b"PK\x03\x04"), DataType::Gdd);
 		assert_eq!(DataType::from_content(b"{\"network_interface\":{}}"), DataType::GraphiteLegacy);
 		assert_eq!(
@@ -450,7 +450,7 @@ mod tests {
 		assert_eq!(detect(Some("text/csv"), "table.csv"), DataType::Unknown);
 		assert_eq!(DataType::detect(&[], None, None), DataType::Unknown);
 
-		let png = Image::new(1, 1, Color::WHITE).to_png();
+		let png = PixelGrid::new(1, 1, Color::WHITE).to_png();
 		assert_eq!(DataType::detect(&png, Some("image/svg+xml"), Some(Path::new("drawing.svg"))), DataType::Raster(ImageFormat::Png));
 	}
 
@@ -497,7 +497,7 @@ mod tests {
 
 	#[test]
 	fn files_are_detected_by_content_first() {
-		let png = Image::new(1, 1, Color::WHITE).to_png();
+		let png = PixelGrid::new(1, 1, Color::WHITE).to_png();
 		let file = DataTransferItem::from_file("photo.jpg".into(), Some("image/jpeg"), png.clone());
 		assert_eq!(file.data, TransferData::Raster { format: ImageFormat::Png, data: png });
 		assert_eq!(file.path, Some(PathBuf::from("photo.jpg")));

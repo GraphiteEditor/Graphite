@@ -6,7 +6,7 @@ use core_types::list::Item;
 pub use core_types::blending::{apply_blend_mode, blend_colors};
 
 /// Mixes the over color onto the under color by a blend mode and opacity, as if they were stacked layers.
-#[node_macro::node(category("Color"), keywords("Blend Colors"), icon("NodeMixColors"), version(2))]
+#[node_macro::node(category("Color", 2, 1), keywords("Blend Colors"), icon("NodeMixColors"), version(2))]
 fn mix_colors(
 	_: impl Ctx,
 	/// The color beneath, which shows through wherever the over color is translucent.

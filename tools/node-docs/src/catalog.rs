@@ -11,7 +11,7 @@ pub struct Category {
 	pub name: &'static str,
 	/// The category's folder in the website's node catalog, such as `raster/filter`.
 	pub folder: String,
-	/// The category's nodes, ordered by display name.
+	/// The category's nodes, in the order of the editor's node catalog.
 	pub nodes: Vec<(ProtoNodeIdentifier, NodeMetadata)>,
 }
 
@@ -23,18 +23,13 @@ pub fn read_categories() -> Vec<Category> {
 			continue;
 		}
 
-		// A Passthrough is placed as a redirect dot on a wire, so the editor doesn't offer it as a node
-		if *identifier == graphene_std::ops::passthrough::IDENTIFIER {
-			continue;
-		}
-
 		nodes_by_category.entry(metadata.category).or_default().push((identifier.clone(), metadata.clone()));
 	}
 
 	let mut categories: Vec<Category> = nodes_by_category
 		.into_iter()
 		.map(|(name, mut nodes)| {
-			nodes.sort_by_key(|(_, metadata)| metadata.display_name);
+			nodes.sort_by_key(|(_, metadata)| metadata.catalog_position);
 			let folder = category_folder(name);
 
 			Category { name, folder, nodes }

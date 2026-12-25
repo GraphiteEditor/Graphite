@@ -1,7 +1,7 @@
 use core_types::list::{Item, List};
 use core_types::{ATTR_TRANSFORM, Color, Ctx};
 use glam::DAffine2;
-use graphic_types::raster_types::{CPU, GPU, Raster};
+use graphic_types::raster_types::Image;
 use graphic_types::{Effect, EffectOperation, Generator, Graphic, MaskMode, Vector, linked_to_content, stamp_effect};
 use vector_types::Gradient;
 
@@ -25,11 +25,11 @@ pub(crate) fn single_graphic(graphics: List<Graphic>) -> Option<Graphic> {
 /// Hides the input graphics where the mask graphic is dark or transparent, showing them where it is white or opaque.
 ///
 /// A mask applied before shadows and glows shapes them, and one applied after them hides them as well.
-#[node_macro::node(category("Graphic"), keywords("Set Alpha", "Track Matte"), icon("NodeMask"), version(2))]
+#[node_macro::node(category("Compositing", "Blending", 3, 1), keywords("Set Alpha", "Track Matte"), icon("NodeMask"), version(2))]
 fn mask<T>(
 	_: impl Ctx,
 	/// The content to mask.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The graphics that show the content by their brightness or opacity, together as one.
 	///
@@ -74,11 +74,11 @@ fn mask<T>(
 /// Softens the edges of the input graphics inward, fading them out to nothing at their outlines.
 ///
 /// The fade follows the outlines around curves and corners, and parts thinner than the distance fade away entirely.
-#[node_macro::node(category("Raster: Filter"), keywords("Soften Edges"))]
+#[node_macro::node(category("Raster", "Filter", 1, 4), keywords("Soften Edges"), icon("NodeFeather"))]
 fn feather<T>(
 	_: impl Ctx,
 	/// The content to feather.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How far in from the edges the fade reaches full strength.
 	#[unit(" px")]
@@ -97,11 +97,11 @@ fn feather<T>(
 mod test {
 	use core_types::Color;
 	use core_types::list::{Item, List};
-	use graphic_types::raster_types::{CPU, Image, Raster};
+	use graphic_types::raster_types::{Image, PixelGrid};
 	use graphic_types::{Graphic, MaskMode};
 
 	/// The GPU's render of the raster `item` with its effects carried out, read back, or `None` without a GPU.
-	fn rendered(item: Item<Raster<CPU>>) -> Option<Item<Raster<CPU>>> {
+	fn rendered(item: Item<Image>) -> Option<Item<Image>> {
 		static EXECUTOR: std::sync::OnceLock<Option<wgpu_executor::WgpuExecutor>> = std::sync::OnceLock::new();
 		let executor = EXECUTOR.get_or_init(|| futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests())).as_ref()?;
 		Some(futures::executor::block_on(executor.read_back(item)).expect("the effects render"))
@@ -109,7 +109,7 @@ mod test {
 
 	#[test]
 	fn a_gray_luminance_mask_shows_the_content_at_its_gray_level() {
-		let content = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE)));
+		let content = Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::WHITE)));
 		let gray = Color::from_gamma_srgb_channels(0.5, 0.5, 0.5, 1.);
 
 		let masked = |mode, density: f64, invert: bool| {
@@ -144,8 +144,8 @@ mod test {
 
 	#[test]
 	fn an_empty_mask_leaves_the_content_as_it_is() {
-		let content = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE)));
-		let no_pixels = Graphic::RasterCPU(Box::new(Item::new_from_element(Raster::new_cpu(Image::new(0, 0, Color::BLACK)))));
+		let content = Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::WHITE)));
+		let no_pixels = Graphic::Image(Box::new(Item::new_from_element(Image::new(PixelGrid::new(0, 0, Color::BLACK)))));
 
 		for mask in [List::new(), List::new_from_element(no_pixels)] {
 			let result = super::mask((), content.clone(), mask, Item::new_from_element(MaskMode::Luminance), 100_f64.into(), 0_f64.into(), false.into());
@@ -160,11 +160,11 @@ mod test {
 
 		// A 4 by 1 white image, masked by a black image covering its left half
 		let placement = DAffine2::from_scale(DVec2::new(4., 1.));
-		let content = Item::new_from_element(Raster::new_cpu(Image::new(4, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, placement);
-		let black = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(2., 1.)));
-		let white = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(4., 1.)));
+		let content = Item::new_from_element(Image::new(PixelGrid::new(4, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, placement);
+		let black = Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(2., 1.)));
+		let white = Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(4., 1.)));
 		let mask = List::new_from_element(Graphic::GraphicList(
-			[white, black].into_iter().map(|image| Item::new_from_element(Graphic::RasterCPU(Box::new(image)))).collect(),
+			[white, black].into_iter().map(|image| Item::new_from_element(Graphic::Image(Box::new(image)))).collect(),
 		));
 		let mut masked = super::mask((), content, mask, Item::new_from_element(MaskMode::Luminance), 100_f64.into(), 0_f64.into(), false.into());
 

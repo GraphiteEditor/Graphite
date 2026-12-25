@@ -42,7 +42,7 @@ pub struct DispatcherMessageHandlers {
 	preferences_message_handler: PreferencesMessageHandler,
 	pub(crate) resource_storage_message_handler: ResourceStorageMessageHandler,
 	pub(crate) tool_message_handler: ToolMessageHandler,
-	viewport_message_handler: ViewportMessageHandler,
+	pub(crate) viewport_message_handler: ViewportMessageHandler,
 }
 
 impl DispatcherMessageHandlers {

@@ -724,6 +724,11 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					return;
 				}
 
+				// Drop the new node following the pointer
+				if self.node_graph_handler.cancel_placing_node(responses) {
+					return;
+				}
+
 				// Abort dragging nodes
 				if self.node_graph_handler.drag_start.is_some() {
 					responses.add(DocumentMessage::AbortTransaction);
@@ -830,6 +835,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			DocumentMessage::GraphViewOverlay { open } => {
 				let opened = !self.graph_view_overlay_open && open;
 				self.graph_view_overlay_open = open;
+				// The shelf may show another document's state
+				self.node_graph_handler.node_shelf_read_only = None;
 				self.node_graph_handler.graph_ui.graph_view_toggled(responses);
 				self.node_graph_handler.graph_ui.reveal(open, ipp.time as f64, responses);
 				// The graph's own menu goes with it
@@ -860,6 +867,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 						responses.add(DocumentMessage::AbortTransaction);
 					}
 					self.node_graph_handler.abort_node_drag(&mut self.network_interface, &self.selection_network_path, responses);
+					self.node_graph_handler.cancel_placing_node(responses);
 
 					responses.add(ToolMessage::ActivateTool { tool_type: *current_tool });
 					responses.add(OverlaysMessage::Draw); // Redraw overlays when graph is closed
@@ -1270,63 +1278,40 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				responses.add(NodeGraphMessage::UpdateNewNodeGraph);
 			}
 			DocumentMessage::RenderRulers => {
-				let current_ptz = if self.graph_view_overlay_open {
-					let Some(network_metadata) = self.network_interface.network_metadata(&self.breadcrumb_network_path) else {
-						return;
-					};
-					&network_metadata.persistent_metadata.navigation_metadata.node_graph_ptz
-				} else {
-					&self.document_ptz
-				};
-				let document_to_viewport = self.navigation_handler.calculate_offset_transform(viewport.center_in_viewport_space().into(), current_ptz);
+				let document_to_viewport = self.navigation_handler.calculate_offset_transform(viewport.center_in_viewport_space().into(), &self.document_ptz);
+				let ruler_scale = self.navigation_handler.snapped_zoom(self.document_ptz.zoom());
 
-				let ruler_scale = if !self.graph_view_overlay_open {
-					self.navigation_handler.snapped_zoom(current_ptz.zoom())
-				} else {
-					self.navigation_handler.snapped_zoom(current_ptz.zoom() * (crate::consts::GRID_SIZE as f64))
-				};
-
-				// The node graph's rulers lie square to it, measure from its own origin, and mark no guides
-				let (ruler_ptz, origin) = match self.graph_view_overlay_open {
-					true => (PTZ::default(), DVec2::ZERO),
-					false => (self.document_ptz, self.ruler_origin_preview.unwrap_or(self.ruler_origin)),
-				};
+				let origin = self.ruler_origin_preview.unwrap_or(self.ruler_origin);
 				let rulers = [Ruler::Top, Ruler::Left].map(|ruler| {
-					let origin_moved = origin.dot(ruler.measured_axis(&ruler_ptz).axis) != 0.;
-					let guides = self.guides.ruler_marks(ruler, &ruler_ptz, document_to_viewport, self.guides_drawn());
-					FrontendRuler::new(ruler, &ruler_ptz, origin_moved, guides)
+					let origin_moved = origin.dot(ruler.measured_axis(&self.document_ptz).axis) != 0.;
+					let guides = self.guides.ruler_marks(ruler, &self.document_ptz, document_to_viewport, self.guides_drawn());
+					FrontendRuler::new(ruler, &self.document_ptz, origin_moved, guides)
 				});
 
 				let ruler_origin = document_to_viewport.transform_point2(origin);
-				let mut ruler_interval = ruler_interval(ruler_scale);
-				if self.graph_view_overlay_open {
-					ruler_interval = ruler_interval.max(1.);
-				}
-
+				let ruler_interval = ruler_interval(ruler_scale);
 				let ruler_spacing = ruler_interval * ruler_scale;
 
 				// Compute the selection bounding box as 4 viewport-space corners preserving orientation
-				let selection_quad = if !self.graph_view_overlay_open {
-					self.network_interface
-						.selected_nodes()
-						.0
-						.iter()
-						.filter(|node| self.network_interface.is_layer(node, &[]))
-						.filter_map(|layer| self.metadata().bounding_box_document(LayerNodeIdentifier::new(*layer, &self.network_interface)))
-						.reduce(Quad::combine_bounds)
-						.map(|[min, max]| {
-							let corners = [DVec2::new(min.x, min.y), DVec2::new(max.x, min.y), DVec2::new(max.x, max.y), DVec2::new(min.x, max.y)];
-							corners.map(|c| document_to_viewport.transform_point2(c).into())
-						})
-				} else {
-					None
-				};
+				let selection_quad = self
+					.network_interface
+					.selected_nodes()
+					.0
+					.iter()
+					.filter(|node| self.network_interface.is_layer(node, &[]))
+					.filter_map(|layer| self.metadata().bounding_box_document(LayerNodeIdentifier::new(*layer, &self.network_interface)))
+					.reduce(Quad::combine_bounds)
+					.map(|[min, max]| {
+						let corners = [DVec2::new(min.x, min.y), DVec2::new(max.x, min.y), DVec2::new(max.x, max.y), DVec2::new(min.x, max.y)];
+						corners.map(|c| document_to_viewport.transform_point2(c).into())
+					});
 
 				responses.add(FrontendMessage::UpdateDocumentRulers {
 					origin: ruler_origin.into(),
 					spacing: ruler_spacing,
 					interval: ruler_interval,
-					visible: self.rulers_visible,
+					// They measure the artwork, so the node graph has none
+					visible: self.rulers_visible && !self.graph_view_overlay_open,
 					rulers,
 					selection_quad,
 				});
@@ -1337,7 +1322,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				let scale = 0.5 + ASYMPTOTIC_EFFECT + document_transform_scale * SCALE_EFFECT;
 
 				let viewport_size = viewport.size().into_dvec2();
-				let viewport_mid = viewport.center_in_viewport_space().into_dvec2();
+				let viewport_mid = viewport.visible_center_in_viewport_space().into_dvec2();
 				let [bounds1, bounds2] = if !self.graph_view_overlay_open {
 					self.network_interface.document_bounds_viewport_space(true).unwrap_or([viewport_mid; 2])
 				} else {
@@ -1953,6 +1938,10 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			} => {
 				self.network_interface.update_transforms(upstream_footprints, local_transforms, document_to_viewport);
 				self.network_interface.update_first_element_source_id(first_element_source_id);
+
+				for layer in self.network_interface.evaluated_placed_layers() {
+					responses.add(GraphOperationMessage::SettlePlacedLayer { layer });
+				}
 			}
 			DocumentMessage::UpdateClickTargets { click_targets, group_layers } => {
 				// Ensure that the layer is in the document network to prevent logging an error
@@ -2159,9 +2148,9 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 						.calculate_offset_transform(viewport.center_in_viewport_space().into(), &network_metadata.persistent_metadata.navigation_metadata.node_graph_ptz);
 					self.network_interface.set_transform(transform, &self.breadcrumb_network_path);
 
-					responses.add(DocumentMessage::RenderRulers);
 					responses.add(DocumentMessage::RenderScrollbars);
 					responses.add(NodeGraphMessage::UpdateBoxSelection);
+					responses.add(NodeGraphMessage::UpdatePlacingNode);
 					responses.add(NodeGraphMessage::UpdateHoveredConnector);
 					responses.add(NodeGraphMessage::UpdateImportsExports);
 					responses.add(PortfolioMessage::SubmitActiveGraphRender);
@@ -2292,7 +2281,9 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 		common.extend(actions!(DocumentMessageDiscriminant::SaveDocumentAs));
 
 		// Deleting, duplicating, and hiding apply to any selected nodes, not just layers, such as chain nodes selected in the Layers panel
-		if self.network_interface.selected_nodes().has_selected_nodes() {
+		// None of the commands on the selection are available while a new node follows the pointer, where Delete would look like the way to drop it
+		let placing_node = self.node_graph_handler.placing_node.is_some();
+		if !placing_node && self.network_interface.selected_nodes().has_selected_nodes() {
 			common.extend(actions!(DocumentMessageDiscriminant;
 				DeleteSelectedLayers,
 				DuplicateSelectedLayers,
@@ -2303,7 +2294,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 		}
 
 		// Additional actions if there are any selected layers
-		if self.network_interface.selected_nodes().selected_layers(self.metadata()).next().is_some() {
+		if !placing_node && self.network_interface.selected_nodes().selected_layers(self.metadata()).next().is_some() {
 			let mut select = actions!(DocumentMessageDiscriminant;
 				GroupSelectedLayers,
 				BlendSelectedLayers,
@@ -2332,7 +2323,9 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 		// More additional actions
 		common.extend(self.navigation_handler.actions());
 		common.extend(self.node_graph_handler.actions());
-		common.extend(self.guides.actions());
+		if !self.graph_view_overlay_open {
+			common.extend(self.guides.actions());
+		}
 		common
 	}
 }
@@ -2368,6 +2361,9 @@ impl DocumentMessageHandler {
 			self.network_interface.validate_output_names(node_id, node, &path);
 		}
 
+		// Wiring several outputs into one input is disabled, so documents holding such inputs keep one wire in each
+		self.network_interface.drop_all_but_last_wires();
+
 		// Restoring the parallel-array invariant is how the document arrives, not an edit to it, so what the
 		// fix-ups recorded must not ride along in the first real commit. They still have to reach storage,
 		// so the next commit converts the whole document rather than staging the batch that follows them.
@@ -2379,7 +2375,7 @@ impl DocumentMessageHandler {
 
 	/// Translates a viewport mouse position to a document-space transform, or uses the viewport center if no mouse position is given.
 	fn document_transform_from_mouse(&self, mouse: Option<(f64, f64)>, viewport: &ViewportMessageHandler) -> DAffine2 {
-		let viewport_pos: DVec2 = mouse.map_or_else(|| viewport.center_in_viewport_space().into_dvec2() + viewport.offset().into_dvec2(), |pos| pos.into());
+		let viewport_pos: DVec2 = mouse.map_or_else(|| viewport.visible_center_in_viewport_space().into_dvec2() + viewport.offset().into_dvec2(), |pos| pos.into());
 		let document_to_viewport = self.navigation_handler.calculate_offset_transform(viewport.center_in_viewport_space().into(), &self.document_ptz);
 		DAffine2::from_translation(document_to_viewport.inverse().transform_point2(viewport_pos - viewport.offset().into_dvec2()))
 	}
@@ -2537,6 +2533,21 @@ impl DocumentMessageHandler {
 
 	pub fn metadata(&self) -> &DocumentMetadata {
 		self.network_interface.document_metadata()
+	}
+
+	/// The document's artboards with their names, called "Artboard" while left unnamed, from the top of the Layers panel down.
+	pub fn artboard_names(&self) -> Vec<(LayerNodeIdentifier, String)> {
+		self.artboards_with_given_names().map(|(layer, name)| (layer, name.unwrap_or_else(|| "Artboard".to_string()))).collect()
+	}
+
+	/// Each artboard's layer with the name the user gave it, or `None` if it's unnamed.
+	pub fn artboards_with_given_names(&self) -> impl Iterator<Item = (LayerNodeIdentifier, Option<String>)> + '_ {
+		(self.metadata().all_layers()).filter(|&layer| self.network_interface.is_artboard(&layer.to_node(), &[])).map(|layer| {
+			let name = (self.network_interface.node_metadata(&layer.to_node(), &[]))
+				.map(|node| node.persistent_metadata.display_name.clone())
+				.filter(|name| !name.is_empty());
+			(layer, name)
+		})
 	}
 
 	pub fn breadcrumb_network_path(&self) -> &[NodeId] {
@@ -3323,6 +3334,7 @@ impl DocumentMessageHandler {
 
 		// Updating the selected nodes needs the structure's metadata
 		snapshot.load_structure();
+		snapshot.forget_placed_layers();
 
 		std::mem::replace(&mut self.network_interface, snapshot)
 	}
@@ -3335,6 +3347,7 @@ impl DocumentMessageHandler {
 			self.pending_remote.extend(changes);
 		}
 		self.apply_remote_changes(responses);
+		self.network_interface.refresh_placed_layers();
 		if self.stored_name() != name_before.as_deref() && self.adopt_name_from_storage() {
 			responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 		}

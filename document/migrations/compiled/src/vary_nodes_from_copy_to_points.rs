@@ -1,7 +1,7 @@
 use document_graph_storage::attr::node::VISIBLE;
 use document_graph_storage::attr::node::ui::DISPLAY_NAME;
 use graphene_std::Color;
-use graphene_std::raster_types::{CPU, Raster};
+use graphene_std::raster_types::Image;
 use graphene_std::vector::Vector;
 use graphene_std::vector::style::Gradient;
 use migration_core::{Attributes, Compiler, Inputs, MigrationError, NewNode, Node, NodeInput, Target, Upstream, decl, literal, literal_of, migration};
@@ -25,9 +25,9 @@ fn number(input: &NodeInput) -> Option<f64> {
 	}
 }
 
-/// Copy to Points becomes Into Group, Repeat on Points, Vary Rotations, Vary Scales, and a flatten back to the content's element type, ending at the
+/// Copy to Points becomes Group, Repeat on Points, Vary Rotations, Vary Scales, and a flatten back to the content's element type, ending at the
 /// anchor to keep its downstream wires. Grouping makes each copy one row for the vary nodes, and keeps the offsets of its content, whose translation
-/// Repeat on Points overwrites. Content that doesn't compile takes Flatten Graphic, which can't make that state any worse. A hidden node only passes
+/// Repeat on Points overwrites. Content that doesn't compile takes Ungroup, which can't make that state any worse. A hidden node only passes
 /// its points through, so it needs nothing past the repeat, and its unused scale and rotation are dropped.
 #[migration("core_types::vector::CopyToPointsNode"@1 => "transform_nodes::transform_nodes::VaryRotationsNode"@2)]
 pub fn vary_nodes_from_copy_to_points(
@@ -59,20 +59,20 @@ pub fn vary_nodes_from_copy_to_points(
 
 	let content_type = compiler.and_then(|compiler| compiler.input_type(node, CONTENT));
 
-	let fallback = decl!("graphic_nodes::graphic::FlattenGraphicNode"@1);
+	// Declarations as they stand after their own migrations, which then run first and leave the compiler only identifiers it knows
 	let flatten = match &content_type {
 		Some(content) if content.element_is::<Vector>() => decl!("graphic_nodes::graphic::FlattenVectorNode"@1),
-		Some(content) if content.element_is::<Raster<CPU>>() => decl!("graphic_nodes::graphic::FlattenRasterNode"@1),
+		Some(content) if content.element_is::<Image>() => decl!("graphic_nodes::graphic::FlattenImageNode"@2),
 		Some(content) if content.element_is::<Color>() => decl!("graphic_nodes::graphic::FlattenColorNode"@1),
 		Some(content) if content.element_is::<Gradient>() => decl!("graphic_nodes::graphic::FlattenGradientNode"@1),
-		_ => fallback,
+		_ => decl!("graphic_nodes::graphic::UngroupNode"@3),
 	};
 
 	// Text has no group to go in, so its rows are repeated as they are
 	let groups = !content_type.as_ref().is_some_and(|content| content.element_is::<String>());
 	let group = groups.then(|| {
 		upstream.add_node(NewNode {
-			declaration: decl!("graphic_nodes::graphic::IntoGroupNode"@1),
+			declaration: decl!("graphic_nodes::graphic::GroupNode"@2),
 			inputs: vec![content.clone()],
 		})
 	});
@@ -130,8 +130,7 @@ pub fn vary_nodes_from_copy_to_points(
 	}
 
 	if groups {
-		let fully_flatten = (flatten == fallback).then(unset);
-		stages.push((flatten, std::iter::once(unset()).chain(fully_flatten).collect()));
+		stages.push((flatten, vec![unset()]));
 	}
 
 	// Each stage reads the one before it, up to the last, which is the anchor
@@ -191,7 +190,7 @@ mod tests {
 	const COPY_TO_POINTS: Declaration = decl!("core_types::vector::CopyToPointsNode"@1);
 	const STAR: Declaration = decl!("vector_nodes::generator_nodes::StarNode"@1);
 	const FLATTEN_VECTOR: Declaration = decl!("graphic_nodes::graphic::FlattenVectorNode"@1);
-	const FLATTEN_GRAPHIC: Declaration = decl!("graphic_nodes::graphic::FlattenGraphicNode"@1);
+	const UNGROUP: Declaration = decl!("graphic_nodes::graphic::UngroupNode"@3);
 	const VARY_ROTATIONS: Declaration = decl!("transform_nodes::transform_nodes::VaryRotationsNode"@2);
 
 	fn host() -> CompilerHost {
@@ -238,15 +237,15 @@ mod tests {
 	}
 
 	#[test]
-	fn content_that_does_not_compile_keeps_flatten_graphic() {
+	fn content_that_does_not_compile_ends_in_ungroup() {
 		let mut fixture = Fixture::new(&VaryNodesFromCopyToPoints);
 		let unknown = fixture.add(decl!("migration_testing::unknown"@1), vec![]);
 		let copies = fixture.add(COPY_TO_POINTS, inputs(NodeInput::Node { id: unknown, index: 0 }, 2., 0.));
 
 		let migrated = fixture.migrate_with(&VaryNodesFromCopyToPoints, Some(&host())).unwrap();
 
-		assert_eq!(fixture.declaration_of(&migrated, copies), Some(FLATTEN_GRAPHIC));
-		assert_eq!(fixture.inputs(&migrated, copies).len(), 2);
+		assert_eq!(fixture.declaration_of(&migrated, copies), Some(UNGROUP));
+		assert_eq!(fixture.inputs(&migrated, copies).len(), 1);
 	}
 
 	#[test]

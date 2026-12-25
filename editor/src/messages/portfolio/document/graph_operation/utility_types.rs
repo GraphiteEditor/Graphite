@@ -2,7 +2,7 @@ use super::transform_utils;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{
 	ARTBOARD_DIMENSIONS_INPUT_INDEX, ARTBOARD_LOCATION_INPUT_INDEX, DefinitionIdentifier, resolve_document_node_type, resolve_network_node_type, resolve_proto_node_type,
 };
-use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
+use crate::messages::portfolio::document::utility_types::document_metadata::{LayerNodeIdentifier, PlacementCorrection};
 use crate::messages::portfolio::document::utility_types::network_interface::{self, FlowType, InputConnector, NodeNetworkInterface, OutputConnector};
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::graph_modification_utils::{
@@ -223,6 +223,7 @@ impl<'a> ModifyInputsContext<'a> {
 			.default_node_template();
 
 		// Build the chain `Text -> Text to Vector -> Transform -> Fill -> layer`
+		// TODO: Leave out the 'Text to Vector' node, keeping the text native, once the new compiler is the default and converts text where vector content is needed
 		let text_id = NodeId::new();
 		self.network_interface.insert_node(text_id, text, &[]);
 		self.network_interface.move_node_to_chain_start(&text_id, layer, &[], self.import);
@@ -243,8 +244,8 @@ impl<'a> ModifyInputsContext<'a> {
 	}
 
 	pub fn insert_color_value(&mut self, color: Color, layer: LayerNodeIdentifier, attachment_input: InputConnector) -> NodeId {
-		let color_value = resolve_proto_node_type(graphene_std::math_nodes::color_value::IDENTIFIER)
-			.expect("Color Value node does not exist")
+		let color_value = resolve_proto_node_type(graphene_std::math_nodes::color::IDENTIFIER)
+			.expect("Color node does not exist")
 			.node_template_input_override([Some(NodeInput::value(TaggedValue::None, false)), Some(NodeInput::value(TaggedValue::Color(color), false))]);
 
 		let color_value_id = NodeId::new();
@@ -584,18 +585,18 @@ impl<'a> ModifyInputsContext<'a> {
 		);
 	}
 
-	/// Update the chain's 'Color Value' node, or start a chain with one on an empty layer, painting the layer's whole expanse.
+	/// Update the chain's 'Color' node, or start a chain with one on an empty layer, painting the layer's whole expanse.
 	pub fn color_value_set(&mut self, color: Color) {
 		let Some(output_layer) = self.get_output_layer() else { return };
 
 		let target_input = gradient_chain_target_input(output_layer, self.network_interface);
-		if let Some(node_id) = self.existing_proto_node_id_at(&target_input, graphene_std::math_nodes::color_value::IDENTIFIER, false) {
-			let input_connector = InputConnector::node(node_id, graphene_std::math_nodes::color_value::ColorInput);
+		if let Some(node_id) = self.existing_proto_node_id_at(&target_input, graphene_std::math_nodes::color::IDENTIFIER, false) {
+			let input_connector = InputConnector::node(node_id, graphene_std::math_nodes::color::ColorInput);
 			self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::Color(color), false), false);
 			return;
 		}
 
-		// The 'Color Value' node discards its primary input, so only a blank 'Merge' layer may start a chain with one,
+		// The 'Color' node discards its primary input, so only a blank 'Merge' layer may start a chain with one,
 		// which any whole-expanse paint the other tool left behind is cleared off to become
 		let Some(paint_chain) = replaceable_paint_chain(output_layer, self.network_interface) else {
 			return;
@@ -603,11 +604,11 @@ impl<'a> ModifyInputsContext<'a> {
 		self.clear_paint_chain(&paint_chain);
 
 		let color_value_id = self.insert_color_value(color, output_layer, paint_chain.attachment_input);
-		let input_connector = InputConnector::node(color_value_id, graphene_std::math_nodes::color_value::ColorInput);
+		let input_connector = InputConnector::node(color_value_id, graphene_std::math_nodes::color::ColorInput);
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::Color(color), false), false);
 	}
 
-	/// Write the gradient stops to the 'Gradient Value' node feeding the layer.
+	/// Write the gradient stops to the 'Gradient' node feeding the layer.
 	pub fn gradient_stops_set(&mut self, stops: Gradient) {
 		let Some(output_layer) = self.get_output_layer() else { return };
 
@@ -617,7 +618,7 @@ impl<'a> ModifyInputsContext<'a> {
 				let target = gradient_chain_target_input(output_layer, self.network_interface);
 				let starts_layer_chain = target == InputConnector::layer_secondary_input(output_layer.to_node());
 
-				// The 'Gradient Value' node discards its primary input, so only a blank 'Merge' layer may start a chain
+				// The 'Gradient' node discards its primary input, so only a blank 'Merge' layer may start a chain
 				// with one, which any whole-expanse paint the other tool left behind is cleared off to become
 				let paint_chain = if starts_layer_chain {
 					let Some(paint_chain) = replaceable_paint_chain(output_layer, self.network_interface) else {
@@ -631,7 +632,7 @@ impl<'a> ModifyInputsContext<'a> {
 					None
 				};
 
-				let Some(node_definition) = resolve_proto_node_type(graphene_std::math_nodes::gradient_value::IDENTIFIER) else {
+				let Some(node_definition) = resolve_proto_node_type(graphene_std::math_nodes::gradient::IDENTIFIER) else {
 					return;
 				};
 				let node_id = NodeId::new();
@@ -662,7 +663,7 @@ impl<'a> ModifyInputsContext<'a> {
 			..self.gradient_value_ramp(gradient_value_id).unwrap_or_default()
 		};
 
-		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient_value::GradientInput);
+		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient::GradientInput);
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::GradientRamp(ramp), false), false);
 	}
 
@@ -812,14 +813,14 @@ impl<'a> ModifyInputsContext<'a> {
 		let Some(ramp) = self.gradient_value_ramp(gradient_value_id) else { return };
 
 		let ramp = GradientRamp { gradient_spread, ..ramp };
-		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient_value::GradientInput);
+		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient::GradientInput);
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::GradientRamp(ramp), false), false);
 	}
 
-	/// The ramp currently held by a 'Gradient Value' node.
+	/// The ramp currently held by a 'Gradient' node.
 	fn gradient_value_ramp(&self, gradient_value_id: NodeId) -> Option<GradientRamp> {
 		let node = self.network_interface.document_network().nodes.get(&gradient_value_id)?;
-		let TaggedValue::GradientRamp(ramp) = node.input(graphene_std::math_nodes::gradient_value::GradientInput)?.as_value()? else {
+		let TaggedValue::GradientRamp(ramp) = node.input(graphene_std::math_nodes::gradient::GradientInput)?.as_value()? else {
 			return None;
 		};
 		Some(ramp.clone())
@@ -835,7 +836,7 @@ impl<'a> ModifyInputsContext<'a> {
 		let Some(ramp) = self.gradient_value_ramp(gradient_value_id) else { return };
 
 		let ramp = GradientRamp { gradient_space, ..ramp };
-		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient_value::GradientInput);
+		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient::GradientInput);
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::GradientRamp(ramp), false), false);
 	}
 
@@ -850,7 +851,7 @@ impl<'a> ModifyInputsContext<'a> {
 		let Some(ramp) = self.gradient_value_ramp(gradient_value_id) else { return };
 
 		let ramp = ramp.with_cyclic(gradient_cyclic);
-		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient_value::GradientInput);
+		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient::GradientInput);
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::GradientRamp(ramp), false), false);
 	}
 
@@ -863,7 +864,7 @@ impl<'a> ModifyInputsContext<'a> {
 		let Some(ramp) = self.gradient_value_ramp(gradient_value_id) else { return };
 
 		let ramp = GradientRamp { gradient_interpolation, ..ramp };
-		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient_value::GradientInput);
+		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient::GradientInput);
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::GradientRamp(ramp), false), false);
 	}
 
@@ -876,7 +877,7 @@ impl<'a> ModifyInputsContext<'a> {
 		let Some(ramp) = self.gradient_value_ramp(gradient_value_id) else { return };
 
 		let ramp = GradientRamp { gradient_hue_direction, ..ramp };
-		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient_value::GradientInput);
+		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient::GradientInput);
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::GradientRamp(ramp), false), false);
 	}
 
@@ -934,6 +935,7 @@ impl<'a> ModifyInputsContext<'a> {
 		// Set the transform value to the Transform node
 		let final_transform = to_transform.inverse() * transform * to_transform * layer_transform;
 		self.transform_set_direct(final_transform, skip_rerender, transform_node_id);
+		self.keep_placed(false);
 	}
 
 	/// Set the transform value to the upstream Transform node, replacing the existing value.
@@ -967,6 +969,67 @@ impl<'a> ModifyInputsContext<'a> {
 		};
 
 		self.transform_set_direct(final_transform, skip_rerender, transform_node_id);
+		self.keep_placed(!matches!(transform_in, TransformIn::Local));
+	}
+
+	/// Notes that the layer is where its Transform node now has it, if the graph has yet to evaluate it there.
+	/// That begins when a layer no render has reported is `placed_on_canvas`, meaning somewhere in the document rather than within its parent.
+	fn keep_placed(&mut self, placed_on_canvas: bool) {
+		let Some(layer) = self.layer_node else { return };
+		let metadata = self.network_interface.document_metadata();
+		let already_placed = metadata.placed_layers.get(&layer).copied();
+		if already_placed.is_none() && (!placed_on_canvas || metadata.is_evaluated(layer)) {
+			return;
+		}
+
+		// A change relative to where the layer was still counts on the parent transform it was put there by
+		let parent_to_document = already_placed
+			.filter(|_| !placed_on_canvas)
+			.map_or_else(|| metadata.parent_to_document(layer), |placed| placed.parent_to_document);
+		let correction = already_placed.map_or_else(
+			|| {
+				if self.network_interface.is_layer_visible(layer) {
+					PlacementCorrection::Due
+				} else {
+					PlacementCorrection::Unwanted
+				}
+			},
+			|placed| placed.correction,
+		);
+		self.network_interface.place_layer(layer, parent_to_document, correction);
+	}
+
+	/// Once a render has reported the placed layer's transforms, goes back to reading those, after making up for any wrong guess at its parent's transform.
+	pub fn settle_placed_layer(&mut self) {
+		let Some(layer) = self.layer_node else { return };
+		let metadata = self.network_interface.document_metadata();
+		let Some(placed) = metadata.placed_layers.get(&layer).filter(|_| metadata.is_evaluated(layer)) else {
+			return;
+		};
+		if placed.correction == PlacementCorrection::Made {
+			return;
+		}
+
+		let parent_to_document = metadata.parent_to_document(layer);
+		let correction = parent_to_document.inverse() * placed.parent_to_document;
+		let unwanted = placed.correction == PlacementCorrection::Unwanted || !correction.is_finite() || correction.abs_diff_eq(DAffine2::IDENTITY, 1e-6);
+
+		let transform_node_id = self.existing_proto_node_id(graphene_std::transform_nodes::transform::IDENTIFIER, false);
+		let transform_node = transform_node_id.and_then(|id| self.network_interface.document_network().nodes.get(&id));
+		let is_wired = transform_node.is_some_and(|node| node.inputs.iter().skip(1).any(|input| input.as_value().is_none()));
+
+		let forget: Message = GraphOperationMessage::ForgetPlacedLayer { layer }.into();
+		if unwanted || is_wired {
+			self.responses.add(forget);
+			return;
+		}
+
+		let transform = transform_node.map_or(DAffine2::IDENTITY, |node| transform_utils::get_current_transform(&node.inputs));
+		self.transform_set_direct(correction * transform, false, transform_node_id);
+
+		// Renders already underway report the layer from before this
+		self.network_interface.place_layer(layer, parent_to_document, PlacementCorrection::Made);
+		self.responses.add(DeferMessage::AfterGraphRun { messages: vec![forget] });
 	}
 
 	/// Write the given transform value to the upstream Transform node, if one is supplied. If one doesn't exist, it will be created unless the given transform is the identity.
@@ -1020,11 +1083,11 @@ impl<'a> ModifyInputsContext<'a> {
 		Some(node_id)
 	}
 
-	pub fn vector_modify(&mut self, modification_type: VectorModificationType) {
+	pub fn vector_modify(&mut self, modification_types: &[VectorModificationType]) {
 		let Some(path_node_id) = self.existing_proto_node_id(graphene_std::vector::path::IDENTIFIER, true) else {
 			return;
 		};
-		self.network_interface.vector_modify(&path_node_id, modification_type);
+		self.network_interface.vector_modify(&path_node_id, modification_types);
 		self.responses.add(InspectorMessage::Refresh);
 		self.responses.add(NodeGraphMessage::RunDocumentGraph);
 	}

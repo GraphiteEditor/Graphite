@@ -62,6 +62,8 @@ pub enum EffectKind {
 	MinimumMaximum,
 	/// Gives each pixel the middle value of each channel among those around it, removing specks while keeping edges.
 	Median,
+	/// Simplifies the content into flat strokes of color which follow its edges, keeping them sharp.
+	Kuwahara,
 	/// Exaggerates how much each pixel differs from a blur of those around it, or only along edges, from its four neighbors.
 	Sharpen,
 	/// Keeps how much each pixel differs from a blur of those around it, around middle gray.
@@ -142,6 +144,7 @@ impl std::fmt::Display for EffectKind {
 			Self::FindEdges => "Find Edges",
 			Self::MinimumMaximum => "Minimum/Maximum",
 			Self::Median => "Median",
+			Self::Kuwahara => "Kuwahara",
 			Self::Sharpen => "Sharpen",
 			Self::HighPass => "High Pass",
 			Self::Speckle => "Speckle",
@@ -226,6 +229,19 @@ pub enum MinimumMaximumMode {
 
 /// The most pixels a median's square reaches out from its center on its grid, whose cost grows with the square's area. Past it, the grid coarsens instead.
 pub const MAX_MEDIAN_GRID_RADIUS: f64 = 16.;
+
+/// The largest radius of a Kuwahara's round neighborhood on its grid. The cost grows with the neighborhood's area, however elongated, so past this the grid coarsens instead.
+pub const MAX_KUWAHARA_GRID_RADIUS: f64 = 16.;
+
+/// The standard deviation of the Gaussian averaging the edge directions a Kuwahara of `radius` follows, in the same units, so its strokes line up with the shapes around them rather than each pixel's own detail.
+pub fn kuwahara_direction_sigma(radius: f64) -> f64 {
+	(radius / 3.).max(1.)
+}
+
+/// How far a Kuwahara of `radius` reaches at most, along an edge where its neighborhood lengthens by all of its `stretch` percentage.
+fn kuwahara_neighborhood_reach(radius: f64, stretch: f64) -> f64 {
+	radius.max(0.) * (1. + stretch.clamp(0., 100.) / 100.)
+}
 
 /// One of the coverages an effect is drawn from, which a render can output in place of the effects' result, so an SVG can embed it as a map of what its filters can't work out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -494,10 +510,11 @@ impl Effects {
 	}
 
 	/// How many pixels per unit of their effect space a run of these effects renders at, at most, if any of them works on the content's own grid (see [`EffectOperation::works_on_content_grid`]).
-	/// It's one, except that a median reaching past [`MAX_MEDIAN_GRID_RADIUS`] whole units coarsens the grid to bound its cost.
+	/// It's one, except that a median reaching past [`MAX_MEDIAN_GRID_RADIUS`] whole units, or a Kuwahara past [`MAX_KUWAHARA_GRID_RADIUS`], coarsens the grid to bound its cost.
 	pub fn content_grid_resolution(&self) -> Option<f64> {
 		let grid_resolution = |operation: EffectOperation| match operation {
 			EffectOperation::Median { radius } => (MAX_MEDIAN_GRID_RADIUS / radius.floor()).min(1.),
+			EffectOperation::Kuwahara { radius, .. } => (MAX_KUWAHARA_GRID_RADIUS / radius).min(1.),
 			_ => 1.,
 		};
 		self.operations().filter(EffectOperation::works_on_content_grid).map(grid_resolution).reduce(f64::min)
@@ -916,8 +933,8 @@ fn lone_item_attributes(graphic: &mut Graphic) -> Option<&mut ItemAttributeValue
 	Some(match graphic {
 		Graphic::Graphic(item) => item.attributes_mut(),
 		Graphic::Vector(item) => item.attributes_mut(),
-		Graphic::RasterCPU(item) => item.attributes_mut(),
-		Graphic::RasterGPU(item) => item.attributes_mut(),
+		Graphic::Image(item) => item.attributes_mut(),
+		Graphic::Brushwork(item) => item.attributes_mut(),
 		Graphic::Color(item) => item.attributes_mut(),
 		Graphic::Gradient(item) => item.attributes_mut(),
 		Graphic::Generator(item) => item.attributes_mut(),
@@ -1176,6 +1193,16 @@ pub enum EffectOperation {
 		/// How many pixels the square neighborhood reaches out from its center, of which the whole pixels count.
 		radius: f64,
 	},
+	/// Carried out on the content's own grid of pixels (see [`Self::works_on_content_grid`]), then resampled to the view.
+	Kuwahara {
+		/// How many pixels the neighborhood reaches out from its center where it's round.
+		radius: f64,
+		/// Percent, from averaging the whole neighborhood to picking its most even part.
+		sharpness: f64,
+		/// Percent, from round neighborhoods to ones along edges up to twice as long and half as wide.
+		stretch: f64,
+		gamma: bool,
+	},
 	Sharpen {
 		/// Percent.
 		amount: f64,
@@ -1378,6 +1405,7 @@ impl EffectOperation {
 			Self::FindEdges => EffectKind::FindEdges,
 			Self::MinimumMaximum { .. } => EffectKind::MinimumMaximum,
 			Self::Median { .. } => EffectKind::Median,
+			Self::Kuwahara { .. } => EffectKind::Kuwahara,
 			Self::Sharpen { .. } => EffectKind::Sharpen,
 			Self::HighPass { .. } => EffectKind::HighPass,
 			Self::Speckle { .. } => EffectKind::Speckle,
@@ -1478,6 +1506,8 @@ impl EffectOperation {
 			// The four neighbors lie a fixed distance away, so only the blur needs a radius
 			Self::Sharpen { amount, radius, edges_only, .. } => *amount <= 0. || (!*edges_only && *radius <= 0.),
 			Self::MinimumMaximum { radius, .. } => *radius <= 0.,
+			// A neighborhood fades to nothing at its edge, so one reaching a pixel at most reads the pixel alone
+			Self::Kuwahara { radius, stretch, .. } => kuwahara_neighborhood_reach(*radius, *stretch) <= 1.,
 			// Only whole pixels count, so one of less than a pixel reads the pixel alone
 			Self::Median { radius } => *radius < 1.,
 			Self::BlendIf(ranges) => ranges.content.show_everything() && ranges.underlying.show_everything(),
@@ -1506,7 +1536,14 @@ impl EffectOperation {
 			Self::Twirl { .. } | Self::Pinch { .. } | Self::Spherize { .. } | Self::PolarCoordinates { .. } | Self::Warp { .. } | Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } => {
 				true
 			}
-			Self::ConvolutionKernel { .. } | Self::Emboss { .. } | Self::FindEdges | Self::MinimumMaximum { .. } | Self::Median { .. } | Self::Sharpen { .. } | Self::HighPass { .. } => true,
+			Self::ConvolutionKernel { .. }
+			| Self::Emboss { .. }
+			| Self::FindEdges
+			| Self::MinimumMaximum { .. }
+			| Self::Median { .. }
+			| Self::Kuwahara { .. }
+			| Self::Sharpen { .. }
+			| Self::HighPass { .. } => true,
 			// Cast from the content's shape, reading a mask's or the backdrop's own image or a feather's map, or changing each pixel alone
 			Self::DropShadow { .. }
 			| Self::InnerShadow { .. }
@@ -1523,7 +1560,7 @@ impl EffectOperation {
 	/// Whether this operation is carried out on the content's own grid of pixels, one to each unit of its effect space, and the result resampled to the view, since it doesn't commute with resampling.
 	/// So it looks the same at every zoom, and on an image at its own size when stamped, it reads the image's pixels.
 	pub fn works_on_content_grid(&self) -> bool {
-		matches!(self, Self::Median { .. }) && !self.changes_nothing()
+		matches!(self, Self::Median { .. } | Self::Kuwahara { .. }) && !self.changes_nothing()
 	}
 
 	/// How far past the content this operation paints, which is nowhere for an operation that changes nothing, a mask, a feather, or a filter that keeps or shrinks the content's coverage.
@@ -1541,6 +1578,8 @@ impl EffectOperation {
 				}
 				// Its coverage is the window's middle one, which past the content's bounds comes from a window at least half beyond them
 				| Self::Median { .. }
+				// It leaves what's outside the content's frame as it is
+				| Self::Kuwahara { .. }
 				| Self::Sharpen { .. }
 				| Self::HighPass { .. }
 		);
@@ -1584,6 +1623,11 @@ impl EffectOperation {
 			Self::FindEdges => std::f64::consts::SQRT_2 + 2.,
 			Self::MinimumMaximum { radius, .. } => radius.max(0.).ceil() + 1.,
 			Self::Median { radius } => radius.max(0.).floor() + 1.,
+			// Its longest neighborhood, or the gradients of the pixels averaged into its direction, plus a pixel for rounding, each pixel as large as its grid coarsens to
+			Self::Kuwahara { radius, stretch, .. } => {
+				let pixel = (radius / MAX_KUWAHARA_GRID_RADIUS).max(1.);
+				kuwahara_neighborhood_reach(*radius, *stretch).max(3. * kuwahara_direction_sigma(*radius) + pixel * std::f64::consts::SQRT_2) + pixel
+			}
 			// The line reaches half its length each way, past which its box leans half a pixel and its shears interpolate two pixels
 			Self::MotionBlur { distance, .. } => distance.abs() / 2. + 3.,
 			// They reach as far as `Effects::reach_around` measures from where the content lies
@@ -1598,12 +1642,13 @@ impl EffectOperation {
 	}
 
 	/// How far past the content this operation paints as [`Self::painted_reach`] measures it, in the effect space, given how far the effects before it have `painted` past the content's frame.
-	/// What they painted there is carried along by a displacement kept within the frame, which moves it outside the frame, and spread across Pixelate's cells holding it.
+	/// What they painted there is carried along by a displacement kept within the frame, which moves it outside the frame, spread across Pixelate's cells holding it, and softened by a Kuwahara.
 	pub fn reach_past(&self, painted: f64) -> f64 {
 		match self {
 			Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } if painted > 0. => self.displacement_reach() + 1.,
 			// The cell holding it spreads it a cell along each of the frame's sides, which add up to at most two cells however a skew angles them
 			Self::Pixelate { cell_size, .. } if painted > 0. => 2. * cell_size.max(0.),
+			Self::Kuwahara { .. } if painted > 0. => self.reach(),
 			_ => self.painted_reach(),
 		}
 	}
@@ -1679,6 +1724,7 @@ impl EffectOperation {
 			Self::Feather { distance } => finite(distance),
 			Self::Emboss { angle, height, amount } => [angle, height, amount].into_iter().for_each(finite),
 			Self::MinimumMaximum { radius, .. } | Self::Median { radius } | Self::HighPass { radius } => finite(radius),
+			Self::Kuwahara { radius, sharpness, stretch, .. } => [radius, sharpness, stretch].into_iter().for_each(finite),
 			Self::Sharpen { amount, radius, threshold, .. } => [amount, radius, threshold].into_iter().for_each(finite),
 			Self::Speckle { amount, .. } => finite(amount),
 			Self::Dissolve { opacity, .. } => finite(opacity),
@@ -1850,6 +1896,12 @@ impl EffectOperation {
 				mode: MinimumMaximumMode::default(),
 			},
 			EffectKind::Median => Self::Median { radius: 0. },
+			EffectKind::Kuwahara => Self::Kuwahara {
+				radius: 0.,
+				sharpness: 0.,
+				stretch: 0.,
+				gamma: false,
+			},
 			EffectKind::Sharpen => Self::Sharpen {
 				amount: 0.,
 				radius: 0.,
@@ -2193,6 +2245,12 @@ impl EffectOperation {
 				visitor.parameter("mode", mode, MinimumMaximumMode::default());
 			}
 			Self::Median { radius } => visitor.parameter("radius", radius, 0.),
+			Self::Kuwahara { radius, sharpness, stretch, gamma } => {
+				visitor.parameter("radius", radius, 6.);
+				visitor.parameter("sharpness", sharpness, 50.);
+				visitor.parameter("stretch", stretch, 100.);
+				visitor.parameter("gamma", gamma, false);
+			}
 			Self::Sharpen {
 				amount,
 				radius,
@@ -2496,6 +2554,12 @@ mod tests {
 				mode: MinimumMaximumMode::Maximum,
 			},
 			EffectOperation::Median { radius: 3.5 },
+			EffectOperation::Kuwahara {
+				radius: 3.5,
+				sharpness: 80.,
+				stretch: 25.,
+				gamma: true,
+			},
 			EffectOperation::Adjustment(Adjustment::Solarize),
 			EffectOperation::Sharpen {
 				amount: 180.,
@@ -3095,6 +3159,12 @@ mod tests {
 				mode: MinimumMaximumMode::Maximum,
 			},
 			EffectOperation::Median { radius: 3.5 },
+			EffectOperation::Kuwahara {
+				radius: 3.5,
+				sharpness: 50.,
+				stretch: 100.,
+				gamma: false,
+			},
 			EffectOperation::Sharpen {
 				amount: 100.,
 				radius: 3.,
@@ -3125,6 +3195,35 @@ mod tests {
 		assert_eq!(median(5.9).content_grid_resolution(), Some(1.));
 		assert_eq!(median(64.).content_grid_resolution(), Some(MAX_MEDIAN_GRID_RADIUS / 64.));
 		assert_eq!(Effects::from_operations([EffectOperation::FindEdges]).content_grid_resolution(), None);
+	}
+
+	#[test]
+	fn a_kuwahara_works_on_the_content_grid_coarsened_past_its_largest_radius() {
+		let kuwahara = |radius, stretch| EffectOperation::Kuwahara {
+			radius,
+			sharpness: 50.,
+			stretch,
+			gamma: false,
+		};
+		let resolution = |radius| Effects::from_operations([kuwahara(radius, 100.)]).content_grid_resolution();
+		assert_eq!(resolution(0.), None, "no radius changes nothing");
+		assert_eq!(resolution(MAX_KUWAHARA_GRID_RADIUS), Some(1.));
+		assert_eq!(resolution(40.), Some(MAX_KUWAHARA_GRID_RADIUS / 40.));
+
+		// One reaching a pixel at most reads the pixel alone, and any farther reads its neighbors
+		for (radius, stretch) in [(0., 100.), (1e-50, 100.), (0.5, 100.), (0.8, 25.), (1., 0.)] {
+			assert!(kuwahara(radius, stretch).changes_nothing(), "a radius of {radius} stretched by {stretch}% changes nothing");
+		}
+		assert!(!kuwahara(0.6, 100.).changes_nothing() && !kuwahara(1.1, 0.).changes_nothing());
+
+		// Twice as far along an edge fully stretched, plus a pixel for rounding, each as large as the grid's
+		assert_eq!(kuwahara(10., 0.).working_reach(), 10. + std::f64::consts::SQRT_2 + 1.);
+		assert_eq!(kuwahara(10., 100.).working_reach(), 21.);
+		assert_eq!(kuwahara(160., 0.).working_reach(), 160. + 10. * std::f64::consts::SQRT_2 + 10.);
+		assert_eq!(kuwahara(160., 100.).working_reach(), 330.);
+
+		// It softens what earlier effects painted past the content's frame, but paints nothing past it on its own
+		assert_eq!((kuwahara(10., 100.).reach_past(0.), kuwahara(10., 100.).reach_past(5.)), (0., 21.));
 	}
 
 	#[test]

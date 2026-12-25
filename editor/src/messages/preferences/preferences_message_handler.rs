@@ -17,6 +17,7 @@ pub struct PreferencesMessageHandler {
 	pub selection_mode: SelectionMode,
 	pub zoom_with_scroll: bool,
 	pub brush_tool: bool,
+	pub new_compiler: bool,
 	pub graph_wire_style: WireStyle,
 	pub viewport_zoom_wheel_rate: f64,
 	pub ui_scale: f64,
@@ -51,6 +52,7 @@ impl Default for PreferencesMessageHandler {
 			selection_mode: SelectionMode::Touched,
 			zoom_with_scroll: matches!(MappingVariant::default(), MappingVariant::ZoomWithScroll),
 			brush_tool: false,
+			new_compiler: false,
 			graph_wire_style: WireStyle::default(),
 			viewport_zoom_wheel_rate: VIEWPORT_ZOOM_WHEEL_RATE,
 			ui_scale: UI_SCALE_DEFAULT,
@@ -93,6 +95,7 @@ impl MessageHandler<PreferencesMessage, PreferencesMessageContext<'_>> for Prefe
 				});
 				responses.add(FrontendMessage::UpdateUIScale { scale: self.ui_scale });
 				responses.add(ToolMessage::RefreshToolShelf);
+				responses.add(PortfolioMessage::UseNewCompiler { enabled: self.new_compiler });
 			}
 			PreferencesMessage::ResetToDefaults => {
 				// The identity isn't a setting, and documents would record the cleared name
@@ -114,6 +117,10 @@ impl MessageHandler<PreferencesMessage, PreferencesMessageContext<'_>> for Prefe
 				}
 
 				responses.add(ToolMessage::RefreshToolShelf);
+			}
+			PreferencesMessage::NewCompiler { enabled } => {
+				self.new_compiler = enabled;
+				responses.add(PortfolioMessage::UseNewCompiler { enabled });
 			}
 			PreferencesMessage::ModifyLayout { zoom_with_scroll } => {
 				self.zoom_with_scroll = zoom_with_scroll;

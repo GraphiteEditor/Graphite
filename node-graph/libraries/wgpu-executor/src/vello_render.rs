@@ -6,9 +6,9 @@ use core_types::blending::BlendMode;
 use glam::{DAffine2, UVec2};
 use graphic_types::effect_layers::EffectLayers;
 use graphic_types::effects::EffectCapture;
-use graphic_types::raster_types::{CPU, Image, Raster, Texture, TextureWeakRef, WeakCPU};
+use graphic_types::raster_types::{Image, PixelGrid, Texture, TextureWeakRef, WeakImage};
 use graphic_types::{Adjustment, Effects};
-use rendering::vello_scene_builder::{CoarseRender, EffectsRenderer, GeneratorTile, SceneImage, VelloSceneBuilder, image_downscale_factor, image_texture_size};
+use rendering::vello_scene_builder::{CoarseRender, EffectsRenderer, GeneratorTile, GlyphResources, SceneImage, VelloSceneBuilder, image_downscale_factor, image_texture_size};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use vello_gpu::kurbo::Affine;
@@ -35,7 +35,7 @@ pub const MAX_LAYER_RENDER_SIZE: u32 = 4096;
 
 /// Vello GPU's renderer and GPU resources, shared by every [`VelloCanvas`] so their memory and pipelines exist once.
 pub(crate) struct VelloRenderer {
-	/// Locked only while a scene is rendered and submitted, so one canvas drawing its scene on the CPU doesn't hold up another's render.
+	/// Locked only while a scene is rendered and submitted or a glyph run is drawn, so one canvas drawing its scene on the CPU doesn't hold up another's render.
 	gpu: Mutex<(Renderer, Resources)>,
 	alpha_conversion: AlphaConversion,
 	effect_passes: EffectPasses,
@@ -322,7 +322,9 @@ impl RenderContext<'_> {
 		scene.reset_and_resize(width, height);
 
 		let (drawing_effects_content, drawing_coarse_content) = (self.drawing_effects_content, self.drawing_coarse_content);
+		let glyph_resources: &VelloRenderer = self.renderer;
 		let mut builder = VelloSceneBuilder::from_vello(scene, view, max_texture_size)
+			.with_glyph_resources(glyph_resources)
 			.with_effects_renderer(self)
 			.stopping_for_an_apron_up_to(largest_apron)
 			.drawing_effects_content(drawing_effects_content)
@@ -446,6 +448,14 @@ impl RenderContext<'_> {
 	}
 }
 
+impl GlyphResources for VelloRenderer {
+	fn with_resources(&self, draw: &mut dyn FnMut(&mut Resources)) {
+		// Glyph runs are drawn without the atlas cache, so they only touch the CPU-side outline caches the lock guards
+		let mut gpu = self.gpu.lock().unwrap_or_else(PoisonError::into_inner);
+		draw(&mut gpu.1);
+	}
+}
+
 impl EffectsRenderer for RenderContext<'_> {
 	fn renders_effects(&self) -> bool {
 		self.renderer.effect_passes.renders_working_formats
@@ -551,7 +561,7 @@ fn clear(device: &wgpu::Device, queue: &Queue, target: &wgpu::Texture) {
 	queue.submit([encoder.finish()]);
 }
 
-/// Identifies the pixels behind an image texture: a blob of CPU pixels or a CPU raster.
+/// Identifies the pixels behind an image texture: a blob of CPU pixels or an image.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum ImageKey {
 	Blob(u64),
@@ -562,8 +572,8 @@ enum ImageKey {
 struct ImageTexture {
 	texture: TextureWeakRef,
 	last_used: u64,
-	/// The CPU raster pixels copied into the texture, which is freed once they're gone since they can't be drawn again.
-	raster: Option<WeakCPU>,
+	/// The image's pixels copied into the texture, which is freed once they're gone since they can't be drawn again.
+	raster: Option<WeakImage>,
 	/// Copies with runs of adjustments carried out on them, one for each run the image is drawn with.
 	adjusted: Vec<AdjustedTexture>,
 	/// The raster's straight linear colors in 32-bit floats that adjustments are carried out from, kept while any adjusted copy is.
@@ -672,7 +682,7 @@ impl ImageTextures {
 		executor: &WgpuExecutor,
 		queue: &wgpu::Queue,
 		effects: (&EffectPasses, &mut EffectTextures),
-		raster: &Raster<CPU>,
+		raster: &Image,
 		run: &[Adjustment],
 		max_texture_size: u32,
 		precise_format: wgpu::TextureFormat,
@@ -744,7 +754,7 @@ impl ImageTextures {
 		let kept = |key: &ImageKey, image_texture: &ImageTexture| match key {
 			// CPU pixels get a new blob ID at every render, so a blob this render didn't draw is unlikely to return
 			ImageKey::Blob(_) => image_texture.last_used == render_count,
-			ImageKey::Raster(_) => image_texture.last_used == render_count || image_texture.raster.as_ref().is_some_and(WeakCPU::is_alive),
+			ImageKey::Raster(_) => image_texture.last_used == render_count || image_texture.raster.as_ref().is_some_and(WeakImage::is_alive),
 		};
 
 		self.textures.retain(|key, image_texture| kept(key, image_texture) && image_texture.texture.upgrade().is_some());
@@ -880,7 +890,7 @@ fn box_downscale<Channel: Copy + Into<f32>>(pixels: &[Channel], width: u32, heig
 
 /// Uploads a raster's straight linear colors as one level of 32-bit floats, the size [`upload_pixels`] makes them, so adjustments read the CPU's exact values.
 /// A raster too large for one texture is averaged down to fit on premultiplied gamma-encoded channels, as [`upload_pixels`] averages them.
-fn upload_adjustment_source(executor: &WgpuExecutor, queue: &wgpu::Queue, image: &Image<core_types::Color>, max_texture_size: u32) -> Option<Texture> {
+fn upload_adjustment_source(executor: &WgpuExecutor, queue: &wgpu::Queue, image: &PixelGrid<core_types::Color>, max_texture_size: u32) -> Option<Texture> {
 	let (width, height) = (image.width, image.height);
 	if width == 0 || height == 0 {
 		return None;

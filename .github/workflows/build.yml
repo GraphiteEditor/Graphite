@@ -52,8 +52,8 @@ on:
 jobs:
   web:
     if: github.event_name == 'push' || inputs.web
-    # Fork code always runs on GitHub's own runners, while the `LINUX_RUNNER` repo variable can point the rest at another provider
-    runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'ubuntu-latest' || vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    # Fork code always runs on GitHub's own runners, while a job's own repo variable, or else the shared `RUNNER_LINUX`, can point the rest at another provider
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'ubuntu-latest' || vars.RUNNER_LINUX_WEB || vars.RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
       contents: write
       deployments: write
@@ -315,7 +315,7 @@ jobs:
 
   windows:
     if: (github.event_name == 'push' && github.ref != 'refs/tags/latest-stable') || inputs.windows
-    runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'windows-latest' || vars.WINDOWS_RUNNER || 'windows-latest' }}
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'windows-latest' || vars.RUNNER_WINDOWS_DESKTOP || 'windows-latest' }}
     permissions:
       contents: read
       id-token: write
@@ -585,7 +585,7 @@ jobs:
 
   mac:
     if: (github.event_name == 'push' && github.ref != 'refs/tags/latest-stable') || inputs.mac
-    runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'macos-latest' || vars.MACOS_RUNNER || 'macos-latest' }}
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'macos-latest' || vars.RUNNER_MACOS_DESKTOP || 'macos-latest' }}
     permissions:
       contents: read
       pull-requests: write
@@ -791,7 +791,7 @@ jobs:
 
   linux:
     if: (github.event_name == 'push' && github.ref != 'refs/tags/latest-stable') || inputs.linux || inputs.flatpak
-    runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'ubuntu-latest' || vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'ubuntu-latest' || vars.RUNNER_LINUX_DESKTOP || vars.RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
       contents: read
       pull-requests: write

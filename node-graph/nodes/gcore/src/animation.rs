@@ -5,7 +5,7 @@ use graphene_animation::AnimationCurve;
 use graphic_types::Generator;
 use graphic_types::vector_types::Gradient;
 use graphic_types::{Artboard, Graphic, Vector};
-use raster_types::{CPU, GPU, Raster};
+use raster_types::Image;
 
 const DAY: f64 = 1000. * 3600. * 24.;
 
@@ -29,7 +29,7 @@ pub enum AnimationTimeMode {
 }
 
 /// Evaluate the value of an animation curve
-#[node_macro::node(category("Data: Animation"))]
+#[node_macro::node(category(""))]
 fn evaluate_curve(
 	ctx: impl Ctx + ExtractAnimationTime,
 	_primary: (),
@@ -51,7 +51,7 @@ fn value_at_animation_time(ctx: &impl ExtractAnimationTime, curve: Item<Animatio
 }
 
 /// Produces a chosen representation of the current real time and date (in UTC) based on the system clock.
-#[node_macro::node(category("Data: Animation"), keywords("Clock", "Date", "Now", "Temporal", "UTC"), icon("NodeRealTime"))]
+#[node_macro::node(category("Value", "Animation", 1, 2), keywords("Clock", "Date", "Now", "Temporal", "UTC"), icon("NodeRealTime"))]
 fn real_time(
 	ctx: impl Ctx + ExtractRealTime,
 	_primary: (),
@@ -75,7 +75,7 @@ fn real_time(
 }
 
 /// Produces the time, in seconds on the timeline, since the beginning of animation playback.
-#[node_macro::node(category("Data: Animation"), keywords("Scene Time", "Seconds", "Frame Time"), icon("NodeAnimationTime"))]
+#[node_macro::node(category("Value", "Animation", 1, 1), keywords("Scene Time", "Seconds", "Frame Time"), icon("NodeAnimationTime"))]
 fn animation_time(
 	ctx: impl Ctx + ExtractAnimationTime,
 	_primary: (),
@@ -89,8 +89,8 @@ fn animation_time(
 
 /// Makes everything upstream that reads the real time see it in discrete steps, so it updates at a fixed interval instead of continuously.
 ///
-/// The clock is rounded to the nearest whole multiple of the quantum, which means each change lands halfway between multiples. It affects nodes like **Real Time** feeding into the value, not the system clock itself.
-#[node_macro::node(category("Data: Animation"), keywords("Quantize Real Time", "Retime"), icon("NodeStepRealTime"))]
+/// The clock is rounded to the nearest whole multiple of the interval, which means each change lands halfway between multiples. It affects nodes like **Real Time** feeding into the value, not the system clock itself.
+#[node_macro::node(category("Value", "Animation", 2, 2), keywords("Quantize Real Time", "Retime"), icon("NodeStepRealTime"), version(2))]
 fn step_real_time<T>(
 	ctx: impl Ctx + ExtractAll + CloneVarArgs,
 	/// The content to compute with the stepped clock. Only time-reading nodes upstream of here are affected.
@@ -103,8 +103,7 @@ fn step_real_time<T>(
 		Context -> Item<DVec2>,
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
-		Context -> Item<Raster<CPU>>,
-		Context -> Item<Raster<GPU>>,
+		Context -> Item<Image>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Generator>,
@@ -114,23 +113,22 @@ fn step_real_time<T>(
 		Context -> List<DVec2>,
 		Context -> List<Vector>,
 		Context -> List<Graphic>,
-		Context -> List<Raster<CPU>>,
-		Context -> List<Raster<GPU>>,
+		Context -> List<Image>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
 		Context -> List<Generator>,
 		Context -> List<Artboard>,
 	)]
 	value: impl Node<Context<'static>, Output = T>,
-	/// The interval between steps, in seconds. A quantum of 0 leaves the clock unstepped.
+	/// The interval between steps, in seconds. An interval of 0 leaves the clock unstepped.
 	#[default(1)]
 	#[unit(" sec")]
-	quantum: Item<f64>,
+	interval: Item<f64>,
 ) -> Result<T, Interrupt> {
 	let time = ctx.try_real_time().unwrap_or_default();
 	let time = time / 1000.;
-	let quantum = quantum.into_element();
-	let mut quantized_time = (time * quantum.recip()).round() / quantum.recip();
+	let interval = interval.into_element();
+	let mut quantized_time = (time * interval.recip()).round() / interval.recip();
 	if !quantized_time.is_finite() {
 		quantized_time = time;
 	}
@@ -141,8 +139,8 @@ fn step_real_time<T>(
 
 /// Makes everything upstream that reads the animation time see it in discrete steps, for a choppy, held-frame look like animating "on twos".
 ///
-/// The playback time is rounded to the nearest whole multiple of the quantum, which means each change lands halfway between multiples. It affects nodes like **Animation Time** and **Evaluate Curve** feeding into the value.
-#[node_macro::node(category("Data: Animation"), keywords("Retime", "Quantize Animation Time", "On Twos"), icon("NodeStepAnimationTime"))]
+/// The playback time is rounded to the nearest whole multiple of the interval, which means each change lands halfway between multiples. It affects nodes like **Animation Time** feeding into the value.
+#[node_macro::node(category("Value", "Animation", 2, 1), keywords("Retime", "Quantize Animation Time", "On Twos"), icon("NodeStepAnimationTime"), version(2))]
 fn step_animation_time<T>(
 	ctx: impl Ctx + ExtractAll + CloneVarArgs,
 	/// The content to compute with the stepped playback time. Only time-reading nodes upstream of here are affected.
@@ -155,8 +153,7 @@ fn step_animation_time<T>(
 		Context -> Item<DVec2>,
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
-		Context -> Item<Raster<CPU>>,
-		Context -> Item<Raster<GPU>>,
+		Context -> Item<Image>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Generator>,
@@ -166,22 +163,21 @@ fn step_animation_time<T>(
 		Context -> List<DVec2>,
 		Context -> List<Vector>,
 		Context -> List<Graphic>,
-		Context -> List<Raster<CPU>>,
-		Context -> List<Raster<GPU>>,
+		Context -> List<Image>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
 		Context -> List<Generator>,
 		Context -> List<Artboard>,
 	)]
 	value: impl Node<Context<'static>, Output = T>,
-	/// The interval between steps, in seconds of playback time. For example, 1/12 steps at 12 frames per second. A quantum of 0 leaves the time unstepped.
+	/// The interval between steps, in seconds of playback time. For example, 1/12 steps at 12 frames per second. An interval of 0 leaves the time unstepped.
 	#[default(1)]
 	#[unit(" sec")]
-	quantum: Item<f64>,
+	interval: Item<f64>,
 ) -> Result<T, Interrupt> {
 	let time = ctx.try_animation_time().unwrap_or_default();
-	let quantum = quantum.into_element();
-	let mut quantized_time = (time * quantum.recip()).round() / quantum.recip();
+	let interval = interval.into_element();
+	let mut quantized_time = (time * interval.recip()).round() / interval.recip();
 	if !quantized_time.is_finite() {
 		quantized_time = time;
 	}
@@ -190,7 +186,7 @@ fn step_animation_time<T>(
 }
 
 /// Produces the current position of the user's pointer within the document canvas.
-#[node_macro::node(category("Data: Animation"), keywords("Mouse", "Cursor"), icon("NodePointerPosition"))]
+#[node_macro::node(category("Value", "Animation", 1, 3), keywords("Mouse", "Cursor"), icon("NodePointerPosition"))]
 fn pointer_position(ctx: impl Ctx + ExtractPointerPosition) -> Item<DVec2> {
 	Item::new_from_element(ctx.try_pointer_position().unwrap_or_default())
 }

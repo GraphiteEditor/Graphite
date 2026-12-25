@@ -169,13 +169,24 @@ impl MessageHandler<GraphOperationMessage, GraphOperationMessageContext<'_>> for
 					modify_inputs.transform_set(transform, transform_in, skip_rerender);
 				}
 			}
+			GraphOperationMessage::SettlePlacedLayer { layer } => {
+				if let Some(mut modify_inputs) = ModifyInputsContext::new_with_layer(layer, network_interface, responses) {
+					modify_inputs.settle_placed_layer();
+				}
+			}
+			GraphOperationMessage::ForgetPlacedLayer { layer } => network_interface.forget_placed_layer(layer),
 			GraphOperationMessage::Vector { layer, modification_type } => {
 				if layer == LayerNodeIdentifier::ROOT_PARENT {
 					log::error!("Cannot run Vector on ROOT_PARENT");
 					return;
 				}
 				if let Some(mut modify_inputs) = ModifyInputsContext::new_with_layer(layer, network_interface, responses) {
-					modify_inputs.vector_modify(modification_type);
+					modify_inputs.vector_modify(&[modification_type]);
+				}
+			}
+			GraphOperationMessage::VectorEdits { layer, modification_types } => {
+				if let Some(mut modify_inputs) = ModifyInputsContext::new_with_layer(layer, network_interface, responses) {
+					modify_inputs.vector_modify(&modification_types);
 				}
 			}
 			GraphOperationMessage::NewBrushGroupLayer {

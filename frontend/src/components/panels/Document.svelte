@@ -8,6 +8,7 @@
 	import RemoteCursor from "/src/components/views/RemoteCursor.svelte";
 	import RulerInput from "/src/components/widgets/inputs/RulerInput.svelte";
 	import ScrollbarInput from "/src/components/widgets/inputs/ScrollbarInput.svelte";
+	import ProgressBar from "/src/components/widgets/labels/ProgressBar.svelte";
 	import TextLabel from "/src/components/widgets/labels/TextLabel.svelte";
 	import WidgetLayout from "/src/components/widgets/WidgetLayout.svelte";
 	import type { AppWindowStore } from "/src/stores/app-window";
@@ -58,8 +59,9 @@
 		{ measuredDirection: [0, 1], sign: 1, crossDirection: [1, 0], microDivisions: 2, originMoved: false, guides: [] },
 	];
 	let viewportBounds: DOMRect | undefined;
-	// Over the node graph, the rulers measure the graph, so they drag out neither guides nor their own zero coordinate
-	$: rulersPressable = !$document.graphViewOverlayOpen;
+	// How far the latest frame is held from the viewport's top left corner, to stay in place in the window until one is drawn for the viewport's new bounds
+	let heldFrameOffset: { x: number; y: number } | undefined = undefined;
+	let canvasRedrawObserver: MutationObserver | undefined = undefined;
 
 	// Rendered SVG viewport data
 	let artworkSvg = "";
@@ -67,7 +69,23 @@
 	// Web-only "Initializing Renderer…" overlay shown until the first Vello-rendered artwork arrives
 	const isWeb = import.meta.env.MODE !== "native";
 	let firstArtworkReceived = hasFirstArtworkBeenReceived();
-	$: activeDocumentLoading = $portfolio.loadingDocuments.has($portfolio.documents[$portfolio.activeDocumentIndex]?.id);
+	$: activeDocumentId = $portfolio.documents[$portfolio.activeDocumentIndex]?.id;
+	$: activeDocumentLoading = $portfolio.loadingDocuments.has(activeDocumentId);
+	$: activeJoinStage = $portfolio.joiningDocuments.get(activeDocumentId);
+	$: overlayOpaque = activeDocumentLoading || activeJoinStage !== undefined;
+	$: overlayText = (() => {
+		if (activeDocumentLoading) return "Loading Document…";
+		if (activeJoinStage === "Connecting") return "Connecting to Session…";
+		if (activeJoinStage === "ConnectingToWindow") return "Opening from Another Window…";
+		if (activeJoinStage === "Building") return "Building Document…";
+		if (activeJoinStage === "AwaitingUpdate") return "Waiting for the Session to Update…";
+		if (activeJoinStage) return "Receiving Document…";
+		return firstArtworkReceived ? "" : "Initializing Renderer…";
+	})();
+	$: receiving = typeof activeJoinStage === "object" ? activeJoinStage.Receiving : undefined;
+	$: overlayDetail =
+		activeJoinStage === "AwaitingUpdate" ? "For now, everyone in a live session needs the exact same version of Graphite. The session runs an older one and was asked to reload." : "";
+	const megabytes = (bytes: number) => (bytes / 1_000_000).toFixed(1);
 
 	// The canvas color around artboards, parsed once from its CSS variable
 	let outsideArtboardsBackground: SRGBA8 | undefined = undefined;
@@ -134,7 +152,7 @@
 			totalToolRowsFor1Columns,
 			totalToolRowsFor2Columns,
 		};
-	})($document.toolShelfLayout[0]);
+	})(($document.graphViewOverlayOpen ? $document.nodeShelfLayout : $document.toolShelfLayout)[0]);
 
 	function dropFile(e: DragEvent) {
 		if (!e.dataTransfer) return;
@@ -170,6 +188,9 @@
 
 	// Update rendered SVGs
 	export async function updateDocumentArtwork(svg: string) {
+		// Without a canvas in place to be redrawn, this is the first sign of a new frame
+		if (!Object.values(window.imageCanvases).some((canvas) => viewport?.contains(canvas))) heldFrameOffset = undefined;
+
 		// TODO: Sort this out so we're either sending only the SVG inner contents from the backend or not setting the width/height attributes here
 		// TODO: (but preserving the rounding-up-to-the-next-even-number to prevent antialiasing).
 		artworkSvg = svg
@@ -416,7 +437,9 @@
 		canvasWidth = Math.ceil(parseFloat(getComputedStyle(viewport).width));
 		canvasHeight = Math.ceil(parseFloat(getComputedStyle(viewport).height));
 
+		const previousBounds = viewportBounds;
 		viewportBounds = viewport.getBoundingClientRect();
+		if (previousBounds) holdFrame(previousBounds, viewportBounds);
 
 		// Resize the rulers
 		rulerHorizontal?.resize();
@@ -424,6 +447,15 @@
 
 		// Note: Viewport bounds are now sent to the backend by the ResizeObserver in viewports.ts
 		// which provides pixel-perfect physical dimensions via devicePixelContentBoxSize
+	}
+
+	// As the rulers come and go, the viewport moves in the window at once but its next frame takes a moment to be drawn
+	function holdFrame(previous: DOMRect, current: DOMRect) {
+		const [x, y] = [previous.left - current.left, previous.top - current.top];
+		const resized = previous.width !== current.width || previous.height !== current.height;
+		if (!resized || (x === 0 && y === 0)) return;
+
+		heldFrameOffset = { x: (heldFrameOffset?.x || 0) + x, y: (heldFrameOffset?.y || 0) + y };
 	}
 
 	function gradientStopPickerDirection(position: { x: number; y: number } | undefined, viewport: HTMLDivElement | undefined): MenuDirection {
@@ -540,11 +572,16 @@
 			updateViewportInfo();
 		});
 		if (viewport) viewportResizeObserver.observe(viewport);
+
+		// The canvas takes on the viewport's new size just as the first frame drawn for it lands
+		canvasRedrawObserver = new MutationObserver(() => (heldFrameOffset = undefined));
+		if (viewport) canvasRedrawObserver.observe(viewport, { subtree: true, attributeFilter: ["width", "height"] });
 	});
 
 	onDestroy(() => {
 		cleanupViewportResizeObserver?.();
 		viewportResizeObserver?.disconnect();
+		canvasRedrawObserver?.disconnect();
 		removeUpdatePixelRatio?.();
 		addedFontFaces.forEach((face) => window.document.fonts.delete(face));
 		cleanupInputField(editor);
@@ -575,6 +612,7 @@
 	</LayoutRow>
 	<LayoutRow
 		class="tool-shelf-and-viewport-area"
+		data-shelf-and-viewport
 		styles={toolShelfTotalToolsAndSeparators && {
 			"--total-separators": toolShelfTotalToolsAndSeparators.totalSeparators,
 			"--total-tool-rows-for-1-columns": toolShelfTotalToolsAndSeparators.totalToolRowsFor1Columns,
@@ -582,13 +620,13 @@
 		}}
 	>
 		<LayoutCol class="tool-shelf">
-			{#if !$document.graphViewOverlayOpen}
-				<LayoutCol class="tools" scrollableY={true}>
+			<LayoutCol class="tools" scrollableY={true}>
+				{#if $document.graphViewOverlayOpen}
+					<WidgetLayout layout={$document.nodeShelfLayout} layoutTarget="NodeShelf" />
+				{:else}
 					<WidgetLayout layout={$document.toolShelfLayout} layoutTarget="ToolShelf" />
-				</LayoutCol>
-			{:else}
-				<LayoutRow class="spacer" />
-			{/if}
+				{/if}
+			</LayoutCol>
 			<LayoutCol class="tool-shelf-bottom-widgets" data-context-menu-area="WorkingColors">
 				<WidgetLayout class="working-colors-input-area" layout={$document.workingColorsLayout} layoutTarget="WorkingColors" />
 			</LayoutCol>
@@ -599,15 +637,13 @@
 					<LayoutCol
 						class="ruler-corner"
 						classes={{ "origin-moved": rulers[0].originMoved || rulers[1].originMoved }}
-						tooltipLabel={rulersPressable ? "Ruler Origin Offset" : undefined}
-						tooltipDescription={rulersPressable
-							? "Drag from here to offset the zero coordinate of the rulers from the document's origin. To reset it, perform the shortcut shown."
-							: undefined}
-						tooltipShortcut={rulersPressable ? $tooltip.clickShortcut : undefined}
-						on:pointerdown={(e) => e.button === 0 && rulersPressable && e.currentTarget instanceof Element && e.currentTarget.setPointerCapture(e.pointerId)}
+						tooltipLabel="Ruler Origin Offset"
+						tooltipDescription="Drag from here to offset the zero coordinate of the rulers from the document's origin. To reset it, perform the shortcut shown."
+						tooltipShortcut={$tooltip.clickShortcut}
+						on:pointerdown={(e) => e.button === 0 && e.currentTarget instanceof Element && e.currentTarget.setPointerCapture(e.pointerId)}
 						on:pointerenter={() => editor.hoverRulerCorner(true)}
 						on:pointerleave={() => editor.hoverRulerCorner(false)}
-						data-ruler={rulersPressable ? "Corner" : undefined}
+						data-ruler="Corner"
 					/>
 					<RulerInput
 						originX={rulerOrigin.x}
@@ -618,7 +654,6 @@
 						direction="Horizontal"
 						cursorPosition={rulerCursorPosition}
 						selectionQuad={rulerSelectionQuad}
-						pressable={rulersPressable}
 						bind:this={rulerHorizontal}
 					/>
 				</LayoutRow>
@@ -635,7 +670,6 @@
 							direction="Vertical"
 							cursorPosition={rulerCursorPosition}
 							selectionQuad={rulerSelectionQuad}
-							pressable={rulersPressable}
 							bind:this={rulerVertical}
 						/>
 					</LayoutCol>
@@ -691,7 +725,12 @@
 							<RemoteCursor {cursor} />
 						{/each}
 						{#if !$appWindow.viewportHolePunch}
-							<svg class="artboards" style:width={canvasWidthCSS} style:height={canvasHeightCSS}>
+							<svg
+								class="artboards"
+								style:width={canvasWidthCSS}
+								style:height={canvasHeightCSS}
+								style:transform={heldFrameOffset && `translate(${heldFrameOffset.x}px, ${heldFrameOffset.y}px)`}
+							>
 								{@html artworkSvg}
 							</svg>
 						{/if}
@@ -700,10 +739,16 @@
 								<div bind:this={textInput} style:transform="matrix({textInputMatrix})" on:scroll={preventTextEditingScroll}></div>
 							{/if}
 						</div>
-						{#if isWeb && (activeDocumentLoading || !["Error", "Panic"].includes($document.renderStatus))}
-							<TextLabel class="loading-overlay" italic={true} classes={{ show: activeDocumentLoading || !firstArtworkReceived, opaque: activeDocumentLoading }}>
-								{activeDocumentLoading ? "Loading Document…" : firstArtworkReceived ? "" : "Initializing Renderer…"}
-							</TextLabel>
+						{#if isWeb && (overlayOpaque || !["Error", "Panic"].includes($document.renderStatus))}
+							<div class="loading-overlay" class:show={overlayOpaque || !firstArtworkReceived} class:opaque={overlayOpaque}>
+								<TextLabel italic={true}>{overlayText}</TextLabel>
+								{#if overlayDetail}
+									<TextLabel class="overlay-detail" multiline={true}>{overlayDetail}</TextLabel>
+								{/if}
+								{#if receiving}
+									<ProgressBar fraction={receiving.received / receiving.total} label={`${megabytes(receiving.received)} / ${megabytes(receiving.total)} MB`} />
+								{/if}
+							</div>
 						{/if}
 						{#if $document.renderStatus === "Partial"}
 							<div class="render-status-outline"></div>
@@ -841,10 +886,14 @@
 									fill: var(--color-data-vector);
 								}
 
-								.color-raster {
-									fill: var(--color-data-raster);
+								.color-graphic {
+									fill: var(--color-data-graphic);
 								}
 							}
+						}
+
+						.ribbon-button {
+							margin: 0;
 						}
 
 						.separator {
@@ -971,15 +1020,31 @@
 							position: absolute;
 							inset: 0;
 							display: flex;
+							flex-direction: column;
+							gap: 8px;
 							align-items: center;
 							justify-content: center;
 							pointer-events: none;
 							opacity: 0;
 							transition: opacity 0.5s ease;
 
+							.progress-bar {
+								flex: 0 0 auto;
+								width: 240px;
+							}
+
+							.overlay-detail {
+								max-width: 320px;
+								text-align: center;
+							}
+
 							&.show {
 								opacity: 1;
-								animation: loading-overlay-fade-in 0.5s ease 0.5s both;
+								transition: none;
+
+								> * {
+									animation: loading-overlay-fade-in 0.5s ease 0.5s both;
+								}
 							}
 
 							&.opaque {

@@ -73,19 +73,16 @@ fn token_color(token: &str) -> Option<SRGBA8> {
 		return Some(SRGBA8::new_opaque(value, value, value));
 	}
 	let (name, dim) = token.strip_suffix("-dim").map_or((token, false), |name| (name, true));
-	let data_type = match name {
-		"general" => DataType::General,
-		"number" => DataType::Number,
-		"artboard" => DataType::Artboard,
-		"graphic" => DataType::Graphic,
-		"raster" => DataType::Raster,
-		"vector" => DataType::Vector,
-		"color" => DataType::Color,
-		"gradient" => DataType::Gradient,
-		"typography" => DataType::Typography,
-		"invalid" => DataType::Invalid,
+	let [bright, dimmed] = match name {
+		"general" => data_type_colors(DataType::General),
+		"number" => data_type_colors(DataType::Number),
+		"artboard" => data_type_colors(DataType::Artboard),
+		"graphic" => data_type_colors(DataType::Graphic),
+		"vector" => data_type_colors(DataType::Vector),
+		"sampler" => data_type_colors(DataType::Sampler),
+		"typography" => data_type_colors(DataType::Typography),
+		"invalid" => data_type_colors(DataType::Invalid),
 		_ => return None,
 	};
-	let [bright, dimmed] = data_type_colors(data_type);
 	Some(if dim { dimmed } else { bright })
 }

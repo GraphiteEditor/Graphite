@@ -9,7 +9,7 @@ use graphene_std::application_io::Texture;
 use graphene_std::blending_nodes::effects::{blur, drop_shadow};
 use graphene_std::graphic::{IntoGraphicList, extend};
 use graphene_std::list::{Item, List};
-use graphene_std::math_nodes::{color_value, gradient_value};
+use graphene_std::math_nodes::{color, gradient};
 use graphene_std::raster_nodes::std_nodes::noise_pattern;
 use graphene_std::renderer::{Render, RenderParams, RenderSvgSegmentList, SvgRender};
 use graphene_std::vector::style::RenderMode;
@@ -51,7 +51,7 @@ async fn clipped_stack(base: Base, effect: ProtoNodeIdentifier) -> List<Graphic>
 	let red = Color::from_rgbaf32_unchecked(1., 0., 0., 1.);
 
 	match base {
-		Base::ImageLayer => editor.create_raster_image(Image::new(80, 80, blue), Some((90., 90.))).await,
+		Base::ImageLayer => editor.create_raster_image(PixelGrid::new(80, 80, blue), Some((90., 90.))).await,
 		Base::VectorLayer | Base::Group => {
 			editor.select_primary_color(blue).await;
 			editor.select_secondary_color(blue).await;
@@ -124,7 +124,7 @@ fn assert_clip(name: &str, graphic: &Graphic, blurred: bool) {
 	let size = UVec2::new(256, 256);
 	let executor = gpu_executor();
 	let texture = executor
-		.render_vello(size, DAffine2::IDENTITY, &mut |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()))
+		.render_vello(size, DAffine2::IDENTITY, &mut |scene| graphic.render_to(scene, DAffine2::IDENTITY, &RenderParams::default()))
 		.expect("the clip renders");
 	let pixels = executor.read_texture_pixels(&texture).expect("the render reads back");
 	let pixel = |x: u32, y: u32| -> [u8; 4] {
@@ -167,8 +167,8 @@ async fn add_clipped_endless_layer(editor: &mut EditorTestUtils, endless: Endles
 	editor.handle_message(DocumentMessage::CreateEmptyFolder).await;
 	let layer = editor.get_selected_layer().await.expect("the new layer is selected");
 	let node = match endless {
-		Endless::Color => color_value::IDENTIFIER,
-		Endless::Gradient => gradient_value::IDENTIFIER,
+		Endless::Color => color::IDENTIFIER,
+		Endless::Gradient => gradient::IDENTIFIER,
 		Endless::NoisePattern => noise_pattern::IDENTIFIER,
 	};
 	let node_type = DefinitionIdentifier::ProtoNode(node);

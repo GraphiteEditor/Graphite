@@ -119,7 +119,11 @@ pub(super) fn write_document_contents(container: &AnyContainer, document: &Docum
 pub(super) const SAVED_STATE_PATH: &str = "saved-state";
 pub(super) const UNSAVED: &str = "unsaved";
 
+/// Claims and decodes a stored document, unless another window holds it.
 pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id: DocumentId, resources: ResourcesHandle) -> Message {
+	if !store.locks().claim(document_id).await {
+		return PortfolioMessage::StoredDocumentHeld { document_id }.into();
+	}
 	let mut saved_state = None;
 	let (document, gdd) = match store.open_existing(document_key(document_id)).await {
 		Ok(Some(container)) => {
@@ -183,6 +187,17 @@ pub(super) async fn remove_stored_document(store: DocumentStoreHandle, document_
 	}
 	store.locks().release(document_id);
 	Message::NoOp
+}
+
+/// Removes a document this window has not decoded, unless another window holds it and closes it there.
+pub(super) async fn remove_undecoded_document(store: DocumentStoreHandle, document_id: DocumentId) -> Message {
+	if let Err(error) = store.begin_removal(document_key(document_id)).await {
+		log::error!("Marking the stored document {document_id:?} for removal failed: {error}");
+	}
+	if !store.locks().claim(document_id).await {
+		return Message::NoOp;
+	}
+	remove_stored_document(store, document_id).await
 }
 
 /// Opens empty in-memory storage for a document another window writes, which fills it once it joins that window's room.

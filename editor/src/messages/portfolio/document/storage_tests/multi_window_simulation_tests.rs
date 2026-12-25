@@ -108,7 +108,8 @@ fn restore_in_two_windows(seed: u64, kill: Option<usize>) -> (Vec<Window>, Persi
 	(windows, state, locks)
 }
 
-/// Every saved document is decoded in exactly one window, which holds its lock, and every window keeps all of them as tabs.
+/// A decoded document is written by one window, which holds its lock, no lock is held without that, each window's
+/// active document is decoded, and every window keeps all saved documents as tabs.
 fn assert_documents_shared_out(windows: &[Window], state: &PersistedState, locks: &MemoryLockManager, seed: u64) {
 	let saved = state.documents.iter().map(|info| info.id).collect::<HashSet<_>>();
 	let holders = locks.holders();
@@ -122,7 +123,15 @@ fn assert_documents_shared_out(windows: &[Window], state: &PersistedState, locks
 		let tabs = window.portfolio().document_ids().collect::<HashSet<_>>();
 		assert_eq!(tabs, saved, "seed {seed}: a window lost tabs of documents another window holds");
 	}
-	assert_eq!(decoded, saved, "seed {seed}: the windows together should decode every saved document");
+	let locked = holders.keys().copied().collect::<HashSet<_>>();
+	assert_eq!(locked, decoded, "seed {seed}: a window holds the lock of a document it does not write");
+	for window in windows {
+		let active = window.portfolio().active_document_id;
+		assert!(
+			active.is_some_and(|id| window.portfolio().documents.contains_key(&id)),
+			"seed {seed}: the active document is not decoded"
+		);
+	}
 }
 
 #[tokio::test]
@@ -134,7 +143,7 @@ async fn windows_starting_together_decode_only_documents_they_hold() {
 }
 
 #[tokio::test]
-async fn the_remaining_window_takes_over_the_documents_of_one_that_went_away() {
+async fn the_remaining_window_keeps_the_documents_of_one_that_went_away() {
 	for seed in 0..64 {
 		let kill_at = Schedule(seed | 1).below(60);
 		let (windows, state, locks) = restore_in_two_windows(seed, Some(kill_at));
@@ -598,6 +607,11 @@ async fn closing_a_loading_document_closes_it_for_a_waiting_window() {
 	let writer = &mut windows[0];
 	writer.editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
 	writer.editor.run_queued_task(&writer.spawner);
+	// The decode claims the document, then waits on the store
+	while !locks.holders().contains_key(&document_id) {
+		let decode = *writer.spawner.runnable().first().expect("the decode is queued");
+		let _ = writer.editor.step_queued_task(&writer.spawner, decode);
+	}
 	let waiting = &mut windows[1];
 	waiting.editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
 	while waiting.editor.run_queued_task(&waiting.spawner).is_some() {}
@@ -672,11 +686,13 @@ async fn opening_the_link_of_a_document_shared_elsewhere_selects_its_tab() {
 	let locks = MemoryLockManager::default();
 	let mut windows = open_windows(store.clone(), &locks, 2);
 	let (shared, other) = (state.documents[0].id, state.documents[1].id);
-	for index in 0..2 {
-		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
-		run_schedule(&mut windows, 0, None);
-	}
+	windows[0].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	settle(&mut windows);
+	windows[0].editor.dispatch(PortfolioMessage::SelectDocument { document_id: other });
 	windows[0].editor.dispatch(PortfolioMessage::SelectDocument { document_id: shared });
+	settle(&mut windows);
+	windows[1].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	settle(&mut windows);
 	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id: other });
 	settle(&mut windows);
 

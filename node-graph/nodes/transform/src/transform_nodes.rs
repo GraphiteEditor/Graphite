@@ -6,13 +6,13 @@ use core_types::math::spread::spread_factors;
 use core_types::transform::{ApplyTransform, ScaleType, Transform};
 use core_types::{ATTR_TRANSFORM, CloneVarArgs, Context, Ctx, ExtractAll, InjectFootprint, Interrupt, ModifyFootprint, OwnedContextImpl};
 use glam::{DAffine2, DMat2, DVec2};
-use graphic_types::raster_types::{CPU, GPU, Raster};
+use graphic_types::raster_types::{Brushwork, Image};
 use graphic_types::{Artboard, Generator, Graphic, Vector};
 use vector_types::Gradient;
 
 /// Applies the specified transform to the input content.
 #[node_macro::node(
-	category("Transform"),
+	category("Transform", 1, 1),
 	keywords("Move", "Rotate", "Scale", "Translate", "Resize", "Skew", "Shear", "Free Transform", "Offset", "Xform"),
 	icon("NodeTransform")
 )]
@@ -25,8 +25,8 @@ fn transform<T: Send + 'static>(
 		Context -> Item<Graphic>,
 		Context -> Item<String>,
 		Context -> Item<Vector>,
-		Context -> Item<Raster<CPU>>,
-		Context -> Item<Raster<GPU>>,
+		Context -> Item<Image>,
+		Context -> Item<Brushwork>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Generator>,
@@ -104,7 +104,7 @@ fn transform_list<T: Send + 'static>(
 /// Resets the desired components of the input transform to their default values. If all components are reset, the output will be set to the identity transform.
 /// Shear is represented jointly by rotation and scale, so resetting both will also remove any shear.
 #[node_macro::node(
-	category("Transform"),
+	category("Transform", 1, 2),
 	keywords(
 		"Clear Transform",
 		"Clear Rotation",
@@ -131,16 +131,7 @@ fn transform_list<T: Send + 'static>(
 fn reset_transform<T>(
 	_: impl Ctx,
 	/// The content whose own transform is reset, leaving the geometry inside it untouched.
-	#[implementations(
-		Graphic,
-		Vector,
-		Raster<CPU>,
-		Raster<GPU>,
-		Color,
-		Gradient,
-		Generator,
-		String,
-	)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, Generator, String)]
 	content: Item<T>,
 	/// Whether to move the content back to the origin, keeping its rotation and scale.
 	#[default(true)]
@@ -177,23 +168,14 @@ fn reset_transform<T>(
 
 /// Overwrites the transform of the input content with the specified transform.
 #[node_macro::node(
-	category("Transform"),
+	category("Transform", 1, 4),
 	keywords("Set Transform", "Overwrite Transform", "Replace Xform", "Set Xform", "Overwrite Xform"),
 	icon("NodeReplaceTransform")
 )]
 fn replace_transform<T>(
 	_: impl Ctx + InjectFootprint,
 	/// The content whose existing transform is discarded.
-	#[implementations(
-		Graphic,
-		Vector,
-		Raster<CPU>,
-		Raster<GPU>,
-		Color,
-		Gradient,
-		Generator,
-		String,
-	)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, Generator, String)]
 	content: Item<T>,
 	/// The transform to give the content, placing it within its surroundings as though it had never been transformed.
 	transform: Item<DAffine2>,
@@ -206,11 +188,11 @@ fn replace_transform<T>(
 }
 
 /// Obtains the transform of the input content.
-#[node_macro::node(category("Transform"), keywords("Get Transform", "Get Xform"), icon("NodeExtractTransform"), path(core_types::vector))]
+#[node_macro::node(category("Transform", 1, 5), keywords("Get Transform", "Get Xform"), icon("NodeExtractTransform"), path(core_types::vector))]
 fn extract_transform<T: Send>(
 	_: impl Ctx,
 	/// The content to read the transform from. Content that has never been transformed gives the identity transform.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, Generator, String, Artboard)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, Generator, String, Artboard)]
 	content: Item<T>,
 ) -> Item<DAffine2> {
 	Item::new_from_element(content.attribute_cloned_or_default(ATTR_TRANSFORM))
@@ -226,7 +208,7 @@ pub enum InvertTransformError {
 
 /// Produces the inverse of the input transform, which is the transform that undoes the effect of the original transform.
 #[node_macro::node(
-	category("Transform"),
+	category("Transform", 2, 1),
 	keywords("Inverse Transform", "Invert Matrix", "Inverse Matrix", "Invert Xform", "Inverse Xform"),
 	icon("NodeInvertTransform")
 )]
@@ -249,7 +231,7 @@ fn invert_transform(
 
 /// Extracts the translation component from the input transform.
 #[node_macro::node(
-	category("Transform"),
+	category("Transform", 2, 2),
 	keywords(
 		"Separate Transform",
 		"Extract Transform",
@@ -279,7 +261,7 @@ fn decompose_translation(
 
 /// Extracts the rotation component (in degrees) from the input transform.
 #[node_macro::node(
-	category("Transform"),
+	category("Transform", 2, 3),
 	keywords(
 		"Separate Transform",
 		"Extract Transform",
@@ -305,7 +287,7 @@ fn decompose_rotation(
 /// **Magnitude** returns the visual length of each axis (always positive, includes any skew contribution).
 /// **Pure** returns the isolated scale factors with rotation and skew stripped away (can be negative for flipped axes).
 #[node_macro::node(
-	category("Transform"),
+	category("Transform", 2, 4),
 	keywords(
 		"Separate Transform",
 		"Extract Transform",
@@ -339,7 +321,7 @@ fn decompose_scale(
 
 /// Extracts the skew angle (in degrees) from the input transform.
 #[node_macro::node(
-	category("Transform"),
+	category("Transform", 2, 5),
 	keywords(
 		"Extract Transform",
 		"Separate Transform",
@@ -366,7 +348,7 @@ fn decompose_skew(
 
 /// Rotates every item of the content about its origin by its own angle, selected from along a chosen range.
 #[node_macro::node(
-	category("Transform"),
+	category("Transform", 3, 1),
 	keywords("Randomize Transforms", "Assign Rotations", "Randomize Rotations", "Vary Angles", "Assign Angles", "Randomize Angles", "Randomize Xforms"),
 	icon("NodeVaryRotations"),
 	version(2),
@@ -375,7 +357,7 @@ fn decompose_skew(
 fn vary_rotations<T: Send>(
 	_: impl Ctx,
 	/// The content with items to rotate individually.
-	#[implementations(List<Graphic>, List<Vector>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Generator>, List<String>)]
+	#[implementations(List<Graphic>, List<Vector>, List<Image>, List<Color>, List<Gradient>, List<Generator>, List<String>)]
 	content: List<T>,
 	/// The lower end of the range of angles given to the items.
 	#[unit("°")]
@@ -426,7 +408,7 @@ fn vary_rotations<T: Send>(
 
 /// Scales every item of the content about its origin by its own factor, selected from along a chosen range.
 #[node_macro::node(
-	category("Transform"),
+	category("Transform", 3, 2),
 	keywords("Randomize Transforms", "Assign Scales", "Randomize Scales", "Vary Sizes", "Assign Sizes", "Randomize Sizes", "Randomize Xforms"),
 	icon("NodeVaryScales"),
 	footprint_invariant
@@ -434,7 +416,7 @@ fn vary_rotations<T: Send>(
 fn vary_scales<T: Send>(
 	_: impl Ctx,
 	/// The content with items to scale individually.
-	#[implementations(List<Graphic>, List<Vector>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Generator>, List<String>)]
+	#[implementations(List<Graphic>, List<Vector>, List<Image>, List<Color>, List<Gradient>, List<Generator>, List<String>)]
 	content: List<T>,
 	/// The lower end of the range of scale factors given to the items.
 	#[unit("x")]

@@ -367,11 +367,20 @@ mod editor_commands {
 	}
 
 	/// Send new viewport info to the backend
-	fn update_viewport(x: f64, y: f64, width: f64, height: f64, scale: f64) -> Message {
-		ViewportMessage::Update { x, y, width, height, scale }.into()
+	fn update_viewport(x: f64, y: f64, width: f64, height: f64, scale: f64, inset_x: f64, inset_y: f64) -> Message {
+		ViewportMessage::Update {
+			x,
+			y,
+			width,
+			height,
+			scale,
+			inset: (inset_x, inset_y),
+		}
+		.into()
 	}
 
-	/// Mouse movement within the screenspace bounds of the viewport
+	/// Mouse movement within the screenspace bounds of the viewport.
+	/// The `earlier_samples` are the x, y, and time of each position passed through on the way there, and for a pen also its pressure, tilt x, tilt y, twist, and tangential pressure.
 	fn on_mouse_move(
 		x: f64,
 		y: f64,
@@ -384,6 +393,7 @@ mod editor_commands {
 		twist: Option<f64>,
 		tangential: Option<f64>,
 		eraser: bool,
+		earlier_samples: Vec<f64>,
 	) -> Message {
 		let editor_mouse_state = EditorPointerState {
 			time,
@@ -397,8 +407,31 @@ mod editor_commands {
 			eraser,
 			..EditorPointerState::from_keys_and_editor_position(mouse_keys, (x, y).into())
 		};
+
+		let values_per_sample = if pressure.is_some() { 8 } else { 3 };
+		let earlier = earlier_samples
+			.chunks_exact(values_per_sample)
+			.map(|sample| {
+				let value = |index: usize| sample.get(index).copied();
+				EditorPointerState {
+					editor_position: (sample[0], sample[1]).into(),
+					time: value(2),
+					pressure: value(3),
+					tilt: value(4).zip(value(5)).map(Into::into),
+					twist: value(6),
+					wheel: value(7),
+					..editor_mouse_state
+				}
+			})
+			.collect();
+
 		let modifier_keys = ModifierKeys::from_bits(modifiers).expect("Invalid modifier keys");
-		InputPreprocessorMessage::PointerMove { editor_mouse_state, modifier_keys }.into()
+		InputPreprocessorMessage::PointerMove {
+			editor_mouse_state,
+			modifier_keys,
+			earlier,
+		}
+		.into()
 	}
 
 	/// Mouse scrolling within the screenspace bounds of the viewport
@@ -438,6 +471,36 @@ mod editor_commands {
 		};
 		let modifier_keys = ModifierKeys::from_bits(modifiers).expect("Invalid modifier keys");
 		InputPreprocessorMessage::PointerDown { editor_mouse_state, modifier_keys }.into()
+	}
+
+	/// A mouse button pressed on the UI outside the viewport is being dragged from there, for the editor to follow until its release
+	fn on_mouse_held(
+		x: f64,
+		y: f64,
+		mouse_keys: u8,
+		modifiers: u8,
+		time: Option<f64>,
+		pressure: Option<f64>,
+		tilt_x: Option<f64>,
+		tilt_y: Option<f64>,
+		twist: Option<f64>,
+		tangential: Option<f64>,
+		eraser: bool,
+	) -> Message {
+		let editor_mouse_state = EditorPointerState {
+			time,
+			pressure,
+			tilt: match (tilt_x, tilt_y) {
+				(Some(tilt_x), Some(tilt_y)) => Some((tilt_x, tilt_y).into()),
+				_ => None,
+			},
+			twist,
+			wheel: tangential,
+			eraser,
+			..EditorPointerState::from_keys_and_editor_position(mouse_keys, (x, y).into())
+		};
+		let modifier_keys = ModifierKeys::from_bits(modifiers).expect("Invalid modifier keys");
+		InputPreprocessorMessage::PointerHeld { editor_mouse_state, modifier_keys }.into()
 	}
 
 	/// A mouse button released
@@ -694,6 +757,11 @@ mod editor_commands {
 			skip_adding_history_step: false,
 		}
 		.into()
+	}
+
+	/// The user turned to the UI outside the canvas, or a press being followed was lost, which drops a new node that's following the pointer in the node graph.
+	fn leave_canvas() -> Message {
+		NodeGraphMessage::CancelPlacingNode.into()
 	}
 
 	/// A left press landed on a ruler, or on the square where they meet, to drag out a guide or the zero coordinate of the rulers.

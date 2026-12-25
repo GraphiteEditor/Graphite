@@ -44,8 +44,11 @@ impl LayoutHolder for MenuBarMessageHandler {
 		let node_graph_open = availability.node_graph_open;
 		let has_selected_nodes = availability.has_selected_nodes;
 		let has_selected_visible_layers = availability.has_selected_visible_layers;
+		#[cfg(debug_assertions)]
 		let message_logging_verbosity_off = self.message_logging_verbosity == MessageLoggingVerbosity::Off;
+		#[cfg(debug_assertions)]
 		let message_logging_verbosity_names = self.message_logging_verbosity == MessageLoggingVerbosity::Names;
+		#[cfg(debug_assertions)]
 		let message_logging_verbosity_contents = self.message_logging_verbosity == MessageLoggingVerbosity::Contents;
 
 		let about = MenuListEntry::new("About Graphite…")
@@ -252,27 +255,27 @@ impl LayoutHolder for MenuBarMessageHandler {
 							.icon(if self.rulers_visible { "CheckboxChecked" } else { "CheckboxUnchecked" })
 							.tooltip_shortcut(action_shortcut!(PortfolioMessageDiscriminant::ToggleRulers))
 							.on_commit(|_| PortfolioMessage::ToggleRulers.into())
-							.disabled(no_active_document),
+							.disabled(no_active_document || node_graph_open),
 						MenuListEntry::new("Guides")
 							.label("Guides")
 							.icon(if self.guides_visible { "CheckboxChecked" } else { "CheckboxUnchecked" })
 							.tooltip_description("Shows the guide lines dragged out of the rulers. Drag one back into the ruler running along it to delete it.")
 							.tooltip_shortcut(action_shortcut!(GuideMessageDiscriminant::ToggleVisibility))
 							.on_commit(|_| GuideMessage::ToggleVisibility.into())
-							.disabled(no_active_document),
+							.disabled(no_active_document || node_graph_open),
 						MenuListEntry::new("Lock Guides")
 							.label("Lock Guides")
 							.icon(if self.guides_locked { "CheckboxChecked" } else { "CheckboxUnchecked" })
 							.tooltip_description("Keeps the guides from being moved, so pressing on one works on the artwork beneath it.")
 							.tooltip_shortcut(action_shortcut!(GuideMessageDiscriminant::ToggleLocked))
 							.on_commit(|_| GuideMessage::ToggleLocked.into())
-							.disabled(no_active_document),
+							.disabled(no_active_document || node_graph_open),
 						MenuListEntry::new("Clear Guides")
 							.label("Clear Guides")
 							.icon("Trash")
 							.tooltip_description("Deletes every guide in the document.")
 							.on_commit(|_| GuideMessage::DeleteAll.into())
-							.disabled(no_active_document || !self.has_guides),
+							.disabled(no_active_document || node_graph_open || !self.has_guides),
 					],
 				])
 				.widget_instance(),
@@ -362,6 +365,7 @@ impl LayoutHolder for MenuBarMessageHandler {
 							.into()
 						}),
 					],
+					#[cfg(debug_assertions)]
 					vec![MenuListEntry::new("Developer Debug").label("Developer Debug").icon("Code").children(vec![
 						vec![
 							MenuListEntry::new("Print Trace Logs")

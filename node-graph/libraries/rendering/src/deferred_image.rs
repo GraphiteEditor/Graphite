@@ -3,7 +3,7 @@
 //! Content with an effect no filter can carry out or a paint SVG only approximates (like a gradient of Apollonian circles), and a backdrop whose copy in markup would nest,
 //! are drawn as images in place of markup. Placeholders stand in for each until it's resolved, leaving an SVG that never is short of those effects.
 
-use crate::renderer::{CanvasImage, Render, RenderOutputType, RenderParams, RenderSvgSegmentList, SvgRender, format_transform_matrix, render_raster_cpu_image_svg};
+use crate::renderer::{CanvasImage, Render, RenderOutputType, RenderParams, RenderSvgSegmentList, SvgRender, format_transform_matrix, render_image_svg};
 use crate::vello_scene_builder::{MAX_EFFECTS_AREA_PER_VIEWPORT_AREA, VelloSceneBuilder};
 use core_types::Color;
 use core_types::blending::BlendMode;
@@ -14,7 +14,7 @@ use core_types::transform::Footprint;
 use glam::{DAffine2, DVec2, UVec2};
 use graphic_types::Graphic;
 use graphic_types::effects::EffectCapture;
-use graphic_types::raster_types::{CPU, Raster};
+use graphic_types::raster_types::Image;
 use kurbo::{Affine, BezPath};
 use std::sync::Arc;
 use vello_gpu::peniko::Fill;
@@ -31,7 +31,7 @@ pub(crate) fn budgeted_resolution(area: DVec2, view_area: f64, max_pixels: f64) 
 
 /// The image pixels covering the part of a user-space region in a view that `document_to_view` maps the document into, spanning `view_size` pixels grown by `margin` in document pixels, with at most `max_pixels` across or down and a budget of the view's area.
 /// Returns the transform placing the image's unit square in user space, the transform mapping the document into its pixels, and how many pixels it has, or `None` if none of it lies in view.
-fn image_layout(user_to_document: DAffine2, bounds: [DVec2; 2], margin: f64, document_to_view: DAffine2, view_size: DVec2, max_pixels: u32) -> Option<(DAffine2, DAffine2, UVec2)> {
+pub(crate) fn image_layout(user_to_document: DAffine2, bounds: [DVec2; 2], margin: f64, document_to_view: DAffine2, view_size: DVec2, max_pixels: u32) -> Option<(DAffine2, DAffine2, UVec2)> {
 	let user_to_view = document_to_view * user_to_document;
 	if !user_to_view.matrix2.determinant().is_normal() || !user_to_view.is_finite() {
 		return None;
@@ -151,12 +151,12 @@ impl EffectMap {
 	pub fn draw(&self, scene: &mut VelloSceneBuilder, layout: &EffectMapLayout) {
 		scene.capture_next_effects(self.capture);
 		self.content
-			.render_to_vello(scene, self.content_to_document, &image_render_params(&self.render_params, layout.document_to_pixels, layout.size));
+			.render_to(scene, self.content_to_document, &image_render_params(&self.render_params, layout.document_to_pixels, layout.size));
 	}
 }
 
 /// Replaces the placeholder for a map in `svg` with the `map` the GPU rendered, as a filter image of its coverage in alpha.
-pub fn substitute_effect_map(svg: &mut String, placement: &EffectMapPlacement, map: &Raster<CPU>) {
+pub fn substitute_effect_map(svg: &mut String, placement: &EffectMapPlacement, map: &Image) {
 	let (opening, closing) = map_markers(placement.id);
 	let Some(span) = marked_span(svg, &opening, &closing) else { return };
 
@@ -251,18 +251,18 @@ where
 {
 	fn draw_first(&self, count: usize, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
 		if count >= self.len() {
-			return self.render_to_vello(scene, transform, render_params);
+			return self.render_to(scene, transform, render_params);
 		}
 
 		let first: List<T> = (0..count).filter_map(|index| self.clone_item(index)).collect();
-		first.render_to_vello(scene, transform, render_params);
+		first.render_to(scene, transform, render_params);
 	}
 }
 
 impl DrawnItems for Graphic {
 	fn draw_first(&self, count: usize, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
 		if count > 0 {
-			self.render_to_vello(scene, transform, render_params);
+			self.render_to(scene, transform, render_params);
 		}
 	}
 }
@@ -336,7 +336,7 @@ impl DeferredImage {
 		let image_params = |render_params: &RenderParams| image_render_params(render_params, layout.document_to_pixels, layout.size);
 
 		match &self.content {
-			DeferredContent::Item(content) => content.render_to_vello(scene, self.user_to_document, &image_params(&self.render_params)),
+			DeferredContent::Item(content) => content.render_to(scene, self.user_to_document, &image_params(&self.render_params)),
 			DeferredContent::Beneath { clip, drawn } => {
 				// A clip rather than a layer, within which content reading what lies beneath it would find nothing
 				if let Some(clip) = clip {
@@ -357,7 +357,7 @@ impl DeferredImage {
 
 /// Replaces the markup standing in for an item of deferred content in `svg` with the `image` the GPU rendered of it, adding the image to `image_data` if it's drawn to a canvas.
 /// Markup repeated in each layer of an ancestor's effects stands in for the content once in each.
-pub fn substitute_deferred_image(svg: &mut String, image_data: &mut Vec<(u64, CanvasImage)>, placement: &DeferredImagePlacement, image: &Raster<CPU>) {
+pub fn substitute_deferred_image(svg: &mut String, image_data: &mut Vec<(u64, CanvasImage)>, placement: &DeferredImagePlacement, image: &Image) {
 	let (opening, closing) = image_markers(placement.id);
 	if marked_span(svg, &opening, &closing).is_none() {
 		return;
@@ -380,11 +380,11 @@ pub fn substitute_deferred_image(svg: &mut String, image_data: &mut Vec<(u64, Ca
 	// A mask goes on a group taking the image's opacity and blend mode, which still blends with what lies beneath
 	let markup = match &placement.mask {
 		Some(mask) => {
-			render_raster_cpu_image_svg(image, placement.transform, 1., BlendMode::Normal, &mut render, &render_params);
+			render_image_svg(image, placement.transform, 1., BlendMode::Normal, &mut render, &render_params);
 			format!(r#"<g mask="{mask}"{opacity}{style}>{}</g>"#, render.svg.to_svg_string())
 		}
 		None => {
-			render_raster_cpu_image_svg(image, placement.transform, placement.opacity, placement.blend_mode, &mut render, &render_params);
+			render_image_svg(image, placement.transform, placement.opacity, placement.blend_mode, &mut render, &render_params);
 			render.svg.to_svg_string()
 		}
 	};

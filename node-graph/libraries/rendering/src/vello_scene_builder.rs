@@ -1,10 +1,13 @@
-use crate::to_peniko::BlendModeExt;
+use crate::backend::{self, EffectsGroup, GlyphPaintMode, GlyphRun, GroupArea, GroupBounds, Paint, PixelSurface, RenderBackend};
+use crate::renderer::{transform_is_invertible, vello_gradient_paint};
+use crate::to_peniko::{BlendModeExt, ToPenikoColor};
+use core_types::color::SRGBA8;
 use glam::{DAffine2, DMat2, DVec2, UVec2};
 use graphene_hash::CacheHash;
 use graphic_types::effect_layers::{EffectLayers, LayerPart, is_pixel_filter};
 use graphic_types::effects::{BEVEL_SLOPE_TEXELS_PER_STENCIL, EffectCapture, bevel_span, grow_and_tent, outline_extents};
 use graphic_types::generator::GeneratorPattern;
-use graphic_types::raster_types::{CPU, Raster, Texture};
+use graphic_types::raster_types::{self, Texture};
 use graphic_types::resampling::EffectFrame;
 use graphic_types::{Adjustment, BevelTechnique, EffectOperation, Effects, GlowTechnique};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke};
@@ -73,6 +76,14 @@ pub struct VelloSceneBuilder<'a> {
 	drawing_effects_content: bool,
 	/// Whether the scene is an effects group's coarse content (see [`Self::drawing_coarse_content`]).
 	drawing_coarse_content: bool,
+	/// Caches the outlines of glyph runs drawn natively. A scene without it can't draw glyph runs.
+	glyph_resources: Option<&'a dyn GlyphResources>,
+}
+
+/// Lends out the renderer's resources that glyph runs cache their outlines in.
+pub trait GlyphResources: Sync {
+	/// Calls `draw` with the resources, held exclusively until it returns.
+	fn with_resources(&self, draw: &mut dyn FnMut(&mut vello_gpu::Resources));
 }
 
 /// Renders the content of a scene's effects groups offscreen and carries out their effects, while the scene is drawn.
@@ -175,9 +186,9 @@ impl<'b> From<&'b PencilGradient> for SceneBrush<'b> {
 pub enum SceneImage {
 	/// Straight-alpha RGBA8 pixels in CPU memory, identified by their blob's ID so the renderer uploads them once.
 	Pixels(peniko::ImageData),
-	/// A CPU raster's straight-alpha linear pixels, identified by their buffer's ID so the renderer uploads them once.
+	/// An image's straight-alpha linear pixels, identified by their buffer's ID so the renderer uploads them once.
 	/// The adjustments, if any, are carried out on its pixels before they are sampled.
-	Raster { raster: Raster<CPU>, adjustments: Vec<Adjustment> },
+	Raster { raster: raster_types::Image, adjustments: Vec<Adjustment> },
 	/// Straight-alpha pixels in a GPU texture.
 	Texture(Texture),
 	/// Premultiplied pixels of an effects group's result, rendered for this scene.
@@ -263,6 +274,7 @@ impl<'a> VelloSceneBuilder<'a> {
 			drawing: true,
 			drawing_effects_content: false,
 			drawing_coarse_content: false,
+			glyph_resources: None,
 		}
 	}
 
@@ -294,6 +306,17 @@ impl<'a> VelloSceneBuilder<'a> {
 	/// Whether the scene drew all its content, rather than stopping at content reading past its edges.
 	pub fn drew_everything(&self) -> bool {
 		self.drawing
+	}
+
+	/// Draws glyph runs natively, caching their outlines in `resources`.
+	pub fn with_glyph_resources(mut self, resources: &'a dyn GlyphResources) -> Self {
+		self.glyph_resources = Some(resources);
+		self
+	}
+
+	/// Whether [`Self::draw_glyphs`] can draw, which needs glyph resources.
+	pub fn can_draw_glyphs(&self) -> bool {
+		self.glyph_resources.is_some()
 	}
 
 	/// Has the next effects group drawn output the coverage `capture` names in place of its result, leaving the groups drawn within it as they are.
@@ -353,10 +376,7 @@ impl<'a> VelloSceneBuilder<'a> {
 
 	/// The tolerance Vello GPU expands a stroke drawn with `transform` at, so a stroke outline expanded at it fills identically.
 	pub fn stroke_tolerance(&self, transform: Affine) -> f64 {
-		// Matches `vello_common::flatten::stroke`, including its use of the diagonal coefficients as the scale
-		const TOLERANCE: f64 = 0.25;
-		let [a, _, _, d, _, _] = (self.view * transform).as_coeffs();
-		TOLERANCE / a.abs().max(d.abs()).max(1.)
+		backend::stroke_tolerance(to_daffine(self.view * transform))
 	}
 
 	/// Fills a shape given in the space of `transform`, with the brush placed by `transform * brush_transform`.
@@ -386,6 +406,44 @@ impl<'a> VelloSceneBuilder<'a> {
 		self.scene.set_stroke(stroke.clone());
 		self.scene.set_paint_transform(brush_transform.unwrap_or(Affine::IDENTITY) * paint_to_brush);
 		self.scene.stroke_path(&finite_path(&shape.to_path(SHAPE_TOLERANCE)));
+	}
+
+	/// Draws a run of glyphs positioned in the space of `transform`, with the brush placed by `transform * brush_transform`.
+	/// Draws nothing without glyph resources, which [`Self::can_draw_glyphs`] tells.
+	fn draw_glyphs<'b>(&mut self, run: &GlyphRun, mode: GlyphPaintMode, transform: Affine, brush: impl Into<SceneBrush<'b>>, brush_transform: Option<Affine>) {
+		if !self.drawing {
+			return;
+		}
+		let Some(glyph_resources) = self.glyph_resources else {
+			log::error!("A scene without glyph resources was asked to draw glyphs");
+			return;
+		};
+		let Some(paint_to_brush) = self.set_paint(brush.into()) else { return };
+
+		self.scene.set_transform(self.view * transform);
+		self.scene.set_fill_rule(Fill::NonZero);
+		self.scene.set_paint_transform(brush_transform.unwrap_or(Affine::IDENTITY) * paint_to_brush);
+		if let GlyphPaintMode::Stroke(stroke) = mode {
+			self.scene.set_stroke(stroke.clone());
+		}
+
+		let scene = &mut self.scene;
+		glyph_resources.with_resources(&mut |resources| {
+			// Unhinted, so outlines keep their shapes at every zoom like the rest of the artwork
+			let glyph_run = (scene.glyph_run(resources, run.font))
+				.font_size(run.font_size)
+				.normalized_coords(run.normalized_coords)
+				.glyph_transform(to_affine(run.glyph_transform))
+				.hint(false);
+
+			let drawn = match mode {
+				GlyphPaintMode::Fill => glyph_run.fill_glyphs(run.glyphs.iter().copied()),
+				GlyphPaintMode::Stroke(_) => glyph_run.stroke_glyphs(run.glyphs.iter().copied()),
+			};
+			if let Err(error) = drawn {
+				log::warn!("Some glyphs failed to draw: {error:?}");
+			}
+		});
 	}
 
 	/// Fills the whole scene, which is how content without bounds (like a color or gradient layer) paints, with the brush placed by `brush_transform` in the space of the drawn content.
@@ -500,8 +558,8 @@ impl<'a> VelloSceneBuilder<'a> {
 		self.draw_image_source(source, image.sampler, transform * texture_to_image, texture_size);
 	}
 
-	/// Draws a CPU raster's rectangle of pixels with `adjustments` carried out on them, from the origin to its width and height, placed by `transform`.
-	pub fn draw_raster(&mut self, raster: Raster<CPU>, adjustments: Vec<Adjustment>, sampler: peniko::ImageSampler, transform: Affine) {
+	/// Draws an image's rectangle of pixels with `adjustments` carried out on them, from the origin to its width and height, placed by `transform`.
+	pub fn draw_raster(&mut self, raster: raster_types::Image, adjustments: Vec<Adjustment>, sampler: peniko::ImageSampler, transform: Affine) {
 		if !self.drawing {
 			return;
 		}
@@ -655,6 +713,13 @@ impl<'a> VelloSceneBuilder<'a> {
 		// Effects relative to the content's extent take its frame, measured in their effect space
 		let effect_to_frame = device_to_frame * effect_to_device;
 		let effect_frame = effect_frame.and_then(|frame| EffectFrame::new(effect_space.inverse() * frame, effect_to_frame));
+
+		// A Kuwahara, which runs alone, takes the frame as where the content ends, which it isn't without bounds or painted past by earlier effects
+		let ends_at_frame = bounds.is_some() && overhang <= 0.;
+		let runs_kuwahara = effects
+			.operations()
+			.any(|operation| matches!(operation, EffectOperation::Kuwahara { .. }) && !operation.changes_nothing());
+		let effect_frame = effect_frame.filter(|_| ends_at_frame || !runs_kuwahara);
 
 		// The content and what its effects read past it, reaching into the viewport and rounded out to whole pixels of the frame, and its effect frame where effects paint anywhere in it.
 		// Past the view, what they read without painting or reading around each pixel (like a mask's feather) is kept as far as it fits without lowering the resolution.
@@ -936,12 +1001,150 @@ impl<'a> VelloSceneBuilder<'a> {
 	}
 }
 
+impl VelloSceneBuilder<'_> {
+	/// Draws a backend paint by `draw`, given each brush and the transform placing it in the space of `transform`, which the drawn shape is placed by.
+	fn draw_paint(&mut self, paint: &Paint, transform: DAffine2, draw: impl Fn(&mut VelloSceneBuilder, SceneBrush<'_>, Option<Affine>)) {
+		let gradient = match paint {
+			Paint::Solid(color) => return draw(self, SRGBA8::from(*color).to_peniko_color().into(), None),
+			Paint::Gradient(gradient) => gradient,
+		};
+		let Some(layers) = vello_gradient_paint(gradient.shape, &gradient.samples, gradient.spread, gradient.transform) else {
+			return;
+		};
+
+		// The gradient is placed in the space the shape's transform maps into, so its brushes are placed back through that transform
+		let inverse_transform = if transform_is_invertible(transform) { transform.inverse() } else { DAffine2::IDENTITY };
+		layers.draw(self, |scene, brush, placement| draw(scene, brush, Some(to_affine(inverse_transform * placement))));
+	}
+
+	/// Begins an isolated layer covering `bounds`. Must be balanced by [`Self::pop_layer`].
+	fn push_bounded_layer(&mut self, bounds: GroupBounds, blend_mode: BlendMode, alpha: f32) {
+		let transform = to_affine(bounds.transform);
+		match bounds.area {
+			GroupArea::Rect(rect) => self.push_layer(Fill::NonZero, blend_mode, alpha, transform, &rect),
+			GroupArea::Path(path) => self.push_layer(Fill::NonZero, blend_mode, alpha, transform, path),
+		}
+	}
+}
+
+impl RenderBackend for VelloSceneBuilder<'_> {
+	fn pixel_surface(&self) -> Option<PixelSurface> {
+		Some(PixelSurface {
+			view: to_daffine(self.view),
+			size: UVec2::new(self.width() as u32, self.height() as u32),
+		})
+	}
+
+	fn fill(&mut self, path: &BezPath, transform: DAffine2, paint: &Paint) {
+		let affine = to_affine(transform);
+		self.draw_paint(paint, transform, |scene, brush, brush_transform| scene.fill_path(Fill::NonZero, affine, brush, brush_transform, path));
+	}
+
+	fn fill_everywhere(&mut self, paint: &Paint) {
+		self.draw_paint(paint, DAffine2::IDENTITY, |scene, brush, brush_transform| scene.fill_viewport(brush, brush_transform));
+	}
+
+	fn draws_glyphs(&self, _run: &GlyphRun) -> bool {
+		self.can_draw_glyphs()
+	}
+
+	fn glyphs(&mut self, run: &GlyphRun, mode: GlyphPaintMode, transform: DAffine2, paint: &Paint) {
+		let affine = to_affine(transform);
+		self.draw_paint(paint, transform, |scene, brush, brush_transform| scene.draw_glyphs(run, mode, affine, brush, brush_transform));
+	}
+
+	fn image(&mut self, image: raster_types::Image, adjustments: Vec<Adjustment>, transform: DAffine2) {
+		self.draw_raster(image, adjustments, edge_padded_sampler(), to_affine(transform));
+	}
+
+	fn texture(&mut self, texture: Texture, transform: DAffine2) {
+		self.draw_texture(texture, edge_padded_sampler(), to_affine(transform));
+	}
+
+	fn generator(&mut self, pattern: &GeneratorPattern, transform: DAffine2) {
+		self.draw_generator(pattern, to_affine(transform));
+	}
+
+	fn push_group(&mut self, opacity: f32, blend_mode: core_types::blending::BlendMode, bounds: Option<GroupBounds>) {
+		let blending = BlendMode::new(blend_mode.to_peniko(), peniko::Compose::SrcOver);
+		match bounds {
+			Some(bounds) => self.push_bounded_layer(bounds, blending, opacity),
+			None => self.push_viewport_layer(blending, opacity),
+		}
+	}
+
+	fn push_clip(&mut self, path: &BezPath, transform: DAffine2, fill_rule: Fill) {
+		self.push_clip_layer(fill_rule, to_affine(transform), path);
+	}
+
+	fn pop(&mut self) {
+		self.pop_layer();
+	}
+
+	fn masked(&mut self, bounds: Option<GroupBounds>, inverted: bool, mask: &mut dyn FnMut(&mut dyn RenderBackend), content: &mut dyn FnMut(&mut dyn RenderBackend)) {
+		let push_layer = |scene: &mut Self, blend_mode: BlendMode| match bounds {
+			Some(bounds) => scene.push_bounded_layer(bounds, blend_mode, 1.),
+			None => scene.push_viewport_layer(blend_mode, 1.),
+		};
+
+		push_layer(self, peniko::Mix::Normal.into());
+		mask(self);
+
+		let compose = if inverted { peniko::Compose::SrcOut } else { peniko::Compose::SrcIn };
+		push_layer(self, BlendMode::new(peniko::Mix::Normal, compose));
+		content(self);
+
+		self.pop_layer();
+		self.pop_layer();
+	}
+
+	fn draw_placed(&mut self, placement: DAffine2, draw: &mut dyn FnMut(&mut dyn RenderBackend)) {
+		VelloSceneBuilder::draw_placed(self, to_affine(placement), |scene| draw(scene));
+	}
+
+	fn effects(&mut self, group: &EffectsGroup, draw_paint: &mut dyn FnMut(usize, &mut dyn RenderBackend), content: &mut dyn FnMut(&mut dyn RenderBackend)) {
+		self.draw_effects(
+			group.effects,
+			group.fill,
+			group.opacity,
+			group.blend_mode,
+			group.layered,
+			group.bounds,
+			group.effect_space,
+			group.frame,
+			&mut |index, scene| draw_paint(index, scene),
+			&mut |scene| content(scene),
+		);
+	}
+
+	fn capture_next_effects(&mut self, capture: EffectCapture) {
+		VelloSceneBuilder::capture_next_effects(self, capture);
+	}
+
+	fn take_effect_capture(&mut self) -> Option<EffectCapture> {
+		VelloSceneBuilder::take_effect_capture(self)
+	}
+}
+
+/// Samples images with their edge pixels extending outward, so filtering doesn't fade their edges into transparency.
+fn edge_padded_sampler() -> peniko::ImageSampler {
+	peniko::ImageSampler::new().with_extend(peniko::Extend::Pad)
+}
+
+fn to_affine(transform: DAffine2) -> Affine {
+	Affine::new(transform.to_cols_array())
+}
+
+fn to_daffine(affine: Affine) -> DAffine2 {
+	DAffine2::from_cols_array(&affine.as_coeffs())
+}
+
 /// Stands in for an infinite coordinate: far past any viewport, yet small enough for the transforms and clipping it goes through to stay finite.
 const UNBOUNDED_COORDINATE: f64 = 1e200;
 
 /// The path with each infinite coordinate replaced by [`UNBOUNDED_COORDINATE`] of the same sign.
 /// Points infinite along both axes, or NaN, have no sensible position and are skipped.
-fn finite_path(path: &BezPath) -> Cow<'_, BezPath> {
+pub(crate) fn finite_path(path: &BezPath) -> Cow<'_, BezPath> {
 	let element_is_finite = |element: &PathEl| match *element {
 		PathEl::MoveTo(p) | PathEl::LineTo(p) => p.is_finite(),
 		PathEl::QuadTo(p1, p2) => p1.is_finite() && p2.is_finite(),

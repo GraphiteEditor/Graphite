@@ -14,10 +14,10 @@ use graphene_std::gradient::Gradient;
 use graphene_std::graphene_core::poll::FallbackTrigger;
 use graphene_std::list::{AttributeValueDyn, Bundle, Item, List, ListDyn, NodeIdPath};
 #[cfg(feature = "gpu")]
-use graphene_std::raster::GPU;
+use graphene_std::raster::Brushwork;
+use graphene_std::raster::Image;
 use graphene_std::raster::color::Color;
 use graphene_std::raster::*;
-use graphene_std::raster::{CPU, Raster};
 use graphene_std::render_node::RenderIntermediate;
 use graphene_std::text::{Font, TextAlign};
 use graphene_std::text_nodes::{StringCapitalization, TextDenomination};
@@ -55,55 +55,56 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		// ==========
 		// MEMO NODES
 		// ==========
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Artboard>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Graphic>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Vector>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Raster<CPU>>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Color>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Gradient>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Generator>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<String>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<NodeIdPath>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<f64>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<DVec2>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<bool>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<DAffine2>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<BlendMode>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<GradientSpread>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<GradientSpace>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<GradientHueDirection>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<GradientInterpolation>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Artboard>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Graphic>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Vector>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Raster<CPU>>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<Artboard>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<Graphic>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<Vector>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<Image>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<Color>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<Gradient>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<Generator>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<String>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<NodeIdPath>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<f64>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<DVec2>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<bool>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<DAffine2>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<BlendMode>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<GradientSpread>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<GradientSpace>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<GradientHueDirection>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<GradientInterpolation>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<Artboard>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<Graphic>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<Vector>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<Image>]),
 		#[cfg(feature = "gpu")]
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Raster<GPU>>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Color>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Gradient>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Generator>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<DashPattern>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<BoxCorners>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<TransferCurve>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<String>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<f64>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<DAffine2>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<DVec2>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<bool>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<BlendMode>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<AttributeValueDyn>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => ListDyn]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<RenderOutput>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Arc<PlatformEditorApi>>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Arc<PlatformApplicationIo>>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<graphene_std::RuntimeHandle>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<graphene_std::SourceId>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<Brushwork>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<Color>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<Gradient>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<Generator>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<DashPattern>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<BoxCorners>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<TransferCurve>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<String>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<f64>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<DAffine2>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<DVec2>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<bool>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<BlendMode>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<AttributeValueDyn>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => ListDyn]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<RenderOutput>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<Arc<PlatformEditorApi>>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<Arc<PlatformApplicationIo>>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<graphene_std::RuntimeHandle>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => ()]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<graphene_std::SourceId>]),
 		#[cfg(feature = "gpu")]
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Raster<GPU>>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<graphene_std::brush::Stroke>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<RenderIntermediate>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<wgpu_executor::WgpuExecutor>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<wgpu_executor::WgpuPipelineCache>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<Brushwork>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => List<graphene_std::brush::Stroke>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<RenderIntermediate>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<wgpu_executor::WgpuExecutor>]),
+		async_node!(graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => Item<wgpu_executor::WgpuPipelineCache>]),
 	];
 	// The per-connector input adapter, registered per element type: an `Item` or `List` wire passes through unchanged.
 	// The `name` arm registers an `Into`-based whole-wire shift under the given identifier, serving the `ListDyn` erasure rows.
@@ -269,7 +270,7 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		}};
 	}
 	// The single list of value/enum element types that ride ranked wires as framable node parameters.
-	// Each needs both a rank promotion adapter and a cache chain (memoize/context),
+	// Each needs both a rank promotion adapter and a cache chain (Cache/Context Modification),
 	// so both registrations below are driven from here by callback, which is what keeps a value type from ending up cacheable but not promotable, or vice versa.
 	macro_rules! ranked_value_types {
 		($register:ident) => {
@@ -342,29 +343,17 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 			)
 		};
 	}
-	// Primary element types (graphical data and scalars) get promotion adapters here; their memoize rows are the
+	// Primary element types (graphical data and scalars) get promotion adapters here; their Cache rows are the
 	// explicit ones near the top of the registry, so they are deliberately absent from the shared value-type list above
 	node_types.extend(rank_adapter_nodes!(
-		Vector,
-		Raster<CPU>,
-		Graphic,
-		Color,
-		Gradient,
-		Generator,
-		String,
-		f64,
-		DVec2,
-		DAffine2,
-		bool,
-		NodeIdPath,
-		Artboard,
+		Vector, Image, Graphic, Color, Gradient, Generator, String, f64, DVec2, DAffine2, bool, NodeIdPath, Artboard,
 	));
 	node_types.extend(ranked_value_types!(rank_adapter_nodes));
 	// The nested-generic `Box<VectorModification>` registers directly rather than through the shared callback, since the
 	// extra macro layer mangles the `stringify!` whitespace in its adapter identifier; its cache chain is likewise direct below
 	node_types.extend(rank_adapter_nodes!(Box<VectorModification>));
 	#[cfg(feature = "gpu")]
-	node_types.extend(rank_adapter_nodes!(Raster<GPU>));
+	node_types.extend(rank_adapter_nodes!(Brushwork));
 	// Type-erased rows for the `ListDyn` connectors (`Read Attribute`, `Count`): any `List` wire erases its element type
 	macro_rules! list_dyn_rows {
 		($($element:ty),* $(,)?) => {{
@@ -376,23 +365,9 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		}};
 	}
 	node_types.push(input_adapter_node!(passthrough: ListDyn, element: ListDyn));
-	node_types.extend(list_dyn_rows!(
-		Artboard,
-		Graphic,
-		Vector,
-		Raster<CPU>,
-		Color,
-		Gradient,
-		Generator,
-		f64,
-		i64,
-		bool,
-		String,
-		DVec2,
-		DAffine2
-	));
+	node_types.extend(list_dyn_rows!(Artboard, Graphic, Vector, Image, Color, Gradient, Generator, f64, i64, bool, String, DVec2, DAffine2));
 	#[cfg(feature = "gpu")]
-	node_types.extend(list_dyn_rows!(Raster<GPU>));
+	node_types.extend(list_dyn_rows!(Brushwork));
 	// Registers the whole-List bundle adapters for each value type whose entire list may be selected or carried as one opaque cell
 	macro_rules! bundle_adapter_nodes {
 		($($element:ty),* $(,)?) => {{
@@ -404,31 +379,18 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 			entries
 		}};
 	}
-	node_types.extend(bundle_adapter_nodes!(
-		// Numeric family
-		bool,
-		f64,
-		i64,
-		DVec2,
-		DAffine2,
-		// Graphic family
-		Graphic,
-		Raster<CPU>,
-		Vector,
-		String,
-		Color,
-		Gradient,
-		Generator,
-		Artboard,
-	));
+	// Numeric family
+	node_types.extend(bundle_adapter_nodes!(bool, f64, i64, DVec2, DAffine2));
+	// Graphic family
+	node_types.extend(bundle_adapter_nodes!(Graphic, Image, Vector, String, Color, Gradient, Generator, Artboard));
 	#[cfg(feature = "gpu")]
-	node_types.extend(bundle_adapter_nodes!(Raster<GPU>));
-	// The memoize + context-nullification pair the compiler wraps a ranked connector's broadcast sibling in, for each value type in the shared list above.
+	node_types.extend(bundle_adapter_nodes!(Brushwork));
+	// The Cache and Context Modification pair the compiler wraps a ranked connector's broadcast sibling in, for each value type in the shared list above.
 	// Node identifiers are passed explicitly since `stringify!` would mangle the path's whitespace through this nested macro.
 	macro_rules! cache_chain_nodes {
 		(each: $value:ty) => {{
 			let entries: Vec<(ProtoNodeIdentifier, NodeConstructor, NodeIOTypes)> = vec![
-				async_node!(identifier: graphene_core::memo::memoize::IDENTIFIER, graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => $value]),
+				async_node!(identifier: graphene_core::memo::cache::IDENTIFIER, graphene_core::memo::CacheNode<_, _>, input: Context, fn_params: [Context => $value]),
 				async_node!(identifier: graphene_core::context_modification::context_modification::IDENTIFIER, graphene_core::context_modification::ContextModificationNode<_, _>, input: Context, fn_params: [Context => $value, Context => Item<graphene_std::ContextModification>]),
 			];
 			entries
@@ -474,9 +436,9 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 	node_types.extend(embed_adapter_row!(from_element: Generator, element: Graphic));
 	node_types.extend(embed_adapter_row!(from_element: String, element: Graphic));
 	node_types.extend(embed_adapter_row!(from_element: Vector, element: Graphic));
-	node_types.extend(embed_adapter_row!(from_element: Raster<CPU>, element: Graphic));
+	node_types.extend(embed_adapter_row!(from_element: Image, element: Graphic));
 	#[cfg(feature = "gpu")]
-	node_types.extend(embed_adapter_row!(from_element: Raster<GPU>, element: Graphic));
+	node_types.extend(embed_adapter_row!(from_element: Brushwork, element: Graphic));
 	// The `Convert`-based counterpart of `input_adapter_row!`, for casts the std `Into` trait cannot express
 	macro_rules! convert_adapter_node {
 		(from_element: $from:ty, element: $element:ty) => {{
@@ -503,6 +465,50 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 	// Position and transform wires may feed a ranked `String` connector by formatting each element as text
 	node_types.extend(convert_adapter_node!(from_element: DVec2, element: String));
 	node_types.extend(convert_adapter_node!(from_element: DAffine2, element: String));
+	// The `()` value of a disconnected generic input becomes the default of any element type, as an item or as an empty list
+	macro_rules! unset_adapter_nodes {
+		($($element:ty),* $(,)?) => {{
+			let entries: Vec<(ProtoNodeIdentifier, NodeConstructor, NodeIOTypes)> = [
+				$(
+					also_under_own_identifier!(unset_to_item, input_adapter_row!(node: UnsetToItemNode, from: (), to: Item<$element>, element: $element)),
+					also_under_own_identifier!(unset_to_list, input_adapter_row!(node: UnsetToListNode, from: (), to: List<$element>, element: $element)),
+				)*
+			]
+			.concat();
+			entries
+		}};
+	}
+	node_types.extend(unset_adapter_nodes!(
+		Vector, Image, Graphic, Color, Gradient, Generator, String, f64, i64, DVec2, DAffine2, bool, Artboard
+	));
+	node_types.extend(unset_adapter_nodes!(
+		Bundle<Vector>,
+		Bundle<Image>,
+		Bundle<Graphic>,
+		Bundle<Color>,
+		Bundle<Gradient>,
+		Bundle<Generator>,
+		Bundle<String>,
+		Bundle<f64>,
+		Bundle<i64>,
+		Bundle<DVec2>,
+		Bundle<DAffine2>,
+		Bundle<bool>,
+		Bundle<Artboard>,
+	));
+	// These element types have no `Default`, so a disconnected input of theirs can only become an empty list
+	macro_rules! unset_list_adapter_nodes {
+		($($element:ty),* $(,)?) => {{
+			let entries: Vec<(ProtoNodeIdentifier, NodeConstructor, NodeIOTypes)> = [
+				$(also_under_own_identifier!(unset_to_list, input_adapter_row!(node: UnsetToListNode, from: (), to: List<$element>, element: $element)),)*
+			]
+			.concat();
+			entries
+		}};
+	}
+	node_types.extend(unset_list_adapter_nodes!(Stroke));
+	#[cfg(feature = "gpu")]
+	node_types.extend(unset_list_adapter_nodes!(Brushwork));
 	// An image wire feeds a `#[baked]` input through the node carrying out its effects on the GPU, an async node taking the executor, runtime, and source ID after the wire
 	macro_rules! bake_node {
 		($node:ty, wire: $wire:ty) => {
@@ -514,8 +520,8 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 			)
 		};
 	}
-	node_types.push(bake_node!(graphene_std::bake::BakeNode<_, _, _, _>, wire: Item<Raster<CPU>>));
-	node_types.push(bake_node!(graphene_std::bake::BakeListNode<_, _, _, _>, wire: List<Raster<CPU>>));
+	node_types.push(bake_node!(graphene_std::bake::BakeNode<_, _, _, _>, wire: Item<Image>));
+	node_types.push(bake_node!(graphene_std::bake::BakeListNode<_, _, _, _>, wire: List<Image>));
 	// The sanctioned attribute value conversions: an Item wire's elements box per cell, while a List wire boxes whole as one value
 	macro_rules! attribute_value_node {
 		(Item<$element:ty>) => {
@@ -545,7 +551,7 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		attribute_value_node!(List<Gradient>),
 		attribute_value_node!(List<Generator>),
 		attribute_value_node!(List<Vector>),
-		attribute_value_node!(List<Raster<CPU>>),
+		attribute_value_node!(List<Image>),
 		attribute_value_node!(List<Graphic>),
 		attribute_value_node!(List<Artboard>),
 	]
@@ -566,9 +572,9 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		transform_list_node!(element: Graphic),
 		transform_list_node!(element: String),
 		transform_list_node!(element: Vector),
-		transform_list_node!(element: Raster<CPU>),
+		transform_list_node!(element: Image),
 		#[cfg(feature = "gpu")]
-		transform_list_node!(element: Raster<GPU>),
+		transform_list_node!(element: Brushwork),
 		transform_list_node!(element: Color),
 		transform_list_node!(element: Gradient),
 		transform_list_node!(element: Generator),

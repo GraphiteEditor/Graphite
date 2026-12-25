@@ -1,17 +1,17 @@
 #![warn(clippy::pedantic)]
 #![expect(clippy::missing_errors_doc, reason = "public API docs are written once the crate is complete")]
 
+mod graph_runtime;
 mod legacy;
 mod overlay;
 
+pub use graph_runtime::GraphRuntimeExecutor;
+pub use graphene_compiler_executor::{HostValues, Wrapping};
 pub use legacy::LegacyGraphExecutor;
 pub use overlay::DocumentOverlay;
 
 use core_types::registry::Any;
-use core_types::runtime::RuntimeHandle;
 use core_types::{Context, ContextFeatures, NodeError, Poll, SourceId};
-use graph_craft::application_io::PlatformEditorApi;
-use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::CompileError;
@@ -21,19 +21,6 @@ use interpreted_executor::dynamic_executor::ResolvedDocumentNodeTypesDelta;
 use rustc_hash::FxHashMap;
 use std::error::Error;
 use std::sync::{Arc, Weak};
-
-#[derive(Clone)]
-pub struct HostValues {
-	pub editor_api: Arc<PlatformEditorApi>,
-	pub runtime: RuntimeHandle,
-	pub resources: ResourceTable,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Wrapping {
-	Render,
-	Raw,
-}
 
 pub type NodePaths = Box<[Box<[NodeId]>]>;
 pub type NodeErrorTrace = Box<[NodePaths]>;

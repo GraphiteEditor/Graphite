@@ -20,7 +20,12 @@ pub struct Channels {
 /// Separates the input graphic into its red, green, blue, and alpha channels, each as an opaque grayscale graphic.
 ///
 /// Only the alpha channel holds the graphic's transparency, so masking the graphic by one of its color channels counts that transparency once.
-#[node_macro::node(category("Raster"), keywords("Split Channels", "Extract Channels", "Separate Channels"), icon("NodeImageToChannels"), version(2))]
+#[node_macro::node(
+	category("Compositing", "Channels", 1, 1),
+	keywords("Image to Channels", "Split Channels", "Extract Channels", "Separate Channels"),
+	icon("NodeIntoChannels"),
+	version(2)
+)]
 fn into_channels(
 	_: impl Ctx,
 	/// The graphic to split, read as it looks with any effects already applied to it.
@@ -45,9 +50,9 @@ fn into_channels(
 ///
 /// The inputs line up where they lie in the document. Unconnected color channels are black, and an unconnected alpha leaves the result opaque.
 #[node_macro::node(
-	category("Raster"),
+	category("Compositing", "Channels", 1, 2),
 	keywords("Channels to Image", "Merge Channels", "Combine Channels", "Join Channels"),
-	icon("NodeChannelsToImage"),
+	icon("NodeFromChannels"),
 	version(2)
 )]
 fn from_channels(
@@ -103,22 +108,22 @@ mod tests {
 	use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM};
 	use glam::{DAffine2, DVec2, UVec2};
 	use graphic_types::Effects;
-	use raster_types::{CPU, Image, Raster};
+	use raster_types::{Image, PixelGrid};
 
 	/// An image of `pixels` in one row, one pixel per document unit, embedded in a graphic as a wire of images embeds it.
 	fn image(pixels: &[Color]) -> Item<Graphic> {
-		let image = Image {
+		let image = PixelGrid {
 			width: pixels.len() as u32,
 			height: 1,
 			data: pixels.to_vec(),
 		};
-		let raster = Item::new_from_element(Raster::new_cpu(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(pixels.len() as f64, 1.)));
+		let raster = Item::new_from_element(Image::new(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(pixels.len() as f64, 1.)));
 		Item::new_from_element(Graphic::from(raster))
 	}
 
 	/// The image a graphic holds alone.
-	fn lone_image(graphic: &Item<Graphic>) -> &Item<Raster<CPU>> {
-		let Graphic::RasterCPU(raster) = graphic.element() else { panic!("expected a lone image") };
+	fn lone_image(graphic: &Item<Graphic>) -> &Item<Image> {
+		let Graphic::Image(raster) = graphic.element() else { panic!("expected a lone image") };
 		raster
 	}
 
@@ -128,7 +133,7 @@ mod tests {
 
 		let executor = futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests())?;
 		let list = core_types::list::List::new_from_item(graphic.clone());
-		let draw = &mut |scene: &mut rendering::vello_scene_builder::VelloSceneBuilder| list.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default());
+		let draw = &mut |scene: &mut rendering::vello_scene_builder::VelloSceneBuilder| list.render_to(scene, DAffine2::IDENTITY, &RenderParams::default());
 		let texture = executor.render_vello(size, DAffine2::IDENTITY, draw).expect("the graphic should render");
 		let pixels = executor.read_texture_pixels(&texture).expect("the render should read back");
 		Some(pixels.as_chunks::<4>().0.to_vec())
@@ -235,7 +240,7 @@ mod tests {
 	fn filled(size: u32, color: Color, x: f64) -> Item<Graphic> {
 		let placement = DAffine2::from_scale_angle_translation(DVec2::splat(size as f64), 0., DVec2::new(x, 0.));
 		Item::new_from_element(Graphic::from(
-			Item::new_from_element(Raster::new_cpu(Image::new(size, size, color))).with_attribute(ATTR_TRANSFORM, placement),
+			Item::new_from_element(Image::new(PixelGrid::new(size, size, color))).with_attribute(ATTR_TRANSFORM, placement),
 		))
 	}
 
@@ -281,7 +286,7 @@ mod tests {
 				Color::from_gamma_srgb_channels(x / 7., y / 7., (x + y) / 14., alpha)
 			})
 			.collect();
-		let raster = Item::new_from_element(Raster::new_cpu(Image { width: 8, height: 8, data })).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(8.)));
+		let raster = Item::new_from_element(Image::new(PixelGrid { width: 8, height: 8, data })).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(8.)));
 		let image = Item::new_from_element(Graphic::from(raster));
 
 		let Channels { red, green, blue, alpha } = into_channels((), image.clone());

@@ -1,17 +1,17 @@
 use core_types::list::Item;
 use core_types::{ATTR_TRANSFORM, Color, Ctx};
 use glam::{DAffine2, DVec2};
-use graphic_types::raster_types::{CPU, GPU, Raster};
+use graphic_types::raster_types::Image;
 use graphic_types::resampling::MAX_WAVE_GENERATORS;
 use graphic_types::{DisplaceMode, Effect, EffectOperation, Generator, Graphic, RadialBlurMethod, Vector, WarpStyle, WaveType, linked_to_content, stamp_effect};
 use vector_types::{Gradient, GradientSpread};
 
 /// Smears the input graphics along a line, as if they moved while being captured.
-#[node_macro::node(category("Raster: Filter"), keywords("Directional Blur", "Streak Blur"))]
+#[node_macro::node(category("Raster", "Filter", 1, 2), keywords("Directional Blur", "Streak Blur"), icon("NodeMotionBlur"))]
 fn motion_blur<T>(
 	_: impl Ctx,
 	/// The content to smear.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The direction of the line each point is smeared along, counterclockwise from the right. Opposite directions smear alike.
 	#[unit("°")]
@@ -40,11 +40,11 @@ fn motion_blur<T>(
 }
 
 /// Smears the input graphics along circles around a center, or along lines through it.
-#[node_macro::node(category("Raster: Filter"), keywords("Zoom Blur", "Spin Blur", "Rotational Blur"), version(2))]
+#[node_macro::node(category("Raster", "Filter", 1, 3), keywords("Zoom Blur", "Spin Blur", "Rotational Blur"), icon("NodeRadialBlur"), version(2))]
 fn radial_blur<T>(
 	_: impl Ctx,
 	/// The content to smear.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// Whether the content spins around the center or zooms toward it.
 	method: Item<RadialBlurMethod>,
@@ -77,11 +77,11 @@ fn radial_blur<T>(
 }
 
 /// Turns the input graphics around the center of a circle, the most at the center and none at its edge.
-#[node_macro::node(category("Raster: Filter"), keywords("Swirl", "Twist"))]
+#[node_macro::node(category("Raster", "Filter", 6, 1), keywords("Swirl", "Twist"), icon("NodeTwirl"))]
 fn twirl<T>(
 	_: impl Ctx,
 	/// The content to turn.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How far the center turns, clockwise for a positive angle.
 	#[unit("°")]
@@ -106,11 +106,11 @@ fn twirl<T>(
 }
 
 /// Squeezes the input graphics toward the center of a circle, or pushes them out from it.
-#[node_macro::node(category("Raster: Filter"), keywords("Squeeze"))]
+#[node_macro::node(category("Raster", "Filter", 6, 2), keywords("Squeeze"), icon("NodePinch"))]
 fn pinch<T>(
 	_: impl Ctx,
 	/// The content to squeeze.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How strongly the content squeezes toward the center, or pushes out from it when negative. Past 100% either way, it grows stronger until the content folds over.
 	#[unit("%")]
@@ -135,11 +135,15 @@ fn pinch<T>(
 }
 
 /// Bulges the input graphics out from the center of a circle, as if wrapped around a ball or an upright cylinder, or sinks them.
-#[node_macro::node(category("Raster: Filter"), keywords("Lens Distortion", "Bulge", "Fisheye", "Cylindrical Wrap", "Spherical Wrap"))]
+#[node_macro::node(
+	category("Raster", "Filter", 6, 3),
+	keywords("Lens Distortion", "Bulge", "Fisheye", "Cylindrical Wrap", "Spherical Wrap"),
+	icon("NodeSpherize")
+)]
 fn spherize<T>(
 	_: impl Ctx,
 	/// The content to bulge.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How strongly the content bulges out, or sinks in when negative. Past 100% either way, it grows stronger until the content folds over.
 	#[unit("%")]
@@ -169,11 +173,15 @@ fn spherize<T>(
 }
 
 /// Wraps the input graphics within a square around its center, or unwraps them, clearing everything outside the square.
-#[node_macro::node(category("Raster: Filter"), keywords("Polar to UV", "Tiny Planet", "Polar to Rectangular", "Rectangular to Polar"))]
+#[node_macro::node(
+	category("Raster", "Filter", 6, 4),
+	keywords("Polar to UV", "Tiny Planet", "Polar to Rectangular", "Rectangular to Polar"),
+	icon("NodePolarCoordinates")
+)]
 fn polar_coordinates<T>(
 	_: impl Ctx,
 	/// The content to wrap.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// Unwraps the content from around the square's center. Unchecked, the content wraps around the center, the square's top edge gathering there and its bottom edge running around the circle within it.
 	inverse: Item<bool>,
@@ -194,12 +202,12 @@ fn polar_coordinates<T>(
 }
 
 /// Bends the input graphics within a box into a preset shape, like an arc, a flag, or a fish, clearing everything outside the bent box.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster", "Filter", 6, 8), icon("NodeWarp"))]
 #[allow(clippy::too_many_arguments)]
 fn warp<T>(
 	_: impl Ctx,
 	/// The content to bend.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The shape the box bends into.
 	style: Item<WarpStyle>,
@@ -242,11 +250,11 @@ fn warp<T>(
 }
 
 /// Moves the input graphics by crossing ripples, like the surface of a pond.
-#[node_macro::node(category("Raster: Filter"), keywords("Wave"))]
+#[node_macro::node(category("Raster", "Filter", 6, 5), keywords("Wave"), icon("NodeRipple"))]
 fn ripple<T>(
 	_: impl Ctx,
 	/// The content to ripple.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How far the ripples move the content, as a share of the most their size moves it.
 	#[unit("%")]
@@ -277,12 +285,12 @@ fn ripple<T>(
 }
 
 /// Moves the input graphics across by undulations down them, and down by undulations across them, summed over generators of random wavelengths, amplitudes, and phases.
-#[node_macro::node(category("Raster: Filter"), keywords("Ripple"))]
+#[node_macro::node(category("Raster", "Filter", 6, 6), keywords("Ripple"), icon("NodeWave"))]
 #[allow(clippy::too_many_arguments)]
 fn wave<T>(
 	_: impl Ctx,
 	/// The content to undulate.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The shape of each undulation.
 	wave_type: Item<WaveType>,
@@ -355,12 +363,17 @@ fn wave<T>(
 /// Moves each point of the input graphics by how light a map is there. Middle gray (level 128 of 255) moves nothing, and the maps' transparent areas count as middle gray.
 ///
 /// In Angle mode, lighter areas of the Displacement map move the content along the angle, and darker areas move it the opposite way. In X and Y mode, lighter areas of the X Displacement map move it right and those of the Y Displacement map move it down, while darker areas move it left or up. These directions follow the content's own axes, turning with it.
-#[node_macro::node(category("Raster: Filter"), keywords("Distort", "Displacement Map", "Liquify"), inspector("displace_inspector"))]
+#[node_macro::node(
+	category("Raster", "Filter", 6, 7),
+	keywords("Distort", "Displacement Map", "Liquify"),
+	icon("NodeDisplace"),
+	inspector("displace_inspector")
+)]
 #[allow(clippy::too_many_arguments)]
 fn displace<T>(
 	_: impl Ctx,
 	/// The content to move.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// Whether one map moves the content along an angle, or one moves it across and another down.
 	mode: Item<DisplaceMode>,
@@ -424,11 +437,11 @@ fn displace<T>(
 }
 
 /// Breaks the input graphics into a grid of square cells, each filled with the average color of the content within it.
-#[node_macro::node(category("Raster: Filter"), keywords("Mosaic"))]
+#[node_macro::node(category("Raster", "Filter", 5, 1), keywords("Mosaic"), icon("NodePixelate"))]
 fn pixelate<T>(
 	_: impl Ctx,
 	/// The content to break into cells.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How wide and tall each cell is. The content's edges cut short the cells they cross.
 	#[unit(" px")]
@@ -453,12 +466,12 @@ fn pixelate<T>(
 }
 
 /// Prints each color channel of the input graphics as dots of ink on a white ground, each channel on its own turned screen of dots, larger where the channel is darker.
-#[node_macro::node(category("Raster: Filter"), keywords("CMYK Dither", "Comic Book Dither"))]
+#[node_macro::node(category("Raster", "Filter", 5, 2), keywords("CMYK Dither", "Comic Book Dither"), icon("NodeColorHalftone"))]
 #[allow(clippy::too_many_arguments)]
 fn color_halftone<T>(
 	_: impl Ctx,
 	/// The content to print.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The radius of a dot where its channel is black, which fills its cell. Each channel's dots lie this times √2 apart.
 	#[unit(" px")]

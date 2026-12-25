@@ -20,7 +20,7 @@ CI compares every node's parameters and output against the base commit. It fails
 Start by changing the node and bumping its version. Versions start at 1 when unset, and each migration moves exactly one version:
 
 ```rust
-#[node_macro::node(category("Vector: Geometry"), icon("NodeStar"), version(2))]
+#[node_macro::node(category("Vector", "Shape", 1, 6), icon("NodeStar"), version(2))]
 fn star(/* ... */) -> Item<Vector> {
 	// ...
 }

@@ -232,6 +232,13 @@ impl PathBuilder {
 			}
 		}
 
+		// Text without any visible letters, like only spaces, is clicked by its whole frame
+		let has_click_target = (0..self.vector_list.len()).any(|index| self.vector_list.attribute::<BezPath>(ATTR_EDITOR_CLICK_TARGET, index).is_some());
+		if !has_click_target && let Some(&frame) = self.vector_list.attribute::<DAffine2>(ATTR_EDITOR_TEXT_FRAME, 0) {
+			let rect = rectangle_bezpath(frame.transform_point2(DVec2::ZERO), frame.transform_point2(DVec2::ONE));
+			self.vector_list.set_attribute(ATTR_EDITOR_CLICK_TARGET, 0, rect);
+		}
+
 		self.vector_list
 	}
 }

@@ -48,11 +48,20 @@ pub enum NodeGraphMessage {
 		xy: Option<(i32, i32)>,
 		add_transaction: bool,
 	},
-	/// Adds a subgraph with nothing in it, at the given grid position or else in view, and selects it.
-	CreateEmptySubgraph {
-		node_id: Option<NodeId>,
-		xy: Option<(i32, i32)>,
+	/// Has a new node follow the pointer until it's placed or canceled. Without a type, it's a subgraph with nothing in it.
+	StartPlacingNode {
+		node_type: Option<DefinitionIdentifier>,
 	},
+	/// Clicked with a layer selected, adds an empty layer by it like the Layers panel does. Otherwise, or if dragged out of its button, has one follow the pointer.
+	NewLayer,
+	/// Brings the node following the pointer back to it as the graph changes beneath.
+	UpdatePlacingNode,
+	/// Places the node following the pointer, if there is one, where it is.
+	FinishPlacingNode,
+	/// Adds the node following the pointer to the document, within the transaction that `FinishPlacingNode` starts.
+	InsertPlacedNode,
+	/// Drops the node following the pointer, if there is one, as is done on turning to anything outside the graph.
+	CancelPlacingNode,
 	CreateWire {
 		output_connector: OutputConnector,
 		input_connector: InputConnector,
@@ -394,7 +403,6 @@ impl NodeGraphMessage {
 			| Self::SetImportExportDescriptionImpl { .. } => Some(breadcrumb_network_path),
 			Self::AddNodes { .. }
 			| Self::CreateNodeFromContextMenu { .. }
-			| Self::CreateEmptySubgraph { .. }
 			| Self::CreateWire { .. }
 			| Self::CreateWires { .. }
 			| Self::AppendWire { .. }
@@ -475,6 +483,8 @@ impl NodeGraphMessage {
 			| Self::UpdateGraphBarRight
 			| Self::UpdateHints
 			| Self::SendSelectedNodes => None,
+			// The node goes in the network it was made for, which is checked as it's placed
+			Self::StartPlacingNode { .. } | Self::NewLayer | Self::UpdatePlacingNode | Self::FinishPlacingNode | Self::InsertPlacedNode | Self::CancelPlacingNode => None,
 		}
 	}
 }

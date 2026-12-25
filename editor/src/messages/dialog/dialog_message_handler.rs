@@ -1,6 +1,6 @@
 use super::simple_dialogs::{self, AboutGraphiteDialog, DemoArtworkDialog, LicensesDialog};
 use crate::application::GRAPHITE_GIT_COMMIT_DATE;
-use crate::messages::dialog::simple_dialogs::{ConfirmRestartDialog, LicensesThirdPartyDialog};
+use crate::messages::dialog::simple_dialogs::{ConfirmRestartDialog, LicensesThirdPartyDialog, UpdateAvailableDialog};
 use crate::messages::frontend::utility_types::ExportBounds;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::prelude::*;
@@ -111,27 +111,13 @@ impl MessageHandler<DialogMessage, DialogMessageContext<'_>> for DialogMessageHa
 			DialogMessage::RequestExportDialog => {
 				self.on_dismiss = Some(DialogMessage::Close.into());
 				if let Some(document) = portfolio.active_document() {
-					let artboards = document
-						.metadata()
-						.all_layers()
-						.filter(|&layer| document.network_interface.is_artboard(&layer.to_node(), &[]))
-						.map(|layer| {
-							let name = document
-								.network_interface
-								.node_metadata(&layer.to_node(), &[])
-								.map(|node| node.persistent_metadata.display_name.clone())
-								.filter(|name| !name.is_empty())
-								.unwrap_or_else(|| "Artboard".to_string());
-							(layer, name)
-						})
-						.collect();
-
-					self.export_dialog.artboards = artboards;
+					self.export_dialog.artboards = document.artboard_names();
 
 					if let ExportBounds::Artboard(layer) = self.export_dialog.bounds
-						&& !self.export_dialog.artboards.contains_key(&layer)
+						&& !self.export_dialog.artboards.iter().any(|(artboard, _)| *artboard == layer)
 					{
-						self.export_dialog.bounds = ExportBounds::AllArtwork;
+						self.export_dialog.bounds = self.export_dialog.default_bounds();
+						self.export_dialog.bounds_chosen = false;
 					}
 
 					self.export_dialog.has_selection = document.network_interface.selected_nodes().selected_layers(document.metadata()).next().is_some();
@@ -165,6 +151,11 @@ impl MessageHandler<DialogMessage, DialogMessageContext<'_>> for DialogMessageHa
 			DialogMessage::RequestConfirmRestartDialog { preferences_requiring_restart } => {
 				self.on_dismiss = Some(DialogMessage::Close.into());
 				let dialog = ConfirmRestartDialog { preferences_requiring_restart };
+				dialog.send_dialog_to_frontend(responses);
+			}
+			DialogMessage::RequestUpdateAvailableDialog { joining } => {
+				self.on_dismiss = Some(DialogMessage::Close.into());
+				let dialog = UpdateAvailableDialog { joining };
 				dialog.send_dialog_to_frontend(responses);
 			}
 		}

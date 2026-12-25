@@ -233,73 +233,6 @@ impl PreferencesDialogMessageHandler {
 			rows.extend_from_slice(&[header, scale_label, scale]);
 		}
 
-		// ============
-		// EXPERIMENTAL
-		// ============
-		{
-			let header = vec![TextLabel::new("Experimental").italic(true).widget_instance()];
-
-			let node_graph_section_description = "
-				Configure the appearance of the wires running between node connections in the graph.\n\
-				\n\
-				*Default: Direct.*
-				"
-			.trim();
-			let node_graph_wires_label = vec![
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				TextLabel::new("Node Graph Wires")
-					.tooltip_label("Node Graph Wires")
-					.tooltip_description(node_graph_section_description)
-					.widget_instance(),
-			];
-			let graph_wire_style = RadioInput::new(vec![
-				RadioEntryData::new("Direct")
-					.label("Direct")
-					.tooltip_label("Direct")
-					.tooltip_description("Wires bend to run at an angle directly between nodes.")
-					.on_update(move |_| PreferencesMessage::GraphWireStyle { style: WireStyle::Direct }.into()),
-				RadioEntryData::new("Grid-Aligned")
-					.label("Grid-Aligned")
-					.tooltip_label("Grid-Aligned")
-					.tooltip_description("Wires follow the grid, running in straight lines between nodes.")
-					.on_update(move |_| PreferencesMessage::GraphWireStyle { style: WireStyle::GridAligned }.into()),
-			])
-			.selected_index(Some(preferences.graph_wire_style as u32))
-			.sizing(WidgetSizing::default().shrink(false))
-			.widget_instance();
-			let graph_wire_style = vec![
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				graph_wire_style,
-			];
-
-			let checkbox_id = CheckboxId::new();
-			let brush_tool_description = "
-				Enable the Brush tool to support basic layer painting.\n\
-				\n\
-				*Default: Off.*
-				"
-			.trim();
-			let brush_tool = vec![
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				CheckboxInput::new(preferences.brush_tool)
-					.tooltip_label("Brush Tool")
-					.tooltip_description(brush_tool_description)
-					.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::BrushTool { enabled: checkbox_input.checked }.into())
-					.for_label(checkbox_id)
-					.widget_instance(),
-				TextLabel::new("Brush Tool")
-					.tooltip_label("Brush Tool")
-					.tooltip_description(brush_tool_description)
-					.for_checkbox(checkbox_id)
-					.widget_instance(),
-			];
-
-			rows.extend_from_slice(&[header, node_graph_wires_label, graph_wire_style, brush_tool]);
-		}
-
 		// =========
 		// DOCUMENTS
 		// =========
@@ -330,6 +263,87 @@ impl PreferencesDialogMessageHandler {
 			];
 
 			rows.extend_from_slice(&[header, save_with_history]);
+		}
+
+		// ============
+		// EXPERIMENTAL
+		// ============
+		{
+			let header = vec![TextLabel::new("Experimental").italic(true).widget_instance()];
+
+			let checkbox_id = CheckboxId::new();
+			let grid_aligned_wires_description = "
+				Run the node graph's wires in straight lines along the grid, instead of at an angle directly between nodes.\n\
+				\n\
+				*Default: Off.*
+				"
+			.trim();
+			let grid_aligned_wires = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				CheckboxInput::new(preferences.graph_wire_style == WireStyle::GridAligned)
+					.tooltip_label("Grid-Aligned Wires")
+					.tooltip_description(grid_aligned_wires_description)
+					.on_update(|checkbox_input: &CheckboxInput| {
+						let style = if checkbox_input.checked { WireStyle::GridAligned } else { WireStyle::Direct };
+						PreferencesMessage::GraphWireStyle { style }.into()
+					})
+					.for_label(checkbox_id)
+					.widget_instance(),
+				TextLabel::new("Grid-Aligned Wires")
+					.tooltip_label("Grid-Aligned Wires")
+					.tooltip_description(grid_aligned_wires_description)
+					.for_checkbox(checkbox_id)
+					.widget_instance(),
+			];
+
+			let checkbox_id = CheckboxId::new();
+			let brush_tool_description = "
+				Enable the Brush tool to support basic layer painting.\n\
+				\n\
+				*Default: Off.*
+				"
+			.trim();
+			let brush_tool = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				CheckboxInput::new(preferences.brush_tool)
+					.tooltip_label("Brush Tool")
+					.tooltip_description(brush_tool_description)
+					.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::BrushTool { enabled: checkbox_input.checked }.into())
+					.for_label(checkbox_id)
+					.widget_instance(),
+				TextLabel::new("Brush Tool")
+					.tooltip_label("Brush Tool")
+					.tooltip_description(brush_tool_description)
+					.for_checkbox(checkbox_id)
+					.widget_instance(),
+			];
+
+			let checkbox_id = CheckboxId::new();
+			let new_compiler_description = "
+				Compile and run node graphs with the new incremental graph compiler instead of the current one.\n\
+				\n\
+				*Default: Off.*
+				"
+			.trim();
+			let new_compiler = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				CheckboxInput::new(preferences.new_compiler)
+					.tooltip_label("New Graph Compiler")
+					.tooltip_description(new_compiler_description)
+					.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::NewCompiler { enabled: checkbox_input.checked }.into())
+					.for_label(checkbox_id)
+					.widget_instance(),
+				TextLabel::new("New Graph Compiler")
+					.tooltip_label("New Graph Compiler")
+					.tooltip_description(new_compiler_description)
+					.for_checkbox(checkbox_id)
+					.widget_instance(),
+			];
+
+			rows.extend_from_slice(&[header, grid_aligned_wires, brush_tool, new_compiler]);
 		}
 
 		// =============

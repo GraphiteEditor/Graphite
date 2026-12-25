@@ -43,7 +43,7 @@ impl ToolMetadata for FillTool {
 		"Fill Tool".into()
 	}
 	fn tooltip_description(&self) -> String {
-		"Fills the vector layer under the pointer, or a selected blank layer, with the primary working color, or the secondary with Shift. Raster layers are left alone.".into()
+		"Fills the vector layer under the pointer, or a selected blank layer, with the primary working color, or the secondary with Shift. Image layers are left alone.".into()
 	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Fill
@@ -53,7 +53,7 @@ impl ToolMetadata for FillTool {
 impl ToolEditTarget for FillTool {
 	fn edit_target(&self) -> EditTarget {
 		// Exact for a selected layer painted whole, which a click reaches through the selection, while geometry is filled on whichever layer is clicked
-		EditTarget::FirstApplicable(vec![EditTarget::proto_node(graphene_std::math_nodes::color_value::IDENTIFIER, Insertion::Never), EditTarget::fill()])
+		EditTarget::FirstApplicable(vec![EditTarget::proto_node(graphene_std::math_nodes::color::IDENTIFIER, Insertion::Never), EditTarget::fill()])
 	}
 }
 
@@ -195,7 +195,7 @@ impl Fsm for FillToolFsmState {
 			(FillToolFsmState::Ready, color_event) => {
 				let Some(layer_identifier) = fill_target_layer(document, input, viewport) else { return self };
 
-				// A whole-expanse color chain (existing, or newly started on a blank layer) routes to its 'Color Value' node; geometry gets its Fill set
+				// A whole-expanse color chain (existing, or newly started on a blank layer) routes to its 'Color' node; geometry gets its Fill set
 				let route_to_color_chain = routes_to_color_chain(layer_identifier, &document.network_interface);
 
 				// If the layer is a raster layer, don't fill it, wait till the flood fill tool is implemented
@@ -252,7 +252,7 @@ impl Fsm for FillToolFsmState {
 	}
 }
 
-/// Whether the fill lands on the layer's 'Color Value' node rather than on geometry's Fill, which includes taking over
+/// Whether the fill lands on the layer's 'Color' node rather than on geometry's Fill, which includes taking over
 /// a layer the Gradient tool painted, since a whole-expanse gradient gives way to a solid color.
 fn routes_to_color_chain(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> bool {
 	get_upstream_color_value_node_id(layer, network_interface).is_some() || replaceable_paint_chain(layer, network_interface).is_some()
@@ -327,7 +327,7 @@ mod test_fill {
 	async fn ignore_raster() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		editor.create_raster_image(Image::new(100, 100, Color::WHITE), Some((0., 0.))).await;
+		editor.create_raster_image(PixelGrid::new(100, 100, Color::WHITE), Some((0., 0.))).await;
 		editor.click_tool(ToolType::Fill, MouseKeys::LEFT, DVec2::new(2., 2.), ModifierKeys::empty()).await;
 		assert!(get_fills(&mut editor,).await.is_empty());
 	}
@@ -447,13 +447,13 @@ mod test_fill {
 		editor.click_tool(ToolType::Fill, MouseKeys::LEFT, DVec2::new(2., 2.), ModifierKeys::empty()).await;
 
 		let document = editor.active_document();
-		let color_value_id = get_upstream_color_value_node_id(layer, &document.network_interface).expect("the fill should start a Color Value chain");
+		let color_value_id = get_upstream_color_value_node_id(layer, &document.network_interface).expect("the fill should start a 'Color' node chain");
 		let color_input = document
 			.network_interface
 			.document_network()
 			.nodes
 			.get(&color_value_id)
-			.and_then(|node| node.input(graphene_std::math_nodes::color_value::ColorInput))
+			.and_then(|node| node.input(graphene_std::math_nodes::color::ColorInput))
 			.and_then(|input| input.as_value());
 		assert!(matches!(color_input, Some(TaggedValue::Color(color)) if *color == Color::GREEN));
 	}
@@ -485,18 +485,18 @@ mod test_fill {
 		editor.click_tool(ToolType::Fill, MouseKeys::LEFT, DVec2::new(2., 2.), ModifierKeys::empty()).await;
 
 		let document = editor.active_document();
-		let color_value_id = get_upstream_color_value_node_id(layer, &document.network_interface).expect("the fill should start a Color Value chain");
+		let color_value_id = get_upstream_color_value_node_id(layer, &document.network_interface).expect("the fill should start a 'Color' node chain");
 		let color_input = document
 			.network_interface
 			.document_network()
 			.nodes
 			.get(&color_value_id)
-			.and_then(|node| node.input(graphene_std::math_nodes::color_value::ColorInput))
+			.and_then(|node| node.input(graphene_std::math_nodes::color::ColorInput))
 			.and_then(|input| input.as_value());
 		assert!(matches!(color_input, Some(TaggedValue::Color(color)) if *color == Color::GREEN));
 
 		// The replaced gradient nodes are gone from the graph rather than left orphaned
-		let gradient_reference = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_value::IDENTIFIER);
+		let gradient_reference = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient::IDENTIFIER);
 		let leftover_gradient_nodes = document
 			.network_interface
 			.document_network()
@@ -530,7 +530,7 @@ mod test_fill {
 		}
 		let (painted, sharing) = (LayerNodeIdentifier::new_unchecked(painted_id), LayerNodeIdentifier::new_unchecked(sharing_id));
 
-		// Give one layer a whole-expanse gradient, then wire that same 'Gradient Value' node into the other layer
+		// Give one layer a whole-expanse gradient, then wire that same 'Gradient' node into the other layer
 		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![painted_id] }).await;
 		editor.drag_tool(ToolType::Gradient, 0., 0., 100., 0., ModifierKeys::empty()).await;
 		let gradient_value_id = get_upstream_gradient_value_node_id(painted, &editor.active_document().network_interface).expect("the drag should start a gradient chain");
@@ -546,7 +546,7 @@ mod test_fill {
 		let document = editor.active_document();
 		assert!(
 			get_upstream_color_value_node_id(painted, &document.network_interface).is_some(),
-			"the filled layer should get its own Color Value chain"
+			"the filled layer should get its own 'Color' node chain"
 		);
 		assert!(
 			document.network_interface.document_network().nodes.contains_key(&gradient_value_id),
@@ -617,7 +617,7 @@ mod test_fill {
 		let document = editor.active_document();
 		assert!(
 			get_upstream_color_value_node_id(painted, &document.network_interface).is_some(),
-			"the filled layer should get its own Color Value chain"
+			"the filled layer should get its own 'Color' node chain"
 		);
 		assert!(
 			document.network_interface.document_network().nodes.contains_key(&gradient_value_id),
@@ -741,9 +741,9 @@ mod test_fill {
 		editor.drag_tool(ToolType::Rectangle, 0., 0., 100., 100., ModifierKeys::empty()).await;
 		let rectangle = editor.active_document().metadata().all_layers().next().unwrap();
 
-		// Paint the rectangle's Fill through a 'Color Value' node, so its color comes from a chain while it keeps its geometry
+		// Paint the rectangle's Fill through a 'Color' node, so its color comes from a chain while it keeps its geometry
 		let fill_id = get_fill_node_id_with_direct_fill_input(rectangle, &editor.active_document().network_interface).expect("the rectangle should have a Fill node");
-		let color_value_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::color_value::IDENTIFIER)).await;
+		let color_value_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::color::IDENTIFIER)).await;
 		editor.active_document_mut().network_interface.create_wire(
 			&OutputConnector::primary_output(color_value_id),
 			&InputConnector::node(fill_id, graphene_std::vector::fill::PaintInput),
@@ -755,7 +755,7 @@ mod test_fill {
 			.document_network()
 			.nodes
 			.get(&color_value_id)
-			.and_then(|node| node.input(graphene_std::math_nodes::color_value::ColorInput))
+			.and_then(|node| node.input(graphene_std::math_nodes::color::ColorInput))
 			.and_then(|input| input.as_value())
 			.cloned();
 		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![rectangle.to_node()] }).await;
@@ -769,7 +769,7 @@ mod test_fill {
 			.document_network()
 			.nodes
 			.get(&color_value_id)
-			.and_then(|node| node.input(graphene_std::math_nodes::color_value::ColorInput))
+			.and_then(|node| node.input(graphene_std::math_nodes::color::ColorInput))
 			.and_then(|input| input.as_value())
 			.cloned();
 		assert_eq!(color_after, color_before, "a click that misses the rectangle shouldn't recolor it");
@@ -816,7 +816,7 @@ mod test_fill {
 		editor.click_tool(ToolType::Fill, MouseKeys::LEFT, DVec2::new(2., 2.), ModifierKeys::empty()).await;
 
 		let network_interface = &editor.active_document().network_interface;
-		let color_value_id = get_upstream_color_value_node_id(layer, network_interface).expect("the fill should start a Color Value chain");
+		let color_value_id = get_upstream_color_value_node_id(layer, network_interface).expect("the fill should start a 'Color' node chain");
 		assert_eq!(
 			network_interface.upstream_output_connector(&layer_content_input, &[]).and_then(|output| output.node_id()),
 			Some(transform_id),
