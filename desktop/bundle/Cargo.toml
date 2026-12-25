@@ -14,8 +14,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+cef = ["dep:cef-dll-sys"]
+
 [dependencies]
-cef-dll-sys = { workspace = true }
+cef-dll-sys = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 serde = { workspace = true }
