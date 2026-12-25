@@ -1,0 +1,633 @@
+use super::*;
+use crate::components::editor;
+use crate::stores::Stores;
+use crate::theme;
+use egui::{Event, Key, Modifiers, Pos2, Role, Shape};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use graphite_editor::messages::frontend::FrontendMessage;
+use graphite_editor::messages::layout::utility_types::layout_widget::{DiffUpdate, Layout, LayoutGroup, WidgetDiff};
+use graphite_editor::messages::layout::utility_types::menu_search::MenuSearchResult;
+use graphite_editor::messages::layout::utility_types::widgets::button_widgets::{BreadcrumbTrailButtons, IconButton, PopoverButton, RibbonButton, RibbonPanel, TextButton};
+use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{CheckboxInput, CornerRadiusInput, DropdownInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextInput};
+use graphite_editor::messages::prelude::Message;
+
+const TARGET: LayoutTarget = LayoutTarget::ToolOptions;
+
+struct Row {
+	stores: Stores,
+	commands: Vec<Message>,
+	widgets: Vec<WidgetInstance>,
+}
+
+fn row<'a>(widgets: Vec<WidgetInstance>) -> Harness<'a, Row> {
+	Harness::builder()
+		.with_size(vec2(600., 300.))
+		.with_context_setup(|ctx| {
+			ctx.set_fonts(theme::font_definitions());
+			theme::register(ctx);
+		})
+		.build_ui_state(
+			|ui, row: &mut Row| {
+				let mut cx = Cx {
+					stores: &mut row.stores,
+					commands: &mut row.commands,
+				};
+				show(ui, &mut cx, &row.widgets, Direction::Row, TARGET, SpanStyle::default());
+			},
+			Row {
+				stores: Stores::default(),
+				commands: Vec::new(),
+				widgets,
+			},
+		)
+}
+
+fn commit_and_update(harness: &Harness<Row>, index: usize, value: Value, resend_widget: bool) -> Message {
+	EditorCommand::WidgetValueCommitAndUpdate {
+		layout_target: TARGET,
+		widget_id: harness.state().widgets[index].widget_id.0,
+		value: any(value),
+		resend_widget,
+	}
+	.into()
+}
+
+fn update(harness: &Harness<Row>, index: usize, value: Value, resend_widget: bool) -> Message {
+	EditorCommand::WidgetValueUpdate {
+		layout_target: TARGET,
+		widget_id: harness.state().widgets[index].widget_id.0,
+		value: any(value),
+		resend_widget,
+	}
+	.into()
+}
+
+fn menu_button(count: usize) -> WidgetInstance {
+	let entries = (1..=count).map(|number| MenuListEntry::new(number.to_string()).label(format!("Entry {number}"))).collect();
+	TextButton::new("Menu").menu_list_children(vec![entries]).widget_instance()
+}
+
+fn click_at(harness: &Harness<Row>, position: Pos2) {
+	harness.hover_at(position);
+	harness.drag_at(position);
+	harness.drop_at(position);
+}
+
+fn entry(value: &str) -> MenuListEntry {
+	MenuListEntry::new(value).label(value)
+}
+
+fn edit_entries() -> Vec<Vec<MenuListEntry>> {
+	vec![vec![entry("Edit").children(vec![vec![entry("Copy"), entry("Paste")]]), entry("Delete")]]
+}
+
+fn edit_menu() -> WidgetInstance {
+	TextButton::new("Menu").menu_list_children(edit_entries()).widget_instance()
+}
+
+fn open_menu(harness: &mut Harness<Row>) {
+	harness.get_by_label("Menu").click();
+	harness.run();
+}
+
+fn type_into_menu(harness: &mut Harness<Row>, text: &str) {
+	harness.event(Event::Text(text.into()));
+	harness.run();
+}
+
+fn key(harness: &mut Harness<Row>, key: Key) {
+	harness.key_press(key);
+	harness.run();
+}
+
+fn search_command(harness: &Harness<Row>, index: usize, search: &str) -> Message {
+	submenu_search_command(harness, index, &[], search)
+}
+
+fn submenu_search_command(harness: &Harness<Row>, index: usize, value_path: &[&str], search: &str) -> Message {
+	EditorCommand::SearchMenu {
+		layout_target: TARGET,
+		widget_id: harness.state().widgets[index].widget_id.0,
+		value_path: value_path.iter().map(|value| value.to_string()).collect(),
+		search: search.into(),
+	}
+	.into()
+}
+
+fn reply(harness: &mut Harness<Row>, widget_id: WidgetId, search: &str, results: &[&[&str]]) {
+	let message = FrontendMessage::UpdateMenuSearchResults {
+		widget_id,
+		value_path: Vec::new(),
+		search: search.into(),
+		results: results
+			.iter()
+			.map(|path| MenuSearchResult {
+				value_path: path.iter().map(|value| value.to_string()).collect(),
+				..Default::default()
+			})
+			.collect(),
+	};
+	assert!(harness.state_mut().stores.apply(message).is_none());
+	harness.run();
+}
+
+fn edit_menu_button<'h>(harness: &'h mut Harness<'_, Row>) -> &'h mut TextButton {
+	let Widget::TextButton(button) = &mut *harness.state_mut().widgets[0].widget else {
+		panic!("the row holds the menu's text button")
+	};
+	button
+}
+
+#[test]
+fn clicking_a_checkbox_commits_its_toggled_value() {
+	let mut harness = row(vec![CheckboxInput::new(false).tooltip_label("Snap").widget_instance()]);
+	harness.get_by_label("Snap").click();
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!(true), true);
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn clicking_a_text_button_commits_it() {
+	let mut harness = row(vec![TextButton::new("Apply").widget_instance()]);
+	harness.get_by_label("Apply").click();
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!([]), true);
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn clicking_an_icon_button_commits_it() {
+	let mut harness = row(vec![IconButton::new("Checkmark", 24).tooltip_label("Confirm").widget_instance()]);
+	harness.get_by_label("Confirm").click();
+	harness.run();
+	let expected = commit_and_update(&harness, 0, Value::Null, true);
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn clicking_a_radio_entry_commits_its_index() {
+	let entries = vec![RadioEntryData::new("a").label("Alpha"), RadioEntryData::new("b").label("Beta")];
+	let mut harness = row(vec![RadioInput::new(entries).selected_index(Some(0)).widget_instance()]);
+	harness.get_by_label("Beta").click();
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!(1), true);
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn clicking_a_breadcrumb_commits_its_index() {
+	let mut harness = row(vec![BreadcrumbTrailButtons::new(vec!["Root".into(), "Group".into(), "Layer".into()]).widget_instance()]);
+	harness.get_by_label("Group").click();
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!(1), true);
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn typing_into_a_text_input_and_pressing_enter_commits_the_text() {
+	let mut harness = row(vec![TextInput::new("").tooltip_label("Name").widget_instance()]);
+	harness.get_by_role(Role::TextInput).click();
+	harness.run();
+	harness.get_by_role(Role::TextInput).type_text("Lake");
+	harness.key_press(Key::Enter);
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!("Lake"), true);
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn a_number_typed_over_a_focused_number_input_is_sent_as_text_to_evaluate() {
+	let mut harness = row(vec![NumberInput::new(Some(2.)).tooltip_label("Width").widget_instance()]);
+	harness.get_by_role(Role::SpinButton).click();
+	harness.run();
+	harness.get_by_role(Role::TextInput).type_text("5");
+	harness.key_press(Key::Enter);
+	harness.run();
+	let expected = update(&harness, 0, json!("5"), true);
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn text_typed_into_a_corner_radius_field_is_sent_as_that_corners_radius_text() {
+	let mut harness = row(vec![CornerRadiusInput::new([1., 2., 3., 4.]).widget_instance()]);
+	harness.get_by_label("Bottom Right Radius").click();
+	harness.run();
+	harness.get_by_role_and_label(Role::TextInput, "Bottom Right Radius").type_text("5");
+	harness.key_press(Key::Enter);
+	harness.run();
+	let expected = update(&harness, 0, json!({ "RadiusText": { "corner": 2, "text": "5" } }), true);
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn dragging_a_corner_radius_field_sends_that_corners_radius_within_one_transaction() {
+	let mut harness = row(vec![CornerRadiusInput::new([1., 2., 3., 4.]).widget_instance()]);
+	let field = harness.get_by_label("Top Right Radius").rect().center();
+	harness.hover_at(field);
+	harness.run();
+	harness.drag_at(field);
+	harness.run();
+	for step in 1..=2 {
+		harness.hover_at(field + vec2(10. * step as f32, 0.));
+		harness.event(Event::MouseMoved(vec2(10., 0.)));
+		harness.run();
+	}
+	harness.drop_at(field + vec2(20., 0.));
+	harness.run();
+	let start = EditorCommand::WidgetValueCommit {
+		layout_target: TARGET,
+		widget_id: harness.state().widgets[0].widget_id.0,
+		value: any(Value::Null),
+	};
+	let radius = update(&harness, 0, json!({ "Radius": { "corner": 1, "radius": 3. } }), true);
+	assert_eq!(
+		harness.state().commands,
+		[
+			EditorCommand::AppWindowPointerLock {}.into(),
+			start.into(),
+			radius.clone(),
+			radius,
+			EditorCommand::EndTransaction {}.into()
+		]
+	);
+}
+
+#[test]
+fn picking_a_dropdown_entry_by_keyboard_commits_its_index() {
+	let entries = vec![vec![MenuListEntry::new("a").label("Alpha"), MenuListEntry::new("b").label("Beta")]];
+	let mut harness = row(vec![DropdownInput::new(entries).selected_index(Some(0)).tooltip_label("Mode").widget_instance()]);
+	harness.get_by_role(Role::ComboBox).click();
+	harness.run();
+	harness.key_press(Key::ArrowDown);
+	harness.run();
+	harness.key_press(Key::Enter);
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!(1), true);
+	assert_eq!(harness.state().commands.last(), Some(&expected), "{:?}", harness.state().commands);
+}
+
+#[test]
+fn a_long_text_button_menu_scrolls_within_the_window() {
+	let mut harness = row(vec![menu_button(40)]);
+	harness.get_by_label("Menu").click();
+	harness.run();
+	let menu = editor::frame(&harness.ctx, |frame| frame.floating_menus[0]);
+	assert_eq!(menu.bottom(), 310., "the entries end at 305, the padding and border at 310");
+
+	harness.key_press(Key::ArrowUp);
+	harness.run();
+	click_at(&harness, pos2(menu.center().x, 290.));
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!(["40"]), false);
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn the_search_box_stays_in_place_while_the_entries_scroll() {
+	let mut harness = row(vec![menu_button(40)]);
+	harness.get_by_label("Menu").click();
+	harness.run();
+	harness.event(Event::Text("e".into()));
+	harness.run();
+	let search = harness.get_by_role(Role::TextInput).rect();
+
+	harness.key_press(Key::ArrowUp);
+	harness.run();
+	assert_eq!(harness.get_by_role(Role::TextInput).rect(), search);
+	click_at(&harness, pos2(search.center().x, 290.));
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!(["40"]), false);
+	assert_eq!(harness.state().commands.last(), Some(&expected));
+}
+
+#[test]
+fn the_search_box_keeps_its_full_width_beside_the_scrollbar() {
+	let search_inset = |count: usize| {
+		let mut harness = row(vec![menu_button(count)]);
+		harness.get_by_label("Menu").click();
+		harness.run();
+		harness.event(Event::Text("e".into()));
+		harness.run();
+		let menu = editor::frame(&harness.ctx, |frame| frame.floating_menus[0]);
+		menu.right() - harness.get_by_role(Role::TextInput).rect().right()
+	};
+	assert_eq!(search_inset(40), search_inset(3), "it ends as far from the scrolling menu's right edge as in a menu that fits");
+}
+
+#[test]
+fn typing_in_a_text_button_menu_asks_the_editor_to_search() {
+	let mut harness = row(vec![edit_menu()]);
+	open_menu(&mut harness);
+	type_into_menu(&mut harness, "p");
+	let expected = search_command(&harness, 0, "p");
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn a_reply_shows_its_results_and_enter_commits_the_full_path() {
+	let mut harness = row(vec![edit_menu()]);
+	open_menu(&mut harness);
+	type_into_menu(&mut harness, "p");
+	let widget_id = harness.state().widgets[0].widget_id;
+	reply(&mut harness, widget_id, "p", &[&["Edit", "Paste"]]);
+	key(&mut harness, Key::Enter);
+	let expected = [search_command(&harness, 0, "p"), commit_and_update(&harness, 0, json!(["Edit", "Paste"]), false)];
+	assert_eq!(harness.state().commands, expected);
+}
+
+#[test]
+fn a_reply_to_an_older_search_is_passed_over_and_enter_picks_nothing() {
+	let mut harness = row(vec![edit_menu()]);
+	open_menu(&mut harness);
+	type_into_menu(&mut harness, "p");
+	type_into_menu(&mut harness, "a");
+	let widget_id = harness.state().widgets[0].widget_id;
+	reply(&mut harness, widget_id, "p", &[&["Edit", "Paste"]]);
+	key(&mut harness, Key::Enter);
+	let expected = [search_command(&harness, 0, "p"), search_command(&harness, 0, "pa")];
+	assert_eq!(harness.state().commands, expected);
+}
+
+#[test]
+fn a_reply_for_another_widget_is_passed_over() {
+	let mut harness = row(vec![edit_menu()]);
+	open_menu(&mut harness);
+	type_into_menu(&mut harness, "p");
+	let other = WidgetId(harness.state().widgets[0].widget_id.0 + 1);
+	reply(&mut harness, other, "p", &[&["Delete"]]);
+	key(&mut harness, Key::Enter);
+	let expected = search_command(&harness, 0, "p");
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn an_initial_search_shows_the_box_focused_and_asks_the_editor() {
+	let menu = TextButton::new("Menu").menu_list_children(edit_entries()).menu_search("co").widget_instance();
+	let mut harness = row(vec![menu]);
+	open_menu(&mut harness);
+	assert!(harness.query_by_role(Role::TextInput).is_some(), "the box shows");
+	assert!(editor::frame(&harness.ctx, |frame| frame.text_field_focused), "the box is focused");
+	let expected = search_command(&harness, 0, "co");
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn text_typed_into_an_empty_initial_search_box_goes_in_order() {
+	let menu = TextButton::new("Menu").menu_list_children(edit_entries()).menu_search("").widget_instance();
+	let mut harness = row(vec![menu]);
+	open_menu(&mut harness);
+	for text in ["m", "e", "r"] {
+		type_into_menu(&mut harness, text);
+	}
+	let expected = search_command(&harness, 0, "mer");
+	assert_eq!(harness.state().commands.last(), Some(&expected), "{:?}", harness.state().commands);
+}
+
+#[test]
+fn a_new_search_highlights_its_first_enabled_result() {
+	let entries = vec![vec![entry("Edit").children(vec![vec![entry("Copy").disabled(true), entry("Paste")]]), entry("Delete")]];
+	let mut harness = row(vec![TextButton::new("Menu").menu_list_children(entries).widget_instance()]);
+	open_menu(&mut harness);
+	type_into_menu(&mut harness, "e");
+	let widget_id = harness.state().widgets[0].widget_id;
+	reply(&mut harness, widget_id, "e", &[&["Edit", "Copy"], &["Edit", "Paste"], &["Delete"]]);
+	key(&mut harness, Key::Enter);
+	let expected = commit_and_update(&harness, 0, json!(["Edit", "Paste"]), false);
+	assert_eq!(harness.state().commands.last(), Some(&expected), "{:?}", harness.state().commands);
+}
+
+#[test]
+fn clearing_the_search_returns_the_highlight_to_the_held_value() {
+	let entries = vec![vec![entry("Alpha"), entry("Beta"), entry("Gamma")]];
+	let mut harness = row(vec![DropdownInput::new(entries).selected_index(Some(0)).tooltip_label("Mode").widget_instance()]);
+	harness.get_by_role(Role::ComboBox).click();
+	harness.run();
+	type_into_menu(&mut harness, "g");
+	let widget_id = harness.state().widgets[0].widget_id;
+	reply(&mut harness, widget_id, "g", &[&["Gamma"]]);
+	key(&mut harness, Key::Backspace);
+	key(&mut harness, Key::Enter);
+	let expected = commit_and_update(&harness, 0, json!(0), true);
+	assert_eq!(harness.state().commands.last(), Some(&expected), "{:?}", harness.state().commands);
+}
+
+#[test]
+fn picking_a_result_leaves_no_text_field_focused() {
+	let mut harness = row(vec![edit_menu()]);
+	open_menu(&mut harness);
+	type_into_menu(&mut harness, "p");
+	let widget_id = harness.state().widgets[0].widget_id;
+	reply(&mut harness, widget_id, "p", &[&["Edit", "Paste"]]);
+	let search = harness.get_by_role(Role::TextInput).rect();
+	let result = pos2(search.center().x, search.bottom() + 10.);
+	harness.hover_at(result);
+	harness.drag_at(result);
+	harness.step();
+	harness.drop_at(result);
+	harness.step();
+	let expected = commit_and_update(&harness, 0, json!(["Edit", "Paste"]), false);
+	assert_eq!(harness.state().commands.last(), Some(&expected), "{:?}", harness.state().commands);
+	assert!(!editor::frame(&harness.ctx, |frame| frame.text_field_focused), "the pick pass leaves the search box unfocused");
+}
+
+#[test]
+fn the_same_reply_to_a_search_asked_again_shows_the_changed_entries() {
+	let mut harness = row(vec![edit_menu()]);
+	open_menu(&mut harness);
+	type_into_menu(&mut harness, "p");
+	let widget_id = harness.state().widgets[0].widget_id;
+	reply(&mut harness, widget_id, "p", &[&["Edit", "Paste"]]);
+	let button = edit_menu_button(&mut harness);
+	button.menu_list_children[0][0].children[0][1].disabled = true;
+	button.menu_list_children_hash = 1;
+	harness.run();
+	reply(&mut harness, widget_id, "p", &[&["Edit", "Paste"]]);
+	key(&mut harness, Key::Enter);
+	let expected = [search_command(&harness, 0, "p"), search_command(&harness, 0, "p")];
+	assert_eq!(harness.state().commands, expected, "the now disabled Paste is not picked");
+}
+
+#[test]
+fn leaving_a_submenu_refocuses_an_empty_initial_search_box() {
+	let menu = TextButton::new("Menu").menu_list_children(edit_entries()).menu_search("").widget_instance();
+	let mut harness = row(vec![menu]);
+	open_menu(&mut harness);
+	key(&mut harness, Key::ArrowDown);
+	key(&mut harness, Key::ArrowRight);
+	assert!(!editor::frame(&harness.ctx, |frame| frame.text_field_focused), "the submenu takes the keys");
+	key(&mut harness, Key::ArrowLeft);
+	assert!(editor::frame(&harness.ctx, |frame| frame.text_field_focused));
+}
+
+#[test]
+fn enter_in_the_frame_of_a_letter_waits_for_the_search_with_that_letter() {
+	let mut harness = row(vec![edit_menu()]);
+	open_menu(&mut harness);
+	type_into_menu(&mut harness, "p");
+	let widget_id = harness.state().widgets[0].widget_id;
+	reply(&mut harness, widget_id, "p", &[&["Edit", "Paste"]]);
+	let enter = Event::Key {
+		key: Key::Enter,
+		pressed: true,
+		modifiers: Modifiers::NONE,
+		repeat: false,
+		physical_key: None,
+	};
+	harness.input_mut().events.extend([Event::Text("a".into()), enter]);
+	harness.run();
+	let expected = [search_command(&harness, 0, "p"), search_command(&harness, 0, "pa")];
+	assert_eq!(harness.state().commands, expected, "Paste, the result for \"p\", is not picked");
+}
+
+#[test]
+fn searches_that_two_levels_ask_in_one_frame_both_reach_the_editor() {
+	let mut harness = row(vec![edit_menu()]);
+	open_menu(&mut harness);
+	type_into_menu(&mut harness, "e");
+	key(&mut harness, Key::ArrowDown);
+	key(&mut harness, Key::ArrowRight);
+	type_into_menu(&mut harness, "c");
+	let asked = harness.state().commands.len();
+	let button = edit_menu_button(&mut harness);
+	button.menu_list_children_hash = 1;
+	button.menu_list_children[0][0].children_hash = 1;
+	harness.run();
+	let expected = [search_command(&harness, 0, "e"), submenu_search_command(&harness, 0, &["Edit"], "c")];
+	assert_eq!(harness.state().commands[asked..], expected);
+}
+
+#[test]
+fn a_popover_button_without_a_popover_asks_the_editor_with_a_null_update() {
+	let mut harness = row(vec![PopoverButton::new().tooltip_label("New Node").widget_instance()]);
+	harness.get_by_label("New Node").click();
+	harness.run();
+	let expected = update(&harness, 0, Value::Null, false);
+	assert_eq!(harness.state().commands, [expected]);
+	assert!(editor::frame(&harness.ctx, |frame| frame.floating_menus.is_empty()), "its own popover stays shut");
+}
+
+#[test]
+fn an_anchored_popover_button_is_drawn_open() {
+	let drawn_open = |harness: &Harness<Row>| {
+		harness
+			.output()
+			.shapes
+			.iter()
+			.any(|clipped| matches!(&clipped.shape, Shape::Rect(rect) if rect.fill == theme::COLOR_5_DULLGRAY))
+	};
+	let mut harness = row(vec![PopoverButton::new().tooltip_label("New Node").widget_instance()]);
+	harness.get_by_label("New Node").click();
+	harness.run();
+	harness.hover_at(pos2(500., 200.));
+	harness.run();
+	assert!(!drawn_open(&harness));
+
+	let diff = vec![WidgetDiff {
+		widget_path: Vec::new(),
+		new_value: DiffUpdate::Layout(Layout(vec![LayoutGroup::row(vec![menu_button(3)])])),
+	}];
+	let message = FrontendMessage::UpdateLayout {
+		layout_target: LayoutTarget::ContextMenu,
+		diff,
+	};
+	assert!(harness.state_mut().stores.apply(message).is_none());
+	harness.run();
+	assert!(drawn_open(&harness));
+}
+
+#[test]
+fn a_ribbon_entry_picked_sends_its_value() {
+	let panel = RibbonPanel {
+		label: "Panel".into(),
+		entries: vec![vec![entry("a"), entry("b")]],
+	};
+	let mut harness = row(vec![RibbonButton::new("NodeCategoryColor24px", "Color").panels(vec![panel]).tooltip_label("Color").widget_instance()]);
+	harness.get_by_label("Color").click();
+	harness.run();
+	harness.get_by_label("b").click();
+	harness.run();
+	let expected = update(&harness, 0, json!("b"), false);
+	assert_eq!(harness.state().commands, [expected]);
+	assert!(editor::frame(&harness.ctx, |frame| frame.floating_menus.is_empty()), "the ribbon closes");
+}
+
+#[test]
+fn a_ribbon_entry_offers_its_value_to_drag_out() {
+	let panel = RibbonPanel {
+		label: "Panel".into(),
+		entries: vec![vec![entry("a"), entry("b")]],
+	};
+	let mut harness = row(vec![RibbonButton::new("NodeCategoryColor24px", "Color").panels(vec![panel]).tooltip_label("Color").widget_instance()]);
+	harness.get_by_label("Color").click();
+	harness.run();
+	harness.get_by_label("b").hover();
+	harness.run();
+	let expected = update(&harness, 0, json!("b"), false);
+	assert_eq!(offered(&harness).map(|(_, start)| start), Some(expected));
+}
+
+fn drag_out_button() -> WidgetInstance {
+	IconButton::new("NewLayer", 24).tooltip_label("New Layer").drags_out(true).widget_instance()
+}
+
+fn offered(harness: &Harness<Row>) -> Option<(Id, Message)> {
+	editor::frame(&harness.ctx, |frame| frame.drag_out.take()).map(|button| (button.id, button.start.into()))
+}
+
+#[test]
+fn a_button_that_drags_out_offers_its_action_while_hovered() {
+	let mut harness = row(vec![drag_out_button(), IconButton::new("Trash", 24).tooltip_label("Delete").widget_instance()]);
+	let id = widget_id(TARGET, &harness.state().widgets[0]);
+	harness.get_by_label("Delete").hover();
+	harness.run();
+	assert_eq!(offered(&harness), None, "a button that doesn't drag out");
+	harness.get_by_label("New Layer").hover();
+	harness.run();
+	assert_eq!(offered(&harness), Some((id, commit_and_update(&harness, 0, Value::Null, true))));
+
+	harness.state_mut().widgets[0] = IconButton::new("NewLayer", 24).tooltip_label("New Layer").drags_out(true).disabled(true).widget_instance();
+	harness.run();
+	assert_eq!(offered(&harness), None, "while disabled");
+}
+
+#[test]
+fn a_release_back_on_a_dragged_out_button_is_no_click() {
+	let mut harness = row(vec![drag_out_button()]);
+	let id = widget_id(TARGET, &harness.state().widgets[0]);
+	let center = harness.get_by_label("New Layer").rect().center();
+	for released_with_the_drag_out in [false, true] {
+		harness.hover_at(center);
+		harness.drag_at(center);
+		harness.run();
+		editor::frame(&harness.ctx, |frame| frame.dragged_out = Some(id));
+		if !released_with_the_drag_out {
+			harness.run();
+		}
+		harness.drop_at(center);
+		harness.run();
+		assert!(harness.state().commands.is_empty(), "released with the drag out: {released_with_the_drag_out}");
+	}
+}
+
+#[test]
+fn enter_does_not_press_a_button_that_drags_out_again() {
+	let mut harness = row(vec![drag_out_button()]);
+	let id = widget_id(TARGET, &harness.state().widgets[0]);
+	harness.run();
+	harness.ctx.memory_mut(|memory| memory.request_focus(id));
+	key(&mut harness, Key::Enter);
+	key(&mut harness, Key::Enter);
+	let expected = commit_and_update(&harness, 0, Value::Null, true);
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn a_text_button_that_drags_out_offers_its_action_while_hovered() {
+	let mut harness = row(vec![TextButton::new("New Custom Node").drags_out(true).widget_instance()]);
+	let id = widget_id(TARGET, &harness.state().widgets[0]);
+	harness.get_by_label("New Custom Node").hover();
+	harness.run();
+	assert_eq!(offered(&harness), Some((id, commit_and_update(&harness, 0, json!([]), true))));
+}
