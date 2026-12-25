@@ -7,11 +7,13 @@ use std::process::ExitCode;
 mod cargo;
 #[cfg(feature = "desktop")]
 mod cef;
+#[cfg(feature = "npm")]
 mod npm;
 
 use crate::cargo::CargoLicenseSource;
 #[cfg(feature = "desktop")]
 use crate::cef::CefLicenseSource;
+#[cfg(feature = "npm")]
 use crate::npm::NpmLicenseSource;
 
 #[derive(Debug, thiserror::Error)]
@@ -53,6 +55,7 @@ pub struct Package {
 struct Run<'a> {
 	output: &'a Vec<u8>,
 	cargo: &'a CargoLicenseSource,
+	#[cfg(feature = "npm")]
 	npm: &'a NpmLicenseSource,
 	#[cfg(feature = "desktop")]
 	cef: &'a CefLicenseSource,
@@ -70,23 +73,25 @@ fn run() -> Result<(), Error> {
 	let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 	let workspace_dir = PathBuf::from(env!("CARGO_WORKSPACE_DIR"));
 
-	#[cfg(feature = "desktop")]
+	#[cfg(any(feature = "desktop", feature = "desktop-egui"))]
 	let output_path = workspace_dir.join("desktop/third-party-licenses.txt.xz");
-	#[cfg(not(feature = "desktop"))]
+	#[cfg(not(any(feature = "desktop", feature = "desktop-egui")))]
 	let output_path = workspace_dir.join("frontend/third-party-licenses.txt");
 
-	#[cfg(feature = "desktop")]
+	#[cfg(any(feature = "desktop", feature = "desktop-egui"))]
 	let current_hash_path = manifest_dir.join("desktop.hash");
-	#[cfg(not(feature = "desktop"))]
+	#[cfg(not(any(feature = "desktop", feature = "desktop-egui")))]
 	let current_hash_path = manifest_dir.join("web.hash");
 
 	let cargo_source = CargoLicenseSource::new();
+	#[cfg(feature = "npm")]
 	let npm_source = NpmLicenseSource::new(workspace_dir.join("frontend"));
 	#[cfg(feature = "desktop")]
 	let cef_source = CefLicenseSource::new();
 
 	let mut run = Run {
 		cargo: &cargo_source,
+		#[cfg(feature = "npm")]
 		npm: &npm_source,
 		#[cfg(feature = "desktop")]
 		cef: &cef_source,
@@ -104,15 +109,16 @@ fn run() -> Result<(), Error> {
 
 	let licenses = merge_filter_dedup_and_sort(vec![
 		cargo_source.licenses()?,
+		#[cfg(feature = "npm")]
 		npm_source.licenses()?,
 		#[cfg(feature = "desktop")]
 		cef_source.licenses()?,
 	]);
 	let formatted = format_credits(&licenses);
 
-	#[cfg(feature = "desktop")]
+	#[cfg(any(feature = "desktop", feature = "desktop-egui"))]
 	let output = compress(&formatted)?;
-	#[cfg(not(feature = "desktop"))]
+	#[cfg(not(any(feature = "desktop", feature = "desktop-egui")))]
 	let output = formatted.as_bytes().to_vec();
 	if let Some(parent) = output_path.parent() {
 		fs::create_dir_all(parent).map_err(|e| Error::Io(e, format!("Failed to create directory {}", parent.display())))?;
@@ -229,7 +235,7 @@ fn dedup_by_licence_text(vec: Vec<LicenseEntry>) -> Vec<LicenseEntry> {
 	map.into_values().collect()
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "desktop-egui"))]
 fn compress(content: &str) -> Result<Vec<u8>, Error> {
 	use std::io::Write;
 	let mut buf = Vec::new();
