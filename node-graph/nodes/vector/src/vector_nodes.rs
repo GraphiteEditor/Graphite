@@ -1298,6 +1298,7 @@ where
 	let Some(spine) = SpineSampler::new(&spine_bezpath, spine_closed) else {
 		return content;
 	};
+	let offset = if spine_closed { offset.rem_euclid(1.) } else { offset };
 
 	let source_bbox = match content.bounding_box(DAffine2::IDENTITY, false) {
 		RenderBoundingBox::Rectangle(bounds) => bounds,
@@ -1470,8 +1471,9 @@ impl SpineSampler {
 			return SpineRegion::Segment { index: idx, wrap: 0 };
 		}
 
-		let wrap = u.floor() as i64;
-		let frac = (u - wrap as f64).clamp(0., 1.);
+		let safe_u = if u.is_finite() && u.abs() < (1_i64 << 52) as f64 { u } else { u.rem_euclid(1.) };
+		let wrap = safe_u.floor() as i64;
+		let frac = (safe_u - wrap as f64).clamp(0., 1.);
 		let idx = self.segments.partition_point(|seg| seg.end_u < frac).min(self.segments.len() - 1);
 		SpineRegion::Segment { index: idx, wrap }
 	}
@@ -1482,7 +1484,9 @@ impl SpineSampler {
 			SpineRegion::EndRay => (self.end_pos + self.end_tan * ((u - 1.) * self.total_length), self.end_tan, 0.),
 			SpineRegion::Segment { index, wrap } => {
 				let seg = &self.segments[index];
-				let s_local = ((u - wrap as f64) * self.total_length - seg.start_s).clamp(0., seg.length);
+				let unwrapped = u - wrap as f64;
+				let cycle_u = if unwrapped.abs() <= 1. + 1e-6 { unwrapped } else { u.rem_euclid(1.) };
+				let s_local = (cycle_u * self.total_length - seg.start_s).clamp(0., seg.length);
 				if s_local <= 1e-11 {
 					let kappa = if seg.is_line { 0. } else { segment_curvature_at(seg.seg, 0., seg.length) };
 					(point_to_dvec2(seg.seg.start()), seg.start_tan, kappa)
@@ -1730,8 +1734,11 @@ fn collect_segment_corner_splits(seg: PathSeg, spine: &SpineSampler, min_x: f64,
 			}
 		}
 	} else {
-		let k_min = u_min.floor() as i64 - 1;
-		let k_max = u_max.ceil() as i64 + 1;
+		if !u_min.is_finite() || !u_max.is_finite() || (u_max - u_min) > 4096. || u_min.abs() >= (1_i64 << 52) as f64 || u_max.abs() >= (1_i64 << 52) as f64 {
+			return vec![0., 1.];
+		}
+		let k_min = (u_min.floor() as i64).saturating_sub(1);
+		let k_max = (u_max.ceil() as i64).saturating_add(1);
 		for k in k_min..=k_max {
 			let seam = k as f64;
 			if seam > u_min - 1e-9 && seam < u_max + 1e-9 {
@@ -6468,5 +6475,19 @@ mod test {
 			(other_transform.translation - DVec2::new(110., 220.)).length() < 1e-4,
 			"expected composed translation, got {other_transform:?}"
 		);
+	}
+
+	#[test]
+	fn bend_path_closed_spine_large_offset() {
+		let rect = vector_item_from_bezpath(Rect::new(0., -5., 20., 5.).to_path(DEFAULT_ACCURACY));
+		let circle = vector_item_from_bezpath(kurbo::Circle::new((0., 0.), 100.).to_path(DEFAULT_ACCURACY));
+
+		let large_pos = super::bend_path((), rect.clone(), circle.clone(), item(1.), item(1e20), item(true));
+		let large_neg = super::bend_path((), rect, circle, item(1.), item(-1e20), item(true));
+
+		for pos in large_pos.element().positions().chain(large_neg.element().positions()) {
+			assert!(pos.is_finite(), "bent point must stay finite for large offsets: {pos:?}");
+		}
+		assert!(large_pos.element().point_count() > 0 && large_neg.element().point_count() > 0);
 	}
 }
