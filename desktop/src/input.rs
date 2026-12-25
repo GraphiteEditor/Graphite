@@ -1,11 +1,15 @@
+use glam::DVec2;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use winit::dpi::PhysicalPosition;
-use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
+use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, ScrollSource, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
 use winit::keyboard::ModifiersState;
 
 use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED};
 use crate::wrapper::messages::{EditorPointerState, InputMessage, ModifierKeys, MouseKeys, ScrollDelta};
+
+mod momentum;
+use momentum::Momentum;
 
 // Marks input event as observe-only, meaning it should not result in any input messages being send by the frontend.
 // And should instead be ignored by frontend input processing and only be used to update the UI state (hover, cursor).
@@ -29,6 +33,9 @@ pub(crate) struct InputState {
 	click_tracker: ClickTracker,
 	shake_tracker: ShakeTracker,
 	pinch_tracker: PinchTracker,
+	momentum: Momentum,
+	/// Where the pointer was when the scroll last moved under the fingers.
+	momentum_position: PhysicalPosition<f64>,
 }
 
 impl InputState {
@@ -43,6 +50,8 @@ impl InputState {
 			click_tracker: ClickTracker::default(),
 			shake_tracker: ShakeTracker::default(),
 			pinch_tracker: PinchTracker::default(),
+			momentum: Momentum::default(),
+			momentum_position: PhysicalPosition::default(),
 		}
 	}
 
@@ -108,6 +117,8 @@ impl InputState {
 	}
 
 	pub(crate) fn process(&mut self, event: &WindowEvent, mut editor_callback: impl FnMut(InputMessage), mut ui_callback: impl FnMut(InputEvent)) {
+		self.track_momentum(event);
+
 		match event {
 			WindowEvent::PointerMoved { position, source, .. } => {
 				self.pointer_position = *position;
@@ -286,6 +297,64 @@ impl InputState {
 
 	fn scale(&self) -> f64 {
 		self.viewport_info.as_ref().map_or(1., |info| info.scale)
+	}
+
+	/// Follows touchpad scrolls so they can coast once the fingers lift, and stops them when the user does something else.
+	fn track_momentum(&mut self, event: &WindowEvent) {
+		// The other platforms send the scrolls of their own momentum
+		if !cfg!(target_os = "linux") {
+			return;
+		}
+
+		match event {
+			WindowEvent::MouseWheel { source: ScrollSource::Momentum, .. } => {}
+			WindowEvent::MouseWheel {
+				delta: MouseScrollDelta::PixelDelta(delta),
+				phase,
+				source,
+				..
+			} if *phase == TouchPhase::Ended || *source == ScrollSource::Finger => {
+				let distance = DVec2::new(delta.x, delta.y) / self.pixels_per_scroll();
+				if distance != DVec2::ZERO {
+					self.momentum.fingers_moved(distance, Instant::now());
+					self.momentum_position = self.pointer_position;
+				}
+				if *phase == TouchPhase::Ended {
+					self.momentum.fingers_lifted(Instant::now());
+				}
+			}
+			// It would otherwise carry on in whatever the pointer moves over
+			WindowEvent::PointerMoved { position, .. } if self.momentum.is_coasting() => {
+				let (x, y) = (position.x - self.momentum_position.x, position.y - self.momentum_position.y);
+				if x.hypot(y) > MULTICLICK_ALLOWED_TRAVEL as f64 {
+					self.momentum.stop();
+				}
+			}
+			WindowEvent::MouseWheel { .. }
+			| WindowEvent::PinchGesture { .. }
+			| WindowEvent::HoldGesture { phase: TouchPhase::Started, .. }
+			| WindowEvent::PointerButton { state: ElementState::Pressed, .. }
+			| WindowEvent::ModifiersChanged(_)
+			| WindowEvent::Focused(false) => self.momentum.stop(),
+			_ => {}
+		}
+	}
+
+	/// The scroll since the last frame from a touchpad scroll that's coasting.
+	pub(crate) fn momentum_event(&mut self) -> Option<WindowEvent> {
+		let distance = self.momentum.advance(Instant::now())? * self.pixels_per_scroll();
+		Some(WindowEvent::MouseWheel {
+			device_id: None,
+			delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(distance.x, distance.y)),
+			phase: TouchPhase::Moved,
+			source: ScrollSource::Momentum,
+		})
+	}
+
+	/// The physical pixels in winit's scroll events that make up a logical pixel of scrolling.
+	fn pixels_per_scroll(&self) -> f64 {
+		let scale = self.viewport_info.as_ref().map_or(1., |viewport| viewport.scale);
+		scale / TOUCHPAD_SCROLL_SPEED
 	}
 
 	fn ui_captures(&self, position: PhysicalPosition<f64>) -> bool {

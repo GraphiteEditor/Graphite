@@ -274,8 +274,8 @@ impl App {
 		self.frame_pacer.begin_frame(tick);
 
 		let touchpad_events = self.window.as_ref().map(Window::touchpad_events).unwrap_or_default();
-		for event in &touchpad_events {
-			self.process_input(event);
+		for event in touchpad_events.into_iter().chain(self.input_state.momentum_event()) {
+			self.process_input(&event);
 		}
 
 		if self.ui_initialized.is_some() {
