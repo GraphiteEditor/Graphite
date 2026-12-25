@@ -3,7 +3,7 @@
 use crate::backend::{EffectsGroup, GlyphPaintMode, GlyphRun, GroupBounds, Paint, PixelSurface, RenderBackend, StrokedPath};
 use crate::deferred_image::{MAX_DEFERRED_IMAGE_PIXELS, image_layout};
 use crate::recording::Recording;
-use crate::renderer::{Render, RenderParams, gradient_placement, read_artboard_attributes, transform_is_invertible};
+use crate::renderer::{Render, RenderParams, desheared_placement, end_stop_color, read_artboard_attributes, transform_is_invertible};
 use crate::vello_scene_builder::finite_path;
 use core_types::blending::BlendMode;
 use core_types::color::{Color, SRGBA8};
@@ -13,7 +13,7 @@ use glam::{DAffine2, DVec2, UVec2};
 use graphic_types::effect_layers::EffectLayers;
 use graphic_types::generator::GeneratorPattern;
 use graphic_types::raster_types::{Image, Texture};
-use graphic_types::vector_types::gradient_standard::GradientShape;
+use graphic_types::vector_types::gradient_standard::{GradientShape, GradientStandard};
 use graphic_types::{Adjustment, Artboard};
 use krilla::color::rgb;
 use krilla::geom::{PathBuilder, Point, Size, Transform};
@@ -39,7 +39,7 @@ mod ramp;
 
 use bounded_path::clipped_to_bounds;
 use layer_change::{bleed_colors, layer_change};
-use ramp::Ramp;
+use ramp::{Contours, Ramp};
 
 /// The resolution, in pixels per inch, of the images the GPU renders of content the PDF can't draw itself, at an export scale of 1.
 pub const DEFERRED_IMAGE_DPI: f64 = 300.;
@@ -729,21 +729,32 @@ fn to_krilla_color(color: Color) -> rgb::Color {
 }
 
 /// The krilla paint for a paint drawn across the `covered` area, in the space `user_to_outer` maps into that of the paint's placement and the area, and the opacity it draws with.
-/// `None` for a gradient shape PDF has no shading for, like curved contours, or one repeating too often to write out.
+/// `None` for a gradient that PDF has no shading for, like Apollonian circles, or one repeating too often to write out.
 fn to_krilla_paint(paint: &Paint, user_to_outer: DAffine2, covered: Quad) -> Option<(krilla::paint::Paint, NormalizedF32)> {
 	let gradient = match paint {
 		Paint::Solid(color) => return Some((to_krilla_color(*color).into(), normalized(color.a()))),
 		Paint::Gradient(gradient) => gradient,
 	};
-	if !matches!(gradient.shape, GradientShape::Linear | GradientShape::Radial) {
-		return None;
-	}
 	if gradient.samples.is_empty() {
 		return Some((to_krilla_color(Color::BLACK).into(), NormalizedF32::ONE));
 	}
+	if let GradientShape::Standard(GradientStandard::Solid { end, keep: None }) = gradient.shape {
+		let color = end_stop_color(&gradient.samples, end);
+		return Some((to_krilla_color(color).into(), normalized(color.a())));
+	}
 
-	let placement = gradient_placement(gradient.transform, gradient.shape);
-	let ramp = Ramp::new(gradient, placement, covered)?;
+	// A gradient collapsed to a line or a point paints nothing, as on the GPU, but one made of lines may be collapsed along them
+	let made_of_lines = match gradient.shape {
+		GradientShape::Linear => true,
+		GradientShape::Standard(standard) => !matches!(standard, GradientStandard::Cone(_)),
+		GradientShape::Radial | GradientShape::Apollonian(_) => false,
+	};
+	let placement = if made_of_lines { desheared_placement(gradient.transform) } else { gradient.transform };
+	if !transform_is_invertible(placement) {
+		return Some((to_krilla_color(Color::BLACK).into(), NormalizedF32::ZERO));
+	}
+
+	let ramp = Ramp::new(gradient, covered)?;
 	let stops: Vec<Stop> = (ramp.stops.iter())
 		.map(|&(offset, [red, green, blue, alpha])| {
 			let [red, green, blue] = [red, green, blue].map(|channel| (channel.clamp(0., 1.) * 255.).round() as u8);
@@ -755,19 +766,24 @@ fn to_krilla_paint(paint: &Paint, user_to_outer: DAffine2, covered: Quad) -> Opt
 		})
 		.collect();
 	let outer_to_user = if transform_is_invertible(user_to_outer) { user_to_outer.inverse() } else { DAffine2::IDENTITY };
-	let transform = to_krilla_transform(outer_to_user * placement);
+	let transform = to_krilla_transform(outer_to_user * ramp.placement);
 	let spread_method = match gradient.spread {
-		GradientSpread::Reflect => SpreadMethod::Reflect,
-		GradientSpread::Repeat => SpreadMethod::Repeat,
+		GradientSpread::Reflect if ramp.krilla_spreads => SpreadMethod::Reflect,
+		GradientSpread::Repeat if ramp.krilla_spreads => SpreadMethod::Repeat,
 		// A clearing spread arrives as transparent guard stops, which padding extends
 		_ => SpreadMethod::Pad,
 	};
 
-	let paint = match gradient.shape {
-		GradientShape::Linear => LinearGradient {
-			x1: ramp.start as f32,
+	// Krilla panics on a repeating gradient too small to invert in its single precision
+	if ramp.krilla_spreads && transform.invert().is_none() {
+		return None;
+	}
+
+	let paint = match ramp.contours {
+		Contours::Lines { start, end } => LinearGradient {
+			x1: start as f32,
 			y1: 0.,
-			x2: ramp.end as f32,
+			x2: end as f32,
 			y2: 0.,
 			transform,
 			spread_method,
@@ -775,19 +791,26 @@ fn to_krilla_paint(paint: &Paint, user_to_outer: DAffine2, covered: Quad) -> Opt
 			anti_alias: true,
 		}
 		.into(),
-		_ => RadialGradient {
-			fx: 0.,
-			fy: 0.,
-			fr: 0.,
-			cx: 0.,
-			cy: 0.,
-			cr: ramp.end as f32,
-			transform,
-			spread_method,
-			stops,
-			anti_alias: true,
+		Contours::Circles(cone) => {
+			// Chrome miscolors pixels lying across the gradient line from the start circle's center, to within an absolute tolerance.
+			// Large units shrink that tolerance to nothing, and an unnoticeable nudge keeps the center off the pixels it would align with.
+			const UNITS: f64 = 1000.;
+			let nudge = if cone.start_center == cone.end_center { 0. } else { 1.2345e-4 };
+
+			RadialGradient {
+				fx: ((cone.start_center + nudge) * UNITS) as f32,
+				fy: 0.,
+				fr: (cone.start_radius * UNITS) as f32,
+				cx: (cone.end_center * UNITS) as f32,
+				cy: 0.,
+				cr: (cone.end_radius * UNITS) as f32,
+				transform: to_krilla_transform(outer_to_user * ramp.placement * DAffine2::from_scale(DVec2::splat(UNITS.recip()))),
+				spread_method,
+				stops,
+				anti_alias: true,
+			}
+			.into()
 		}
-		.into(),
 	};
 	Some((paint, NormalizedF32::ONE))
 }
@@ -871,11 +894,11 @@ fn to_krilla_blend_mode(blend_mode: BlendMode) -> Option<krilla::blend::BlendMod
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use core_types::list::{ATTR_BACKGROUND, ATTR_BLEND_MODE, ATTR_CLIPPING_MASK, ATTR_DIMENSIONS, ATTR_FONT_SIZE, ATTR_LOCATION, ATTR_OPACITY, ATTR_TRANSFORM};
+	use core_types::list::{ATTR_BACKGROUND, ATTR_BLEND_MODE, ATTR_CLIPPING_MASK, ATTR_DIMENSIONS, ATTR_FONT_SIZE, ATTR_GRADIENT_SPREAD, ATTR_LOCATION, ATTR_OPACITY, ATTR_TRANSFORM};
 	use core_types::uuid::NodeId;
 	use graphic_types::appearance::{CoverPlacement, stamp_coverage};
 	use graphic_types::raster_types::PixelGrid;
-	use graphic_types::vector_types::gradient::Gradient;
+	use graphic_types::vector_types::gradient::{Gradient, GradientModel};
 	use graphic_types::vector_types::vector::style::{Stroke as VectorStroke, StrokeAlign};
 	use graphic_types::{Coverage, Graphic, Vector};
 
@@ -1161,13 +1184,14 @@ mod tests {
 
 	#[test]
 	fn images_of_text_strokes_cover_the_whole_stroke() {
-		use core_types::{ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_START_CURVATURE};
+		use core_types::{ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_MODEL, ATTR_GRADIENT_START_CURVATURE};
 		use graphic_types::vector_types::gradient_standard::radius_curvature;
 
-		// Contours of equal radii make a gradient that PDF has no shading for
+		// PDF has no shading for Apollonian circles
 		let gradient = Item::new_from_element(Gradient::from(vec![Color::RED, Color::BLUE]))
 			.with_attribute(ATTR_GRADIENT_START_CURVATURE, radius_curvature(0.6))
-			.with_attribute(ATTR_GRADIENT_END_CURVATURE, radius_curvature(0.6))
+			.with_attribute(ATTR_GRADIENT_END_CURVATURE, radius_curvature(0.3))
+			.with_attribute(ATTR_GRADIENT_MODEL, GradientModel::Apollonian)
 			.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(50.)));
 		let stroke = VectorStroke { weight: 100., ..Default::default() };
 		let mut text = Item::new_from_element("i".to_string())
@@ -1182,6 +1206,48 @@ mod tests {
 
 		assert_eq!(images.0.len(), 1, "the stroke is one image");
 		assert!(images.0[0].x >= 100 * 300 / 96, "the image is at least as wide as the stroke: {:?}", images.0[0]);
+	}
+
+	#[test]
+	fn linear_gradients_collapsed_to_a_point_paint_nothing() {
+		for spread in [GradientSpread::Pad, GradientSpread::Repeat, GradientSpread::Reflect] {
+			for length in [0., 1e-7] {
+				let gradient = Item::new_from_element(Gradient::from(vec![Color::RED, Color::BLUE]))
+					.with_attribute(ATTR_GRADIENT_SPREAD, spread)
+					.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(length)));
+				let content = List::new_from_item(vector_graphic(filled_vector(Rect::new(0., 0., 50., 50.), Graphic::Gradient(gradient))));
+
+				let pdf = render(&content, DVec2::splat(100.), &RenderParams::default());
+				assert!(pdf.starts_with(b"%PDF-"), "{spread:?} at a length of {length}");
+			}
+		}
+	}
+
+	#[test]
+	fn linear_gradients_collapsed_along_their_lines_still_paint() {
+		let gradient = Item::new_from_element(Gradient::from(vec![Color::RED, Color::BLUE])).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(50., 0.)));
+		let content = List::new_from_item(vector_graphic(filled_vector(Rect::new(0., 0., 50., 50.), Graphic::Gradient(gradient))));
+
+		let pdf = render(&content, DVec2::splat(100.), &RenderParams::default());
+		assert!(count(&pdf, b"/ShadingType 2") > 0, "the lines are a shading");
+	}
+
+	#[test]
+	fn curved_gradients_stay_vectors() {
+		use core_types::{ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_START_CURVATURE};
+		use graphic_types::vector_types::gradient_standard::radius_curvature;
+
+		let gradient = Item::new_from_element(Gradient::from(vec![Color::RED, Color::BLUE]))
+			.with_attribute(ATTR_GRADIENT_START_CURVATURE, radius_curvature(0.2))
+			.with_attribute(ATTR_GRADIENT_END_CURVATURE, radius_curvature(0.6))
+			.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(50.)));
+		let content = List::new_from_item(vector_graphic(filled_vector(Rect::new(0., 0., 50., 50.), Graphic::Gradient(gradient))));
+
+		let mut images = SolidImages::default();
+		let page = PdfPage::new(DVec2::splat(100.), DAffine2::IDENTITY, 1.);
+		let pdf = render_pdf_document(&content, &page, &RenderParams::default(), &mut images).expect("the PDF is written");
+		assert!(images.0.is_empty(), "the GPU renders no image");
+		assert!(count(&pdf, b"/ShadingType 3") > 0, "the circles are a shading");
 	}
 
 	#[test]
