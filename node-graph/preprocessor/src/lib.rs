@@ -869,7 +869,6 @@ mod tests {
 		);
 	}
 
-	/// A default that fails to parse falls back to the type's default value, so the node silently starts with the wrong value.
 	#[test]
 	fn inputs_left_unset_get_the_typed_default_of_the_first_implementation() {
 		let identifier = graphene_std::graphic_nodes::graphic::map::IDENTIFIER;
@@ -898,6 +897,44 @@ mod tests {
 		assert!(inputs.iter().all(|input| input.as_value().is_some_and(|value| *value != TaggedValue::None)), "{inputs:?}");
 	}
 
+	/// The Inspector has no widget for an unset value, and a typed value beside an unset one leaves the node's implementation ambiguous.
+	#[test]
+	fn inputs_default_to_unset_only_when_all_are_set_by_wire() {
+		let metadata_registry = core_types::registry::NODE_METADATA.lock().unwrap();
+		assert!(!metadata_registry.is_empty(), "the linker dropped the nodes' registrations");
+
+		let is_unset = |field: &registry::FieldMetadata| field.default_type == Some(concrete!(()));
+		let mut wrongly_unset = Vec::new();
+		for (identifier, metadata) in metadata_registry.iter().filter(|(_, metadata)| metadata.fields.iter().any(is_unset)) {
+			for (index, field) in metadata.fields.iter().enumerate() {
+				let set_by_wire = index == 0 || field.exposed;
+				if !set_by_wire || !is_unset(field) {
+					wrongly_unset.push(format!("{identifier:?} parameter '{}'", field.name));
+				}
+			}
+		}
+
+		wrongly_unset.sort();
+		assert!(
+			wrongly_unset.is_empty(),
+			"These parameters are typed or set in the Inspector, so their nodes' inputs can't default to unset:\n{}",
+			wrongly_unset.join("\n")
+		);
+	}
+
+	#[test]
+	fn generic_number_parameters_default_to_a_number() {
+		use graphene_std::math_nodes::{add, clamp, max, min, subtract};
+		let node_registry = core_types::registry::NODE_REGISTRY.lock().unwrap();
+		let metadata_registry = core_types::registry::NODE_METADATA.lock().unwrap();
+
+		for identifier in [add::IDENTIFIER, subtract::IDENTIFIER, min::IDENTIFIER, max::IDENTIFIER, clamp::IDENTIFIER] {
+			let inputs = node_inputs(&metadata_registry[&identifier].fields, &node_registry[&identifier][0].1);
+			assert_eq!(inputs[1], NodeInput::value(TaggedValue::Number(0.), false), "{identifier:?}");
+		}
+	}
+
+	/// A default that fails to parse falls back to the type's default value, so the node silently starts with the wrong value.
 	#[test]
 	fn every_declared_parameter_default_parses() {
 		let node_registry = core_types::registry::NODE_REGISTRY.lock().unwrap();
