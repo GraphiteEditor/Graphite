@@ -21,6 +21,7 @@ use document_container::store::{DocumentKey, DocumentStore, MemoryStore, StoreFu
 use glam::{DVec2, UVec2};
 use graph_craft::application_io::resource::HashMapResourceStorage;
 use graph_craft::application_io::{ApplicationIo, PlatformApplicationIo};
+use graphene_std::application_io::Texture;
 use graphene_std::raster::color::Color;
 use graphene_std::uuid::NodeId;
 use peer_transport::MemoryRooms;
@@ -204,6 +205,23 @@ impl EditorTestUtils {
 			}
 		}
 		Err(TestGraphError::Other(format!("eval_graph_until_finished exceeded {MAX_ITERATIONS} graph executions; stopping")))
+	}
+
+	/// Evaluates the document as the app does, returning the frontend messages and the rendered frame.
+	pub(crate) async fn evaluate_viewport(&mut self, size: UVec2) -> (Vec<FrontendMessage>, Option<Texture>) {
+		let portfolio = self.portfolio_message_handler_mut();
+		let document_id = portfolio.active_document_id.expect("a document is open");
+		let (executor, documents) = (&mut portfolio.executor, &mut portfolio.documents);
+		let document = documents.get_mut(&document_id).expect("the active document exists");
+		let submitted = executor
+			.submit_node_graph_evaluation(document, document_id, size, 1., Default::default(), Vec::new(), true, DVec2::ZERO, None)
+			.expect("the evaluation is submitted");
+
+		let mut messages = self.dispatch(submitted);
+		self.runtime.update();
+		let frame = self.runtime.run().await;
+		messages.extend(self.dispatch(Message::Wake));
+		(messages, frame)
 	}
 
 	/// Handles a message that copies to the clipboard, returning what was last written once the runtime has rendered the copied layers.

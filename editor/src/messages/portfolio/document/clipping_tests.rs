@@ -5,7 +5,6 @@ use crate::test_utils::gpu_executor;
 use crate::test_utils::test_prelude::*;
 use glam::{DAffine2, UVec2};
 use graph_craft::document::value::TaggedValue;
-use graphene_std::application_io::Texture;
 use graphene_std::blending_nodes::effects::{blur, drop_shadow};
 use graphene_std::graphic::{IntoGraphicList, extend};
 use graphene_std::list::{Item, List};
@@ -176,30 +175,12 @@ async fn add_clipped_endless_layer(editor: &mut EditorTestUtils, endless: Endles
 	editor.handle_message(DocumentMessage::ClipLayer { id: layer.to_node() }).await;
 }
 
-/// Evaluates the document for a viewport of `size` as the app does, returning what the frontend is sent and the frame the runtime presents.
-async fn evaluate_viewport(editor: &mut EditorTestUtils, size: UVec2) -> (Vec<FrontendMessage>, Option<Texture>) {
-	let portfolio = editor.portfolio_message_handler_mut();
-	let document_id = portfolio.active_document_id.expect("a document is open");
-	let (executor, documents) = (&mut portfolio.executor, &mut portfolio.documents);
-	let document = documents.get_mut(&document_id).expect("the active document exists");
-	let submitted = executor
-		.submit_node_graph_evaluation(document, document_id, size, 1., Default::default(), Vec::new(), true, DVec2::ZERO, None)
-		.expect("the evaluation is submitted");
-
-	let mut messages = editor.dispatch(submitted);
-	editor.runtime.update();
-	let frame = editor.runtime.run().await;
-	messages.extend(editor.dispatch(Message::Wake));
-
-	(messages, frame)
-}
-
 #[tokio::test]
 async fn endless_layers_clip_to_the_shape_beneath_them() {
 	let size = UVec2::new(256, 256);
 
 	let frame_pixels = async |editor: &mut EditorTestUtils| {
-		let (_, frame) = evaluate_viewport(editor, size).await;
+		let (_, frame) = editor.evaluate_viewport(size).await;
 		let frame = frame.expect("the viewport presents a frame");
 		gpu_executor().read_texture_pixels(&frame).expect("the frame reads back")
 	};
@@ -227,7 +208,7 @@ async fn endless_layers_clip_to_the_shape_beneath_them() {
 		// In SVG Preview, the endless content is drawn only within the rectangle's mask
 		let mut editor = document_with_a_rectangle(RenderMode::SvgPreview).await;
 		add_clipped_endless_layer(&mut editor, endless).await;
-		let (messages, _) = evaluate_viewport(&mut editor, size).await;
+		let (messages, _) = editor.evaluate_viewport(size).await;
 		let svg = messages
 			.into_iter()
 			.find_map(|message| match message {
