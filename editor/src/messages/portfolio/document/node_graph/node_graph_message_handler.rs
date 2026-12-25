@@ -1870,6 +1870,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				self.expand_wire_hovered_node_after_delay(ipp.time, ipp.mouse.position, network_interface, selection_network_path, responses);
 			}
 			NodeGraphMessage::AnimationTick => self.graph_ui.animation_tick(graph_view_overlay_open, responses),
+			NodeGraphMessage::StartReveal { waiting_since } => self.graph_ui.start_reveal(waiting_since),
 			NodeGraphMessage::ShakeNode => {
 				let Some((drag_start, _)) = &mut self.drag_start else {
 					log::error!("Drag start should be initialized when shaking a node");

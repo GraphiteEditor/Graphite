@@ -1,5 +1,5 @@
 use super::*;
-use crate::messages::prelude::{BroadcastMessage, EventMessage, NodeGraphMessage};
+use crate::messages::prelude::{BroadcastMessage, DeferMessage, EventMessage, NodeGraphMessage};
 use graph_ui::animation::{Animation, GROW_DURATION, Glided};
 use graph_ui::highlights::ConnectorKey;
 
@@ -17,7 +17,16 @@ impl GraphUiState {
 
 	pub fn reveal(&mut self, open: bool, time: f64, responses: &mut VecDeque<Message>) {
 		self.reveal.update(open, time);
+		if let Some(waiting_since) = self.reveal.waiting_since() {
+			responses.add(DeferMessage::AfterGraphRun {
+				messages: vec![NodeGraphMessage::StartReveal { waiting_since }.into()],
+			});
+		}
 		self.follow_animations(responses);
+	}
+
+	pub fn start_reveal(&mut self, waiting_since: f64) {
+		self.reveal.start(waiting_since, self.time);
 	}
 
 	pub fn take_reveal(&mut self, responses: &mut VecDeque<Message>) -> GraphReveal {
@@ -26,8 +35,10 @@ impl GraphUiState {
 		reveal
 	}
 
-	pub fn continue_reveal(&mut self, reveal: GraphReveal, responses: &mut VecDeque<Message>) {
+	/// Carries the reveal over from the document just switched from. The switch goes on to call `reveal`, which starts it after this document's first frame.
+	pub fn continue_reveal(&mut self, reveal: GraphReveal, time: f64, responses: &mut VecDeque<Message>) {
 		self.reveal = reveal;
+		self.reveal.restart_waiting(time);
 		self.follow_animations(responses);
 	}
 

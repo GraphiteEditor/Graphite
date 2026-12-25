@@ -1,5 +1,6 @@
 use wgpu::PresentMode;
 
+use super::viewport_placement::{ViewportBounds, ViewportPlacement};
 use crate::window::Window;
 use crate::wrapper::{Texture, WgpuCurrentSurfaceTexture, WgpuExecutor, WgpuSurface};
 
@@ -14,8 +15,7 @@ pub(crate) struct RenderState {
 	sampler: wgpu::Sampler,
 	desired_width: u32,
 	desired_height: u32,
-	viewport_scale: [f32; 2],
-	viewport_offset: [f32; 2],
+	viewport_placement: ViewportPlacement,
 	viewport_texture: Option<Texture>,
 	ui_texture: Option<wgpu::Texture>,
 	bind_group: Option<wgpu::BindGroup>,
@@ -160,8 +160,7 @@ impl RenderState {
 			sampler,
 			desired_width: size.width,
 			desired_height: size.height,
-			viewport_scale: [1., 1.],
-			viewport_offset: [0., 0.],
+			viewport_placement: ViewportPlacement::default(),
 			viewport_texture: None,
 			ui_texture: None,
 			bind_group: None,
@@ -184,6 +183,7 @@ impl RenderState {
 	}
 
 	pub(crate) fn bind_viewport_texture(&mut self, viewport_texture: Texture) {
+		self.viewport_placement.frame_arrived(viewport_texture.width(), viewport_texture.height());
 		self.viewport_texture = Some(viewport_texture);
 		self.update_bindgroup();
 	}
@@ -197,14 +197,8 @@ impl RenderState {
 		self.update_bindgroup();
 	}
 
-	pub(crate) fn set_viewport_scale(&mut self, scale: [f32; 2]) {
-		self.surface_outdated = true;
-		self.viewport_scale = scale;
-	}
-
-	pub(crate) fn set_viewport_offset(&mut self, offset: [f32; 2]) {
-		self.surface_outdated = true;
-		self.viewport_offset = offset;
+	pub(crate) fn set_viewport_bounds(&mut self, bounds: ViewportBounds) {
+		self.surface_outdated |= self.viewport_placement.set_bounds(bounds);
 	}
 
 	pub(crate) fn set_present_mode(&mut self, present_mode: Option<PresentMode>) {
@@ -249,6 +243,10 @@ impl RenderState {
 			WgpuCurrentSurfaceTexture::Validation => return Err(RenderError::SurfaceValidation),
 		};
 
+		let window_size = [self.config.width as f64, self.config.height as f64];
+		let viewport = self.viewport_placement.shown();
+		let window_per_viewport = |window: f64, viewport: f64| if viewport > 0. { (window / viewport) as f32 } else { 1. };
+
 		let view = surface_texture.texture.create_view(&wgpu::TextureViewDescriptor::default());
 
 		let mut encoder = self.executor.context().device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Render Encoder") });
@@ -275,8 +273,8 @@ impl RenderState {
 			render_pass.set_immediates(
 				0,
 				bytemuck::bytes_of(&Immediates {
-					viewport_scale: self.viewport_scale,
-					viewport_offset: self.viewport_offset,
+					viewport_scale: [window_per_viewport(window_size[0], viewport.width), window_per_viewport(window_size[1], viewport.height)],
+					viewport_offset: [(viewport.x / window_size[0]) as f32, (viewport.y / window_size[1]) as f32],
 					ui_scale: ui_scale.unwrap_or([1., 1.]),
 					_pad: [0., 0.],
 					background_color: [0x22 as f32 / 0xff as f32, 0x22 as f32 / 0xff as f32, 0x22 as f32 / 0xff as f32, 1.], // #222222

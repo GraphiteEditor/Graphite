@@ -10,7 +10,7 @@ use super::node_graph_message_handler::NodeGraphMessageHandler;
 use super::utility_types::FrontendGraphDataType;
 use crate::messages::portfolio::document::DocumentMessageHandler;
 use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, NetworkConnectorKey, NodeNetworkInterface, OutputConnector, Previewing};
-use crate::messages::prelude::{Message, PortfolioMessage, Responses};
+use crate::messages::prelude::{Message, PortfolioMessage, Responses, ViewportMessageHandler};
 use glam::DVec2;
 use graph_craft::document::NodeId;
 use graph_ui::GraphUiConfig;
@@ -493,12 +493,19 @@ impl GraphUiState {
 	}
 }
 
-pub fn config(document: &DocumentMessageHandler, wire_style: WireStyle) -> Option<GraphUiConfig> {
+pub fn config(document: &DocumentMessageHandler, viewport: &ViewportMessageHandler, wire_style: WireStyle) -> Option<GraphUiConfig> {
 	let node_graph_handler = &document.node_graph_handler;
 	let graph_metadata = document.network_interface.network_metadata(document.breadcrumb_network_path());
 	let visible = document.graph_view_overlay_open || node_graph_handler.graph_ui.reveal.animation().is_some();
 	graph_metadata.filter(|_| visible).map(|metadata| {
-		let view = metadata.persistent_metadata.navigation_metadata.node_graph_to_viewport;
+		let navigation = &metadata.persistent_metadata.navigation_metadata;
+		// The stored transform isn't kept up to date while the closed graph fades out, as the rulers return and move the viewport
+		let view = match document.graph_view_overlay_open {
+			true => navigation.node_graph_to_viewport,
+			false => document
+				.navigation_handler
+				.calculate_offset_transform(viewport.center_in_viewport_space().into(), &navigation.node_graph_ptz),
+		};
 		GraphUiConfig {
 			view,
 			fade_artwork: document.graph_fade_artwork_percentage / 100.,

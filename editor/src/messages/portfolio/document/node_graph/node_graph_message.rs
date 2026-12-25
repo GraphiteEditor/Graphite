@@ -200,6 +200,10 @@ pub enum NodeGraphMessage {
 	/// Sent every frame while a dragged wire hovers a node, to expand it once the hover delay passes.
 	WireHoverTick,
 	AnimationTick,
+	/// Sent once the first frame of the graph opening or closing has been drawn, to start its fade.
+	StartReveal {
+		waiting_since: f64,
+	},
 	ShakeNode,
 	UpdateNodeGraphWidth,
 	RemoveImport {
@@ -459,6 +463,7 @@ impl NodeGraphMessage {
 			| Self::MiddleClick
 			| Self::WireHoverTick
 			| Self::AnimationTick
+			| Self::StartReveal { .. }
 			| Self::UpdateNodeGraphWidth
 			| Self::RunDocumentGraph
 			| Self::ForceRunDocumentGraph

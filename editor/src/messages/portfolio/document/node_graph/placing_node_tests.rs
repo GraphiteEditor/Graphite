@@ -74,7 +74,7 @@ async fn a_click_places_the_node_where_the_pointer_took_it() {
 #[tokio::test]
 async fn it_glides_after_the_pointer_like_a_dragged_node() {
 	let gliding = |editor: &EditorTestUtils, node| {
-		let config = graph_ui::config(editor.active_document(), WireStyle::default()).expect("the graph should be open");
+		let config = graph_ui::config(editor.active_document(), editor.viewport(), WireStyle::default()).expect("the graph should be open");
 		config.glides.rows.contains_key(&Glided::Node(node))
 	};
 

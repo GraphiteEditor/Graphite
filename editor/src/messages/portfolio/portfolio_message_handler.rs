@@ -1184,7 +1184,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				};
 				if let Some(reveal) = reveal {
-					document.node_graph_handler.graph_ui.continue_reveal(reveal, responses);
+					document.node_graph_handler.graph_ui.continue_reveal(reveal, ipp.time as f64, responses);
 				}
 				if !document.is_loaded {
 					document.is_loaded = true;
@@ -1267,7 +1267,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				};
 
-				let graph_ui_config = graph_ui::config(document, preferences.graph_wire_style);
+				let graph_ui_config = graph_ui::config(document, viewport, preferences.graph_wire_style);
 				if graph_ui_config.is_none() && document.resources.awaiting_resources() {
 					return;
 				}
