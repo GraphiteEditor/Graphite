@@ -792,9 +792,19 @@ fn node_with_defaults(identifier: ProtoNodeIdentifier) -> DocumentNode {
 
 #[test]
 fn a_node_with_typed_parameters_resolves_with_nothing_connected() {
-	use graphene_std::math_nodes::{clamp, max, min, multiply, subtract};
+	use graphene_std::math_nodes::{clamp, divide, exponent, logarithm, max, min, multiply, subtract};
 
-	for identifier in [add::IDENTIFIER, subtract::IDENTIFIER, multiply::IDENTIFIER, min::IDENTIFIER, max::IDENTIFIER, clamp::IDENTIFIER] {
+	for identifier in [
+		add::IDENTIFIER,
+		subtract::IDENTIFIER,
+		multiply::IDENTIFIER,
+		divide::IDENTIFIER,
+		exponent::IDENTIFIER,
+		logarithm::IDENTIFIER,
+		min::IDENTIFIER,
+		max::IDENTIFIER,
+		clamp::IDENTIFIER,
+	] {
 		let network = NodeNetwork {
 			exports: vec![NodeInput::node(DocumentNodeId(0), 0)],
 			nodes: [(DocumentNodeId(0), node_with_defaults(identifier.clone()))].into_iter().collect(),
