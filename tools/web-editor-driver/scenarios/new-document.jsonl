@@ -3,7 +3,7 @@
 { "type": "resize", "size": [1600, 1000] }
 
 // Open the New Document dialog, then confirm it with its OK button, which sits here at this page size
-{ "type": "press", "key": "Control+KeyN" }
+{ "type": "press", "key": "ControlOrMeta+KeyN" }
 { "type": "waitIdle" }
 { "type": "expect", "data": "text-button", "text": "OK", "count": 1 }
 { "type": "click", "at": [802, 588] }
