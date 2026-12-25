@@ -40,6 +40,8 @@ pub(crate) enum Translated {
 		position: Pos2,
 		x: f64,
 		y: f64,
+		/// Whether this is the momentum of a scroll after the fingers lifted.
+		coasting: bool,
 		buttons: MouseKeys,
 		modifiers: ModifierKeys,
 	},
@@ -127,17 +129,19 @@ impl InputTranslator {
 							position: at,
 							x: -x,
 							y: -y,
+							coasting: false,
 							buttons: self.buttons,
 							modifiers: keys,
 						})
 					}
-					PointerAction::ScrollPixels { x, y } => {
+					PointerAction::ScrollPixels { x, y, coasting } => {
 						let speed = TOUCHPAD_SCROLL_SPEED / f64::from(scale);
 						let (x, y) = self.wheel(x * speed, y * speed, new_modifiers);
 						Some(Translated::Scrolled {
 							position: at,
 							x: -x,
 							y: -y,
+							coasting,
 							buttons: self.buttons,
 							modifiers: keys,
 						})
@@ -151,6 +155,7 @@ impl InputTranslator {
 							position: at,
 							x: 0.,
 							y: -delta * PINCH_ZOOM_SPEED,
+							coasting: false,
 							buttons: self.buttons,
 							modifiers: keys | ModifierKeys::CONTROL,
 						})

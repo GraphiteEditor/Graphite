@@ -1,6 +1,7 @@
 pub(crate) mod atoms;
 pub(crate) mod flex;
 pub(crate) mod floating_menu;
+pub(crate) mod scroll_latch;
 pub(crate) mod scrollbar;
 
 use egui::{Direction, Layout, Rect, Ui, UiBuilder};

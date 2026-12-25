@@ -6,7 +6,7 @@ use super::layout::ListFrame;
 use super::target::{Target, common_ancestor, contains};
 use crate::components::editor::Cx;
 use crate::utility_functions::context_menu_areas;
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Ui, Vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Ui};
 use graphite_wasm_wrapper::EditorCommand;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +20,6 @@ pub(super) struct FrameInput {
 	pub(super) pointer: Option<Pos2>,
 	pub(super) modifiers: Modifiers,
 	pub(super) time: f64,
-	pub(super) wheel: Vec2,
 	pub(super) primary_down: bool,
 }
 
@@ -36,7 +35,6 @@ impl FrameInput {
 			pointer: input.pointer.latest_pos(),
 			modifiers: input.modifiers,
 			time: input.time,
-			wheel: input.smooth_scroll_delta(),
 			primary_down: input.pointer.primary_down(),
 		})
 	}

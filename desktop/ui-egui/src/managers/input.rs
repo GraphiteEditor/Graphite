@@ -210,8 +210,16 @@ impl InputManager {
 				}
 			}
 			Translated::PointerLeft => {}
-			Translated::Scrolled { position, x, y, buttons, modifiers } => {
-				if frame.targets_canvas(position) && !frame.kept_wheel.iter().any(|kept| kept.contains(position)) {
+			Translated::Scrolled {
+				position,
+				x,
+				y,
+				coasting,
+				buttons,
+				modifiers,
+			} => {
+				let over_canvas = frame.targets_canvas(position) && !frame.kept_wheel.iter().any(|kept| kept.contains(position));
+				if frame.scroll_latch.scrolled(coasting, over_canvas) {
 					send(EditorCommand::OnWheelScroll {
 						x: f64::from(position.x),
 						y: f64::from(position.y),

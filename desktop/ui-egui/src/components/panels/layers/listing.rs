@@ -3,8 +3,9 @@ use super::input::FrameInput;
 use super::style::{LayersStyle, Styles};
 use super::target::contains;
 use crate::components::editor::Cx;
+use crate::components::layout::scroll_latch;
 use crate::components::layout::scrollbar::{Look, Scrollbar};
-use egui::{Id, Pos2, Rect, Ui, Vec2};
+use egui::{Id, Pos2, Rect, Ui};
 use graph_craft::document::NodeId;
 use graphite_editor::messages::portfolio::document::utility_types::nodes::LayerStructureEntry;
 use graphite_wasm_wrapper::EditorCommand;
@@ -81,12 +82,8 @@ pub(super) fn scrollbar_id(id: Id) -> Id {
 pub(super) fn update_scroll(ui: &Ui, id: Id, state: &mut LayersState, style: &LayersStyle, input: &FrameInput, list_area: Rect) -> bool {
 	let unobstructed = |position: Pos2| ui.ctx().layer_id_at(position) == Some(ui.layer_id());
 
-	if input.wheel != Vec2::ZERO
-		&& let Some(pointer) = input.pointer.filter(|pointer| unobstructed(*pointer))
-		&& contains(list_area, pointer)
-	{
-		state.scroll_top -= input.wheel.y;
-	}
+	let hovered = input.pointer.is_some_and(|pointer| unobstructed(pointer) && contains(list_area, pointer));
+	state.scroll_top -= scroll_latch::scroll_delta(ui, id, hovered).y;
 
 	if let Some(scrollbar) = scrollbar(state, style, list_area) {
 		scrollbar.interact(ui, scrollbar_id(id), &mut state.scroll_top);

@@ -1,3 +1,4 @@
+use crate::components::layout::scroll_latch::ScrollLatch;
 use crate::components::panels::inspector::ReorderableSection;
 use crate::components::widgets::inputs::checkbox_input::LabelState;
 use crate::components::widgets::inputs::field_input::TextField;
@@ -25,6 +26,7 @@ pub(crate) struct FrameState {
 	pub context_menus: Vec<Rect>,
 	pub kept_presses: Vec<Rect>,
 	pub kept_wheel: Vec<Rect>,
+	pub scroll_latch: ScrollLatch,
 	pub open_floating_menus: usize,
 	pub tooltip: Option<TooltipContent>,
 	pub text_field_selection: Option<String>,
@@ -87,6 +89,7 @@ impl Plugin for Frames {
 
 	fn on_begin_pass(&mut self, _: &mut Ui) {
 		self.last = std::mem::take(&mut self.this);
+		self.this.scroll_latch = self.last.scroll_latch.next_pass();
 	}
 }
 

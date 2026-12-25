@@ -117,12 +117,13 @@ struct GestureHandler {
 
 impl IDirectManipulationViewportEventHandler_Impl for GestureHandler_Impl {
 	fn OnViewportStatusChanged(&self, viewport: Ref<IDirectManipulationViewport>, current: DIRECTMANIPULATION_STATUS, previous: DIRECTMANIPULATION_STATUS) -> Result<()> {
+		let mut gesture = self.gesture.get();
+		gesture.coasting = current == DIRECTMANIPULATION_INERTIA;
 		// The fingers landed again while the last gesture still had momentum
 		if current == DIRECTMANIPULATION_RUNNING && previous == DIRECTMANIPULATION_INERTIA {
-			let mut gesture = self.gesture.get();
 			gesture.pinching = false;
-			self.gesture.set(gesture);
 		}
+		self.gesture.set(gesture);
 
 		if current != DIRECTMANIPULATION_READY || current == previous {
 			return Ok(());
@@ -160,6 +161,8 @@ struct Gesture {
 	scale: f32,
 	offset: [f32; 2],
 	pinching: bool,
+	/// Whether the fingers have lifted and only momentum is left.
+	coasting: bool,
 }
 
 impl Default for Gesture {
@@ -168,6 +171,7 @@ impl Default for Gesture {
 			scale: 1.,
 			offset: [0., 0.],
 			pinching: false,
+			coasting: false,
 		}
 	}
 }
@@ -197,7 +201,7 @@ impl Gesture {
 				device_id: None,
 				delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(x, y)),
 				phase: TouchPhase::Moved,
-				source: ScrollSource::Finger,
+				source: if self.coasting { ScrollSource::Momentum } else { ScrollSource::Finger },
 			})
 		}
 	}

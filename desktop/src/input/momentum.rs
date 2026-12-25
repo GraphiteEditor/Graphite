@@ -52,7 +52,8 @@ impl Momentum {
 		*self = Self::Resting;
 	}
 
-	pub(super) fn is_coasting(&self) -> bool {
+	#[cfg(test)]
+	fn is_coasting(&self) -> bool {
 		matches!(self, Self::Coasting { .. })
 	}
 

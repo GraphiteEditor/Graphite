@@ -1,4 +1,5 @@
 use crate::components::editor::{keep_state, take_state};
+use crate::components::layout::scroll_latch;
 use crate::theme::{self, *};
 use egui::class::{Classes, HasClasses};
 use egui::containers::scroll_area::{ScrollAreaOutput, ScrollBarVisibility, ScrollSource};
@@ -428,6 +429,7 @@ pub(crate) fn show_area<R>(ui: &mut Ui, id: Id, look: Look, axes: impl Into<Vec2
 	let style: ScrollbarStyle = theme::style(ui, &look.classes(), WidgetState::Inactive);
 	let thickness = style.thickness();
 	let last: Option<Shown> = take_state(ui, id);
+	let locked = scroll_latch::locked_to(ui, id);
 
 	let fresh = ScrollArea::new(axes);
 	let mut area = area(if last.is_none() { fresh.scroll_offset(Vec2::ZERO) } else { fresh })
@@ -435,12 +437,17 @@ pub(crate) fn show_area<R>(ui: &mut Ui, id: Id, look: Look, axes: impl Into<Vec2
 		.scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
 		.scroll_source(ScrollSource {
 			scroll_bar: false,
+			mouse_wheel: locked.is_none(),
 			..Default::default()
 		});
 	if let Some(last) = last {
+		// This goes on wherever the pointer is, while the scroll area itself only scrolls under it
+		let coasted = if locked == Some(true) { scroll_latch::scroll_delta(ui, id, false) } else { Vec2::ZERO };
+
 		for axis in 0..2 {
 			let Some(bar) = last.bar(look, thickness, axes, axis) else { continue };
-			let mut offset = last.offset[axis];
+			let max_offset = (last.content[axis] - last.client.size()[axis]).max(0.);
+			let mut offset = (last.offset[axis] - coasted[axis]).clamp(0., max_offset);
 			bar.interact(ui, bar_id(axis), &mut offset);
 			if offset != last.offset[axis] {
 				area = if axis == 0 { area.horizontal_scroll_offset(offset) } else { area.vertical_scroll_offset(offset) };
@@ -462,7 +469,12 @@ pub(crate) fn show_area<R>(ui: &mut Ui, id: Id, look: Look, axes: impl Into<Vec2
 			..ScrollStyle::floating()
 		},
 	);
+	let wheel = |ui: &Ui| ui.input(|input| input.smooth_scroll_delta());
+	let wheel_before = wheel(ui);
 	let output = area.show(ui, add_contents);
+	if wheel(ui) != wheel_before {
+		scroll_latch::claim(ui, id);
+	}
 	ui.spacing_mut().scroll = own;
 
 	let shown = Shown {
@@ -490,10 +502,9 @@ pub(crate) fn show_area<R>(ui: &mut Ui, id: Id, look: Look, axes: impl Into<Vec2
 }
 
 pub(crate) fn scroll_sideways(ui: &Ui, rect: Rect, content_width: f32, offset: &mut f32) {
-	if ui.rect_contains_pointer(rect) {
-		let wheel = ui.input(|input| input.smooth_scroll_delta());
-		*offset -= wheel.y + wheel.x;
-	}
+	let id = ui.scope_id().with(("scroll-sideways", rect.min.x.to_bits(), rect.min.y.to_bits()));
+	let wheel = scroll_latch::scroll_delta(ui, id, ui.rect_contains_pointer(rect));
+	*offset -= wheel.y + wheel.x;
 	*offset = offset.clamp(0., (content_width - rect.width()).max(0.));
 }
 

@@ -34,8 +34,8 @@ pub(crate) struct InputState {
 	shake_tracker: ShakeTracker,
 	pinch_tracker: PinchTracker,
 	momentum: Momentum,
-	/// Where the pointer was when the scroll last moved under the fingers.
-	momentum_position: PhysicalPosition<f64>,
+	/// Where the latest scroll went, which its momentum keeps going to.
+	scroll_route: Route,
 }
 
 impl InputState {
@@ -51,7 +51,7 @@ impl InputState {
 			shake_tracker: ShakeTracker::default(),
 			pinch_tracker: PinchTracker::default(),
 			momentum: Momentum::default(),
-			momentum_position: PhysicalPosition::default(),
+			scroll_route: Route::Ui,
 		}
 	}
 
@@ -246,11 +246,15 @@ impl InputState {
 					ElementState::Released => editor_callback(InputMessage::PointerUp { editor_mouse_state, modifier_keys }),
 				}
 			}
-			WindowEvent::MouseWheel { delta, .. } => {
-				if self.pointer_locked() || self.ui_captures(self.pointer_position) {
+			WindowEvent::MouseWheel { delta, source, .. } => {
+				let coasting = *source == ScrollSource::Momentum;
+				if !coasting {
+					self.scroll_route = if self.pointer_locked() { Route::Ui } else { self.route(self.pointer_position) };
+				}
+				if self.scroll_route == Route::Ui {
 					let input = match delta {
 						MouseScrollDelta::LineDelta(x, y) => InputEvent::pointer().scrolled_lines(f64::from(*x), f64::from(*y)),
-						MouseScrollDelta::PixelDelta(position) => InputEvent::pointer().scrolled_pixels(position.x, position.y),
+						MouseScrollDelta::PixelDelta(position) => InputEvent::pointer().scrolled_pixels(position.x, position.y, coasting),
 						_ => return,
 					};
 					ui_callback(input.modifiers(self.modifiers).build());
@@ -317,17 +321,9 @@ impl InputState {
 				let distance = DVec2::new(delta.x, delta.y) / self.pixels_per_scroll();
 				if distance != DVec2::ZERO {
 					self.momentum.fingers_moved(distance, Instant::now());
-					self.momentum_position = self.pointer_position;
 				}
 				if *phase == TouchPhase::Ended {
 					self.momentum.fingers_lifted(Instant::now());
-				}
-			}
-			// It would otherwise carry on in whatever the pointer moves over
-			WindowEvent::PointerMoved { position, .. } if self.momentum.is_coasting() => {
-				let (x, y) = (position.x - self.momentum_position.x, position.y - self.momentum_position.y);
-				if x.hypot(y) > MULTICLICK_ALLOWED_TRAVEL as f64 {
-					self.momentum.stop();
 				}
 			}
 			WindowEvent::MouseWheel { .. }
