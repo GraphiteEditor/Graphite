@@ -791,6 +791,26 @@ fn node_with_defaults(identifier: ProtoNodeIdentifier) -> DocumentNode {
 }
 
 #[test]
+fn a_node_with_typed_parameters_resolves_with_nothing_connected() {
+	use graphene_std::math_nodes::{clamp, max, min, multiply, subtract};
+
+	for identifier in [add::IDENTIFIER, subtract::IDENTIFIER, multiply::IDENTIFIER, min::IDENTIFIER, max::IDENTIFIER, clamp::IDENTIFIER] {
+		let network = NodeNetwork {
+			exports: vec![NodeInput::node(DocumentNodeId(0), 0)],
+			nodes: [(DocumentNodeId(0), node_with_defaults(identifier.clone()))].into_iter().collect(),
+			..Default::default()
+		};
+		let mut graph = graph_runtime();
+		let document = graph.add_document(Wrapping::Raw).expect("the document is added");
+
+		graph.replace_document(&document, &network).expect("the network imports");
+		graph.update();
+
+		assert_eq!(graph.status(&document).map(|status| status.map(|_| ())), Some(Ok(())), "{identifier:?}");
+	}
+}
+
+#[test]
 fn a_node_with_nothing_connected_adapts_to_the_input_that_consumes_it() {
 	let map = node_with_defaults(graphene_std::graphic_nodes::graphic::map::IDENTIFIER);
 	let mut consumer = node_with_defaults(graphene_std::math_nodes::sum::IDENTIFIER);

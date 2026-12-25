@@ -227,12 +227,18 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		})
 		.collect();
 
-	let unset_by_default = has_unset_row(parsed, &regular_fields);
+	// The Inspector picks a parameter's widget by its value's type, and one typed value beside unset ones leaves the implementation ambiguous,
+	// so inputs default to unset only on a node that gets all of them by wire
+	let unset_by_default = has_unset_row(parsed, &regular_fields)
+		&& regular_fields
+			.iter()
+			.enumerate()
+			.all(|(index, field)| (index == 0 || is_exposed(field)) && !has_declared_default(field));
 	let default_types: Vec<_> = regular_fields
 		.iter()
 		.enumerate()
 		.map(|(index, field)| {
-			if unset_by_default && !has_declared_default(field) {
+			if unset_by_default {
 				return quote!(Some(concrete!(())));
 			}
 			let Some(RegularParsedField { implementations, value_source, .. }) = field.ty.regular() else {
@@ -335,12 +341,9 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 
 	let exposed: Vec<_> = regular_fields
 		.iter()
-		.map(|field| match field.ty.regular() {
-			Some(RegularParsedField { exposed, .. }) => quote!(#exposed),
-			None => {
-				let exposed = !field.is_environment();
-				quote!(#exposed)
-			}
+		.map(|field| {
+			let exposed = is_exposed(field);
+			quote!(#exposed)
 		})
 		.collect();
 
@@ -1551,6 +1554,11 @@ fn declared_type(field: &ParsedField) -> Option<Type> {
 		ParsedFieldType::Node(node) => Some(node.output_type.clone()),
 		other => other.regular().map(|regular| regular.ty.clone()),
 	}
+}
+
+/// Whether the parameter starts out as an input in the graph rather than being set in the Inspector. The primary input always does, regardless of this.
+fn is_exposed(field: &ParsedField) -> bool {
+	field.ty.regular().map_or(!field.is_environment(), |regular| regular.exposed)
 }
 
 fn has_declared_default(field: &ParsedField) -> bool {
