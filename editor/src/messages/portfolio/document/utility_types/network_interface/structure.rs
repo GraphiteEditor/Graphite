@@ -55,7 +55,7 @@ impl NodeNetworkInterface {
 			layer,
 			path_node: graph_layer.upstream_visible_node_id_from_name_in_layer(&DefinitionIdentifier::ProtoNode(graphene_std::vector::path::IDENTIFIER)),
 			local_transform_feeds,
-			layer_to_viewport: self.document_metadata.transform_to_viewport_including_local(layer, local_transform_feeds),
+			layer_to_viewport: self.document_metadata.transform_to_viewport_given_feeds(layer, local_transform_feeds, self),
 		}
 	}
 
