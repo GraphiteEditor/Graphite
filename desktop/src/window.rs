@@ -6,6 +6,7 @@ use crate::wrapper::{WgpuInstance, WgpuSurface};
 use std::collections::HashMap;
 use std::sync::Arc;
 use winit::cursor::{CustomCursor, CustomCursorSource};
+use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::monitor::{Fullscreen, MonitorHandle};
 use winit::window::{Window as WinitWindow, WindowAttributes};
@@ -19,6 +20,10 @@ pub(crate) trait NativeWindow {
 	}
 	fn paces_redraws(&self) -> bool {
 		false
+	}
+	/// Touchpad gestures since the last frame that don't arrive through winit.
+	fn touchpad_events(&self) -> Vec<WindowEvent> {
+		Vec::new()
 	}
 	fn update_menu(&self, _entries: Vec<MenuItem>) {}
 	fn hide(&self) {}
@@ -201,6 +206,10 @@ impl Window {
 	pub(crate) fn end_pointer_lock(&self) {
 		let _ = self.winit_window.set_cursor_grab(winit::window::CursorGrabMode::None);
 		self.winit_window.set_cursor_visible(true);
+	}
+
+	pub(crate) fn touchpad_events(&self) -> Vec<WindowEvent> {
+		self.native_handle.touchpad_events()
 	}
 
 	pub(crate) fn update_menu(&self, entries: Vec<MenuItem>) {

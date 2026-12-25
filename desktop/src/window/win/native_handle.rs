@@ -20,7 +20,10 @@ use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::PCWSTR;
+use winit::event::WindowEvent;
 use winit::window::Window;
+
+use super::touchpad::Touchpad;
 
 #[derive(Default)]
 struct NativeWindowState {
@@ -34,6 +37,7 @@ pub(super) struct NativeWindowHandle {
 	helper: HWND,
 	prev_window_message_handler: isize,
 	state: Arc<Mutex<NativeWindowState>>,
+	touchpad: Option<Touchpad>,
 }
 impl NativeWindowHandle {
 	pub(super) fn new(window: &dyn Window) -> NativeWindowHandle {
@@ -78,11 +82,15 @@ impl NativeWindowHandle {
 			panic!("SetWindowLongPtrW failed");
 		}
 
+		// Without this, touchpad gestures still arrive as coarser mouse wheel messages
+		let touchpad = Touchpad::new(main).inspect_err(|error| tracing::error!("Failed to set up touchpad gestures: {error}")).ok();
+
 		let native_handle = NativeWindowHandle {
 			main,
 			helper,
 			prev_window_message_handler,
 			state: Arc::new(Mutex::new(NativeWindowState::default())),
+			touchpad,
 		};
 		registry::insert(&native_handle);
 
@@ -143,12 +151,19 @@ impl NativeWindowHandle {
 
 	pub(super) fn destroy(&self) {
 		registry::remove_by_main(self.main);
+		if let Some(touchpad) = &self.touchpad {
+			touchpad.destroy();
+		}
 
 		// Undo subclassing and destroy the helper window.
 		let _ = unsafe { SetWindowLongPtrW(self.main, GWLP_WNDPROC, self.prev_window_message_handler) };
 		if !self.helper.is_invalid() {
 			let _ = unsafe { DestroyWindow(self.helper) };
 		}
+	}
+
+	pub(super) fn touchpad_events(&self) -> Vec<WindowEvent> {
+		self.touchpad.as_ref().map(Touchpad::frame_events).unwrap_or_default()
 	}
 
 	// Rendering should be disabled when window is minimized
@@ -262,6 +277,12 @@ unsafe extern "system" fn main_window_handle_message(hwnd: HWND, msg: u32, wpara
 				}
 			}
 			unsafe { position_helper(hwnd, handle.helper) };
+		}
+
+		DM_POINTERHITTEST => {
+			if let Some(touchpad) = &handle.touchpad {
+				touchpad.pointer_hit_test(wparam);
+			}
 		}
 
 		// If the main window is destroyed, destroy the helper too.

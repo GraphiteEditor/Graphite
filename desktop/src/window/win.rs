@@ -2,6 +2,7 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::core::HSTRING;
+use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes};
 
@@ -39,6 +40,10 @@ impl super::NativeWindow for NativeWindowImpl {
 	fn can_render(&self) -> bool {
 		self.native_handle.can_render()
 	}
+
+	fn touchpad_events(&self) -> Vec<WindowEvent> {
+		self.native_handle.touchpad_events()
+	}
 }
 
 impl Drop for NativeWindowImpl {
@@ -48,3 +53,4 @@ impl Drop for NativeWindowImpl {
 }
 
 mod native_handle;
+mod touchpad;

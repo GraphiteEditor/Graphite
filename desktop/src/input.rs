@@ -1,10 +1,10 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use winit::dpi::PhysicalPosition;
-use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, TabletToolData, TabletToolKind, WindowEvent};
+use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
 use winit::keyboard::ModifiersState;
 
-use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, SCROLL_SPEED_X, SCROLL_SPEED_Y};
+use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED};
 use crate::wrapper::messages::{EditorPointerState, InputMessage, ModifierKeys, MouseKeys, ScrollDelta};
 
 // Marks input event as observe-only, meaning it should not result in any input messages being send by the frontend.
@@ -28,6 +28,7 @@ pub(crate) struct InputState {
 	pointer_state: PointerState,
 	click_tracker: ClickTracker,
 	shake_tracker: ShakeTracker,
+	pinch_tracker: PinchTracker,
 }
 
 impl InputState {
@@ -41,6 +42,7 @@ impl InputState {
 			pointer_state: PointerState::Hover { route: Route::Ui },
 			click_tracker: ClickTracker::default(),
 			shake_tracker: ShakeTracker::default(),
+			pinch_tracker: PinchTracker::default(),
 		}
 	}
 
@@ -246,20 +248,24 @@ impl InputState {
 
 				let (x, y) = match delta {
 					MouseScrollDelta::LineDelta(x, y) => (f64::from(*x) * SCROLL_LINE_WIDTH, f64::from(*y) * SCROLL_LINE_HEIGHT),
-					MouseScrollDelta::PixelDelta(position) => (position.x, position.y),
+					MouseScrollDelta::PixelDelta(position) => {
+						let scale = self.viewport_info.as_ref().map_or(1., |viewport| viewport.scale);
+						(position.x / scale * TOUCHPAD_SCROLL_SPEED, position.y / scale * TOUCHPAD_SCROLL_SPEED)
+					}
 					_ => return,
 				};
 
-				let scroll_delta = ScrollDelta::new(-x * SCROLL_SPEED_X, -y * SCROLL_SPEED_Y, 0.);
+				let scroll_delta = ScrollDelta::new(-x, -y, 0.);
 
 				editor_callback(InputMessage::WheelScroll {
 					editor_mouse_state: EditorPointerState { scroll_delta, ..self.pointer_state() },
 					modifier_keys: self.modifier_keys(),
 				});
 			}
-			WindowEvent::PinchGesture { delta, .. } => {
+			WindowEvent::PinchGesture { delta, phase, .. } => {
+				let delta = self.pinch_tracker.zoom(*delta, *phase);
 				if self.pointer_locked() || self.ui_captures(self.pointer_position) || !delta.is_normal() {
-					ui_callback(InputEvent::pointer().zoomed(*delta).modifiers(self.modifiers).build());
+					ui_callback(InputEvent::pointer().zoomed(delta).modifiers(self.modifiers).build());
 					return;
 				}
 
@@ -338,6 +344,30 @@ enum PointerState {
 enum Route {
 	Ui,
 	Editor,
+}
+
+/// Turns winit's pinch deltas into changes in the natural logarithm of the scale, which add up over a gesture.
+struct PinchTracker {
+	scale: f64,
+}
+
+impl Default for PinchTracker {
+	fn default() -> Self {
+		Self { scale: 1. }
+	}
+}
+
+impl PinchTracker {
+	fn zoom(&mut self, delta: f64, phase: TouchPhase) -> f64 {
+		// On Linux, the deltas are differences in the scale since the gesture began. Elsewhere, each is relative to the scale just before it.
+		if !cfg!(target_os = "linux") || phase == TouchPhase::Started {
+			self.scale = 1.;
+		}
+
+		let previous = self.scale;
+		self.scale += delta;
+		if self.scale > 0. { (self.scale / previous).ln() } else { 0. }
+	}
 }
 
 struct ViewportInfo {

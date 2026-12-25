@@ -256,6 +256,14 @@ impl App {
 		self.window_scale = scale;
 	}
 
+	fn process_input(&mut self, event: &WindowEvent) {
+		self.input_state.process(
+			event,
+			|message| self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(DesktopWrapperMessage::Input(message))),
+			|input| self.ui.send(UiCommand::Input(input)),
+		);
+	}
+
 	fn begin_frame(&mut self, tick: FrameTick) {
 		if let Some(window) = &self.window {
 			if !window.can_render() {
@@ -264,6 +272,11 @@ impl App {
 			self.frame_clock.follow(window.current_monitor());
 		}
 		self.frame_pacer.begin_frame(tick);
+
+		let touchpad_events = self.window.as_ref().map(Window::touchpad_events).unwrap_or_default();
+		for event in &touchpad_events {
+			self.process_input(event);
+		}
 
 		if self.ui_initialized.is_some() {
 			let timestamp = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
@@ -671,11 +684,7 @@ impl ApplicationHandler for App {
 			return;
 		}
 
-		self.input_state.process(
-			&event,
-			|message| self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(DesktopWrapperMessage::Input(message))),
-			|input| self.ui.send(UiCommand::Input(input)),
-		);
+		self.process_input(&event);
 
 		match event {
 			WindowEvent::CloseRequested => {

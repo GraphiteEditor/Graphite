@@ -1,8 +1,6 @@
 use crate::utility_functions::keyboard_entry::{localized_scan_code, modifier_keys};
 use egui::{Event, Key as EguiKey, Modifiers as EguiModifiers, MouseWheelUnit, PointerButton, Pos2, pos2, vec2};
-use graphite_desktop_ui_types::{
-	InputEvent, InputEventKind, KeyAction, Modifiers, MouseButton, PINCH_ZOOM_SPEED, PointerAction, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, SCROLL_SPEED_X, SCROLL_SPEED_Y,
-};
+use graphite_desktop_ui_types::{InputEvent, InputEventKind, KeyAction, Modifiers, MouseButton, PINCH_ZOOM_SPEED, PointerAction, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED};
 use graphite_editor::messages::input_mapper::utility_types::keyboard::ModifierKeys;
 use graphite_editor::messages::input_mapper::utility_types::pointer::MouseKeys;
 use winit::keyboard::{Key, NamedKey, PhysicalKey};
@@ -124,7 +122,7 @@ impl InputTranslator {
 						})
 					}
 					PointerAction::ScrollLines { x, y } => {
-						let (x, y) = self.wheel(x * SCROLL_LINE_WIDTH, y * SCROLL_LINE_HEIGHT, scale, new_modifiers);
+						let (x, y) = self.wheel(x * SCROLL_LINE_WIDTH, y * SCROLL_LINE_HEIGHT, new_modifiers);
 						Some(Translated::Scrolled {
 							position: at,
 							x: -x,
@@ -134,7 +132,8 @@ impl InputTranslator {
 						})
 					}
 					PointerAction::ScrollPixels { x, y } => {
-						let (x, y) = self.wheel(x, y, scale, new_modifiers);
+						let speed = TOUCHPAD_SCROLL_SPEED / f64::from(scale);
+						let (x, y) = self.wheel(x * speed, y * speed, new_modifiers);
 						Some(Translated::Scrolled {
 							position: at,
 							x: -x,
@@ -199,11 +198,10 @@ impl InputTranslator {
 		}
 	}
 
-	fn wheel(&mut self, x: f64, y: f64, scale: f32, modifiers: EguiModifiers) -> (f64, f64) {
-		let (x, y) = (x * SCROLL_SPEED_X, y * SCROLL_SPEED_Y);
+	fn wheel(&mut self, x: f64, y: f64, modifiers: EguiModifiers) -> (f64, f64) {
 		self.events.push(Event::MouseWheel {
 			unit: MouseWheelUnit::Point,
-			delta: vec2(x as f32, y as f32) / scale,
+			delta: vec2(x as f32, y as f32),
 			phase: egui::TouchPhase::Move,
 			modifiers,
 			source: egui::MouseWheelSource::Unknown,
