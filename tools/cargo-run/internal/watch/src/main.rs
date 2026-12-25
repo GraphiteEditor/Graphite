@@ -1,8 +1,8 @@
 use cargo_run::Error;
 use cargo_run::cmd::prelude::*;
-use notify::RecursiveMode;
 use notify::event::{EventKind, ModifyKind};
-use notify_debouncer_full::{Debouncer, RecommendedCache, new_debouncer, notify::RecommendedWatcher};
+use notify::{Config, RecursiveMode};
+use notify_debouncer_full::{DebounceEventHandler, Debouncer, NoCache, new_debouncer_opt, notify::RecommendedWatcher};
 use std::collections::HashSet;
 use std::path::Path;
 use std::process::ExitCode;
@@ -37,7 +37,7 @@ fn main() -> ExitCode {
 }
 
 struct WatchGuard {
-	_debouncer: Debouncer<RecommendedWatcher, RecommendedCache>,
+	_debouncer: Debouncer<RecommendedWatcher, NoCache>,
 }
 
 fn watch(steps: impl IntoIterator<Item = Expression>) -> Result<WatchGuard, Error> {
@@ -49,7 +49,7 @@ fn watch(steps: impl IntoIterator<Item = Expression>) -> Result<WatchGuard, Erro
 
 	let mut current: Option<Sequence> = None;
 
-	let mut debouncer = new_debouncer(DEBOUNCE, None, move |result: notify_debouncer_full::DebounceEventResult| match result {
+	let mut debouncer = debouncer(DEBOUNCE, move |result: notify_debouncer_full::DebounceEventResult| match result {
 		Ok(events) => {
 			let mut seen = HashSet::new();
 			let mut triggered = false;
@@ -91,10 +91,59 @@ fn watch(steps: impl IntoIterator<Item = Expression>) -> Result<WatchGuard, Erro
 	Ok(WatchGuard { _debouncer: debouncer })
 }
 
+/// A debouncer without the default cache of file IDs, which only pairs up the two halves of a rename.
+/// Filling it opens every file in the repo first, taking minutes with nested checkouts' build artifacts there.
+fn debouncer(debounce: Duration, handler: impl DebounceEventHandler) -> notify::Result<Debouncer<RecommendedWatcher, NoCache>> {
+	new_debouncer_opt(debounce, None, handler, NoCache::new(), Config::default())
+}
+
 fn is_excluded(path: &Path, root: &Path) -> bool {
-	let rel = path.strip_prefix(root).unwrap_or(path);
-	if EXCLUDED_DIRECTORIES.iter().any(|d| rel.starts_with(d)) {
+	if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| INCLUDED_EXTENSIONS.contains(&e)) {
 		return true;
 	}
-	!path.extension().and_then(|e| e.to_str()).is_some_and(|e| INCLUDED_EXTENSIONS.contains(&e))
+
+	let Ok(relative_path) = path.strip_prefix(root) else { return false };
+	EXCLUDED_DIRECTORIES.iter().any(|directory| relative_path.starts_with(directory)) || is_in_nested_checkout(relative_path, root)
+}
+
+/// Whether the file is in another checkout kept inside this one, such as a worktree of another branch, which isn't part of what's built here.
+fn is_in_nested_checkout(relative_path: &Path, root: &Path) -> bool {
+	let mut directories = relative_path.ancestors().skip(1).filter(|directory| !directory.as_os_str().is_empty());
+	directories.any(|directory| root.join(directory).join(".git").exists())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn only_changes_outside_nested_checkouts_and_excluded_directories_are_reported() {
+		let directory = std::env::temp_dir().join(format!("cargo-run-watch-{}", std::process::id()));
+		for inside in ["editor", "target", "worktrees/other/editor"] {
+			std::fs::create_dir_all(directory.join(inside)).unwrap();
+		}
+		std::fs::create_dir_all(directory.join(".git")).unwrap();
+		std::fs::write(directory.join("worktrees/other/.git"), "gitdir: elsewhere").unwrap();
+		let root = directory.canonicalize().unwrap();
+
+		let (sender, receiver) = std::sync::mpsc::channel();
+		let mut debouncer = debouncer(Duration::from_millis(100), move |result: notify_debouncer_full::DebounceEventResult| {
+			let _ = sender.send(result);
+		})
+		.unwrap();
+		debouncer.watch(&root, RecursiveMode::Recursive).unwrap();
+
+		for (file, expected) in [("target/a.rs", false), ("worktrees/other/editor/a.rs", false), ("editor/a.txt", false), ("editor/a.rs", true)] {
+			std::fs::write(directory.join(file), "").unwrap();
+			let mut events = receiver.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+			while let Ok(more) = receiver.recv_timeout(Duration::from_millis(500)) {
+				events.extend(more.unwrap());
+			}
+			let reported = events.iter().flat_map(|event| &event.event.paths).any(|path| !is_excluded(path, &root));
+			assert_eq!(reported, expected, "{file} in {root:?} was seen as {events:?}");
+		}
+
+		drop(debouncer);
+		let _ = std::fs::remove_dir_all(&directory);
+	}
 }
