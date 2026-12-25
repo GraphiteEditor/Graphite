@@ -44,12 +44,12 @@ enum Command {
 		/// Path to the .graphite document
 		document: PathBuf,
 	},
-	/// Export a .graphite document to a file (SVG, PNG, JPG, WebP, TIFF, BMP, TGA, ICO, or GIF).
+	/// Export a .graphite document to a file (SVG, PDF, PNG, JPG, WebP, TIFF, BMP, TGA, ICO, or GIF).
 	Export {
 		/// Path to the .graphite document
 		document: PathBuf,
 
-		/// Output file path (extension determines format: .svg, .png, .jpg, .webp, .tiff, .bmp, .tga, .ico, .gif)
+		/// Output file path (extension determines format: .svg, .pdf, .png, .jpg, .webp, .tiff, .bmp, .tga, .ico, .gif)
 		#[clap(long, short = 'o')]
 		output: PathBuf,
 

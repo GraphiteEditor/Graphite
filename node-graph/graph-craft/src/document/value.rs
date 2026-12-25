@@ -1008,6 +1008,8 @@ pub enum RenderOutputType {
 		/// The images the SVG draws to canvases, by the canvas ID their placeholders name.
 		image_data: Vec<(u64, CanvasImage)>,
 	},
+	/// A PDF document's file contents.
+	Pdf { data: Vec<u8> },
 }
 
 impl CacheHash for RenderOutputType {
@@ -1024,6 +1026,7 @@ impl CacheHash for RenderOutputType {
 				svg.cache_hash(state);
 				image_data.cache_hash(state);
 			}
+			Self::Pdf { data } => data.cache_hash(state),
 		}
 	}
 }

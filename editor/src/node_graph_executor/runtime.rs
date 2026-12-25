@@ -488,7 +488,7 @@ impl NodeRuntime {
 			self.async_runtime().update_sources(&self.executor.sources());
 		}
 
-		let context = graph_ui::render_config(&config, request.render_config).into_context();
+		let context = graph_ui::render_config(&config, request.render_config.clone()).into_context();
 		self.graph_ui_texture = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.execute(&self.graph_ui, context))) {
 			Ok(Ok(Poll::Final(TaggedValue::RenderOutput(RenderOutput {
 				data: RenderOutputType::Texture(frame),
@@ -555,7 +555,7 @@ impl NodeRuntime {
 	}
 
 	async fn run_export(&mut self, id: u64, render_config: RenderConfig, output: GraphHandle) {
-		let mut result = self.execute(&output, render_config);
+		let mut result = self.execute(&output, render_config.clone());
 		if matches!(result, ExecutionResult::Pending | ExecutionResult::Partial(_)) {
 			self.exports.push((id, render_config, output));
 			return;
@@ -663,7 +663,7 @@ impl NodeRuntime {
 				Some(RenderOutput { data, .. }) => match data {
 					RenderOutputType::Texture(_) => true,
 					RenderOutputType::Svg { .. } => request.render_config.export_format == ExportFormat::Raster,
-					RenderOutputType::Buffer { .. } => false,
+					RenderOutputType::Buffer { .. } | RenderOutputType::Pdf { .. } => false,
 				},
 				None => request.graph_ui_config.is_some(),
 			})
@@ -881,6 +881,10 @@ mod tests {
 
 	/// Sends a request to export the document, as the editor does for an export.
 	fn send_export(editor: &mut EditorTestUtils, file_type: FileType) {
+		send_export_of(editor, file_type, ExportBounds::AllArtwork);
+	}
+
+	fn send_export_of(editor: &mut EditorTestUtils, file_type: FileType, bounds: ExportBounds) {
 		let portfolio = editor.portfolio_message_handler_mut();
 		let document_id = portfolio.active_document_id.unwrap();
 		let (executor, documents) = (&mut portfolio.executor, &mut portfolio.documents);
@@ -889,7 +893,7 @@ mod tests {
 			name: "export".to_string(),
 			file_type,
 			scale_factor: 1.,
-			bounds: ExportBounds::AllArtwork,
+			bounds,
 			..Default::default()
 		};
 		executor.submit_document_export(document, export_config).unwrap();
@@ -1245,6 +1249,117 @@ mod tests {
 			let center = image.data[(image.height / 2 * image.width + image.width / 2) as usize];
 			assert_eq!(center, Color::WHITE, "the export in {render_mode:?} should show the rectangle's fill");
 		}
+	}
+
+	#[tokio::test]
+	async fn a_pdf_export_saves_a_pdf_document() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+
+		send_export(&mut editor, FileType::Pdf);
+		editor.runtime.update();
+		editor.runtime.run().await;
+
+		let saved = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+			FrontendMessage::TriggerSaveFile { name, content, .. } => Some((name, content)),
+			_ => None,
+		});
+		let Some((name, content)) = saved else { panic!("the export should save a file") };
+
+		assert!(name.ends_with(".pdf"), "the file should be named as a PDF: {name}");
+		assert!(content.starts_with(b"%PDF-"), "the file should hold a PDF document");
+	}
+
+	#[tokio::test]
+	async fn a_pdf_export_of_all_artboards_gives_each_artboard_its_own_page() {
+		use crate::messages::input_mapper::utility_types::keyboard::ModifierKeys;
+		use crate::messages::tool::utility_types::ToolType;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		// Two differently sized artboards, named for their pages' bookmarks
+		for (index, [left, top, right, bottom]) in [[200., 0., 400., 100.], [500., 50., 600., 300.]].into_iter().enumerate() {
+			editor.drag_tool(ToolType::Artboard, left, top, right, bottom, ModifierKeys::empty()).await;
+			let artboard = editor.get_selected_layer().await.expect("the drawn artboard should be selected");
+			editor
+				.handle_message(NodeGraphMessage::SetDisplayName {
+					node_id: artboard.to_node(),
+					network_path: Vec::new(),
+					alias: format!("Page {}", index + 1),
+					skip_adding_history_step: false,
+				})
+				.await;
+		}
+
+		// Pages follow the artboards from the top of the Layers panel down, so the last one drawn comes first
+		let document = editor.active_document();
+		let pages: Vec<_> = (document.artboard_names().into_iter())
+			.map(|(layer, name)| {
+				let [min, max] = document.metadata().bounding_box_document(layer).unwrap();
+				(name, (max - min) * 0.75)
+			})
+			.collect();
+		assert_eq!(pages.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Page 2", "Page 1"]);
+
+		let media_boxes_of_export = async |editor: &mut EditorTestUtils, bounds| {
+			send_export_of(editor, FileType::Pdf, bounds);
+			editor.runtime.update();
+			editor.runtime.run().await;
+			let content = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+				FrontendMessage::TriggerSaveFile { content, .. } => Some(String::from_utf8_lossy(&content).into_owned()),
+				_ => None,
+			});
+			let content = content.expect("the export should save a file");
+			let media_boxes: Vec<String> = content.split("/MediaBox[").skip(1).map(|rest| rest.split(']').next().unwrap_or_default().to_string()).collect();
+			(media_boxes, content)
+		};
+
+		let (media_boxes, content) = media_boxes_of_export(&mut editor, ExportBounds::AllArtboards).await;
+		let expected_media_boxes: Vec<String> = pages.iter().map(|(_, size)| format!("0 0 {} {}", size.x, size.y)).collect();
+		assert_eq!(media_boxes, expected_media_boxes);
+		for (name, _) in &pages {
+			assert!(content.contains(&format!("/Title({name})")), "{name} should be bookmarked");
+		}
+
+		// All the artwork goes on one page
+		let (media_boxes, _) = media_boxes_of_export(&mut editor, ExportBounds::AllArtwork).await;
+		assert_eq!(media_boxes.len(), 1);
+	}
+
+	#[tokio::test]
+	async fn a_pdf_export_draws_effects_as_images_the_gpu_renders() {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
+		use graphene_std::blending_nodes::effects::drop_shadow;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+
+		let layer = editor.active_document().metadata().all_layers().next().unwrap();
+		let node_type = DefinitionIdentifier::ProtoNode(drop_shadow::IDENTIFIER);
+		editor.handle_message(NodeGraphMessage::CreateNodeInLayerWithTransaction { node_type, layer }).await;
+
+		// The export waits for the render node to read the image of the shadowed rectangle back into the PDF
+		send_export(&mut editor, FileType::Pdf);
+		let mut saved = None;
+		for _ in 0..100 {
+			editor.runtime.update();
+			editor.runtime.run().await;
+			saved = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+				FrontendMessage::TriggerSaveFile { content, .. } => Some(content),
+				_ => None,
+			});
+			if saved.is_some() {
+				break;
+			}
+		}
+		let Some(saved) = saved else { panic!("the export never finished") };
+
+		assert!(saved.starts_with(b"%PDF-"), "the file should hold a PDF document");
+		let embeds_image = saved.windows(b"/Subtype/Image".len()).any(|window| window == b"/Subtype/Image");
+		assert!(embeds_image, "the shadowed rectangle should be an image the GPU rendered");
 	}
 
 	#[tokio::test]

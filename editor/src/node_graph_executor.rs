@@ -456,6 +456,7 @@ impl NodeGraphExecutor {
 			for_export: false,
 			for_eyedropper: false,
 			text_as_outlines: false,
+			metadata: None,
 		};
 
 		// Execute the node graph
@@ -524,6 +525,7 @@ impl NodeGraphExecutor {
 			for_export: false,
 			for_eyedropper: true,
 			text_as_outlines: false,
+			metadata: None,
 		};
 
 		// Execute the node graph
@@ -545,17 +547,19 @@ impl NodeGraphExecutor {
 	pub fn submit_document_export(&mut self, document: &mut DocumentMessageHandler, export_config: ExportConfig) -> Result<(), String> {
 		let network = document.network_interface.document_network().clone();
 
-		let export_format = if export_config.file_type == FileType::Svg {
-			graphene_std::application_io::ExportFormat::Svg
-		} else {
-			graphene_std::application_io::ExportFormat::Raster
+		let export_format = match export_config.file_type {
+			FileType::Svg => graphene_std::application_io::ExportFormat::Svg,
+			FileType::Pdf => graphene_std::application_io::ExportFormat::Pdf {
+				artboards_as_pages: export_config.bounds == ExportBounds::AllArtboards,
+			},
+			_ => graphene_std::application_io::ExportFormat::Raster,
 		};
 
 		// Calculate the bounding box of the region to be exported (artboard bounds always contribute).
 		// `AllArtwork` and `Selection` expand layer bounds by the rendered stroke width and effects reach so strokes
 		// and shadows drawn at render-time (without a `Solidify Stroke`) aren't clipped at the export canvas edge.
 		let bounds = match export_config.bounds {
-			ExportBounds::AllArtwork => document.network_interface.document_bounds_document_space_with_stroke_and_effects(true),
+			ExportBounds::AllArtwork | ExportBounds::AllArtboards => document.network_interface.document_bounds_document_space_with_stroke_and_effects(true),
 			ExportBounds::Selection => document.network_interface.selected_bounds_document_space_with_stroke_and_effects(true, &[]),
 			ExportBounds::Artboard(id) => document.metadata().bounding_box_document(id),
 		}
@@ -581,6 +585,11 @@ impl NodeGraphExecutor {
 			for_export: true,
 			for_eyedropper: false,
 			text_as_outlines: export_config.text_as_outlines,
+			metadata: Some(graphene_std::application_io::ExportMetadata {
+				title: export_config.name.clone(),
+				artboard_names: document.artboards_with_given_names().filter_map(|(layer, name)| Some((layer.to_node(), name?))).collect(),
+				area: Some(bounds),
+			}),
 		};
 
 		let interface = &document.network_interface;
@@ -1009,6 +1018,7 @@ impl NodeGraphExecutor {
 			for_export: false,
 			for_eyedropper: false,
 			text_as_outlines: false,
+			metadata: None,
 		};
 		let execution_id = self.queue_execution(render_config, None);
 		self.futures.push_back((
@@ -1134,6 +1144,11 @@ impl NodeGraphExecutor {
 				responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
 				return;
 			}
+			RenderOutputType::Pdf { data } => {
+				log::error!("Invalid node graph output type: a PDF document of {} bytes", data.len());
+				responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
+				return;
+			}
 		}
 
 		let RenderMetadata {
@@ -1248,9 +1263,19 @@ impl NodeGraphExecutor {
 				});
 			}
 			TaggedValue::RenderOutput(RenderOutput {
+				data: RenderOutputType::Pdf { data }, ..
+			}) if file_type == FileType::Pdf => {
+				responses.add(FrontendMessage::TriggerSaveFile {
+					name,
+					folder,
+					filters,
+					content: data.into(),
+				});
+			}
+			TaggedValue::RenderOutput(RenderOutput {
 				data: RenderOutputType::Buffer { data, width, height },
 				..
-			}) if file_type != FileType::Svg => {
+			}) if !file_type.is_vector() => {
 				let content = match file_type.encode(width, height, data) {
 					Ok(content) => content.into(),
 					Err(description) => {
