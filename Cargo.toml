@@ -5,6 +5,7 @@ members = [
 	"desktop/ui-types",
 	"desktop/ui-cef",
 	"desktop/ui-cef/embedded-resources",
+	"desktop/ui-egui",
 	"desktop/bundle",
 	"desktop/platform/linux",
 	"desktop/platform/mac",

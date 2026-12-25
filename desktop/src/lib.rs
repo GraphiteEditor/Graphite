@@ -33,6 +33,7 @@ pub(crate) mod consts;
 pub fn start() -> ExitCode {
 	tracing_subscriber::fmt().with_env_filter(EnvFilter::from_default_env()).init();
 
+	#[cfg(not(feature = "ui_egui"))]
 	if let Some(code) = ui::setup() {
 		return code;
 	}
