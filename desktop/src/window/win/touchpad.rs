@@ -49,7 +49,8 @@ impl Touchpad {
 					| DIRECTMANIPULATION_CONFIGURATION_TRANSLATION_INERTIA
 					| DIRECTMANIPULATION_CONFIGURATION_RAILS_X
 					| DIRECTMANIPULATION_CONFIGURATION_RAILS_Y
-					| DIRECTMANIPULATION_CONFIGURATION_SCALING,
+					| DIRECTMANIPULATION_CONFIGURATION_SCALING
+					| DIRECTMANIPULATION_CONFIGURATION_SCALING_INERTIA,
 			)?;
 			viewport.SetViewportOptions(DIRECTMANIPULATION_VIEWPORT_OPTIONS_MANUALUPDATE)?;
 			viewport.SetViewportRect(&rect)?;
@@ -118,10 +119,10 @@ struct GestureHandler {
 impl IDirectManipulationViewportEventHandler_Impl for GestureHandler_Impl {
 	fn OnViewportStatusChanged(&self, viewport: Ref<IDirectManipulationViewport>, current: DIRECTMANIPULATION_STATUS, previous: DIRECTMANIPULATION_STATUS) -> Result<()> {
 		let mut gesture = self.gesture.get();
-		gesture.coasting = current == DIRECTMANIPULATION_INERTIA;
-		// The fingers landed again while the last gesture still had momentum
-		if current == DIRECTMANIPULATION_RUNNING && previous == DIRECTMANIPULATION_INERTIA {
-			gesture.pinching = false;
+		if current == DIRECTMANIPULATION_INERTIA {
+			self.events.borrow_mut().extend(gesture.fingers_lifted());
+		} else if previous == DIRECTMANIPULATION_INERTIA {
+			gesture.fingers_landed();
 		}
 		self.gesture.set(gesture);
 
@@ -158,6 +159,8 @@ impl IDirectManipulationViewportEventHandler_Impl for GestureHandler_Impl {
 /// How far the gesture in progress has moved and scaled the viewport's content.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Gesture {
+	/// The scale when the fingers landed, which isn't the original one if they interrupted a coasting pinch.
+	initial_scale: f32,
 	scale: f32,
 	offset: [f32; 2],
 	pinching: bool,
@@ -168,6 +171,7 @@ struct Gesture {
 impl Default for Gesture {
 	fn default() -> Self {
 		Self {
+			initial_scale: 1.,
 			scale: 1.,
 			offset: [0., 0.],
 			pinching: false,
@@ -177,6 +181,23 @@ impl Default for Gesture {
 }
 
 impl Gesture {
+	/// Leaves the gesture to its momentum, returning the end of the pinch if it was one. Pinch events after that one are its momentum.
+	fn fingers_lifted(&mut self) -> Option<WindowEvent> {
+		self.coasting = true;
+		self.pinching.then_some(WindowEvent::PinchGesture {
+			device_id: None,
+			delta: 0.,
+			phase: TouchPhase::Ended,
+		})
+	}
+
+	/// Begins a new gesture from where the momentum of the last one got to.
+	fn fingers_landed(&mut self) {
+		self.coasting = false;
+		self.pinching = false;
+		self.initial_scale = self.scale;
+	}
+
 	/// Moves on to the content's new scale and offset, returning the scroll or pinch that led to it.
 	fn follow(&mut self, scale: f32, offset: [f32; 2]) -> Option<WindowEvent> {
 		if scale <= 0. {
@@ -184,7 +205,8 @@ impl Gesture {
 		}
 
 		// A pinch may be mistaken for a scroll at first. Once it's a pinch, its movement is only noise.
-		self.pinching |= (scale - 1.).abs() > 1e-5;
+		let was_pinching = self.pinching;
+		self.pinching |= (scale / self.initial_scale - 1.).abs() > 1e-5;
 
 		let magnification = f64::from(scale / self.scale) - 1.;
 		let [x, y] = [0, 1].map(|axis| f64::from(offset[axis] - self.offset[axis]));
@@ -194,7 +216,7 @@ impl Gesture {
 			(magnification != 0.).then_some(WindowEvent::PinchGesture {
 				device_id: None,
 				delta: magnification,
-				phase: TouchPhase::Moved,
+				phase: if was_pinching { TouchPhase::Moved } else { TouchPhase::Started },
 			})
 		} else {
 			(x != 0. || y != 0.).then_some(WindowEvent::MouseWheel {
@@ -247,5 +269,22 @@ mod tests {
 
 		let back = pinched(gesture.follow(1., [0., 0.]));
 		assert!((back - 0.5).abs() < 1e-6, "still a pinch as it passes its original scale");
+	}
+
+	#[test]
+	fn a_pinch_coasts_until_the_fingers_land_again() {
+		let phase = |event: Option<WindowEvent>| match event {
+			Some(WindowEvent::PinchGesture { phase, .. }) => phase,
+			other => panic!("not a pinch: {other:?}"),
+		};
+
+		let mut gesture = Gesture::default();
+		assert_eq!(phase(gesture.follow(1.2, [0., 0.])), TouchPhase::Started);
+		assert_eq!(phase(gesture.follow(1.4, [0., 0.])), TouchPhase::Moved);
+		assert_eq!(phase(gesture.fingers_lifted()), TouchPhase::Ended);
+		assert_eq!(phase(gesture.follow(1.5, [0., 0.])), TouchPhase::Moved);
+
+		gesture.fingers_landed();
+		assert_eq!(scrolled(gesture.follow(1.5, [0., 8.])), (0., 8.), "it isn't mistaken for another pinch");
 	}
 }

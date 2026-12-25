@@ -36,6 +36,8 @@ pub(crate) struct InputState {
 	momentum: Momentum,
 	/// Where the latest scroll went, which its momentum keeps going to.
 	scroll_route: Route,
+	/// Where the latest pinch went and where the pointer was when the fingers lifted, which its momentum keeps zooming toward.
+	pinch_lifted: Option<(Route, PhysicalPosition<f64>)>,
 }
 
 impl InputState {
@@ -52,6 +54,7 @@ impl InputState {
 			pinch_tracker: PinchTracker::default(),
 			momentum: Momentum::default(),
 			scroll_route: Route::Ui,
+			pinch_lifted: None,
 		}
 	}
 
@@ -279,15 +282,33 @@ impl InputState {
 			}
 			WindowEvent::PinchGesture { delta, phase, .. } => {
 				let delta = self.pinch_tracker.zoom(*delta, *phase);
-				if self.pointer_locked() || self.ui_captures(self.pointer_position) || !delta.is_normal() {
-					ui_callback(InputEvent::pointer().zoomed(delta).modifiers(self.modifiers).build());
+				if *phase == TouchPhase::Started {
+					self.pinch_lifted = None;
+				}
+				let under_pointer = if self.pointer_locked() { Route::Ui } else { self.route(self.pointer_position) };
+				let (route, position) = self.pinch_lifted.unwrap_or((under_pointer, self.pointer_position));
+				let coasting = self.pinch_lifted.is_some();
+				if *phase == TouchPhase::Ended {
+					self.pinch_lifted = Some((route, position));
+				}
+
+				if route == Route::Ui || !delta.is_normal() {
+					// The interface has nothing that zooms with momentum
+					if !coasting {
+						ui_callback(InputEvent::pointer().zoomed(delta).modifiers(self.modifiers).build());
+					}
 					return;
 				}
 
 				// TODO: This is a temporary solution to handle pinch gestures, we should handle pinch gestures editor-side instead.
 				let scroll_delta = ScrollDelta::new(0., -delta * PINCH_ZOOM_SPEED, 0.);
+				let editor_mouse_state = EditorPointerState {
+					editor_position: (position.x / self.scale(), position.y / self.scale()).into(),
+					scroll_delta,
+					..self.pointer_state()
+				};
 				editor_callback(InputMessage::WheelScroll {
-					editor_mouse_state: EditorPointerState { scroll_delta, ..self.pointer_state() },
+					editor_mouse_state,
 					modifier_keys: self.modifier_keys() | ModifierKeys::CONTROL,
 				});
 			}
