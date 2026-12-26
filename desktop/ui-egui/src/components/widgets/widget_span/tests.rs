@@ -259,13 +259,7 @@ fn dragging_a_corner_radius_field_sends_that_corners_radius_within_one_transacti
 	let radius = update(&harness, 0, json!({ "Radius": { "corner": 1, "radius": 3. } }), true);
 	assert_eq!(
 		harness.state().commands,
-		[
-			EditorCommand::AppWindowPointerLock {}.into(),
-			start.into(),
-			radius.clone(),
-			radius,
-			EditorCommand::EndTransaction {}.into()
-		]
+		[EditorCommand::AppWindowPointerLock {}.into(), start.into(), radius, EditorCommand::EndTransaction {}.into()]
 	);
 }
 

@@ -82,17 +82,24 @@ impl Instance<'_> {
 		}
 	}
 
-	fn drag_pointer_up(&mut self) {
-		self.state.initial_value_before_dragging = self.current_value();
+	fn drag_pointer_up(&mut self, moved: bool) {
 		if self.state.initial_exact_before_dragging.is_some() {
 			self.state.initial_exact_before_dragging = Some(self.state.text.clone());
+			self.restore_initial_value();
+		} else if !moved {
+			// The editor may hold something else than it was sent, such as a negative scale as a half turn
+			self.watch_value();
 		}
 
 		self.end_drag();
 	}
 
-	fn end_drag(&mut self) {
+	fn abort_drag(&mut self) {
 		self.restore_initial_value();
+		self.end_drag();
+	}
+
+	fn end_drag(&mut self) {
 		self.state.initial_value_before_dragging = None;
 		self.state.exact_drag_base = None;
 		self.state.stepping_digit = None;
@@ -169,6 +176,7 @@ impl Instance<'_> {
 					.filter_map(|event| if let Event::MouseMoved(delta) = event { Some(delta.x) } else { None })
 					.collect()
 			});
+			let moved = !movements.is_empty();
 			for delta in movements {
 				if self.state.ignored_first_movement {
 					self.drag_update(f64::from(delta), modifiers.shift, modifiers.ctrl);
@@ -179,9 +187,9 @@ impl Instance<'_> {
 			// Ctrl and Shift change how the drag moves, so they may be held along with Escape
 			let escape = ui.input_mut(|input| input.consume_key(input.modifiers, Key::Escape));
 			if escape || secondary_down {
-				self.end_drag();
+				self.abort_drag();
 			} else if primary_released || !primary_down {
-				self.drag_pointer_up();
+				self.drag_pointer_up(moved);
 			}
 		}
 	}
@@ -204,5 +212,25 @@ mod tests {
 		instance.pointer_lock_move_update(50., false, false, 9.);
 		instance.pointer_lock_move_update(-10., false, false, 9.);
 		assert_eq!(instance.events, [NumberInputEvent::Value(10.), NumberInputEvent::Value(9.)]);
+	}
+
+	#[test]
+	fn a_drag_ends_without_sending_its_value_again_and_shows_what_the_editor_holds() {
+		let props = Props {
+			value: Some(0.5),
+			..Default::default()
+		};
+		let mut instance = instance(&props);
+		instance.state.initial_value_before_dragging = props.value;
+		instance.start_dragging();
+		instance.drag_update(-10., false, false);
+		assert_eq!(instance.state.text, "-0.5");
+
+		instance.drag_pointer_up(false);
+		assert_eq!(instance.state.text, "0.5");
+		assert_eq!(
+			instance.events,
+			[NumberInputEvent::StartHistoryTransaction, NumberInputEvent::Value(-0.5), NumberInputEvent::CommitHistoryTransaction]
+		);
 	}
 }
