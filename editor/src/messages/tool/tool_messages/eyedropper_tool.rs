@@ -289,6 +289,7 @@ mod test_eyedropper {
 	type Sample = (EyedropperPreviewImage, Option<PrimarySecondary>);
 
 	/// The Eyedropper tool over a viewport of 100 by 100 logical pixels, `scale` physical pixels each, showing a blue rectangle from (20, 20) to (60, 60).
+	/// Pixel Preview is zoomed in, which it needs to show the document's pixels.
 	async fn eyedropper_over_rectangle(scale: f64, render_mode: RenderMode) -> (EditorTestUtils, QueuedSpawner) {
 		let (mut editor, spawner) = EditorTestUtils::create_with_queued_tasks(Arc::new(MemoryStore::default()));
 		editor.new_document().await;
@@ -302,6 +303,9 @@ mod test_eyedropper {
 			inset: (0., 0.),
 		};
 		editor.handle_message(viewport).await;
+		if render_mode == RenderMode::PixelPreview {
+			editor.handle_message(NavigationMessage::CanvasZoomSet { zoom_factor: 4. }).await;
+		}
 
 		let blue = Color::from_rgbaf32_unchecked(0., 0., 1., 1.);
 		editor.select_primary_color(blue).await;
@@ -313,10 +317,20 @@ mod test_eyedropper {
 		(editor, spawner)
 	}
 
-	/// Renders the viewport at its physical size, giving back the samples read back along the way.
+	/// Renders the viewport at its physical size until no more renders are asked for, giving back the samples read back along the way.
 	async fn render_viewport(editor: &mut EditorTestUtils, spawner: &QueuedSpawner) -> Vec<Sample> {
+		const MAX_RENDERS: usize = 16;
+
+		let mut samples = Vec::new();
 		editor.dispatch(PortfolioMessage::SubmitActiveGraphRender);
-		finish_sampling(editor, spawner).await
+		for _ in 0..MAX_RENDERS {
+			let submitted = editor.portfolio_message_handler().executor.current_execution_id();
+			samples.extend(finish_sampling(editor, spawner).await);
+			if editor.portfolio_message_handler().executor.current_execution_id() == submitted {
+				return samples;
+			}
+		}
+		panic!("the viewport is still asking for renders after {MAX_RENDERS} of them");
 	}
 
 	/// Runs the runtime and the tasks it spawns until every requested sample is read back, giving them back.
@@ -394,6 +408,19 @@ mod test_eyedropper {
 		});
 	}
 
+	/// Samples only a preview at a position, then lets go of the button.
+	async fn preview_at(editor: &mut EditorTestUtils, spawner: &QueuedSpawner, x: f64, y: f64) -> EyedropperPreviewImage {
+		press(editor, x, y, ModifierKeys::empty());
+		let samples = finish_sampling(editor, spawner).await;
+
+		// Canceled with the button still held, which has to come up before the next press
+		editor.dispatch(EyedropperToolMessage::Abort);
+		release(editor, x, y, ModifierKeys::empty());
+
+		let [(image, None)] = &samples[..] else { panic!("expected one preview, got {}", samples.len()) };
+		image.clone()
+	}
+
 	// Whether a batch of frontend messages hides the sampling preview, which ends a sample
 	fn ends_sampling(messages: &[FrontendMessage]) -> bool {
 		messages
@@ -446,30 +473,25 @@ mod test_eyedropper {
 
 	#[tokio::test]
 	async fn every_render_mode_and_scale_samples_the_displayed_pixels() {
-		for render_mode in [RenderMode::Normal, RenderMode::SvgPreview, RenderMode::Outline] {
+		for render_mode in [RenderMode::Normal, RenderMode::SvgPreview, RenderMode::PixelPreview, RenderMode::Outline] {
 			for scale in [1., 1.5, 2.] {
 				let (mut editor, spawner) = eyedropper_over_rectangle(scale, render_mode).await;
 
-				let mut sample_at = async |x: f64, y: f64| {
-					press(&mut editor, x, y, ModifierKeys::empty());
-					let samples = finish_sampling(&mut editor, &spawner).await;
-					editor.dispatch(EyedropperToolMessage::Abort);
-
-					let [(image, None)] = &samples[..] else { panic!("expected one preview, got {}", samples.len()) };
-					assert_eq!((image.width, image.height), (11, 11));
-					image.clone()
-				};
 				let case = format!("{render_mode:?} at {scale}x");
 
 				// Outline mode draws the rectangle's edges alone
 				let inside = if render_mode == RenderMode::Outline { TRANSPARENT } else { BLUE };
-				assert_eq!(center(&sample_at(40., 40.).await), inside, "{case}, inside");
-				assert_eq!(center(&sample_at(80., 40.).await), TRANSPARENT, "{case}, outside");
-				assert_ne!(center(&sample_at(20., 40.).await), TRANSPARENT, "{case}, on the edge");
+				assert_eq!(center(&preview_at(&mut editor, &spawner, 40., 40.).await), inside, "{case}, inside");
+				assert_eq!(center(&preview_at(&mut editor, &spawner, 80., 40.).await), TRANSPARENT, "{case}, outside");
+
+				// Pixel Preview shows the edge within one of the document's pixels, at least half of which is covered from 2 pixels in
+				let edge = if render_mode == RenderMode::PixelPreview { 22. } else { 20. };
+				assert_ne!(center(&preview_at(&mut editor, &spawner, edge, 40.).await), TRANSPARENT, "{case}, on the edge");
 
 				// The preview is transparent past the viewport's edges
 				for corner in [0., 100.] {
-					let image = sample_at(corner, corner).await;
+					let image = preview_at(&mut editor, &spawner, corner, corner).await;
+					assert_eq!((image.width, image.height), (11, 11));
 					assert!(image.data.iter().all(|&byte| byte == 0), "{case}, at the corner ({corner}, {corner})");
 				}
 			}
@@ -484,14 +506,10 @@ mod test_eyedropper {
 		render_viewport(&mut editor, &spawner).await;
 
 		for (corner, inward) in [(0., 1), (100., -1)] {
-			press(&mut editor, corner, corner, ModifierKeys::empty());
-			let samples = finish_sampling(&mut editor, &spawner).await;
-			editor.dispatch(EyedropperToolMessage::Abort);
-
-			let (image, _) = samples.last().expect("the corner is sampled");
-			assert_eq!(center(image), BLUE, "({corner}, {corner})");
-			assert_eq!(pixel_from_center(image, 5 * inward, 5 * inward), BLUE, "({corner}, {corner})");
-			assert_eq!(pixel_from_center(image, -inward, 0), TRANSPARENT, "({corner}, {corner})");
+			let image = preview_at(&mut editor, &spawner, corner, corner).await;
+			assert_eq!(center(&image), BLUE, "({corner}, {corner})");
+			assert_eq!(pixel_from_center(&image, 5 * inward, 5 * inward), BLUE, "({corner}, {corner})");
+			assert_eq!(pixel_from_center(&image, -inward, 0), TRANSPARENT, "({corner}, {corner})");
 		}
 	}
 
@@ -503,14 +521,17 @@ mod test_eyedropper {
 		editor.runtime.update();
 		editor.runtime.run().await;
 		let pending = spawner.pending();
-		for step in 0..10 {
-			drag(&mut editor, 80. - step as f64, 80.);
+		for step in 1..=10 {
+			// Ends over the rectangle, at (40, 40)
+			let position = 80. - 4. * step as f64;
+			drag(&mut editor, position, position);
 			editor.runtime.update();
 			editor.runtime.run().await;
 			assert_eq!(spawner.pending(), pending, "only one readback is in flight");
 		}
 		let previews = finish_sampling(&mut editor, &spawner).await;
-		assert_eq!(previews.len(), 2, "the first position, then the latest");
+		let previewed: Vec<_> = previews.iter().map(|(image, _)| center(image)).collect();
+		assert_eq!(previewed, [TRANSPARENT, BLUE], "the first position, then the latest");
 
 		// Released over the rectangle while a sample of the empty canvas is still being read back
 		drag(&mut editor, 80., 80.);
