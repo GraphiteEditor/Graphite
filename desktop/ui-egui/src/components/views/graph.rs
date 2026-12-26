@@ -158,9 +158,10 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 
 fn show_tooltip(ui: &Ui, cx: &mut Cx, viewport: Rect, elements: [Option<Rect>; 2]) {
 	let arrived = std::mem::take(&mut cx.stores.node_graph.tooltip_arrived);
-	let hovered = ui.ctx().pointer_hover_pos().is_some_and(|pointer| {
-		viewport.contains(pointer) && ui.ctx().layer_id_at(pointer) == Some(ui.layer_id()) && !elements.into_iter().flatten().any(|element| element.contains(pointer))
-	});
+	let hovered = ui
+		.ctx()
+		.pointer_hover_pos()
+		.is_some_and(|pointer| viewport.contains(pointer) && ui.ctx().layer_id_at(pointer) == Some(ui.layer_id()) && !elements.into_iter().flatten().any(|element| element.contains(pointer)));
 	if !hovered {
 		return;
 	}

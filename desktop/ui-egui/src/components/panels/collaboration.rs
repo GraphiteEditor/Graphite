@@ -194,7 +194,8 @@ fn flex_heights(spans: &[Span], container: f32) -> Vec<f32> {
 		let mut changed = false;
 		for (span, frozen) in spans.iter().zip(&mut frozen) {
 			if let Some(min) = span.min
-				&& !*frozen && min > share
+				&& !*frozen
+				&& min > share
 			{
 				*frozen = true;
 				changed = true;
