@@ -14,6 +14,7 @@ use winit::data_transfer::{DataTransferId, TypeHint};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, PointerSource, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DndAction, EventLoop};
+use winit::keyboard::{Key, NamedKey};
 use winit::window::WindowId;
 
 use crate::data_transfer::{self, TransferReads, TransferTarget};
@@ -776,6 +777,11 @@ impl ApplicationHandler for App {
 				button,
 				..
 			} => button.clone().mouse_button() == Some(MouseButton::Left),
+			// These cancel what's being dragged
+			WindowEvent::PointerButton {
+				state: ElementState::Pressed, button, ..
+			} => button.clone().mouse_button() == Some(MouseButton::Right),
+			WindowEvent::KeyboardInput { event, .. } => event.state.is_pressed() && event.logical_key == Key::Named(NamedKey::Escape),
 			WindowEvent::Focused(focused) => !focused,
 			_ => false,
 		};
