@@ -633,9 +633,10 @@ fn pending_focus_id() -> Id {
 	Id::unique("text_field_pending_focus")
 }
 
-pub(crate) fn register_text_field(ui: &Ui, id: Id, disabled: bool) {
+/// Has Tab stop at the field, returning whether it was just focused that way.
+pub(crate) fn register_text_field(ui: &Ui, id: Id, disabled: bool) -> bool {
 	if disabled {
-		return;
+		return false;
 	}
 	editor::frame(ui.ctx(), |frame| {
 		frame.text_fields.push(TextField {
@@ -644,9 +645,11 @@ pub(crate) fn register_text_field(ui: &Ui, id: Id, disabled: bool) {
 			clip: ui.clip_rect(),
 		})
 	});
-	if take_pending_focus(ui, id) {
+	let focuses = take_pending_focus(ui, id);
+	if focuses {
 		ui.memory_mut(|memory| memory.request_focus(id));
 	}
+	focuses
 }
 
 fn take_pending_focus(ui: &Ui, id: Id) -> bool {
