@@ -103,7 +103,11 @@ fn decode(bytes: &[u8], largest_side: usize) -> ImageResult<ColorImage> {
 
 	let pixels = if decoder.color_type() == ColorType::Rgba8 {
 		// Decoded and premultiplied in place to hold only one copy of a large image
-		let mut pixels = vec![Color32::TRANSPARENT; size[0] * size[1]];
+		let count = size[0].saturating_mul(size[1]);
+		let mut pixels = Vec::new();
+		pixels.try_reserve_exact(count)?;
+		pixels.resize(count, Color32::TRANSPARENT);
+
 		decoder.read_image(bytemuck::cast_slice_mut(&mut pixels))?;
 		for pixel in &mut pixels {
 			let [r, g, b, a] = pixel.to_array();
@@ -285,6 +289,23 @@ mod tests {
 		assert_eq!(height_at_width(vec2(800., 400.), 800.), 400.);
 		assert_eq!(height_at_width(vec2(800., 400.), 1000.), 400.);
 		assert_eq!(height_at_width(Vec2::ZERO, 300.), 0.);
+	}
+
+	#[test]
+	fn an_image_too_large_for_memory_is_an_error() {
+		let mut header = b"IHDR".to_vec();
+		header.extend([1_000_000_u32, 2_000_000_000].iter().flat_map(|side| side.to_be_bytes()));
+		header.extend([8, 6, 0, 0, 0]);
+
+		let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+		for chunk in [header, b"IDAT".to_vec()] {
+			let mut checksum = flate2::Crc::new();
+			checksum.update(&chunk);
+			bytes.extend((chunk.len() as u32 - 4).to_be_bytes());
+			bytes.extend(chunk);
+			bytes.extend(checksum.sum().to_be_bytes());
+		}
+		assert!(matches!(decode(&bytes, 100), Err(image::ImageError::Limits(_))));
 	}
 
 	#[test]
