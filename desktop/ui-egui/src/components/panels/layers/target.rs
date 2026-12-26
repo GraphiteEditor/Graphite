@@ -159,7 +159,20 @@ impl ListFrame<'_> {
 			let chain_rows = row.chain_rows.iter().map(|chain_row| chain_row.rect);
 			nodes.map(|item| item.rect).chain([row.chain_button]).chain(chain_rows)
 		});
-		rows.map(|rect| rect.intersect(self.list_area)).filter(|rect| rect.is_positive()).collect()
+		self.shown_parts(rows)
+	}
+
+	/// Where [`Self::drag_toggle_member`] finds something to toggle.
+	pub(super) fn drag_toggle_targets(&self) -> Vec<Rect> {
+		let buttons = self.rows.iter().flat_map(|row| {
+			let chain_rows = row.chain_rows.iter().map(|chain_row| chain_row.visibility);
+			[row.visibility].into_iter().chain(row.lock).chain(chain_rows)
+		});
+		self.shown_parts(buttons)
+	}
+
+	fn shown_parts(&self, rects: impl Iterator<Item = Rect>) -> Vec<Rect> {
+		rects.map(|rect| rect.intersect(self.list_area)).filter(|rect| rect.is_positive()).collect()
 	}
 
 	/// Whether the target is a button, which keeps the default cursor whatever the cursor of the list is.

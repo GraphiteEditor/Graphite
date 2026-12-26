@@ -340,6 +340,17 @@ mod tests {
 	}
 
 	#[test]
+	fn clicking_an_eye_beside_an_open_menu_toggles_it_and_leaves_the_menu_open() {
+		let mut harness = panel("First");
+		harness.state_mut().menu_open = true;
+		harness.run();
+
+		click(&mut harness, SECOND_EYE);
+		assert_eq!(sent(&harness, EditorCommand::ToggleNodeVisibilityLayerPanel { id: 2 }), 1);
+		assert!(harness.state().menu_open);
+	}
+
+	#[test]
 	fn double_clicking_a_name_renames_it_though_the_first_click_closed_a_menu() {
 		let mut harness = panel("First");
 		harness.state_mut().menu_open = true;

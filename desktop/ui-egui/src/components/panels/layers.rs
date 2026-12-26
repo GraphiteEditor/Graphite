@@ -174,8 +174,11 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	{
 		let frame = lay_out_list(ui, &state, &styles, &layer_cache, list_area, bottom_bar_layout);
 
-		let middle_press_targets = frame.middle_press_targets();
-		editor::frame(ui.ctx(), |frame| frame.middle_press_targets.extend(middle_press_targets));
+		let (middle_press_targets, drag_toggle_targets) = (frame.middle_press_targets(), frame.drag_toggle_targets());
+		editor::frame(ui.ctx(), |frame| {
+			frame.middle_press_targets.extend(middle_press_targets);
+			frame.drag_toggle_targets.extend(drag_toggle_targets);
+		});
 
 		process_events(&mut state, cx, &frame, &input);
 		if scrolled_by_auto_scroller && let Some(pointer) = state.last_drag_pointer {

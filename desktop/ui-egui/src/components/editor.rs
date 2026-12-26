@@ -54,6 +54,8 @@ pub(crate) struct FrameState {
 	pub section_headers: Vec<SectionHeader>,
 	/// Where a middle press only toggles a node's visibility, rather than also making its panel the active one.
 	pub middle_press_targets: Vec<Rect>,
+	/// Buttons whose press may begin a drag that toggles others like them, which leaves an open menu open.
+	pub drag_toggle_targets: Vec<Rect>,
 	pub section_press: Option<(u64, Pos2)>,
 	pub section_dragging: bool,
 	pub section_click_suppressed: bool,
