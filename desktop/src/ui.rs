@@ -1,4 +1,3 @@
-use crate::preferences::DesktopPreferences;
 use crate::wrapper::WgpuContext;
 use crate::wrapper::messages::{DesktopWrapperMessage, FrontendMessage};
 
@@ -17,10 +16,10 @@ mod egui;
 pub(crate) use egui::*;
 
 pub(crate) trait UiBackend: Sized {
-	fn start(preferences: &DesktopPreferences, wgpu_context: &WgpuContext) -> Result<Self, UiError>;
+	fn start(wgpu_context: &WgpuContext) -> Result<Self, UiError>;
 	fn send(&self, command: UiCommand);
 	fn recv(&self) -> Option<UiEvent>;
-	fn restart(&self, preferences: &DesktopPreferences) -> Result<(), UiError>;
+	fn restart(&self) -> Result<(), UiError>;
 	fn shutdown(&self);
 }
 

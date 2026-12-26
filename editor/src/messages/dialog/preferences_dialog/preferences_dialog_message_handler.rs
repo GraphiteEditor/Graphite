@@ -349,76 +349,38 @@ impl PreferencesDialogMessageHandler {
 		// =============
 		// COMPATIBILITY
 		// =============
+		#[cfg(target_os = "macos")]
 		{
-			let is_desktop = cfg!(not(target_family = "wasm"));
-			if is_desktop {
-				let header = vec![TextLabel::new("Compatibility").italic(true).widget_instance()];
-				rows.push(header);
+			let header = vec![TextLabel::new("Compatibility").italic(true).widget_instance()];
+			rows.push(header);
 
-				let ui_acceleration_description = "
-					Use the CPU to draw the Graphite user interface (areas outside of the canvas) instead of the GPU. This does not affect the rendering of artwork in the canvas, which remains hardware accelerated.\n\
-					\n\
-					Disabling UI acceleration may slightly degrade performance, so this should be used as a workaround only if issues are observed with displaying the UI. This setting may become enabled automatically if Graphite launches, detects that it cannot draw the UI normally, and restarts in compatibility mode.\n\
-					\n\
-					*Default: On.*
-					"
-				.trim();
+			let vsync_description = "
+				Render frames with vertical synchronization (v-sync) to prevent visual tearing within Graphite and the operating system compositor. This introduces increased input latency which is more noticeable on lower refresh rate displays. Future versions of Graphite will aim to reduce the macOS-specific latency without tearing artifacts.\n\
+				\n\
+				*Default: Off.*
+				"
+			.trim();
 
-				let checkbox_id = CheckboxId::new();
-				let ui_acceleration = vec![
-					Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-					Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-					CheckboxInput::new(preferences.disable_ui_acceleration)
-						.tooltip_label("Disable UI Acceleration")
-						.tooltip_description(ui_acceleration_description)
-						.on_update(|number_input: &CheckboxInput| {
-							PreferencesMessage::DisableUIAcceleration {
-								disable_ui_acceleration: number_input.checked,
-							}
-							.into()
-						})
-						.for_label(checkbox_id)
-						.widget_instance(),
-					TextLabel::new("Disable UI Acceleration")
-						.tooltip_label("Disable UI Acceleration")
-						.tooltip_description(ui_acceleration_description)
-						.for_checkbox(checkbox_id)
-						.widget_instance(),
-				];
+			let checkbox_id = CheckboxId::new();
+			let vsync_checked = preferences.vsync;
 
-				rows.push(ui_acceleration);
-			}
+			let vsync = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				CheckboxInput::new(vsync_checked)
+					.tooltip_label("Enable V-Sync")
+					.tooltip_description(vsync_description)
+					.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::VSync { vsync: checkbox_input.checked }.into())
+					.for_label(checkbox_id)
+					.widget_instance(),
+				TextLabel::new("Enable V-Sync")
+					.tooltip_label("Enable V-Sync")
+					.tooltip_description(vsync_description)
+					.for_checkbox(checkbox_id)
+					.widget_instance(),
+			];
 
-			#[cfg(target_os = "macos")]
-			{
-				let vsync_description = "
-					Render frames with vertical synchronization (v-sync) to prevent visual tearing within Graphite and the operating system compositor. This introduces increased input latency which is more noticeable on lower refresh rate displays. Future versions of Graphite will aim to reduce the macOS-specific latency without tearing artifacts.\n\
-					\n\
-					*Default: Off.*
-					"
-				.trim();
-
-				let checkbox_id = CheckboxId::new();
-				let vsync_checked = preferences.vsync;
-
-				let vsync = vec![
-					Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-					Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-					CheckboxInput::new(vsync_checked)
-						.tooltip_label("Enable V-Sync")
-						.tooltip_description(vsync_description)
-						.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::VSync { vsync: checkbox_input.checked }.into())
-						.for_label(checkbox_id)
-						.widget_instance(),
-					TextLabel::new("Enable V-Sync")
-						.tooltip_label("Enable V-Sync")
-						.tooltip_description(vsync_description)
-						.for_checkbox(checkbox_id)
-						.widget_instance(),
-				];
-
-				rows.push(vsync);
-			}
+			rows.push(vsync);
 		}
 
 		Layout(rows.into_iter().map(LayoutGroup::row).collect())

@@ -1,5 +1,4 @@
 use super::{UiBackend, UiCommand, UiError, UiEvent};
-use crate::preferences::DesktopPreferences;
 use crate::wrapper::WgpuContext;
 use crate::wrapper::messages::DesktopWrapperMessage;
 use graphite_desktop_ui_egui as egui;
@@ -10,7 +9,7 @@ pub(crate) struct Ui {
 }
 
 impl UiBackend for Ui {
-	fn start(_preferences: &DesktopPreferences, wgpu_context: &WgpuContext) -> Result<Self, UiError> {
+	fn start(wgpu_context: &WgpuContext) -> Result<Self, UiError> {
 		let instance = egui::UiInstance::new(&wgpu_context.device, &wgpu_context.queue)?;
 		Ok(Self { instance })
 	}
@@ -40,7 +39,7 @@ impl UiBackend for Ui {
 		})
 	}
 
-	fn restart(&self, _preferences: &DesktopPreferences) -> Result<(), UiError> {
+	fn restart(&self) -> Result<(), UiError> {
 		Ok(self.instance.restart()?)
 	}
 

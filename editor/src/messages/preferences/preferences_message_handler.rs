@@ -21,7 +21,6 @@ pub struct PreferencesMessageHandler {
 	pub graph_wire_style: WireStyle,
 	pub viewport_zoom_wheel_rate: f64,
 	pub ui_scale: f64,
-	pub disable_ui_acceleration: bool,
 	pub save_with_history: bool,
 	/// This person's id across documents. A decimal string, since the browser's JSON loses 64-bit precision.
 	#[serde(with = "u64_as_string")]
@@ -56,7 +55,6 @@ impl Default for PreferencesMessageHandler {
 			graph_wire_style: WireStyle::default(),
 			viewport_zoom_wheel_rate: VIEWPORT_ZOOM_WHEEL_RATE,
 			ui_scale: UI_SCALE_DEFAULT,
-			disable_ui_acceleration: true, // TODO: Set this back to false once we have ui acceleration working more reliably
 			save_with_history: false,
 			user_id: crate::application::generate_uuid(),
 			user_name: String::new(),
@@ -141,9 +139,6 @@ impl MessageHandler<PreferencesMessage, PreferencesMessageContext<'_>> for Prefe
 			PreferencesMessage::UIScale { scale } => {
 				self.ui_scale = scale;
 				responses.add(FrontendMessage::UpdateUIScale { scale: self.ui_scale });
-			}
-			PreferencesMessage::DisableUIAcceleration { disable_ui_acceleration } => {
-				self.disable_ui_acceleration = disable_ui_acceleration;
 			}
 			PreferencesMessage::SaveWithHistory { enabled } => {
 				self.save_with_history = enabled;
