@@ -227,7 +227,10 @@ impl<'a> FieldInput<'a> {
 
 		editor::frame(ui.ctx(), |frame| frame.text_field_rects.push(clip));
 		if !props.rename {
-			register_text_field(ui, edit_id, rect, props.disabled);
+			let given_focus = register_text_field(ui, edit_id, props.disabled);
+			if given_focus {
+				scrollbar::reveal(ui, rect);
+			}
 		}
 
 		if props.disabled && state.editing {
@@ -631,8 +634,8 @@ fn pending_focus_id() -> Id {
 	Id::unique("text_field_pending_focus")
 }
 
-/// Has Tab stop at the field, returning whether it was just focused that way.
-pub(crate) fn register_text_field(ui: &Ui, id: Id, rect: Rect, disabled: bool) -> bool {
+/// Has Tab stop at the field, returning whether it was just given the focus that way and so should be scrolled into view.
+pub(crate) fn register_text_field(ui: &Ui, id: Id, disabled: bool) -> bool {
 	if disabled {
 		return false;
 	}
@@ -643,12 +646,11 @@ pub(crate) fn register_text_field(ui: &Ui, id: Id, rect: Rect, disabled: bool) -
 			clip: ui.clip_rect(),
 		})
 	});
-	let focuses = take_pending_focus(ui, id);
-	if focuses {
+	let given_focus = take_pending_focus(ui, id);
+	if given_focus {
 		ui.memory_mut(|memory| memory.request_focus(id));
-		scrollbar::reveal(ui, rect);
 	}
-	focuses
+	given_focus
 }
 
 fn take_pending_focus(ui: &Ui, id: Id) -> bool {
