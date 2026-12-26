@@ -45,6 +45,8 @@ pub(super) fn process_events(ui: &Ui, cx: &mut Cx, drag: &mut TabDrag, bar: &Tab
 	if drag.start.is_some() && !events.is_empty() {
 		ui.ctx().request_repaint();
 	}
+	// A press while another button is held belongs to what that button is doing
+	let other_button_held = ui.input(|input| [PointerButton::Secondary, PointerButton::Middle].into_iter().any(|button| input.pointer.button_down(button)));
 	let store = &mut cx.stores.panel_drag;
 	for event in events {
 		match event {
@@ -53,7 +55,7 @@ pub(super) fn process_events(ui: &Ui, cx: &mut Cx, drag: &mut TabDrag, bar: &Tab
 				button: PointerButton::Primary,
 				pressed: true,
 				..
-			} if drag.start.is_none() => {
+			} if drag.start.is_none() && !other_button_held => {
 				if !bar.group.contains(pos) || !unobstructed(ui, pos) || rename_input.is_some_and(|input| input.contains(pos)) {
 					continue;
 				}

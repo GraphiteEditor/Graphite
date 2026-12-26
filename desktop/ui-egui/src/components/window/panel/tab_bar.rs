@@ -360,6 +360,7 @@ mod tests {
 		asked: Option<usize>,
 		names: Option<[String; 2]>,
 		session: Option<SessionStatus>,
+		clicked: Option<usize>,
 		closed: Option<usize>,
 	}
 
@@ -403,6 +404,7 @@ mod tests {
 						}
 					}
 					props.tab_labels[1].session = bar.session;
+					props.actions.click = true;
 					props.actions.close = true;
 					let styles = Styles::of(ui, &props);
 					let mut output = PanelOutput::default();
@@ -413,6 +415,7 @@ mod tests {
 					let tab_bar = Rect::from_min_size(Pos2::ZERO, vec2(600., 28.));
 					show_tab_bar(ui, &mut cx, tab_bar.with_max_y(100.), tab_bar, Id::unique("panel"), &props, &styles, &mut output);
 					bar.asked = bar.asked.or(output.context_menu_requested);
+					bar.clicked = bar.clicked.or(output.clicked);
 					bar.closed = bar.closed.or(output.closed);
 				},
 				Bar { context_menu, ..Default::default() },
@@ -471,6 +474,20 @@ mod tests {
 		]);
 		harness.run();
 		assert_eq!(harness.state().asked, None);
+	}
+
+	#[test]
+	fn a_left_press_on_a_tab_is_ignored_while_another_button_is_held() {
+		let clicked_after = |buttons: &[PointerButton]| {
+			let mut harness = bar_harness(false);
+			harness.run();
+			for &button in buttons {
+				press(&mut harness, SECOND_TAB, button);
+			}
+			harness.state().clicked
+		};
+		assert_eq!(clicked_after(&[PointerButton::Middle, PointerButton::Primary]), None);
+		assert_eq!(clicked_after(&[PointerButton::Primary]), Some(1));
 	}
 
 	#[test]
