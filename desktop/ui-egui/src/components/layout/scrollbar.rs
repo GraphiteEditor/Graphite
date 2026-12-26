@@ -7,7 +7,7 @@ use egui::epaint::tessellator::path;
 use egui::epaint::{CornerRadiusF32, RoundedRect};
 use egui::style::{ScrollAnimation, ScrollFadeStyle, ScrollStyle};
 use egui::widget_style::{StyleArgs, WidgetState, WidgetStyle};
-use egui::{Color32, Id, LayerId, Mesh, Pos2, Rangef, Rect, Response, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, Vec2b, pos2, vec2};
+use egui::{Color32, Event, Id, Key, LayerId, Mesh, Modifiers, Pos2, Rangef, Rect, Response, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, Vec2b, pos2, vec2};
 
 const LINE: f32 = 40.;
 const PAGE_FRACTION: f32 = 0.875;
@@ -232,8 +232,7 @@ impl Scrollbar {
 	}
 
 	fn step(&self, part: Part) -> f32 {
-		let length = self.rect.size()[self.axis];
-		let page = (length * PAGE_FRACTION).floor().max(length - PAGE_OVERLAP);
+		let page = page_length(self.rect.size()[self.axis]);
 		match part {
 			Part::Back => -LINE,
 			Part::Forward => LINE,
@@ -344,6 +343,10 @@ impl Scrollbar {
 	}
 }
 
+fn page_length(view: f32) -> f32 {
+	(view * PAGE_FRACTION).floor().max(view - PAGE_OVERLAP)
+}
+
 fn axis_rect(axis: usize, along: Rangef, across: Rangef) -> Rect {
 	if axis == 0 { Rect::from_x_y_ranges(along, across) } else { Rect::from_x_y_ranges(across, along) }
 }
@@ -421,6 +424,55 @@ impl Shown {
 		};
 		Scrollbar::new(look, axis, rect, self.content[axis], self.offset[axis])
 	}
+
+	/// The offset that a browser scrolls to from the given one by a key, if the key scrolls.
+	fn scrolled_by_key(&self, offset: Vec2, key: Key, modifiers: Modifiers) -> Option<Vec2> {
+		let page = page_length(self.client.height());
+		let distance = match key {
+			Key::Space if modifiers.shift_only() => vec2(0., -page),
+			_ if modifiers.any() => return None,
+			Key::Space | Key::PageDown => vec2(0., page),
+			Key::PageUp => vec2(0., -page),
+			Key::ArrowUp => vec2(0., -LINE),
+			Key::ArrowDown => vec2(0., LINE),
+			Key::ArrowLeft => vec2(-LINE, 0.),
+			Key::ArrowRight => vec2(LINE, 0.),
+			Key::Home => vec2(0., f32::NEG_INFINITY),
+			Key::End => vec2(0., f32::INFINITY),
+			_ => return None,
+		};
+		let max = (self.content - self.client.size()).max(Vec2::ZERO);
+		Some((offset + distance).clamp(Vec2::ZERO, max))
+	}
+}
+
+/// The offset that keys scroll the area to, which they do once it's pressed and while nothing has the focus.
+pub(crate) fn scrolled_by_keys(ui: &Ui, id: Id) -> Option<Vec2> {
+	let shown: Shown = take_state(ui, id)?;
+	keep_state(ui, id, shown);
+
+	let pressed_id = id.with("pressed");
+	let mut pressed: bool = take_state(ui, pressed_id).unwrap_or_default();
+	let press = ui.input(|input| if input.pointer.primary_pressed() { input.pointer.interact_pos() } else { None });
+	if let Some(position) = press {
+		pressed = shown.client.contains(position);
+	}
+	keep_state(ui, pressed_id, pressed);
+
+	if !pressed || ui.memory(|memory| memory.focused().is_some()) {
+		return None;
+	}
+
+	let mut scrolled = None;
+	ui.input_mut(|input| {
+		input.events.retain(|event| {
+			let Event::Key { key, pressed: true, modifiers, .. } = event else { return true };
+			let offset = shown.scrolled_by_key(scrolled.unwrap_or(shown.offset), *key, *modifiers);
+			scrolled = offset.or(scrolled);
+			offset.is_none()
+		})
+	});
+	scrolled
 }
 
 pub(crate) fn show_area<R>(ui: &mut Ui, id: Id, look: Look, axes: impl Into<Vec2b>, area: impl FnOnce(ScrollArea) -> ScrollArea, add_contents: impl FnOnce(&mut Ui) -> R) -> ScrollAreaOutput<R> {
@@ -557,7 +609,7 @@ fn range_to_reveal(range: Rangef, view: Rangef) -> Rangef {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use egui::{Context, Event, PointerButton, RawInput, UiBuilder};
+	use egui::{Context, PointerButton, RawInput, UiBuilder};
 
 	const AREA: Rect = Rect::from_min_max(pos2(20., 20.), pos2(140., 320.));
 	const CONTENT: f32 = 656.;
@@ -763,6 +815,67 @@ mod tests {
 		assert_eq!(pass(None), 0., "already in view");
 		pass(Some(400.));
 		assert_eq!(pass(None), 412. - AREA.height() / 2.);
+	}
+
+	#[test]
+	fn keys_scroll_an_area_once_it_is_pressed() {
+		let ctx = Context::default();
+		theme::register(&ctx);
+		let pass = |events: Vec<Event>| {
+			let mut offset = 0.;
+			ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+				let id = Id::unique("area");
+				let mut view = ui.new_child(UiBuilder::new().max_rect(AREA));
+				let scrolled = scrolled_by_keys(&view, id);
+				let area = |area: ScrollArea| {
+					let area = area.auto_shrink(false);
+					match scrolled {
+						Some(offset) => area.scroll_offset(offset),
+						None => area,
+					}
+				};
+				let output = show_area(&mut view, id, Look::SCROLLABLE, [false, true], area, |ui| {
+					ui.allocate_exact_size(vec2(50., CONTENT), Sense::hover());
+				});
+				offset = output.state.clamped_offset().y;
+			})
+			.drop_without_applying_deltas();
+			offset
+		};
+		let click = |position: Pos2| {
+			for pressed in [true, false] {
+				let button = Event::PointerButton {
+					pos: position,
+					button: PointerButton::Primary,
+					pressed,
+					modifiers: Modifiers::NONE,
+				};
+				pass(vec![Event::PointerMoved(position), button]);
+			}
+		};
+		let press_key = |key: Key, modifiers: Modifiers| {
+			pass(vec![Event::Key {
+				key,
+				physical_key: None,
+				pressed: true,
+				repeat: false,
+				modifiers,
+			}])
+		};
+
+		pass(Vec::new());
+		assert_eq!(press_key(Key::PageDown, Modifiers::NONE), 0., "before it's pressed");
+
+		click(pos2(60., 100.));
+		assert_eq!(press_key(Key::PageDown, Modifiers::NONE), 262.);
+		assert_eq!(press_key(Key::ArrowUp, Modifiers::NONE), 262. - LINE);
+		assert_eq!(press_key(Key::ArrowUp, Modifiers::SHIFT), 262. - LINE, "extending the selection");
+		assert_eq!(press_key(Key::End, Modifiers::NONE), CONTENT - AREA.height());
+		assert_eq!(press_key(Key::Space, Modifiers::SHIFT), CONTENT - AREA.height() - 262.);
+		assert_eq!(press_key(Key::Home, Modifiers::NONE), 0.);
+
+		click(pos2(400., 400.));
+		assert_eq!(press_key(Key::PageDown, Modifiers::NONE), 0., "after pressing elsewhere");
 	}
 
 	#[test]
