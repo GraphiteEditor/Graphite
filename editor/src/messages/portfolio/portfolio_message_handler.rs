@@ -87,6 +87,8 @@ pub struct PortfolioMessageHandler {
 	/// Documents another tab writes. Selecting one joins that tab's room, and it is taken over once that tab lets it go.
 	written_elsewhere: HashSet<DocumentId>,
 	joining: HashSet<DocumentId>,
+	/// Whether a document changed, opened, or closed since unused resources were last collected.
+	resource_collection_due: bool,
 	/// The persisted session's documents, kept aside until the store listing tells which of them this tab can open.
 	/// The session isn't written back while this is `Some`, since this tab doesn't know its documents yet.
 	restoring_documents: Option<Vec<DocumentInfo>>,
@@ -301,11 +303,14 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					}
 				}
 
-				responses.add(PortfolioMessage::GarbageCollectResources);
+				if self.resource_collection_due {
+					responses.add(PortfolioMessage::GarbageCollectResources);
+				}
 			}
 			message @ (PortfolioMessage::AutoSaveDocument { document_id } | PortfolioMessage::AutoSaveDocumentBeforeUnload { document_id }) => {
 				let Some(document) = self.documents.get_mut(&document_id) else { return };
 				let Some(container) = document.container.clone() else { return };
+				self.resource_collection_due = true;
 
 				let is_unloading = matches!(message, PortfolioMessage::AutoSaveDocumentBeforeUnload { .. });
 				document.with_current_state(|document| {
@@ -453,6 +458,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 				self.renamed_while_loading.remove(&document_id);
 				self.document_ids.remove(document_index);
+				self.resource_collection_due = true;
 				if self.restore_select == Some(document_id) {
 					self.restore_select = None;
 				}
@@ -488,6 +494,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				self.renamed_while_loading.clear();
 				self.written_elsewhere.clear();
 				self.document_ids.clear();
+				self.resource_collection_due = true;
 				self.active_document_id = None;
 				self.restore_select = None;
 				self.opening_document = None;
@@ -518,6 +525,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if !self.can_collect_resources() {
 					return;
 				}
+				self.resource_collection_due = false;
 
 				let mut used_resources = HashSet::new();
 				for document in self.documents.values_mut() {
@@ -1604,6 +1612,7 @@ impl PortfolioMessageHandler {
 			opening_files: Default::default(),
 			written_elsewhere: Default::default(),
 			joining: Default::default(),
+			resource_collection_due: true,
 			restoring_documents: Default::default(),
 			tabs: None,
 			unannounced: Default::default(),
@@ -1727,6 +1736,7 @@ impl PortfolioMessageHandler {
 		}
 
 		self.documents.insert(document_id, new_document);
+		self.resource_collection_due = true;
 
 		if is_shown {
 			if self.active_document().is_some() {
@@ -2093,6 +2103,33 @@ mod tests {
 
 		store.remove(document_key(DocumentId(7))).await.unwrap();
 		editor.handle_message(PortfolioMessage::GarbageCollectResources).await;
+		assert!(!resources.contains(&unused));
+	}
+
+	#[tokio::test]
+	async fn unused_resources_are_collected_only_after_a_change() {
+		use graph_craft::application_io::resource::ResourceStorage;
+
+		async fn auto_save(editor: &mut EditorTestUtils) {
+			editor.handle_message(PortfolioMessage::AutoSaveAllDocuments).await;
+		}
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.handle_message(PersistentStateMessage::LoadState { state: PersistedState::default() }).await;
+
+		// Saving a document's changes makes a collection due at the next autosave
+		auto_save(&mut editor).await;
+		auto_save(&mut editor).await;
+
+		let resources = editor.editor.dispatcher.message_handlers.resource_storage_message_handler.resources_mut();
+		let unused = resources.store(b"unused");
+		auto_save(&mut editor).await;
+		assert!(resources.contains(&unused), "nothing changed since the last collection");
+
+		editor.new_document().await;
+		auto_save(&mut editor).await;
+		auto_save(&mut editor).await;
 		assert!(!resources.contains(&unused));
 	}
 }
