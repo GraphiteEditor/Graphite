@@ -5,7 +5,7 @@ use winit::data_transfer::{DataTransferId, DataTransferSend, DataTransferSendBui
 use winit::error::FetchError;
 use winit::event_loop::{ActiveEventLoop, AsyncRequestSerial};
 
-use crate::wrapper::messages::{DataTransfer, DataTransferItem, DataType, IngestAction, RawData};
+use crate::wrapper::messages::{DataTransfer, DataTransferItem, DataType, IngestAction, RawData, TransferData};
 
 fn type_hint(data_type: DataType) -> Option<TypeHint> {
 	match data_type {
@@ -69,7 +69,11 @@ impl TransferReads {
 	pub(crate) fn start(&mut self, event_loop: &dyn ActiveEventLoop, id: DataTransferId, action: IngestAction) -> Result<(), FetchError> {
 		let mut hints = Vec::new();
 		for hint in event_loop.data_transfer(id)?.available_types().iter().filter_map(|transfer_type| transfer_type.hint()) {
-			if (hint == TypeHint::UriList || data_type(hint).is_some()) && !hints.contains(&hint) {
+			let readable = match action {
+				IngestAction::PasteText => hint == TypeHint::Plaintext,
+				_ => hint == TypeHint::UriList || data_type(hint).is_some(),
+			};
+			if readable && !hints.contains(&hint) {
 				hints.push(hint);
 			}
 		}
@@ -98,6 +102,13 @@ impl TransferReads {
 			TypeHint::UriList => value.try_as_uris().map(|uris| {
 				let paths = uris.iter().filter_map(|uri| url::Url::parse(uri).ok()?.to_file_path().ok());
 				read.items.extend(read_files(paths));
+			}),
+			// Taken literally, even if it reads as the editor's own data
+			TypeHint::Plaintext if matches!(read.action, IngestAction::PasteText) => value.try_as_string().map(|text| {
+				read.items.push(DataTransferItem {
+					data: TransferData::Text(text),
+					path: None,
+				})
 			}),
 			TypeHint::Plaintext => value.try_as_string().map(|text| read.items.extend(DataTransferItem::from_raw(DataType::Text, RawData::Text(text)))),
 			_ => value

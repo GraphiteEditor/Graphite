@@ -7,13 +7,15 @@ use graphite_desktop_ui_types::{MULTICLICK_ALLOWED_TRAVEL, MouseButton};
 use graphite_editor::messages::frontend::FrontendMessage;
 use graphite_editor::messages::input_mapper::utility_types::keyboard::ModifierKeys;
 use graphite_editor::messages::input_mapper::utility_types::pointer::MouseKeys;
-use graphite_editor::messages::prelude::Message;
+use graphite_editor::messages::prelude::{ClipboardMessage, Message};
 use graphite_wasm_wrapper::EditorCommand;
 use std::collections::VecDeque;
 
 pub(crate) const PRESS_REPEAT_DELAY: f64 = 0.4;
 pub(crate) const PRESS_REPEAT_INTERVAL: f64 = 0.072;
 pub(crate) const PRESS_REPEAT_INTERVAL_RAPID: f64 = 0.01;
+
+const ACCEL: ModifierKeys = if cfg!(target_os = "macos") { ModifierKeys::META_OR_COMMAND } else { ModifierKeys::CONTROL };
 
 const NO_KEY_REPEAT_MODIFIER_KEYS: &[&str] = &[
 	"ControlLeft",
@@ -251,7 +253,9 @@ impl InputManager {
 					}
 					return;
 				}
-				if down {
+				if down && pastes_text(&name, modifiers, frame) {
+					commands.push(ClipboardMessage::PasteText.into());
+				} else if down {
 					send(EditorCommand::OnKeyDown {
 						name,
 						modifiers: modifiers.bits(),
@@ -364,13 +368,18 @@ fn mouse_held(position: Pos2, buttons: MouseKeys, modifiers: ModifierKeys) -> Me
 	.into()
 }
 
+/// Shift is allowed too, since that's how to paste without formatting, which is the only way a text field pastes.
+fn pastes_text(name: &str, modifiers: ModifierKeys, frame: &FrameState) -> bool {
+	name == "KeyV" && modifiers.contains(ACCEL) && !modifiers.contains(ModifierKeys::ALT) && frame.text_field_focused
+}
+
 fn should_redirect_keyboard_event(name: &str, modifiers: ModifierKeys, stores: &Stores, frame: &FrameState) -> bool {
-	let accel = modifiers.contains(if cfg!(target_os = "macos") { ModifierKeys::META_OR_COMMAND } else { ModifierKeys::CONTROL });
+	let accel = modifiers.contains(ACCEL);
 
 	// The clipboard is only reachable through the editor, so a dialog's text is copied and pasted by way of it
 	if stores.dialog.visible {
 		let other_modifiers = modifiers.intersects(ModifierKeys::SHIFT | ModifierKeys::ALT);
-		return accel && !other_modifiers && (matches!(name, "KeyX" | "KeyC") || (name == "KeyV" && frame.text_field_focused));
+		return (accel && !other_modifiers && matches!(name, "KeyX" | "KeyC")) || pastes_text(name, modifiers, frame);
 	}
 
 	if accel && matches!(name, "KeyX" | "KeyC" | "KeyV") {
@@ -602,8 +611,6 @@ mod tests {
 		assert_eq!(press_escape(pressing(), false).len(), 1, "the editor still hears of it without a dialog");
 	}
 
-	const ACCEL: ModifierKeys = if cfg!(target_os = "macos") { ModifierKeys::META_OR_COMMAND } else { ModifierKeys::CONTROL };
-
 	fn keys_reaching_the_editor_from_a_dialog(modifiers: ModifierKeys, text_field_focused: bool) -> Vec<&'static str> {
 		let mut stores = Stores::default();
 		stores.dialog.visible = true;
@@ -621,10 +628,34 @@ mod tests {
 		assert_eq!(keys_reaching_the_editor_from_a_dialog(ACCEL, true), ["KeyC", "KeyV", "KeyX"]);
 		assert_eq!(keys_reaching_the_editor_from_a_dialog(ACCEL, false), ["KeyC", "KeyX"], "there is no text field to paste into");
 		assert!(keys_reaching_the_editor_from_a_dialog(ModifierKeys::empty(), true).is_empty());
-		assert!(
-			keys_reaching_the_editor_from_a_dialog(ACCEL | ModifierKeys::SHIFT, true).is_empty(),
-			"other shortcuts that use the same keys"
+		assert_eq!(
+			keys_reaching_the_editor_from_a_dialog(ACCEL | ModifierKeys::SHIFT, true),
+			["KeyV"],
+			"to paste without formatting, unlike other shortcuts that use the same keys"
 		);
+	}
+
+	#[test]
+	fn a_paste_only_asks_for_text_while_a_text_field_is_focused() {
+		let pasted = |text_field_focused, modifiers| {
+			let mut commands = Vec::new();
+			let pressed = Translated::Key {
+				name: Some("KeyV".to_string()),
+				down: true,
+				repeat: false,
+				modifiers,
+			};
+			let mut frame = FrameState {
+				text_field_focused,
+				..Default::default()
+			};
+			InputManager::default().handle(pressed, 0., &Stores::default(), &mut frame, &mut commands);
+			commands.contains(&ClipboardMessage::PasteText.into())
+		};
+		for modifiers in [ACCEL, ACCEL | ModifierKeys::SHIFT] {
+			assert!(pasted(true, modifiers));
+			assert!(!pasted(false, modifiers));
+		}
 	}
 
 	const BUTTON: Rect = Rect::from_min_max(pos2(0., 0.), pos2(32., 32.));

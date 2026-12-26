@@ -3,7 +3,7 @@ use editor::messages::prelude::FrontendMessage;
 
 pub(crate) fn intercept_frontend_message(message: FrontendMessage) -> Option<FrontendMessage> {
 	match message {
-		FrontendMessage::TriggerClipboardRead => {
+		FrontendMessage::TriggerClipboardRead { .. } => {
 			data_transfer::read_clipboard();
 		}
 		FrontendMessage::TriggerClipboardWrite { content } => {

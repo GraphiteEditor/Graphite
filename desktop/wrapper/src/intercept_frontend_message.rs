@@ -94,8 +94,9 @@ pub(super) fn intercept_frontend_message(dispatcher: &mut DesktopWrapperMessageD
 				_ => {}
 			}
 		}
-		FrontendMessage::TriggerClipboardRead => {
-			dispatcher.respond(DesktopFrontendMessage::ClipboardRead);
+		FrontendMessage::TriggerClipboardRead { text_only } => {
+			let action = if text_only { IngestAction::PasteText } else { IngestAction::Paste };
+			dispatcher.respond(DesktopFrontendMessage::ClipboardRead { action });
 		}
 		FrontendMessage::TriggerClipboardWrite { content } => {
 			dispatcher.respond(DesktopFrontendMessage::ClipboardWrite(content));

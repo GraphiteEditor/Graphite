@@ -7,15 +7,36 @@ pub enum ClipboardMessage {
 	Cut,
 	Copy,
 	Paste,
-	ReadSelection { content: Option<String>, cut: bool },
-	Write { content: DataTransfer },
+	/// Pastes into the focused text field, which only takes the clipboard's text.
+	PasteText,
+	ReadSelection {
+		content: Option<String>,
+		cut: bool,
+	},
+	Write {
+		content: DataTransfer,
+	},
 
 	CopyLayers,
 	CutLayers,
-	WriteItems { items: Vec<ApplicationDataItem> },
-	Rendered { id: u64, svg: Option<String> },
-	Loaded { id: u64, content: DataTransfer },
-	PasteItems { items: Vec<ApplicationDataItem> },
-	PasteLayers { entries: Vec<ApplicationDataLayer> },
-	PasteVectors { paths: Vec<ApplicationDataVector> },
+	WriteItems {
+		items: Vec<ApplicationDataItem>,
+	},
+	Rendered {
+		id: u64,
+		svg: Option<String>,
+	},
+	Loaded {
+		id: u64,
+		content: DataTransfer,
+	},
+	PasteItems {
+		items: Vec<ApplicationDataItem>,
+	},
+	PasteLayers {
+		entries: Vec<ApplicationDataLayer>,
+	},
+	PasteVectors {
+		paths: Vec<ApplicationDataVector>,
+	},
 }

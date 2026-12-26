@@ -64,7 +64,8 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 		match message {
 			ClipboardMessage::Cut => responses.add(FrontendMessage::TriggerSelectionRead { cut: true }),
 			ClipboardMessage::Copy => responses.add(FrontendMessage::TriggerSelectionRead { cut: false }),
-			ClipboardMessage::Paste => responses.add(FrontendMessage::TriggerClipboardRead),
+			ClipboardMessage::Paste => responses.add(FrontendMessage::TriggerClipboardRead { text_only: false }),
+			ClipboardMessage::PasteText => responses.add(FrontendMessage::TriggerClipboardRead { text_only: true }),
 			ClipboardMessage::ReadSelection { content, cut } => {
 				let path_tool_in_viewport = current_tool == &ToolType::Path && portfolio.active_document().is_some_and(|document| !document.graph_view_overlay_open());
 

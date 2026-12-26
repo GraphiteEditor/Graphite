@@ -33,6 +33,8 @@ pub enum IngestAction {
 	OpenUnique,
 	Import,
 	Paste,
+	/// Only takes text, for the text field that has focus.
+	PasteText,
 	DropOnCanvas {
 		mouse: (f64, f64),
 	},
