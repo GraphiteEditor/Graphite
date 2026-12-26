@@ -145,7 +145,9 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 				for group in &layout.0 {
 					match group {
 						LayoutGroup::Row(row) => {
-							let rect = show_row(ui, cx, &row.widgets, pos2(content_left, y), content_width, viewport.max.y, style);
+							let room = body_rect.size() - vec2(look.body_padding.sum().x, y - origin.y);
+							let width = image_row_width(ui, &row.widgets, room, style).map_or(content_width, |width| width.min(content_width));
+							let rect = show_row(ui, cx, &row.widgets, pos2(content_left, y), width, viewport.max.y, style);
 							y = rect.max.y;
 							extent = extent.max(rect.max);
 						}
@@ -197,6 +199,21 @@ fn show_bar_part(ui: &mut Ui, cx: &mut Cx, id: Id, rect: Rect, layout: fn(&mut S
 	keep_state(ui, id, offset);
 }
 
+/// The width for a row of images, which leaves the scrollbar's place free if they would need it at the full width.
+/// Whether the scrollbar shows isn't considered, since images shrunk by it could then fit without it and it would come and go every pass.
+fn image_row_width(ui: &Ui, widgets: &[WidgetInstance], room: Vec2, style: SpanStyle) -> Option<f32> {
+	const ROUNDING_TOLERANCE: f32 = 1.;
+
+	if !widgets.iter().any(|instance| matches!(&*instance.widget, Widget::ImageLabel(_))) {
+		return None;
+	}
+
+	let placed = flex::place(&widget_span::flex_items(ui, widgets, style), room.x);
+	let height = widget_span::row_height(ui, widgets, &flex::widths(&placed), LayoutTarget::DataPanel, style);
+	let fits = height + ROUNDING_TOLERANCE <= room.y;
+	Some(if fits { room.x } else { (room.x - Look::SCROLLABLE.thickness(ui)).max(0.) })
+}
+
 fn show_row(ui: &mut Ui, cx: &mut Cx, widgets: &[WidgetInstance], top_left: Pos2, width: f32, bottom: f32, style: SpanStyle) -> Rect {
 	let target = LayoutTarget::DataPanel;
 	let items = widget_span::flex_items(ui, widgets, style);
@@ -223,4 +240,67 @@ fn show_row(ui: &mut Ui, cx: &mut Cx, widgets: &[WidgetInstance], top_left: Pos2
 		x += width;
 	}
 	rect
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use base64::Engine;
+	use base64::engine::general_purpose::STANDARD;
+	use egui::{Shape, TextureId};
+	use egui_kittest::Harness;
+	use graphite_editor::messages::layout::utility_types::widgets::label_widgets::ImageLabel;
+	use image::{DynamicImage, ImageFormat, RgbaImage};
+	use std::io::Cursor;
+
+	/// The widths that a square image wider than the panel is painted at over several passes, once they've had the chance to settle.
+	fn painted_image_widths(panel: Vec2) -> Vec<f32> {
+		let mut png = Cursor::new(Vec::new());
+		DynamicImage::from(RgbaImage::new(400, 400)).write_to(&mut png, ImageFormat::Png).unwrap();
+		let image = ImageLabel::new(format!("data:image/png;base64,{}", STANDARD.encode(png.into_inner())));
+
+		let mut stores = Stores::default();
+		stores.portfolio.data_panel_layout = Layout(vec![LayoutGroup::row(vec![image.widget_instance()])]);
+
+		let mut harness = Harness::builder()
+			.with_size(panel)
+			.with_accessibility_check(false)
+			.with_context_setup(|ctx| {
+				ctx.set_fonts(theme::font_definitions());
+				theme::register(ctx);
+			})
+			.build_ui_state(
+				move |ui, stores: &mut Stores| {
+					let mut commands = Vec::new();
+					let mut cx = Cx { stores, commands: &mut commands };
+					let mut body = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, panel)));
+					show(&mut body, &mut cx, Id::unique("data"));
+				},
+				stores,
+			);
+		harness.run_steps(4);
+
+		(0..4)
+			.flat_map(|_| {
+				harness.step();
+				let painted = harness.output().shapes.iter().filter_map(|clipped| match &clipped.shape {
+					Shape::Rect(rect) if rect.fill_texture_id() != TextureId::default() => Some(rect.rect.width()),
+					_ => None,
+				});
+				painted.collect::<Vec<f32>>()
+			})
+			.collect()
+	}
+
+	#[test]
+	fn an_image_that_only_fits_beside_the_scrollbar_keeps_its_size() {
+		const WIDTH: f32 = 300.;
+		let full_width = WIDTH - 2. * PADDING_X;
+		let row_margins = 2. * SpanStyle::DEFAULT.margin();
+		let widths_at = |body_height: f32| painted_image_widths(vec2(WIDTH, body_height + BODY_PADDING_BOTTOM));
+
+		assert_eq!(widths_at(full_width + row_margins + 10.), [full_width; 4], "fits");
+		assert_eq!(widths_at(full_width + row_margins - 5.), [full_width - 10.; 4], "fits only beside the scrollbar");
+		assert_eq!(widths_at(full_width + row_margins - 50.), [full_width - 10.; 4], "scrolls");
+	}
 }
