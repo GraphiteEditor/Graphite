@@ -471,8 +471,9 @@ impl App {
 				self.app_event_scheduler.schedule(AppEvent::ClipboardWrite(content));
 			}
 			DesktopFrontendMessage::PointerLock => {
-				self.input_state.lock_pointer();
-				if let Some(window) = &self.window {
+				if self.input_state.lock_pointer()
+					&& let Some(window) = &self.window
+				{
 					window.start_pointer_lock();
 				}
 			}
