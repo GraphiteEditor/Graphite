@@ -151,8 +151,12 @@ pub enum UiEvent {
 	Ready,
 	Frame(wgpu::Texture),
 	Cursor(Cursor),
-	/// Whether a text field is focused, sent when that changes and once the UI has responded to a press, after what was typed in a field the press left.
-	TextFieldFocused(bool),
+	/// Whether a text field is focused, sent when that changes and once the UI has responded to presses, with how many since it was last sent.
+	/// What was typed in a field that a press left is sent ahead of this.
+	TextFieldFocus {
+		focused: bool,
+		answered_presses: usize,
+	},
 	Message(Box<Message>),
 	Failure(String),
 	Crashed,

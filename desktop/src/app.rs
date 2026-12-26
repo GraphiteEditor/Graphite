@@ -27,7 +27,7 @@ use crate::render::{RenderError, RenderState, ViewportBounds};
 use crate::spawner::TokioSpawner;
 use crate::ui::{InputEvent, Ui, UiBackend, UiCommand};
 use crate::window::Window;
-use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, FrontendMessage, IngestAction};
+use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, FrontendMessage, IngestAction, InputMessage};
 use crate::wrapper::{DesktopWrapper, FolderStore, MmapResourceStorage, WgpuContext, WgpuExecutor, WgpuFeatures};
 
 mod frame_pacer;
@@ -202,7 +202,8 @@ impl App {
 			return;
 		}
 		self.ui_initialized = false;
-		self.release_held_press(false);
+		let held = self.press_hold.reset();
+		self.dispatch_input(held);
 
 		self.window_size = PhysicalSize { width: 0, height: 0 };
 		self.window_scale = 1.;
@@ -282,10 +283,13 @@ impl App {
 				self.ui.send(UiCommand::Input(input));
 			},
 		);
+		if ui_told_of_press.get() {
+			self.press_hold.ui_told_of_press();
+		}
 	}
 
-	fn release_held_press(&mut self, text_field_focused: bool) {
-		for message in self.press_hold.release(text_field_focused) {
+	fn dispatch_input(&mut self, messages: Vec<InputMessage>) {
+		for message in messages {
 			self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::Input(message));
 		}
 	}
@@ -536,7 +540,10 @@ impl App {
 					self.ui.send(UiCommand::Message(message));
 				}
 			}
-			AppEvent::TextFieldFocused(focused) => self.release_held_press(focused),
+			AppEvent::TextFieldFocus { focused, answered_presses } => {
+				let released = self.press_hold.answer(focused, answered_presses);
+				self.dispatch_input(released);
+			}
 			AppEvent::DesktopWrapperMessage(message) => self.dispatch_desktop_wrapper_message(message),
 			AppEvent::ViewportTexture { texture, updated } => {
 				self.frame_pacer.runtime_answered(updated, texture.is_some());

@@ -158,7 +158,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 			ui_repaint_at = None;
 		}
 
-		let mut text_field_focused = None;
+		let mut focus_report = None;
 		if frame_begun && ui_repaint && size.0 > 0 && size.1 > 0 {
 			ui_repaint = false;
 			let raw_input = egui::RawInput {
@@ -181,7 +181,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 				..Default::default()
 			};
 			let output = ctx.run_ui(raw_input, |ui| editor.ui(ui));
-			text_field_focused = editor::frame(&ctx, |frame| press_hold.drawn(frame, &mut editor.commands));
+			focus_report = editor::frame(&ctx, |frame| press_hold.drawn(frame, &mut editor.commands));
 
 			let tooltip_was_visible = editor.stores.tooltip.visible_at.is_some();
 			if let Some(deadline) = editor.stores.tooltip.update(editor::frame(&ctx, |frame| frame.tooltip.take()), start.elapsed().as_secs_f64()) {
@@ -232,8 +232,8 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 				return;
 			}
 		}
-		if let Some(focused) = text_field_focused
-			&& events.send(UiEvent::TextFieldFocused(focused)).is_err()
+		if let Some((focused, answered_presses)) = focus_report
+			&& events.send(UiEvent::TextFieldFocus { focused, answered_presses }).is_err()
 		{
 			return;
 		}
