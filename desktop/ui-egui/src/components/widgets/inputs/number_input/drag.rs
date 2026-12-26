@@ -10,7 +10,7 @@ const CHANGE_PER_DRAG_PX: f64 = 0.1;
 const CHANGE_PER_DRAG_PX_SLOW: f64 = CHANGE_PER_DRAG_PX / 10.;
 
 impl Instance<'_> {
-	fn begin_drag(&mut self) {
+	fn begin_drag(&mut self, held: bool) {
 		self.state.changed_value = None;
 		self.state.initial_value_before_dragging = self.props.value;
 		self.state.initial_exact_before_dragging = self.exact.map(|exact| exact.text.to_string());
@@ -20,7 +20,10 @@ impl Instance<'_> {
 		self.state.exact_drag_base = None;
 		self.state.cumulative_drag_delta = 0.;
 
-		self.start_dragging();
+		// Exact mode's owner has to know of the drag from the start, to leave Escape to it
+		if held && self.exact.is_some() {
+			self.start_dragging();
+		}
 
 		self.state.ignored_first_movement = false;
 	}
@@ -93,12 +96,15 @@ impl Instance<'_> {
 	}
 
 	fn abort_drag(&mut self) {
-		self.restore_initial_value();
+		if self.state.transaction_in_progress {
+			self.restore_initial_value();
+		}
 		self.end_drag();
 	}
 
 	fn end_drag(&mut self) {
 		self.state.initial_value_before_dragging = None;
+		self.state.initial_exact_before_dragging = None;
 		self.state.exact_drag_base = None;
 		self.state.stepping_digit = None;
 		self.state.cumulative_drag_delta = 0.;
@@ -160,7 +166,7 @@ impl Instance<'_> {
 				if primary_down {
 					self.events.push(NumberInputEvent::PointerLock);
 				}
-				self.begin_drag();
+				self.begin_drag(primary_down);
 			} else if primary_released || !primary_down {
 				self.state.drag_press = DragPress::None;
 				self.state.focus_requested = true;
@@ -179,7 +185,11 @@ impl Instance<'_> {
 			});
 			let moved = !movements.is_empty();
 			for delta in movements {
-				if self.state.ignored_first_movement {
+				// Starting a transaction clears Redo, so it waits until the number is about to change
+				if self.state.ignored_first_movement && delta != 0. && !self.state.transaction_in_progress {
+					self.start_dragging();
+				}
+				if self.state.ignored_first_movement && self.state.transaction_in_progress {
 					self.drag_update(f64::from(delta), modifiers.shift, modifiers.ctrl);
 				}
 				self.state.ignored_first_movement = true;

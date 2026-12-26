@@ -289,8 +289,7 @@ fn a_number_flicked_and_let_go_within_one_frame_is_not_opened_for_typing() {
 	harness.input_mut().events.extend([Event::PointerMoved(field + vec2(5., 0.)), released]);
 	harness.run();
 
-	let (start, end) = number_commands(&harness, 2.);
-	assert_eq!(harness.state().commands, [start, end]);
+	assert!(harness.state().commands.is_empty(), "a transaction would clear Redo: {:?}", harness.state().commands);
 	assert!(!editor::frame(&harness.ctx, |frame| frame.text_field_focused));
 }
 
