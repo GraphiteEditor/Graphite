@@ -79,21 +79,24 @@ pub fn start() -> ExitCode {
 	// Must be called before event loop initialization or native window integrations will break
 	App::init();
 
-	let wgpu_context = futures::executor::block_on(gpu_context::create_wgpu_context());
+	let Some(wgpu_context) = futures::executor::block_on(gpu_context::create_wgpu_context()) else {
+		drop(lock);
+		return startup_failed("Graphite requires a graphics processor to render, and none is available. Try updating the graphics driver and rebooting this machine.");
+	};
 
 	let event_loop = EventLoop::new().unwrap();
 	let (app_event_sender, app_event_receiver) = std::sync::mpsc::channel();
 	let app_event_scheduler = event_loop.create_app_event_scheduler(app_event_sender);
 
-	let _socket_handle = socket::start(app_event_scheduler.clone());
+	let socket_handle = socket::start(app_event_scheduler.clone());
 
 	let prefs = preferences::DesktopPreferences::from(&preferences::read());
 
 	let ui = match Ui::start(&wgpu_context) {
 		Ok(ui) => ui,
 		Err(error) => {
-			tracing::error!("Failed to start the UI: {error}");
-			return ExitCode::FAILURE;
+			drop((socket_handle, lock));
+			return startup_failed(&format!("The user interface failed to start: {error}"));
 		}
 	};
 	tracing::info!("UI runtime started successfully");
@@ -126,6 +129,7 @@ pub fn start() -> ExitCode {
 
 	// ui needs to be shutdown before restarting
 	ui.shutdown();
+	drop(socket_handle);
 
 	// Explicitly drop the instance lock
 	drop(lock);
@@ -142,4 +146,16 @@ pub fn start() -> ExitCode {
 	}
 
 	ExitCode::SUCCESS
+}
+
+/// Says why the app is about to close, since there's no window or visible console to say it in.
+/// The instance lock should be let go of first, so launching it again while this is open tries again.
+fn startup_failed(reason: &str) -> ExitCode {
+	tracing::error!("Graphite can't start: {reason}");
+	rfd::MessageDialog::new()
+		.set_level(rfd::MessageLevel::Error)
+		.set_title("Graphite Had Trouble Starting")
+		.set_description(reason)
+		.show();
+	ExitCode::FAILURE
 }
