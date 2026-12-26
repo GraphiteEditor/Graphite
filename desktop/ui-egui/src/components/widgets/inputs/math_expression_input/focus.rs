@@ -54,6 +54,10 @@ impl Instance<'_> {
 	}
 
 	fn finish_editing(&mut self) {
+		if self.state.editing {
+			self.apply_held_events();
+		}
+
 		self.close_completions();
 		self.close_signature();
 		self.close_constant();

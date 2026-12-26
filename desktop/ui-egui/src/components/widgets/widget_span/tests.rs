@@ -1186,3 +1186,25 @@ fn keys_pressed_in_a_math_expression_before_it_is_analyzed_wait_and_keep_their_o
 	harness.run_steps(3);
 	assert_eq!(harness.state().commands.last(), Some(&analyze(&harness, "acb", 2)));
 }
+
+#[test]
+fn leaving_a_math_expression_keeps_the_edits_that_were_waiting_for_it_to_be_analyzed() {
+	let mut harness = row(vec![MathExpressionInput::new("").tooltip_label("Expression").widget_instance()]);
+	harness.get_by_role(Role::MultilineTextInput).click();
+	harness.run();
+
+	let left = Event::Key {
+		key: Key::ArrowLeft,
+		pressed: true,
+		modifiers: Modifiers::NONE,
+		repeat: false,
+		physical_key: None,
+	};
+	let text = |text: &str| Event::Text(text.into());
+	harness.input_mut().events.extend([text("a"), text("b"), left, text("c")]);
+	harness.step();
+	click_at(&harness, pos2(500., 280.));
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!("acb"), true);
+	assert_eq!(harness.state().commands.last(), Some(&expected));
+}

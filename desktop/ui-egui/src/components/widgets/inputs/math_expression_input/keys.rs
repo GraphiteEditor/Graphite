@@ -75,28 +75,7 @@ impl Instance<'_> {
 					);
 			}
 
-			let taken = match &event {
-				Event::Key { key, pressed: true, modifiers, .. } => self.key_down(*key, *modifiers, &event, &mut menu_events),
-				Event::Text(text) => {
-					self.insert(text, true);
-					true
-				}
-				Event::Paste(text) | Event::Ime(egui::ImeEvent::Commit(text)) => {
-					self.insert(text, false);
-					true
-				}
-				Event::Copy => true,
-				Event::Cut => {
-					let selection = self.current_selection();
-					if !selection.collapsed() {
-						self.replace(selection, "", None, false);
-					}
-					true
-				}
-				Event::Ime(_) | Event::MiddleClickPaste { .. } => true,
-				_ => false,
-			};
-			if !taken {
+			if !self.handle_event(&event, &mut menu_events) {
 				caret_moved |= moves_caret(&event);
 				kept.push(event);
 			}
@@ -110,6 +89,57 @@ impl Instance<'_> {
 			self.ctx.request_repaint_after(Duration::from_secs_f64(delay));
 		}
 		menu_events
+	}
+
+	fn handle_event(&mut self, event: &Event, menu_events: &mut Vec<Event>) -> bool {
+		match event {
+			Event::Key { key, pressed: true, modifiers, .. } => self.key_down(*key, *modifiers, event, menu_events),
+			Event::Text(text) => {
+				self.insert(text, true);
+				true
+			}
+			Event::Paste(text) | Event::Ime(egui::ImeEvent::Commit(text)) => {
+				self.insert(text, false);
+				true
+			}
+			Event::Copy => true,
+			Event::Cut => {
+				let selection = self.current_selection();
+				if !selection.collapsed() {
+					self.replace(selection, "", None, false);
+				}
+				true
+			}
+			Event::Ime(_) | Event::MiddleClickPaste { .. } => true,
+			_ => false,
+		}
+	}
+
+	/// Makes the edits that are still waiting, as the field is being left. Without the analysis, there are no suggestions or brackets to act on.
+	pub(super) fn apply_held_events(&mut self) {
+		let held_events = std::mem::take(&mut self.state.held_events);
+		if held_events.is_empty() {
+			return;
+		}
+
+		self.close_completions();
+		let focused = std::mem::replace(&mut self.state.focused, true);
+		for event in held_events {
+			match &event {
+				Event::Key { key, modifiers, .. } if moves_caret(&event) => {
+					let selection = self.moved_by_key(*key, *modifiers);
+					self.place_selection(selection);
+				}
+				Event::Key { key: Key::Tab | Key::Escape, .. } => {}
+				Event::Key { key: Key::Enter, modifiers, .. } if !modifiers.shift => break,
+				_ => {
+					self.handle_event(&event, &mut Vec::new());
+				}
+			}
+			// Nothing is analyzed in time to be offered
+			self.close_completions();
+		}
+		self.state.focused = focused;
 	}
 
 	/// Whether the open list of completions takes the key.
