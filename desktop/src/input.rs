@@ -2,7 +2,7 @@ use glam::DVec2;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use winit::dpi::PhysicalPosition;
-use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, ScrollSource, TabletToolButton, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
+use winit::event::{ButtonSource, ElementState, KeyEvent, MouseButton, MouseScrollDelta, PointerSource, ScrollSource, TabletToolButton, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
 use winit::keyboard::ModifiersState;
 
 use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, Pen, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED, WindowArea};
@@ -376,6 +376,12 @@ impl InputState {
 			}
 			WindowEvent::Ime(ime) => ui_callback(InputEvent::ime(ime).modifiers(self.modifiers).build()),
 			WindowEvent::Focused(focused) => ui_callback(InputEvent::window_focused(*focused).modifiers(self.modifiers).build()),
+			// Winit makes up a press of each key that's already held when the window gains focus, like the Enter that closed a file dialog
+			WindowEvent::KeyboardInput {
+				event: KeyEvent { state: ElementState::Pressed, .. },
+				is_synthetic: true,
+				..
+			} => {}
 			WindowEvent::KeyboardInput { event, .. } => ui_callback(InputEvent::key(event).modifiers(self.modifiers).build()),
 			_ => {}
 		}
@@ -711,6 +717,7 @@ mod tests {
 	use graphite_desktop_ui_types::{InputEventKind, PointerAction};
 	use winit::dpi::PhysicalSize;
 	use winit::event::{FingerId, Force, PointerKind};
+	use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey};
 
 	#[derive(Default)]
 	struct Received {
@@ -878,6 +885,28 @@ mod tests {
 		};
 		process(&mut state, button(500., 200., ElementState::Pressed, finger));
 		assert!(state.buttons_let_go(MouseKeys::empty()).is_empty());
+	}
+
+	#[test]
+	fn only_the_releases_that_winit_makes_up_are_passed_on() {
+		let escape = |state: ElementState, is_synthetic: bool| WindowEvent::KeyboardInput {
+			device_id: None,
+			event: KeyEvent {
+				physical_key: PhysicalKey::Code(KeyCode::Escape),
+				logical_key: Key::Named(NamedKey::Escape),
+				text: None,
+				location: KeyLocation::Standard,
+				state,
+				repeat: false,
+				text_with_all_modifiers: None,
+				key_without_modifiers: Key::Named(NamedKey::Escape),
+			},
+			is_synthetic,
+		};
+		let passed_on = |state, is_synthetic| !process(&mut over_the_canvas(), escape(state, is_synthetic)).ui.is_empty();
+		assert!(!passed_on(ElementState::Pressed, true));
+		assert!(passed_on(ElementState::Released, true));
+		assert!(passed_on(ElementState::Pressed, false));
 	}
 
 	#[test]
