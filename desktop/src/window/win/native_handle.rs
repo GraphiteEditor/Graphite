@@ -18,6 +18,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Shell::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::PCWSTR;
 use winit::event::WindowEvent;
@@ -258,6 +259,8 @@ unsafe extern "system" fn main_window_handle_message(hwnd: HWND, msg: u32, wpara
 			params.rgrc[0].top += inset;
 			params.rgrc[0].right -= inset;
 			params.rgrc[0].bottom -= inset;
+
+			unsafe { uncover_auto_hiding_taskbar(&mut params.rgrc[0]) };
 		}
 
 		// Return 0 to to tell Windows to skip the default non-client area calculation and drawing.
@@ -352,6 +355,44 @@ unsafe extern "system" fn helper_window_handle_message(hwnd: HWND, msg: u32, wpa
 		_ => {}
 	}
 	unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+// Windows keeps an auto-hiding taskbar hidden while a window covers the whole monitor, so a sliver is left free along its edge.
+const AUTO_HIDING_TASKBAR_SLIVER: i32 = 2;
+
+unsafe fn uncover_auto_hiding_taskbar(client_area: &mut RECT) {
+	let mut app_bar_data = APPBARDATA {
+		cbSize: size_of::<APPBARDATA>() as u32,
+		..Default::default()
+	};
+	let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut app_bar_data) } as u32;
+	if state & ABS_AUTOHIDE == 0 {
+		return;
+	}
+	let Some(monitor_info) = monitor_info(unsafe { MonitorFromRect(client_area, MONITOR_DEFAULTTONEAREST) }) else {
+		return;
+	};
+
+	let hides_at = |edge: u32| {
+		let mut app_bar_data = APPBARDATA {
+			uEdge: edge,
+			rc: monitor_info.rcMonitor,
+			..app_bar_data
+		};
+		unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut app_bar_data) != 0 }
+	};
+	if hides_at(ABE_LEFT) {
+		client_area.left += AUTO_HIDING_TASKBAR_SLIVER;
+	}
+	if hides_at(ABE_TOP) {
+		client_area.top += AUTO_HIDING_TASKBAR_SLIVER;
+	}
+	if hides_at(ABE_RIGHT) {
+		client_area.right -= AUTO_HIDING_TASKBAR_SLIVER;
+	}
+	if hides_at(ABE_BOTTOM) {
+		client_area.bottom -= AUTO_HIDING_TASKBAR_SLIVER;
+	}
 }
 
 // Center the window in the part of the monitor the taskbar leaves free, shrinking it if it doesn't fit there.
