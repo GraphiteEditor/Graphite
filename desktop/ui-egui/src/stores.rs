@@ -31,6 +31,8 @@ pub(crate) struct Stores {
 	pub portfolio: portfolio::PortfolioStore,
 	pub tooltip: tooltip::TooltipStore,
 
+	/// Counts the layout updates, so what's derived from a layout can be kept until it may have changed.
+	pub layout_generation: u64,
 	pub menu_bar_layout: Layout,
 	pub status_bar_hints_layout: Layout,
 	pub status_bar_info_layout: Layout,
@@ -39,6 +41,7 @@ pub(crate) struct Stores {
 impl Stores {
 	pub(crate) fn apply(&mut self, message: FrontendMessage) -> Option<FrontendMessage> {
 		if let FrontendMessage::UpdateLayout { layout_target, diff } = message {
+			self.layout_generation += 1;
 			self.apply_layout(layout_target, diff);
 			return None;
 		}

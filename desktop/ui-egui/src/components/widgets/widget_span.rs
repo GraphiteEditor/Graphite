@@ -405,7 +405,7 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 			place(ui, rect, |ui| progress_bar::ProgressBar::new(id, props.fraction).show(ui, props));
 		}
 		Widget::ImageLabel(props) => {
-			place(ui, rect, |ui| ui.add(image_label::ImageLabel::new(id, props)));
+			place(ui, rect, |ui| ui.add(image_label::ImageLabel::new(id, props, cx.stores.layout_generation)));
 		}
 		Widget::ImageButton(props) => {
 			if place(ui, rect, |ui| ui.add(buttons::image_button::ImageButton::new(id, props))).clicked() {

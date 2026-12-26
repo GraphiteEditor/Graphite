@@ -125,14 +125,14 @@ fn texture_size(natural_size: Vec2, shown_pixels: Vec2, largest_side: usize) -> 
 	[side(natural_size.x, shown_pixels.x), side(natural_size.y, shown_pixels.y)]
 }
 
-/// The texture to paint an image with in the rect, kept while it's drawn at about that size.
-pub(crate) fn texture(ui: &Ui, name: &str, natural_size: Option<(f32, f32)>, rect: Rect, bytes: impl FnOnce() -> Option<Cow<'static, [u8]>>) -> Option<TextureHandle> {
+/// The texture to paint an image with in the rect, kept while it's drawn at about that size. The content ID tells images apart.
+pub(crate) fn texture(ui: &Ui, content_id: Id, name: &str, natural_size: Option<(f32, f32)>, rect: Rect, bytes: impl FnOnce() -> Option<Cow<'static, [u8]>>) -> Option<TextureHandle> {
 	let ctx = ui.ctx();
 	let pixels_per_point = ctx.pixels_per_point();
 	let shown_pixels = rect.round_to_pixels(pixels_per_point).size() * pixels_per_point;
 	let size = texture_size(natural_size?.into(), shown_pixels, ctx.input(|input| input.max_texture_side));
 
-	let id = Id::unique(("image", name, size));
+	let id = content_id.with(("image", size));
 	let texture: Option<TextureHandle> = take_state(ui, id).unwrap_or_else(|| {
 		let image = decode(&bytes()?, size).inspect_err(|error| tracing::warn!("Failed to decode an image: {error}")).ok()?;
 		let label: String = name.chars().take(64).collect();
@@ -178,22 +178,36 @@ fn height_at_width(size: Vec2, width: f32) -> f32 {
 pub(crate) struct ImageLabel<'a> {
 	id: Id,
 	props: &'a Props,
+	layout_generation: u64,
 }
 
 impl<'a> ImageLabel<'a> {
-	pub(crate) fn new(id: Id, props: &'a Props) -> Self {
-		Self { id, props }
+	pub(crate) fn new(id: Id, props: &'a Props, layout_generation: u64) -> Self {
+		Self { id, props, layout_generation }
 	}
+}
+
+/// What identifies the image a URL holds. Hashing a large image's URL is slow, so it's kept until the layout changes.
+fn content_id(ui: &Ui, id: Id, url: &str, layout_generation: u64) -> Id {
+	let id = id.with("content_id");
+	let kept: Option<(u64, Id)> = take_state(ui, id);
+	let content_id = match kept {
+		Some((generation, content_id)) if generation == layout_generation => content_id,
+		_ => Id::unique(url),
+	};
+	keep_state(ui, id, (layout_generation, content_id));
+	content_id
 }
 
 impl Widget for ImageLabel<'_> {
 	fn ui(self, ui: &mut Ui) -> Response {
-		let Self { id, props: label } = self;
+		let Self { id, props: label, layout_generation } = self;
 		let (_, rect) = ui.allocate_space(ui.available_size());
 		let style = label_style(ui);
 		paint_transparent_checkered(ui.painter(), rect, style.corner_radius);
 		let url = label.url.as_str();
-		if let Some(texture) = texture(ui, url, url_dimensions(url), rect, || url_bytes(url).map(Cow::Owned)) {
+		let content_id = content_id(ui, id, url, layout_generation);
+		if let Some(texture) = texture(ui, content_id, url, url_dimensions(url), rect, || url_bytes(url).map(Cow::Owned)) {
 			paint(ui, &texture, rect, style.corner_radius);
 		}
 
@@ -240,6 +254,21 @@ mod tests {
 		assert_eq!(texture_size(vec2(20_000., 1.), vec2(300., 24.), 16_384), [313, 1], "stretched");
 	}
 
+	#[test]
+	fn an_image_replaced_by_a_layout_update_is_told_apart() {
+		let ctx = egui::Context::default();
+		let content_id_of = |url: &str, layout_generation: u64| {
+			let mut identified = Id::NULL;
+			ctx.run_ui(egui::RawInput::default(), |ui| identified = content_id(ui, Id::unique("image_label"), url, layout_generation))
+				.textures_delta
+				.clear();
+			identified
+		};
+		let first = content_id_of("data:first", 1);
+		assert_eq!(content_id_of("data:first", 2), first);
+		assert_ne!(content_id_of("data:other", 3), first);
+	}
+
 	fn drawn_at<'a>(pixels_per_point: f32) -> Harness<'a> {
 		let image = png(RgbaImage::from_pixel(200, 100, Rgba([255, 0, 0, 255])));
 		let label = Props::new(format!("data:image/png;base64,{}", STANDARD.encode(image)));
@@ -254,7 +283,7 @@ mod tests {
 			})
 			.build_ui(move |ui| {
 				let rect = Rect::from_min_size(pos2(10., 10.), vec2(100., 50.));
-				place(ui, rect, |ui| ui.add(ImageLabel::new(Id::unique("image_label"), &label)));
+				place(ui, rect, |ui| ui.add(ImageLabel::new(Id::unique("image_label"), &label, 0)));
 			});
 		harness.run();
 		harness
