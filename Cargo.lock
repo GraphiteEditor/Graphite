@@ -3257,6 +3257,7 @@ dependencies = [
  "graphite-desktop-ui-types",
  "graphite-editor",
  "graphite-wasm-wrapper",
+ "harfrust 0.12.0",
  "image",
  "kurbo",
  "reqwest",

@@ -143,11 +143,11 @@ impl InputManager {
 					send(EditorCommand::OnDialogDismiss {});
 				}
 
-				let in_text_input = frame.text_tool_input.as_ref().is_some_and(|(rect, _)| rect.contains(position));
+				let in_text_input = frame.text_tool_input.as_ref().is_some_and(|input| input.contains(position));
 				if !in_text_input {
-					if let Some((_, text)) = &frame.text_tool_input {
+					if let Some(input) = &frame.text_tool_input {
 						send(EditorCommand::OnChangeText {
-							new_text: text.clone(),
+							new_text: input.text.clone(),
 							is_left_or_right_click: matches!(button, MouseButton::Left | MouseButton::Right),
 						});
 					} else {
