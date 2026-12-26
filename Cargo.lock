@@ -5334,9 +5334,9 @@ dependencies = [
 
 [[package]]
 name = "ollev"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "653419e7c8a707dc54e77770e213cf4b0823a6251195d57e8ce958aa9ec6e805"
+checksum = "af76da0425237ecc3e061eb98a26d0f9887690067c11a4cd566bf2c75e248149"
 dependencies = [
  "glam",
  "rustc-hash 2.1.3",
