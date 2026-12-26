@@ -14,9 +14,9 @@ use crate::theme;
 use crate::utility_functions::colors::color32_from_css;
 use egui::class::{Classes, HasClasses};
 use egui::widget_style::WidgetState;
-use egui::{Align2, Atom, AtomExt, Color32, ContainerAtom, CursorIcon, Id, IdSalt, Pos2, Rect, Sense, TextWrapMode, Ui, Vec2, vec2};
+use egui::{Align2, Atom, AtomExt, Color32, ContainerAtom, CursorIcon, Id, IdSalt, Pos2, Rect, Response, Sense, TextWrapMode, Ui, Vec2, vec2};
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::IconButton;
-use graphite_editor::messages::portfolio::history::utility_types::HistoryRow;
+use graphite_editor::messages::portfolio::history::utility_types::{HistoryBranch, HistoryRow};
 use graphite_wasm_wrapper::EditorCommand;
 
 fn row_actions<'a>(style: &HistoryRowStyle, name: Vec2, tag: Vec2, icons: usize) -> ContainerAtom<'a> {
@@ -125,9 +125,18 @@ pub(super) fn show_step_row(ui: &mut Ui, cx: &mut Cx, id: Id, top_left: Pos2, wi
 
 	let frame = paint_row(ui, &theme::style(ui, &classes, hover_state(hovered)), rect, text_height, Some(actions_width));
 
+	let expand_id = id.with("expand");
+	let branch_id = |branch: &HistoryBranch| id.with(("branch", &branch.id));
+
 	if row.deltas > 1 {
-		let expand = ui.interact(frame.gutter, id.with("expand"), Sense::click());
+		let expand = ui.interact(frame.gutter, expand_id, Sense::click());
+		focus_if_pressed(state, &expand);
+
 		let expand_hovered = expand.hovered();
+		if expand_hovered {
+			ui.ctx().set_cursor_icon(CursorIcon::Default);
+		}
+
 		let button: HistoryExpandStyle = theme::style(ui, &Classes::default(), hover_state(expand_hovered));
 		if button.frame.fill != Color32::TRANSPARENT {
 			ui.painter().rect_filled(frame.gutter, button.frame.corner_radius, button.frame.fill);
@@ -216,13 +225,19 @@ pub(super) fn show_step_row(ui: &mut Ui, cx: &mut Cx, id: Id, top_left: Pos2, wi
 
 	for (branch, rect) in row.branches.iter().zip(&layout.branches) {
 		let label = format!("↳ {}", branch.label);
-		let chip = Chip::new(id.with(("branch", &branch.id)), &label, "Show this branch").tooltip_description("List the steps of this branch here. The document itself doesn't change.");
-		if place(&mut faded, at(BRANCHES, *rect), |ui| ui.add(chip)).clicked() {
+		let chip = Chip::new(branch_id(branch), &label, "Show this branch").tooltip_description("List the steps of this branch here. The document itself doesn't change.");
+		let response = place(&mut faded, at(BRANCHES, *rect), |ui| ui.add(chip));
+		focus_if_pressed(state, &response);
+		if response.clicked() {
 			cx.send(EditorCommand::FollowHistoryBranch { id: Some(branch.id.clone()) });
 		}
 	}
 
-	if hovered || renaming || tagging {
+	let button_focused = state.focused_button.is_some_and(|focused| {
+		let expand_focused = row.deltas > 1 && focused == expand_id;
+		expand_focused || row.branches.iter().any(|branch| focused == branch_id(branch)) || icons.iter().any(|button| focused == id.with(&button.icon))
+	});
+	if hovered || renaming || tagging || button_focused {
 		let custom = row_actions(&style, name_chip, tag_chip, icons.len()).measure(ui, frame.actions.size()).paint_at(ui, frame.actions);
 		let slot = |id: IdSalt| atoms::custom_rect(&custom, id).unwrap_or(Rect::NOTHING);
 		if place(ui, slot(IdSalt::new(NAME)), |ui| ui.add(Chip::new(id.with("name"), "Name", "Name this step"))).clicked() {
@@ -233,7 +248,12 @@ pub(super) fn show_step_row(ui: &mut Ui, cx: &mut Cx, id: Id, top_left: Pos2, wi
 		}
 		for (index, button) in icons.iter().enumerate() {
 			let rect = slot(IdSalt::new((ICON, index)));
-			if place(ui, rect, |ui| ui.add(icon_button::IconButton::new(id.with(&button.icon), button))).clicked() {
+			let response = place(ui, rect, |ui| ui.add(icon_button::IconButton::new(id.with(&button.icon), button)));
+			focus_if_pressed(state, &response);
+			if response.hovered() {
+				ui.ctx().set_cursor_icon(CursorIcon::Default);
+			}
+			if response.clicked() {
 				let id = row.id.clone();
 				cx.send(match button.icon.as_str() {
 					"HistoryRedo" => EditorCommand::BringBackHistoryInteraction { id },
@@ -245,6 +265,12 @@ pub(super) fn show_step_row(ui: &mut Ui, cx: &mut Cx, id: Id, top_left: Pos2, wi
 	}
 
 	frame.rect.height()
+}
+
+fn focus_if_pressed(state: &mut State, button: &Response) {
+	if button.is_pointer_button_down_on() || button.clicked() {
+		state.focused_button = Some(button.id);
+	}
 }
 
 fn layout_step<'a>(ui: &Ui, style: &HistoryRowStyle, text_width: f32, row: &'a HistoryRow, head: bool, tagging: bool, lines: [Atom<'a>; 2]) -> StepLayout<'a> {

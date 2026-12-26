@@ -64,6 +64,8 @@ struct State {
 	retirement_due: bool,
 	renaming: Option<OpenField>,
 	tagging: Option<OpenField>,
+	/// The button pressed last, which keeps its row's buttons shown until the next press.
+	focused_button: Option<Id>,
 }
 
 #[derive(Clone)]
@@ -101,6 +103,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 		retirement_due: false,
 		renaming: None,
 		tagging: None,
+		focused_button: None,
 	});
 
 	if time >= state.next_tick {
@@ -110,6 +113,10 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 		}
 	}
 	ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(state.next_tick - time));
+
+	if ui.input(|input| input.pointer.any_pressed()) {
+		state.focused_button = None;
+	}
 
 	let pending_head = !history.collaborating && !history.progress.is_empty();
 
@@ -248,9 +255,10 @@ fn list_end<'a>(style: &HistoryStyle, width: f32, more: Option<f32>, empty: bool
 mod tests {
 	use super::*;
 	use crate::stores::Stores;
-	use egui::Pos2;
+	use egui::{CursorIcon, Pos2};
 	use egui_kittest::Harness;
-	use graphite_editor::messages::portfolio::history::utility_types::HistoryProgressRow;
+	use egui_kittest::kittest::Queryable;
+	use graphite_editor::messages::portfolio::history::utility_types::{HistoryProgressRow, HistoryRow};
 	use graphite_editor::messages::prelude::Message;
 
 	const PANEL: Rect = Rect::from_min_max(pos2(100., 0.), pos2(400., 200.));
@@ -293,6 +301,77 @@ mod tests {
 			color: String::new(),
 			ops: 1,
 			open: false,
+		}
+	}
+
+	fn step_of_two_changes(id: &str) -> HistoryRow {
+		HistoryRow {
+			id: id.to_string(),
+			label: format!("Step {id}"),
+			named: false,
+			tags: Vec::new(),
+			author: String::new(),
+			anonymous: false,
+			mine: true,
+			color: String::new(),
+			time: None,
+			deltas: 2,
+			branches: Vec::new(),
+			undone: false,
+			abandoned: false,
+			head: false,
+			expanded: false,
+			details: Vec::new(),
+		}
+	}
+
+	/// The panel with one step, and where its expand arrow, name, and trash button are.
+	fn history_of_one_step<'a>() -> (Harness<'a, History>, [Pos2; 3]) {
+		let mut harness = history();
+		harness.state_mut().stores.history.state.rows = vec![step_of_two_changes("1")];
+
+		let row_center_y = PANEL.min.y + 4. + 18.;
+		let name = pos2(PANEL.min.x + 60., row_center_y);
+		harness.hover_at(name);
+		harness.step();
+		harness.step();
+
+		let trash = harness.get_by_label("Remove this step").rect().center();
+		(harness, [pos2(PANEL.min.x + 12., row_center_y), name, trash])
+	}
+
+	#[test]
+	fn a_row_keeps_its_buttons_after_its_arrow_is_clicked_until_something_else_is_pressed() {
+		let (mut harness, [arrow, ..]) = history_of_one_step();
+		let buttons_shown = |harness: &Harness<History>| harness.query_by_label("Remove this step").is_some();
+
+		harness.hover_at(CANVAS);
+		harness.step();
+		harness.step();
+		assert!(!buttons_shown(&harness), "hovered but not clicked");
+
+		harness.hover_at(arrow);
+		harness.drag_at(arrow);
+		harness.drop_at(arrow);
+		harness.hover_at(CANVAS);
+		harness.step();
+		harness.step();
+		assert!(buttons_shown(&harness), "its arrow was clicked");
+
+		harness.drag_at(CANVAS);
+		harness.step();
+		harness.step();
+		assert!(!buttons_shown(&harness), "the canvas was pressed");
+	}
+
+	#[test]
+	fn the_hand_cursor_shows_over_a_row_but_not_over_its_arrow_and_icon_buttons() {
+		let (mut harness, [arrow, name, trash]) = history_of_one_step();
+		for (position, cursor) in [(name, CursorIcon::PointingHand), (arrow, CursorIcon::Default), (trash, CursorIcon::Default)] {
+			harness.hover_at(position);
+			harness.step();
+			harness.step();
+			assert_eq!(harness.output().platform_output.cursor_icon, cursor, "at {position:?}");
 		}
 	}
 
