@@ -136,6 +136,7 @@ pub fn build_wasm_steps(release: bool, native: bool) -> Vec<Expression> {
 		let wasm_file = pkg_dir.join(format!("{OUT_NAME}_bg.wasm"));
 		// `-O3` favors runtime speed over binary size and `-g` preserves the function names, which the stack traces in crash reports show
 		steps.push(cmd!("wasm-opt", "-O3", "-g", &wasm_file, "-o", &wasm_file));
+		steps.push(utils::internal("wasm-names").arg(&wasm_file).dir(workspace_dir()));
 	}
 
 	steps
