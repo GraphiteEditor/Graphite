@@ -35,6 +35,8 @@ pub(crate) struct FrameState {
 	/// Whether an open menu stays open when the pointer strays from it, or presses the canvas, which leaves the menus it's nested in open too.
 	pub kept_open_on_stray: bool,
 	pub kept_open_on_canvas_press: bool,
+	/// Where a button that egui isn't told of, like back or forward, was pressed since the last pass.
+	pub other_button_press: Option<Pos2>,
 	pub tooltip: Option<TooltipContent>,
 	pub text_field_selection: Option<String>,
 	pub text_field_focused: bool,

@@ -227,9 +227,8 @@ impl InputState {
 					ui_callback(input.build());
 					return;
 				}
-				if route == Route::Editor {
-					ui_callback(input.observe_only().build());
-				}
+				// The UI observes the back and forward buttons wherever they're pressed, since that closes its menus
+				ui_callback(input.observe_only().build());
 
 				let editor_mouse_state = match button {
 					ButtonSource::TabletTool { kind, data, .. } => self.tablet_pointer_state(kind, data),

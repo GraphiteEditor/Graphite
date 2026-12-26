@@ -376,6 +376,7 @@ impl FloatingMenu {
 				input.time,
 			)
 		});
+		let other_press = editor::last_frame(ctx, |last| last.other_button_press);
 		if self.hover_transfer_delay > 0.
 			&& moved
 			&& let Some(pointer) = pointer
@@ -436,8 +437,11 @@ impl FloatingMenu {
 		if !canvas_press_closes && editor::last_frame(ctx, |last| last.targets_canvas(pointer)) {
 			return;
 		}
-		if *open && pressed && !(opened && self.spawner.contains(pointer)) && outside(&menus, pointer, 0.) && !presses_drag_toggle(ctx, pointer, top_layer) {
+		let closed_by = |press: Pos2| !(opened && self.spawner.contains(press)) && outside(&menus, press, 0.);
+		let pressed_outside = pressed && closed_by(pointer) && !presses_drag_toggle(ctx, pointer, top_layer);
+		if *open && (pressed_outside || other_press.is_some_and(closed_by)) {
 			*open = false;
+			ctx.request_repaint();
 			if primary_pressed {
 				cancel_click(ctx);
 			}
@@ -783,6 +787,33 @@ mod tests {
 		let first = opacity_in_frame(true);
 		opacity_in_frame(false);
 		assert_eq!([first, opacity_in_frame(true)], [Some(1.); 2]);
+	}
+
+	#[test]
+	fn a_press_of_a_button_egui_is_not_told_of_closes_a_menu_only_from_outside_it() {
+		let open_after_press_at = |pointer: Pos2| {
+			let ctx = themed_context();
+			let mut open = true;
+			for pressed in [false, true] {
+				assert!(open, "before the press");
+				editor::frame(&ctx, |frame| frame.other_button_press = pressed.then_some(pointer));
+				let input = egui::RawInput {
+					screen_rect: Some(WINDOW),
+					events: vec![Event::PointerMoved(pointer)],
+					..Default::default()
+				};
+				ctx.run_ui(input, |ui| {
+					spawned(MenuType::Popover, MenuDirection::Bottom, 100.).show(ui, &mut open, |ui| {
+						ui.allocate_exact_size(vec2(100., 50.), egui::Sense::hover());
+					});
+				})
+				.textures_delta
+				.clear();
+			}
+			open
+		};
+		assert!(!open_after_press_at(pos2(250., 150.)), "beside the menu");
+		assert!(open_after_press_at(pos2(140., 160.)), "in the menu");
 	}
 
 	#[test]

@@ -117,6 +117,9 @@ impl InputManager {
 						commands,
 					);
 				}
+				if button == MouseButton::Unknown {
+					frame.other_button_press = Some(position);
+				}
 				if frame.kept_presses.iter().any(|kept| kept.contains(position)) {
 					return;
 				}
@@ -746,6 +749,24 @@ mod tests {
 		assert_eq!(activated_by(pos2(90., 14.), MouseButton::Right), active("Layers"), "a right press leaves the front tab in place");
 		assert_eq!(activated_by(pos2(160., 14.), MouseButton::Left), active("Layers"), "beside the tabs");
 		assert_eq!(activated_by(pos2(90., 100.), MouseButton::Left), active("Layers"), "in the panel");
+	}
+
+	#[test]
+	fn only_a_press_of_a_button_egui_is_not_told_of_is_noted_for_menus_to_close() {
+		let noted = |button: MouseButton| {
+			let mut frame = FrameState::default();
+			let pressed = Translated::PointerPressed {
+				position: pos2(10., 10.),
+				button,
+				buttons: mouse_key(button),
+				modifiers: ModifierKeys::empty(),
+				observe_only: true,
+			};
+			InputManager::default().handle(pressed, 0., &Stores::default(), &mut frame, &mut Vec::new());
+			frame.other_button_press
+		};
+		assert_eq!(noted(MouseButton::Unknown), Some(pos2(10., 10.)));
+		assert_eq!(noted(MouseButton::Left), None);
 	}
 
 	const BUTTON: Rect = Rect::from_min_max(pos2(0., 0.), pos2(32., 32.));
