@@ -1571,6 +1571,7 @@ impl SvgRender {
 	pub(crate) fn take_gpu_images(&mut self, nested: &mut SvgRender, render_params: &RenderParams) {
 		self.effect_maps.append(&mut nested.effect_maps);
 		self.deferred_images.append(&mut nested.deferred_images);
+		self.image_data.extend(std::mem::take(&mut nested.image_data));
 		if nested.paint_needs_gpu {
 			self.leave_out_for_gpu(render_params);
 		}
@@ -8602,6 +8603,32 @@ mod tests {
 		// Zoomed in, or without a scale as in thumbnails, the full resolution is sent
 		assert_eq!(halvings(4.), [0]);
 		assert_eq!(halvings(0.), [0]);
+	}
+
+	#[test]
+	fn an_image_referenced_within_a_mask_keeps_its_image_data() {
+		use graphic_types::raster_types::PixelGrid;
+		use graphic_types::{EffectOperation, MaskMode};
+
+		let image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
+		let mask = EffectOperation::Mask {
+			mask: Graphic::Image(Box::new(image)),
+			mode: MaskMode::Luminance,
+			density: 100.,
+			feather: 0.,
+			invert: false,
+		};
+		let render_params = RenderParams {
+			for_export: true,
+			references_images: true,
+			canvas_image_scale: 1.,
+			..Default::default()
+		};
+		let mut render = SvgRender::new();
+		orange_square(&[mask], 1., 1.).render_svg(&mut render, &render_params);
+
+		let id = render.image_data.keys().next().expect("the mask's image is kept");
+		assert!(render.svg_defs.contains(&format!(r#"href="{IMAGE_REFERENCE_PREFIX}{id}""#)), "{}", render.svg_defs);
 	}
 
 	#[test]
