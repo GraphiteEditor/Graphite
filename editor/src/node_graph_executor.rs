@@ -841,9 +841,12 @@ impl NodeGraphExecutor {
 					// Update the Data panel on the frontend using the value of the inspect result.
 					let inspect_result = observations.remove(&ObservationKey::DataPanel);
 					if let Some(inspect_result) = (!self.previous_node_to_inspect.is_empty()).then_some(inspect_result).flatten() {
-						responses.add(DataPanelMessage::UpdateLayout {
-							inspect_result: Box::new(inspect_result),
-						});
+						// A render that began before another node was selected still has the previous one's data
+						if inspect_result.node_path == self.previous_node_to_inspect {
+							responses.add(DataPanelMessage::UpdateLayout {
+								inspect_result: Box::new(inspect_result),
+							});
+						}
 					} else {
 						responses.add(DataPanelMessage::ClearLayout);
 					}
