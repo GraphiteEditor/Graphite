@@ -298,7 +298,7 @@ tinyvec = { version = "1", features = ["std"] }
 criterion = { version = "0.8", features = ["html_reports"] }
 gungraun = { version = "0.20" }
 ndarray = "0.17"
-ollev = "0.3.1"
+ollev = "0.3.2"
 dirs = "7.0"
 cef = "156"
 cef-dll-sys = "156"
