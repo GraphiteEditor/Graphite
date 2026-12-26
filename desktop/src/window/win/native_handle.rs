@@ -146,6 +146,8 @@ impl NativeWindowHandle {
 		// Force window update
 		let _ = unsafe { SetWindowPos(main, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE) };
 
+		unsafe { center_in_work_area(main) };
+
 		native_handle
 	}
 
@@ -352,6 +354,26 @@ unsafe extern "system" fn helper_window_handle_message(hwnd: HWND, msg: u32, wpa
 	unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+// Center the window in the part of the monitor the taskbar leaves free, shrinking it if it doesn't fit there.
+unsafe fn center_in_work_area(main: HWND) {
+	let mut rect = RECT::default();
+	if unsafe { GetWindowRect(main, &mut rect) }.is_err() {
+		return;
+	}
+	let Some(monitor_info) = monitor_info(unsafe { MonitorFromWindow(main, MONITOR_DEFAULTTONEAREST) }) else {
+		return;
+	};
+	let work_area = monitor_info.rcWork;
+
+	let (work_width, work_height) = (work_area.right - work_area.left, work_area.bottom - work_area.top);
+	let width = (rect.right - rect.left).min(work_width);
+	let height = (rect.bottom - rect.top).min(work_height);
+	let x = work_area.left + (work_width - width) / 2;
+	let y = work_area.top + (work_height - height) / 2;
+
+	let _ = unsafe { SetWindowPos(main, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE) };
+}
+
 const RESIZE_BAND_THICKNESS: i32 = 8;
 
 // Position the helper window to match the main window's location and size (plus the resize band size).
@@ -417,18 +439,9 @@ unsafe fn calculate_resize_direction(helper: HWND, lparam: LPARAM) -> Option<u32
 // Check if the rect is effectively fullscreen, meaning it would cover the entire monitor.
 // We need to use this heuristic because Windows doesn't provide a way to check for fullscreen state.
 fn is_effectively_fullscreen(rect: RECT) -> bool {
-	let hmon = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) };
-	if hmon.is_invalid() {
+	let Some(monitor_info) = monitor_info(unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) }) else {
 		return false;
-	}
-
-	let mut monitor_info = MONITORINFO {
-		cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-		..Default::default()
 	};
-	if !unsafe { GetMonitorInfoW(hmon, &mut monitor_info) }.as_bool() {
-		return false;
-	}
 
 	// Allow a tiny tolerance for DPI / rounding issues
 	const EPS: i32 = 1;
@@ -436,4 +449,12 @@ fn is_effectively_fullscreen(rect: RECT) -> bool {
 		&& (rect.top - monitor_info.rcMonitor.top).abs() <= EPS
 		&& (rect.right - monitor_info.rcMonitor.right).abs() <= EPS
 		&& (rect.bottom - monitor_info.rcMonitor.bottom).abs() <= EPS
+}
+
+fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFO> {
+	let mut monitor_info = MONITORINFO {
+		cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+		..Default::default()
+	};
+	unsafe { GetMonitorInfoW(monitor, &mut monitor_info) }.as_bool().then_some(monitor_info)
 }
