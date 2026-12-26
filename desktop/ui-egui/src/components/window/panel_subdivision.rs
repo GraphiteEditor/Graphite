@@ -635,6 +635,26 @@ mod tests {
 	}
 
 	#[test]
+	fn a_rename_left_without_typing_keeps_a_name_given_meanwhile() {
+		let mut harness = window();
+		harness.state_mut().stores.portfolio.apply(FrontendMessage::TriggerDocumentTabRename { document_id: DocumentId(2) });
+		harness.run_steps(2);
+		harness.state_mut().stores.portfolio.documents[1].name = "Changed".to_string();
+		harness.step();
+		harness.key_press(Key::Enter);
+		harness.run();
+		assert!(harness.query_by_role(Role::TextInput).is_none());
+
+		let renames = ["Two", "Changed"].map(|name| {
+			Message::from(EditorCommand::RenameDocument {
+				document_id: 2,
+				new_name: name.to_string(),
+			})
+		});
+		assert!(!harness.state().commands.iter().any(|command| renames.contains(command)));
+	}
+
+	#[test]
 	fn the_tab_the_editor_asks_to_rename_turns_its_name_into_a_text_field_once() {
 		let mut harness = window();
 		harness.state_mut().stores.portfolio.apply(FrontendMessage::TriggerDocumentTabRename { document_id: DocumentId(2) });

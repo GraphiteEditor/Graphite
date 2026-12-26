@@ -66,6 +66,7 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 	{
 		state.rename = Some(Rename::new(tab_index, label));
 	}
+	let name_before_rename = state.rename.as_ref().map(|rename| rename.initial_name.clone());
 
 	let group = tab_bar;
 	let (tab_gap, end_space) = (styles.tab_bar.tab_gap, styles.tab_bar.end_space);
@@ -227,6 +228,9 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 			}
 		}
 	}
+
+	// Leaving the name as it was shouldn't undo a rename made elsewhere meanwhile
+	output.renamed = output.renamed.take().filter(|(_, name)| Some(name) != name_before_rename.as_ref());
 
 	process_events(ui, cx, &mut state.drag, &bar, rename_input, output);
 	editor::frame(ui.ctx(), |frame| frame.abortable_drag |= state.drag.dragging);
