@@ -511,7 +511,7 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 		text_editing::move_by_pages(&area_ui, area.height(), LINE_HEIGHT);
 		words::pass_decimal_points(&area_ui, edit_id, &state.text);
 	}
-	let scroll_area = |scroll: ScrollArea| scroll.auto_shrink(false).max_height(area.height());
+	let scroll_area = |scroll: ScrollArea| scroll.auto_shrink(false).min_scrolled_height(0.).max_height(area.height());
 	scrollbar::show_area(&mut area_ui, id.with("scroll"), Look::SCROLLABLE, [false, true], scroll_area, |ui| {
 		let width = ui.available_width();
 		let focused_before = ui.memory(|memory| memory.focused());
