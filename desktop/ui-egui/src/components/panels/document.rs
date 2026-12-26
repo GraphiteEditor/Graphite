@@ -19,7 +19,7 @@ use egui::class::{Classes, HasClasses};
 use egui::widget_style::WidgetState;
 use egui::{Id, Ui, UiBuilder, vec2};
 use pickers::{show_eyedropper_preview, show_gradient_stop_picker};
-use render_status::{show_render_status, show_render_status_outline};
+use render_status::show_render_status;
 use style::DocumentStyle;
 use text_input::show_text_input;
 use tool_shelf::{show_tool_shelf, tool_shelf_columns};
@@ -104,7 +104,6 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	show_gradient_stop_picker(&ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id);
 	show_text_input(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id, &style);
 	show_render_status(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx, graph_open);
-	show_render_status_outline(ui, cx, viewport);
 	graph::show(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id);
 	remote_cursor::show(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx);
 }

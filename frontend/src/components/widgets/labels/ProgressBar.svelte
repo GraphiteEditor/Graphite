@@ -6,7 +6,8 @@
 	export let classes: Record<string, boolean> = {};
 
 	// Content
-	export let fraction: number;
+	// Left out while how far along the work is isn't known
+	export let fraction: number | undefined = undefined;
 	export let label = "";
 	// Tooltips
 	export let tooltipLabel: string | undefined = undefined;
@@ -16,7 +17,7 @@
 	$: extraClasses = Object.entries(classes)
 		.flatMap(([className, stateName]) => (stateName ? [className] : []))
 		.join(" ");
-	$: percent = `${Math.min(Math.max(fraction, 0), 1) * 100}%`;
+	$: clampedFraction = typeof fraction === "number" ? Math.min(Math.max(fraction, 0), 1) : undefined;
 </script>
 
 <div
@@ -24,13 +25,13 @@
 	role="progressbar"
 	aria-valuemin={0}
 	aria-valuemax={1}
-	aria-valuenow={Math.min(Math.max(fraction, 0), 1)}
+	aria-valuenow={clampedFraction}
 	data-tooltip-label={tooltipLabel}
 	data-tooltip-description={tooltipDescription}
 	data-tooltip-shortcut={tooltipShortcut?.shortcut ? JSON.stringify(tooltipShortcut.shortcut) : undefined}
 >
 	<div class="track">
-		<div class="fill" style:width={percent}></div>
+		<div class="fill" class:indeterminate={clampedFraction === undefined} style:width={clampedFraction === undefined ? undefined : `${clampedFraction * 100}%`}></div>
 	</div>
 	{#if label}
 		<span class="label">{label}</span>
@@ -59,6 +60,21 @@
 			inset: 0 auto 0 0;
 			background: var(--color-e-nearwhite);
 			transition: width 0.1s linear;
+
+			&.indeterminate {
+				width: 35%;
+				transition: none;
+				animation: progress-bar-indeterminate 1.4s linear infinite;
+			}
+
+			@keyframes progress-bar-indeterminate {
+				from {
+					left: -35%;
+				}
+				to {
+					left: 100%;
+				}
+			}
 		}
 
 		.label {

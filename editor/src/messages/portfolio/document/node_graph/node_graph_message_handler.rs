@@ -10,7 +10,7 @@ use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::document_message_handler::navigation_controls;
 use crate::messages::portfolio::document::graph_operation::utility_types::ModifyInputsContext;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, NodeInspectorContext, resolve_document_node_type};
-use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, FrontendGraphDataType, NodeEvaluationError};
+use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, FrontendGraphDataType, IncompleteCause, NodeEvaluationError};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::layers_in_view::LayersInView;
 use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
@@ -3710,6 +3710,34 @@ impl NodeGraphMessageHandler {
 		let fed = |node| network_interface.fed_input(&InputConnector::primary_input(node), breadcrumb_network_path).node_id().unwrap_or(node);
 		let mut shown = HashSet::new();
 		errors.into_iter().map(|(node, text)| (fed(node), text)).filter(|(node, _)| shown.insert(*node)).collect()
+	}
+
+	/// The full paths from the root network of the nodes left without a complete result by this cause, wherever they are in the document.
+	// O(errors × nesting depth)
+	pub(crate) fn incomplete_node_paths(&self, cause: IncompleteCause, network_interface: &NodeNetworkInterface) -> Vec<Vec<NodeId>> {
+		// Evaluation errors come from the last graph that compiled, so a type error hides them
+		let graph_errors = &network_interface.resolved_types.node_graph_errors;
+		let error_paths: Vec<_> = match graph_errors.is_empty() {
+			true => self.evaluation_errors.iter().filter(|error| error.cause == cause).map(|error| &error.node_path).collect(),
+			false if cause == IncompleteCause::Failed => graph_errors.iter().map(|error| &error.node_path).collect(),
+			false => Vec::new(),
+		};
+
+		let mut found = HashSet::new();
+		error_paths
+			.into_iter()
+			.filter_map(|path| {
+				// An error within a node that isn't a subgraph in the document belongs to that node
+				let (node, network_path) = (1..=path.len()).rev().filter_map(|length| path[..length].split_last()).find(|(node, network_path)| {
+					let network = network_interface.view(network_path);
+					network.and_then(|network| network.node(node)).is_ok()
+				})?;
+				let shown_node = network_interface.fed_input(&InputConnector::primary_input(*node), network_path).node_id().unwrap_or(*node);
+
+				Some([network_path, &[shown_node]].concat())
+			})
+			.filter(|path| found.insert(path.clone()))
+			.collect()
 	}
 
 	/// Sends the Layers panel the details of the given layers, which it needs only for the rows it has in view.

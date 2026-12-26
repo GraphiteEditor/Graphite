@@ -1,6 +1,5 @@
 use crate::components::editor::Cx;
 use crate::components::layout::atoms;
-use crate::components::widgets::labels::separator;
 use crate::components::widgets::widget_layout::{self, SpanClass, SpanStyle};
 use crate::theme::{self, *};
 use egui::class::Classes;
@@ -13,7 +12,6 @@ const MARGIN: f32 = 4.;
 const FADE_WIDTH: f32 = 40.;
 
 const HINTS: &str = "hints";
-const SEPARATOR: &str = "separator";
 const INFO: &str = "info";
 
 #[derive(Clone, Debug)]
@@ -29,7 +27,6 @@ pub(crate) fn style(_: &StyleArgs<'_>) -> StatusBarStyle {
 	StatusBarStyle {
 		layout: AtomLayoutStyle {
 			min_size: vec2(0., HEIGHT),
-			gap: MARGIN,
 			frame: Frame::new().inner_margin(Margin::symmetric(MARGIN as i8, 0)),
 			..Default::default()
 		},
@@ -61,12 +58,7 @@ fn slot<'a>(name: &str, size: Vec2) -> Atom<'a> {
 }
 
 fn container<'a>(style: &AtomLayoutStyle, align2: Align2) -> ContainerAtom<'a> {
-	ContainerAtom::new(())
-		.gap(style.gap)
-		.frame(style.frame)
-		.min_size(style.min_size)
-		.align2(align2)
-		.wrap_mode(TextWrapMode::Extend)
+	ContainerAtom::new(()).frame(style.frame).min_size(style.min_size).align2(align2).wrap_mode(TextWrapMode::Extend)
 }
 
 pub(crate) fn show(ui: &mut Ui, cx: &mut Cx) {
@@ -86,13 +78,13 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx) {
 		return;
 	};
 
-	let mut hints_row = container(&style.layout, Align2::LEFT_TOP);
+	let mut hints_layout = style.layout.clone();
+	hints_layout.frame.inner_margin.right = 0;
+	let mut hints_row = container(&hints_layout, Align2::LEFT_TOP);
 	hints_row.push_right(rest(IdSalt::new(HINTS)));
-	hints_row.push_right(slot(SEPARATOR, vec2(separator::UNRELATED, rect.height())));
 	let row = rect.with_max_x(info.min.x);
 	let custom = hints_row.measure(ui, row.size()).paint_at(ui, row);
-	let part = |name| atoms::custom_rect(&custom, IdSalt::new(name));
-	let (Some(hints), Some(separator)) = (part(HINTS), part(SEPARATOR)) else {
+	let Some(hints) = atoms::custom_rect(&custom, IdSalt::new(HINTS)) else {
 		return;
 	};
 
@@ -104,7 +96,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx) {
 			|cx, layout| widget_layout::show_row_of_natural_width(&mut clipped, cx, hints.left_top(), layout, LayoutTarget::StatusBarHints, span(SpanClass::StatusBarHints)),
 		);
 
-		let fade = Rect::from_min_max(pos2(separator.min.x - style.fade_width, separator.min.y), separator.left_bottom());
+		let fade = Rect::from_min_max(pos2(hints.max.x - style.fade_width, hints.min.y), hints.right_bottom());
 		let mut mesh = Mesh::default();
 		let (left, right) = (Color32::TRANSPARENT, style.fade);
 		mesh.colored_vertex(fade.left_top(), left);

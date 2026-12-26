@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { getContext, onMount, onDestroy } from "svelte";
 	import LayoutRow from "/src/components/layout/LayoutRow.svelte";
-	import Separator from "/src/components/widgets/labels/Separator.svelte";
 	import WidgetLayout from "/src/components/widgets/WidgetLayout.svelte";
 	import type { SubscriptionsRouter } from "/src/subscriptions-router";
 	import { createLayout } from "/src/utility-functions/layout-state.svelte";
@@ -30,7 +29,6 @@
 
 <LayoutRow class="status-bar">
 	<WidgetLayout class="hints" layout={statusBarHintsLayout} layoutTarget="StatusBarHints" />
-	<Separator />
 	<WidgetLayout class="info" layout={statusBarInfoLayout} layoutTarget="StatusBarInfo" />
 </LayoutRow>
 
@@ -44,8 +42,8 @@
 		.hints {
 			overflow: hidden;
 			--row-height: 24px;
-			margin: 0 4px;
-			max-width: calc(100% - 2 * 4px);
+			position: relative;
+			margin-left: 4px;
 			flex: 1 1 auto;
 
 			> * {
@@ -70,33 +68,67 @@
 			.text-label.bold {
 				padding: 0 4px;
 			}
-		}
 
-		.hints + .separator {
-			position: relative;
-
-			&::before {
+			&::after {
 				content: "";
 				position: absolute;
 				top: 0;
 				bottom: 0;
-				left: -40px;
+				right: 0;
 				width: 40px;
 				background: linear-gradient(to right, rgb(from var(--color-2-mildblack) r g b / 0) 0%, var(--color-2-mildblack) 100%);
+				pointer-events: none;
 			}
 		}
 
 		.info {
-			margin: 0 4px;
+			margin-right: 4px;
 			--row-height: 24px;
 			justify-content: flex-end;
 
 			.text-label {
 				align-items: center;
 				flex-shrink: 0;
+				overflow: hidden;
+				text-overflow: ellipsis;
 
 				+ .text-label {
 					margin-left: 4px;
+				}
+
+				+ .progress-bar {
+					margin-left: 8px;
+				}
+			}
+
+			// The counts of failed and stopped nodes
+			.text-button {
+				flex-shrink: 0;
+
+				&:not(:hover, .error) {
+					--button-text-color: var(--color-8-uppergray);
+				}
+
+				.icon-label {
+					fill: var(--button-text-color);
+				}
+			}
+
+			// Their padding is enough to space them apart
+			&.row > .text-button + .text-button {
+				margin-left: 0;
+			}
+
+			.icon-button {
+				--widget-height: 16px;
+			}
+
+			.progress-bar {
+				flex: 0 0 auto;
+
+				.track {
+					flex: 0 0 auto;
+					width: 80px;
 				}
 			}
 		}

@@ -460,6 +460,7 @@ mod test {
 			panic!("the canceled trace went on")
 		};
 		assert!(boxed.0.len() >= shown.len(), "the canceled trace dropped its shapes");
+		assert!(boxed.1.error().is::<core_types::WorkStopped>(), "the canceled trace counts as a failure");
 		assert!(runtime.progress().is_empty());
 		assert!(!runtime.cancel(SOURCE), "a canceled trace can be canceled again");
 

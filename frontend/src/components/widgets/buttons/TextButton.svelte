@@ -33,6 +33,7 @@
 	export let widgetId: bigint | undefined = undefined;
 	// Styling
 	export let emphasized = false;
+	export let error = false;
 	export let flush = false;
 	export let narrow = false;
 	export let sizing: Partial<WidgetSizing> | undefined = undefined;
@@ -74,6 +75,7 @@
 		class:keyboard-leads={menuListChildrenExists && $menuBarKeyboardLeads}
 		class:hover-icon={hoverIcon && !disabled}
 		class:emphasized
+		class:error
 		class:disabled
 		class:narrow
 		class:flush
@@ -200,6 +202,10 @@
 				--button-text-color: var(--color-8-uppergray);
 				--button-background-color: none;
 			}
+		}
+
+		&.error {
+			--button-text-color: var(--color-error-red);
 		}
 
 		.icon-label {

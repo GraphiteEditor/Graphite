@@ -1,6 +1,6 @@
 use crate::messages::frontend::utility_types::{ExportBounds, FileType, RenderStatus};
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
-use crate::messages::portfolio::document::node_graph::utility_types::NodeEvaluationError;
+use crate::messages::portfolio::document::node_graph::utility_types::{IncompleteCause, NodeEvaluationError};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::layers_in_view::LayersInView;
 use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, NodeNetworkInterface, RootNode};
@@ -22,7 +22,7 @@ use graphene_std::raster::Image;
 use graphene_std::renderer::{RenderMetadata, graphic_list_bounding_box};
 use graphene_std::transform::Footprint;
 use graphene_std::vector::{Vector, VectorGeometry, graphic_types, no_paths, path, paths_from_list_row_attributes};
-use graphene_std::{ATTR_TRANSFORM, Artboard, ContextOverrides, Graphic, NodeParameter};
+use graphene_std::{ATTR_TRANSFORM, Artboard, ContextOverrides, Graphic, NodeParameter, WorkStopped};
 use interpreted_executor::dynamic_executor::ResolvedDocumentNodeTypesDelta;
 use interpreted_executor::layer_paths::layer_content;
 use std::any::Any;
@@ -153,6 +153,8 @@ pub struct NodeGraphExecutor {
 	inspect_context_overrides: ContextOverrides,
 	/// The progress of the active document's nodes with work in progress, by their full path from the root network.
 	node_progress: Vec<(Vec<NodeId>, f64)>,
+	/// The document with a latest render that is waiting on async work, if any.
+	work_in_progress: Option<DocumentId>,
 	/// Evaluation errors of the last evaluation, used in tests
 	#[cfg(test)]
 	evaluation_errors: Option<EvaluationErrors>,
@@ -224,6 +226,7 @@ impl NodeGraphExecutor {
 			previous_node_to_inspect: Vec::new(),
 			inspect_context_overrides: ContextOverrides::default(),
 			node_progress: Vec::new(),
+			work_in_progress: None,
 			#[cfg(test)]
 			evaluation_errors: None,
 			gradient_migration: None,
@@ -249,6 +252,16 @@ impl NodeGraphExecutor {
 	/// The progress of the work of the node at this full path from the root network, if it has work in progress.
 	pub fn node_progress(&self, node_path: &[NodeId]) -> Option<f64> {
 		self.node_progress.iter().find(|(path, _)| path == node_path).map(|(_, progress)| *progress)
+	}
+
+	/// The full path from the root network of the first node reporting the progress of its work, along with that progress.
+	pub fn first_node_progress(&self) -> Option<(&[NodeId], f64)> {
+		self.node_progress.first().map(|(path, progress)| (path.as_slice(), *progress))
+	}
+
+	/// Whether the document's latest render is waiting on async work, so a more complete one is still to come.
+	pub fn is_work_in_progress(&self, document_id: DocumentId) -> bool {
+		self.work_in_progress == Some(document_id)
 	}
 
 	/// Cancels the work in progress of the node at this full path from the root network.
@@ -682,6 +695,7 @@ impl NodeGraphExecutor {
 						})
 						.collect();
 					self.update_node_progress(node_progress, responses);
+					self.work_in_progress = matches!(result, ExecutionResult::Pending | ExecutionResult::Partial(_)).then_some(document_id);
 
 					// A pending graph keeps the last frame, and the errors shown with it; a provisional frame keeps the errors
 					if !matches!(result, ExecutionResult::Pending | ExecutionResult::Partial(_)) {
@@ -700,6 +714,7 @@ impl NodeGraphExecutor {
 										paths.into_iter().map(|node_path| NodeEvaluationError {
 											node_path: node_path.to_vec(),
 											message: error.to_string(),
+											cause: if error.is::<WorkStopped>() { IncompleteCause::Stopped } else { IncompleteCause::Failed },
 										})
 									})
 									.collect()
@@ -708,16 +723,12 @@ impl NodeGraphExecutor {
 						};
 						responses.add(NodeGraphMessage::UpdateEvaluationErrors { errors });
 					}
+					responses.add(PortfolioMessage::RequestStatusBarInfoLayout);
 
 					#[cfg(test)]
 					{
 						self.evaluation_errors = None;
 					}
-					let render_status = match result {
-						ExecutionResult::Partial(_) => RenderStatus::Partial,
-						ExecutionResult::Fallback(..) => RenderStatus::Fallback,
-						ExecutionResult::Pending | ExecutionResult::Value(_) | ExecutionResult::Error(_) | ExecutionResult::Panic(_) | ExecutionResult::Uncompiled => RenderStatus::Rendering,
-					};
 					let node_graph_output = match result {
 						ExecutionResult::Pending => Ok(None),
 						ExecutionResult::Value(value) | ExecutionResult::Partial(value) => Ok(Some(value)),
@@ -766,7 +777,7 @@ impl NodeGraphExecutor {
 					document.network_interface.update_vector_modify(path_contents(&observations));
 
 					if let Some(node_graph_output) = node_graph_output {
-						self.process_node_graph_output(node_graph_output, execution_context.document_to_viewport, render_status, responses);
+						self.process_node_graph_output(node_graph_output, execution_context.document_to_viewport, responses);
 					}
 					responses.add(DeferMessage::TriggerGraphRun {
 						execution_id,
@@ -807,6 +818,7 @@ impl NodeGraphExecutor {
 						document.network_interface.update_outlines(HashMap::new());
 						document.network_interface.update_vector_modify(HashMap::new());
 						self.update_node_progress(Vec::new(), responses);
+						self.work_in_progress = None;
 
 						// The graph only shows errors tied to nodes, so the console gets the others
 						if node_graph_errors.is_empty() {
@@ -821,6 +833,7 @@ impl NodeGraphExecutor {
 						node_graph_errors,
 						node_graph_warnings,
 					});
+					responses.add(PortfolioMessage::RequestStatusBarInfoLayout);
 
 					if result.is_err() {
 						responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
@@ -1082,7 +1095,7 @@ impl NodeGraphExecutor {
 		self.sent = None;
 	}
 
-	fn process_node_graph_output(&mut self, node_graph_output: TaggedValue, document_to_viewport: DAffine2, render_status: RenderStatus, responses: &mut VecDeque<Message>) {
+	fn process_node_graph_output(&mut self, node_graph_output: TaggedValue, document_to_viewport: DAffine2, responses: &mut VecDeque<Message>) {
 		let TaggedValue::RenderOutput(render_output) = node_graph_output else {
 			log::error!("Invalid node graph output type: {node_graph_output:#?}");
 			responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
@@ -1142,7 +1155,7 @@ impl NodeGraphExecutor {
 		responses.add(DocumentMessage::RenderRulers);
 		responses.add(OverlaysMessage::Draw);
 
-		responses.add(FrontendMessage::UpdateRenderStatus { status: render_status });
+		responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Rendering });
 	}
 
 	fn receive_export(&mut self, export_id: u64, result: ExecutionResult, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
