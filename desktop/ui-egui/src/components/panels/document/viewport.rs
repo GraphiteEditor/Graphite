@@ -12,7 +12,8 @@ pub(super) fn ruler_cursor_position(ui: &Ui, id: Id, viewport: Rect, graph_open:
 	let mut cursor = take_state::<Vec2>(ui, id);
 	let last_move = ui.input(|input| {
 		input.events.iter().rev().find_map(|event| match event {
-			Event::PointerMoved(position) => Some(Some(*position)),
+			// Where a captured pointer is released decides whether the marks stay
+			Event::PointerMoved(position) | Event::PointerButton { pos: position, pressed: false, .. } => Some(Some(*position)),
 			Event::PointerGone => Some(None),
 			_ => None,
 		})
@@ -21,8 +22,11 @@ pub(super) fn ruler_cursor_position(ui: &Ui, id: Id, viewport: Rect, graph_open:
 		let pressed_at = ui.input(|input| input.pointer.press_origin());
 		cursor = position
 			.filter(|position| {
-				editor::last_frame(ui.ctx(), |last| {
-					last.targets_canvas(*position) && !pressed_at.is_some_and(|pressed_at| last.ruler_at(pressed_at).is_some())
+				editor::last_frame(ui.ctx(), |last| match pressed_at {
+					// A press on the canvas captures the pointer wherever it goes, unless text is being edited there
+					Some(pressed_at) if last.text_tool_input.is_none() && last.targets_canvas(pressed_at) => true,
+					Some(pressed_at) if last.ruler_at(pressed_at).is_some() => false,
+					_ => last.targets_canvas(*position),
 				})
 			})
 			.map(|position| position - viewport.min);

@@ -276,7 +276,9 @@ fn show_parts(ui: &mut Ui, id: Id, rect: Rect, direction: Direction, thumb_lengt
 	ui.painter().add(thumb_style.thumb.paint(thumb));
 
 	for (response, area, increasing) in [(&decrease_response, decrease, false), (&increase_response, increase, true)] {
-		let state = match (response.contains_pointer(), response.is_pointer_button_down_on()) {
+		// A pressed arrow counts as hovered even with the pointer off it, and one passed over by another drag only contains the pointer
+		let hovered = response.hovered() && response.contains_pointer();
+		let state = match (hovered, response.is_pointer_button_down_on()) {
 			(true, true) => WidgetState::Active,
 			(true, false) => WidgetState::Hovered,
 			_ => WidgetState::Inactive,
@@ -302,6 +304,7 @@ fn triangle(origin: Pos2, size: Vec2, direction: Direction, increasing: bool, co
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use egui::{Context, Event, Modifiers, PointerButton, RawInput};
 
 	fn classed(classes: &[&str], state: WidgetState) -> (Color32, Color32) {
 		colors(|class| classes.contains(&class), state)
@@ -319,6 +322,37 @@ mod tests {
 		assert_eq!(classed(&[], WidgetState::Inactive).0, COLOR_5_DULLGRAY);
 		assert_eq!(classed(&[], WidgetState::Hovered).0, COLOR_6_LOWERGRAY);
 		assert_eq!(classed(&[], WidgetState::Active).0, COLOR_C_BRIGHTGRAY);
+	}
+
+	#[test]
+	fn a_drag_begun_elsewhere_does_not_light_up_an_arrow_it_passes_over() {
+		let ctx = Context::default();
+		theme::register(&ctx);
+		let canvas = Rect::from_min_size(Pos2::ZERO, vec2(200., 100.));
+		let bar = Rect::from_min_size(pos2(0., 100.), vec2(200., THICKNESS));
+		let lit = |events: Vec<Event>| {
+			let mut output = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+				ui.interact(canvas, Id::unique("canvas"), Sense::drag());
+				show_parts(ui, Id::unique("scrollbar"), bar, Direction::Horizontal, 0.5, 0.5);
+			});
+			output.textures_delta.clear();
+			output.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Path(path) if path.fill == COLOR_6_LOWERGRAY))
+		};
+		let button = |position: Pos2, pressed: bool| Event::PointerButton {
+			pos: position,
+			button: PointerButton::Primary,
+			pressed,
+			modifiers: Modifiers::NONE,
+		};
+		let (on_canvas, on_arrow) = (canvas.center(), bar.min + vec2(8., 8.));
+
+		lit(Vec::new());
+		assert!(lit(vec![Event::PointerMoved(on_arrow)]), "hovered");
+
+		lit(vec![Event::PointerMoved(on_canvas)]);
+		lit(vec![button(on_canvas, true)]);
+		assert!(!lit(vec![Event::PointerMoved(on_arrow)]), "during the drag");
+		assert!(lit(vec![button(on_arrow, false)]), "after the drag");
 	}
 
 	fn corners(direction: Direction, increasing: bool) -> Vec<Pos2> {
