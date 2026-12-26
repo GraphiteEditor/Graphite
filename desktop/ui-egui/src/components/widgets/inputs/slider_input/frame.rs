@@ -2,7 +2,7 @@ use super::markers::{Marker, MarkerShape, Span, dashed_run, marker_shape, neighb
 use super::state::State;
 use super::style::SliderStyle;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
-use graphite_editor::messages::layout::utility_types::widgets::input_widgets::SliderInput as Props;
+use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{MarkerOverlap, SliderInput as Props};
 
 pub(super) struct Frame<'a> {
 	pub(super) props: &'a Props,
@@ -136,7 +136,9 @@ impl Frame<'_> {
 		let count = self.markers.len();
 		let reorder = props.allow_reorder && props.allow_select;
 
-		let held = if !reorder && !props.allow_wrap {
+		let held = if !reorder && !props.allow_wrap && self.markers.iter().any(|marker| marker.overlap_next != MarkerOverlap::Never) {
+			self.hold_with_overlaps(first, last, position)
+		} else if !reorder && !props.allow_wrap {
 			// The markers may have become fewer since the drag began
 			let lower = neighbor_bound(self.markers.iter().take(first).rev()).unwrap_or(0.);
 			let upper = neighbor_bound(self.markers.iter().skip(last + 1)).unwrap_or(1.) - spacing;
@@ -155,6 +157,44 @@ impl Frame<'_> {
 			return held;
 		}
 		if wrap { held - held.floor() } else { held.min(1. - spacing).max(0.) }
+	}
+
+	/// Holds the run of markers within the track and within the bounds its members have from the markers outside it, as the editor's `overlap_bounds` gives them.
+	fn hold_with_overlaps(&self, first: usize, last: usize, position: f64) -> f64 {
+		let overlap = |index: Option<usize>| index.and_then(|index| self.markers.get(index)).map_or(MarkerOverlap::Never, |marker| marker.overlap_next);
+		let outside_run = |index: &usize| *index < self.markers.len() && !(first..=last).contains(index);
+		let bounds_beyond = |near: Option<usize>, far: Option<usize>| {
+			let overlaps = [overlap(near), overlap(far)];
+			overlaps.contains(&MarkerOverlap::NextOnly) && !overlaps.contains(&MarkerOverlap::Freely)
+		};
+
+		// The markers may have become fewer since the drag began
+		let Some(last) = self.markers.len().checked_sub(1).map(|end| last.min(end)).filter(|last| *last >= first) else {
+			return position;
+		};
+
+		let (mut lower, mut upper) = (0_f64, 1_f64);
+		for index in first..=last {
+			let offset = self.markers[index].position - self.markers[first].position;
+			lower = lower.max(-offset);
+			upper = upper.min(1. - offset);
+
+			// A neighbor bounds the marker unless they overlap, and past a neighbor overlapping only its next, so does the marker beyond it
+			let (previous, before_previous) = (index.checked_sub(1), index.checked_sub(2));
+			let previous_bound = previous.filter(|_| overlap(previous) == MarkerOverlap::Never);
+			let before_previous_bound = before_previous.filter(|_| bounds_beyond(previous, before_previous));
+			let next_bound = (overlap(Some(index)) == MarkerOverlap::Never).then_some(index + 1);
+			let after_next_bound = bounds_beyond(Some(index), Some(index + 1)).then_some(index + 2);
+
+			for bound in [previous_bound, before_previous_bound].into_iter().flatten().filter(outside_run) {
+				lower = lower.max(self.markers[bound].position - offset);
+			}
+			for bound in [next_bound, after_next_bound].into_iter().flatten().filter(outside_run) {
+				upper = upper.min(self.markers[bound].position - offset);
+			}
+		}
+
+		position.min(upper).max(lower)
 	}
 
 	pub(super) fn nearest_marker_index(&self, position: f64) -> Option<usize> {
@@ -199,6 +239,41 @@ mod tests {
 		assert_eq!(frame.hold_between_neighbors(0, 0, 0.25, 0., -0.125, true), 0.875);
 		assert_eq!(frame.hold_between_neighbors(0, 0, 0.25, 0., -0.5, true), 0.75);
 		assert_eq!(frame.hold_between_neighbors(0, 0, 0.25, 0., 0.625, true), 0.5);
+	}
+
+	#[test]
+	fn split_handles_pass_each_other_as_far_as_their_overlaps_allow() {
+		let held = |overlap_next: [MarkerOverlap; 3], positions: [f64; 4], (first, last): (usize, usize), position: f64| {
+			let props = Props::default();
+			let mut markers = positions.map(marker);
+			for (marker, overlap_next) in markers.iter_mut().zip(overlap_next) {
+				marker.overlap_next = overlap_next;
+			}
+			let frame = Frame {
+				props: &props,
+				style: &layout_style(&props),
+				markers: &markers,
+				rect: Rect::NOTHING,
+				strip: Rect::NOTHING,
+				lane: Rect::NOTHING,
+				strips: Vec::new(),
+				dashes: Vec::new(),
+				midpoints: Vec::new(),
+				time: 0.,
+			};
+			frame.hold_between_neighbors(first, last, positions[first], positions[last] - positions[first], position, false)
+		};
+		use MarkerOverlap::{Freely, Never, NextOnly};
+
+		let apart = [0.125, 0.25, 0.75, 0.875];
+		assert_eq!(held([Never, Never, Never], apart, (1, 1), 0.8125), 0.75, "neighbors that never overlap");
+		assert_eq!(held([Never, Freely, Never], apart, (1, 1), 1.), 1., "a black half past both white halves");
+		assert_eq!(held([Never, Freely, Never], apart, (1, 1), 0.), 0.125, "but not past its own other half");
+		assert_eq!(held([Never, Freely, Never], apart, (0, 1), 1.), 0.875, "a whole handle, up to its far half reaching the end");
+		assert_eq!(held([Never, NextOnly, Never], apart, (1, 1), 1.), 0.875, "past the next marker, but not the one beyond");
+
+		let crossed = [0.625, 0.75, 0.25, 0.375];
+		assert_eq!(held([Never, Freely, Never], crossed, (0, 1), 0.5), 0.5, "handles already crossed don't jump back");
 	}
 
 	#[test]

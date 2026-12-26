@@ -16,7 +16,7 @@ use egui::widget_style::WidgetState;
 use egui::{Id, Rect, Response, Sense, Ui, Widget, WidgetInfo, pos2, vec2};
 use frame::Frame;
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{SliderInput as Props, SliderInputUpdate};
-use markers::{diamond_positions, marker_spans, read_markers};
+use markers::{dashed_spans, diamond_positions, marker_spans, read_markers};
 use state::State;
 use style::{SliderStyle, classes, layout_style};
 
@@ -90,7 +90,7 @@ impl<'a> SliderInput<'a> {
 				strip,
 				lane,
 				strips: marker_spans(&markers, props.allow_wrap, |marker| marker.paired_with_next),
-				dashes: marker_spans(&markers, props.allow_wrap, |marker| marker.dashed_to_next),
+				dashes: dashed_spans(&markers, props.allow_wrap),
 				midpoints: diamond_positions(&markers, props.show_midpoints, props.track_cyclic, props.track_interpolation),
 				time: ui.input(|input| input.time),
 			},
@@ -118,6 +118,7 @@ impl Widget for SliderInput<'_> {
 #[cfg(test)]
 mod tests {
 	use super::markers::Marker;
+	use graphite_editor::messages::layout::utility_types::widgets::input_widgets::MarkerOverlap;
 
 	pub(super) fn marker(position: f64) -> Marker {
 		Marker {
@@ -127,6 +128,7 @@ mod tests {
 			paired_with_next: false,
 			dashed_to_next: false,
 			between_neighbors: false,
+			overlap_next: MarkerOverlap::Never,
 		}
 	}
 }
