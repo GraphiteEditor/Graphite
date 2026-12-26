@@ -10,7 +10,10 @@ use graphite_editor::messages::frontend::FrontendMessage;
 use graphite_editor::messages::layout::utility_types::layout_widget::{DiffUpdate, Layout, LayoutGroup, WidgetDiff};
 use graphite_editor::messages::layout::utility_types::menu_search::MenuSearchResult;
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::{BreadcrumbTrailButtons, IconButton, PopoverButton, RibbonButton, RibbonPanel, TextButton};
-use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{CheckboxInput, CornerRadiusInput, DropdownInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextInput};
+use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{
+	CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextAreaInput, TextInput,
+};
+use graphite_editor::messages::layout::utility_types::widgets::label_widgets::TextLabel;
 use graphite_editor::messages::prelude::Message;
 use graphite_wasm_wrapper::editor_commands::FillChoiceSRGBA8;
 
@@ -148,6 +151,19 @@ fn clicking_a_checkbox_commits_its_toggled_value() {
 	harness.run();
 	let expected = commit_and_update(&harness, 0, json!(true), true);
 	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn hovering_the_text_beside_a_checkbox_offers_its_tooltip() {
+	let id = CheckboxId::new();
+	let checkbox = CheckboxInput::new(false).for_label(id).tooltip_label("Snap").widget_instance();
+	let label = TextLabel::new("Snap").for_checkbox(id).tooltip_label("Snapping").widget_instance();
+	let mut harness = row(vec![checkbox, label]);
+	harness.run();
+	harness.get_by_role(Role::Label).hover();
+	harness.run();
+	let tooltip = editor::frame(&harness.ctx, |frame| frame.tooltip.take());
+	assert_eq!(tooltip.map(|tooltip| tooltip.label).as_deref(), Some("Snapping"));
 }
 
 #[test]

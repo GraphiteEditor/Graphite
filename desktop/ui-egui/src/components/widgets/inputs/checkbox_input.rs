@@ -152,9 +152,9 @@ impl Widget for CheckboxInput<'_> {
 	}
 }
 
-pub(crate) fn label_for_checkbox(ui: &Ui, id: Id, rect: Rect, for_checkbox: CheckboxId) {
+pub(crate) fn label_for_checkbox(ui: &Ui, id: Id, rect: Rect, for_checkbox: CheckboxId) -> Option<Response> {
 	if !editor::last_frame(ui.ctx(), |last| last.checkboxes.contains(&for_checkbox)) {
-		return;
+		return None;
 	}
 
 	let response = ui.interact(rect, id.with("for_checkbox"), Sense::click());
@@ -163,6 +163,8 @@ pub(crate) fn label_for_checkbox(ui: &Ui, id: Id, rect: Rect, for_checkbox: Chec
 		label.hovered |= response.hovered();
 		label.clicked |= response.clicked();
 	});
+
+	Some(response)
 }
 
 #[cfg(test)]
