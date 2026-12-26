@@ -304,6 +304,26 @@ fn escape_while_dragging_a_number_puts_its_value_back() {
 }
 
 #[test]
+fn a_slider_drag_or_held_arrow_claims_escape_until_canceled() {
+	let slider = NumberInput::new(Some(0.2)).mode_range();
+	let arrows = NumberInput::new(Some(2.));
+	for input in [slider, arrows] {
+		let mut harness = row(vec![input.tooltip_label("Width").widget_instance()]);
+		let claimed = |harness: &Harness<Row>| editor::frame(&harness.ctx, |frame| frame.escape_cancels_press);
+		let right_edge = harness.get_by_role(Role::SpinButton).rect().right_center() - vec2(5., 0.);
+		harness.hover_at(right_edge);
+		harness.run();
+		harness.drag_at(right_edge);
+		harness.step();
+		assert!(claimed(&harness));
+
+		harness.key_down(Key::Escape);
+		harness.step();
+		assert!(!claimed(&harness));
+	}
+}
+
+#[test]
 fn picking_a_dropdown_entry_by_keyboard_commits_its_index() {
 	let entries = vec![vec![MenuListEntry::new("a").label("Alpha"), MenuListEntry::new("b").label("Beta")]];
 	let mut harness = row(vec![DropdownInput::new(entries).selected_index(Some(0)).tooltip_label("Mode").widget_instance()]);

@@ -51,6 +51,8 @@ pub(crate) struct FrameState {
 	pub abortable_drag: bool,
 	/// Whether a number is being dragged, when Escape only cancels that, as it would release a browser's pointer lock.
 	pub pointer_locked: bool,
+	/// Whether something in use would cancel on Escape, which leaves the dialog around it open.
+	pub escape_cancels_press: bool,
 	pub drag_out: Option<DragOutButton>,
 	pub dragged_out: Option<Id>,
 }

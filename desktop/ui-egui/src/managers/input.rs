@@ -246,7 +246,7 @@ impl InputManager {
 					return;
 				}
 				if !should_redirect_keyboard_event(&name, modifiers, stores, frame) {
-					if down && stores.dialog.visible && name == "Escape" && frame.open_floating_menus <= 1 && !frame.text_field_focused {
+					if down && stores.dialog.visible && name == "Escape" && frame.open_floating_menus <= 1 && !frame.text_field_focused && !frame.escape_cancels_press {
 						send(EditorCommand::OnDialogDismiss {});
 					}
 					return;
@@ -588,6 +588,16 @@ mod tests {
 			};
 			assert!(press_escape(dragging, dialog_visible).is_empty());
 		}
+	}
+
+	#[test]
+	fn escape_while_sliding_a_number_or_holding_its_arrow_leaves_a_dialog_open() {
+		let pressing = || FrameState {
+			escape_cancels_press: true,
+			..Default::default()
+		};
+		assert!(press_escape(pressing(), true).is_empty());
+		assert_eq!(press_escape(pressing(), false).len(), 1, "the editor still hears of it without a dialog");
 	}
 
 	const BUTTON: Rect = Rect::from_min_max(pos2(0., 0.), pos2(32., 32.));

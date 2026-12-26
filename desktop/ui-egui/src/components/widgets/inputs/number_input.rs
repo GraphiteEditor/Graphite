@@ -18,7 +18,7 @@ use crate::stores::tooltip::TooltipContent;
 use crate::utility_functions::decimal::Digit;
 use egui::{Id, Rect, Response, Sense, Ui, Widget, WidgetInfo};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{NumberInput as Props, NumberInputIncrementBehavior, NumberInputMode};
-use state::{DragPress, State};
+use state::{DragPress, RangeSliderClickDragState, State};
 use text::display_text;
 use value::within_limits;
 
@@ -221,7 +221,12 @@ impl Instance<'_> {
 		self.drag_interactions(ui, &output, arrow_hovered.is_some());
 
 		let pointer_locked = self.state.drag_press == DragPress::Dragging;
-		editor::frame(ui.ctx(), |frame| frame.pointer_locked |= pointer_locked);
+		let sliding = matches!(self.state.range_slider_click_drag_state, RangeSliderClickDragState::Deciding | RangeSliderClickDragState::Dragging);
+		let escape_cancels_press = sliding || self.state.pressing_arrow.is_some();
+		editor::frame(ui.ctx(), |frame| {
+			frame.pointer_locked |= pointer_locked;
+			frame.escape_cancels_press |= escape_cancels_press;
+		});
 
 		ui.painter()
 			.set(output.underlay, self.underlay_shape(ui, rect, output.response.contains_pointer(), arrow_hovered, slider_hovered));
