@@ -347,6 +347,7 @@ mod tests {
 		rename: bool,
 		begin_rename: Option<usize>,
 		asked: Option<usize>,
+		names: Option<[String; 2]>,
 	}
 
 	fn props(context_menu: bool) -> PanelProps {
@@ -383,6 +384,11 @@ mod tests {
 					let mut props = props(bar.context_menu);
 					props.actions.rename = bar.rename;
 					props.begin_rename = bar.begin_rename;
+					if let Some(names) = &bar.names {
+						for (label, name) in props.tab_labels.iter_mut().zip(names) {
+							label.name.clone_from(name);
+						}
+					}
 					let styles = Styles::of(ui, &props);
 					let mut output = PanelOutput::default();
 					let mut cx = Cx {
@@ -468,5 +474,18 @@ mod tests {
 			let field = harness.query_by_role(Role::TextInput).map(|field| field.value());
 			assert_eq!(field, rename.then(|| Some("Two".to_string())));
 		}
+	}
+
+	#[test]
+	fn the_rename_field_of_a_name_longer_than_its_tab_stays_within_the_tab() {
+		let mut harness = bar_harness(false);
+		harness.state_mut().rename = true;
+		harness.state_mut().begin_rename = Some(0);
+		harness.state_mut().names = Some(["Long name ".repeat(12), "Another long name ".repeat(12)]);
+		harness.step();
+
+		let field = harness.get_by_role(Role::TextInput).rect();
+		assert!(field.width() > 200., "it fills the room for the name");
+		assert!(field.max.x < 300., "the tabs share the 600px bar evenly");
 	}
 }

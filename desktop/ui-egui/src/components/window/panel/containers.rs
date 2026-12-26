@@ -66,7 +66,7 @@ pub(super) fn name_container<'a>(ui: &Ui, style: &TabStyle, label: &'a TabLabel,
 	let mut container = ContainerAtom::new(()).gap(0.).align2(Align2::LEFT_CENTER).wrap_mode(TextWrapMode::Extend);
 	match rename {
 		Some(text) => {
-			container.push_right(Atom::custom(IdSalt::new(INPUT), vec2(measure(ui, text, text_style), style.rename_input_height)).atom_align(Align2::LEFT_CENTER));
+			container.push_right(rename_slot(vec2(measure(ui, text, text_style), style.rename_input_height)));
 			if label.unsaved {
 				container.push_right(spacer(measure(ui, "*", text_style)));
 			}
@@ -79,6 +79,18 @@ pub(super) fn name_container<'a>(ui: &Ui, style: &TabStyle, label: &'a TabLabel,
 		}
 	}
 	container
+}
+
+fn rename_slot<'a>(natural: Vec2) -> Atom<'a> {
+	AtomKind::closure(move |_, args| IntoSizedResult {
+		intrinsic_size: natural,
+		sized: SizedAtomKind::Empty {
+			size: Some(vec2(natural.x.min(args.available_size.x.max(0.)), natural.y)),
+		},
+	})
+	.atom_shrink(true)
+	.atom_id(IdSalt::new(INPUT))
+	.atom_align(Align2::LEFT_CENTER)
 }
 
 fn name_text<'a>(text: &'a str, style: &TextVisuals, height: f32) -> Atom<'a> {
