@@ -1069,7 +1069,17 @@ fn a_right_or_middle_click_on_selected_text_keeps_it_selected() {
 		let mut harness = row(vec![TextInput::new("Lake").tooltip_label("Name").widget_instance()]);
 		harness.get_by_role(Role::TextInput).click();
 		harness.run();
-		harness.get_by_role(Role::TextInput).click_button(button);
+
+		let on_text = harness.get_by_role(Role::TextInput).rect().left_center() + vec2(10., 0.);
+		harness.hover_at(on_text);
+		for pressed in [true, false] {
+			harness.event(Event::PointerButton {
+				pos: on_text,
+				button,
+				pressed,
+				modifiers: Modifiers::NONE,
+			});
+		}
 		harness.run();
 		let selected = editor::frame(&harness.ctx, |frame| frame.text_field_selection.clone());
 		assert_eq!(selected.as_deref(), Some("Lake"), "{button:?}");

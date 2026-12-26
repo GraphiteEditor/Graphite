@@ -296,24 +296,30 @@ mod tests {
 	fn a_middle_press_takes_the_focus_only_on_the_artwork() {
 		let takes_focus = |button: PointerButton, position: Pos2, graph_open: bool| {
 			let ctx = egui::Context::default();
-			let mut surrenders = SurrenderFocusOn::Never;
+			ctx.set_fonts(crate::theme::font_definitions());
+			let (id, mut text) = (Id::unique("field"), String::from("Lake"));
+			let focused = || ctx.memory(|memory| memory.has_focus(id));
 			let press = Event::PointerButton {
 				pos: position,
 				button,
 				pressed: true,
 				modifiers: Default::default(),
 			};
-			for events in [Vec::new(), vec![press]] {
+			for (index, events) in [Vec::new(), vec![Event::PointerMoved(position)], vec![press]].into_iter().enumerate() {
 				let input = egui::RawInput { events, ..Default::default() };
 				ctx.run_ui(input, |ui| {
 					choose_presses_that_take_focus(ui, graph_open);
-					surrenders = ui.ctx().options(|options| options.input_options.surrender_focus_on);
+					if index == 0 {
+						ui.memory_mut(|memory| memory.request_focus(id));
+					}
+					ui.put(Rect::from_min_size(pos2(850., 300.), vec2(100., 20.)), egui::TextEdit::singleline(&mut text).id(id));
 					frame(ui.ctx(), |frame| frame.viewport = Some(Rect::from_min_size(pos2(0., 0.), vec2(800., 600.))));
 				})
 				.textures_delta
 				.clear();
+				assert!(focused() || index == 2, "it's focused until the press");
 			}
-			surrenders == SurrenderFocusOn::Presses
+			!focused()
 		};
 		let (canvas, panel) = (pos2(100., 100.), pos2(900., 100.));
 		assert!(takes_focus(PointerButton::Primary, panel, true));
