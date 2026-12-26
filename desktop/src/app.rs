@@ -340,8 +340,8 @@ impl App {
 			DesktopFrontendMessage::ToUi(messages) => self.send_or_queue_ui_message(messages),
 			DesktopFrontendMessage::OpenFileDialog { title, options, action } => {
 				let app_event_scheduler = self.app_event_scheduler.clone();
+				let mut dialog = self.file_dialog().set_title(title);
 				let _ = thread::spawn(move || {
-					let mut dialog = AsyncFileDialog::new().set_title(title);
 					for filter in data_transfer::selectable_file_types(options.filters) {
 						dialog = dialog.add_filter(filter.name, &filter.extensions);
 					}
@@ -367,8 +367,8 @@ impl App {
 				context,
 			} => {
 				let app_event_scheduler = self.app_event_scheduler.clone();
+				let mut dialog = self.file_dialog().set_title(title).set_file_name(default_filename);
 				let _ = thread::spawn(move || {
-					let mut dialog = AsyncFileDialog::new().set_title(title).set_file_name(default_filename);
 					if let Some(folder) = default_folder {
 						dialog = dialog.set_directory(folder);
 					}
@@ -679,6 +679,11 @@ impl App {
 				self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::MenuEvent { id });
 			}
 		}
+	}
+
+	/// A file dialog that belongs to the window, which has to be created on the window's thread.
+	fn file_dialog(&self) -> AsyncFileDialog {
+		self.window.as_ref().map_or_else(AsyncFileDialog::new, Window::file_dialog)
 	}
 
 	fn drag_over(&self, position: PhysicalPosition<f64>) {

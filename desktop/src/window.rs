@@ -3,6 +3,7 @@ use crate::event::AppEventScheduler;
 use crate::ui::Cursor;
 use crate::wrapper::messages::MenuItem;
 use crate::wrapper::{WgpuInstance, WgpuSurface};
+use rfd::AsyncFileDialog;
 use std::collections::HashMap;
 use std::sync::Arc;
 use winit::cursor::{CustomCursor, CustomCursorSource};
@@ -275,6 +276,12 @@ impl Window {
 
 	pub(crate) fn touchpad_events(&self) -> Vec<WindowEvent> {
 		self.native_handle.touchpad_events()
+	}
+
+	/// A file dialog that stays in front of the window and blocks it, except on macOS, where that would attach the dialog to the window as a sheet.
+	pub(crate) fn file_dialog(&self) -> AsyncFileDialog {
+		let dialog = AsyncFileDialog::new();
+		if cfg!(target_os = "macos") { dialog } else { dialog.set_parent(&*self.winit_window) }
 	}
 
 	pub(crate) fn update_menu(&self, entries: Vec<MenuItem>) {
