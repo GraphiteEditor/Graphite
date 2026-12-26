@@ -383,6 +383,13 @@ mod tests {
 			harness.step();
 			assert_eq!(harness.output().platform_output.cursor_icon, cursor, "at {position:?}");
 		}
+
+		harness.hover_at(CANVAS);
+		harness.step();
+		harness.step();
+		harness.hover_at(trash);
+		harness.step();
+		assert_eq!(harness.output().platform_output.cursor_icon, CursorIcon::Default, "entered straight onto the trash button");
 	}
 
 	#[test]

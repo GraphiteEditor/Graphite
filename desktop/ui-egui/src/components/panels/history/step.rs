@@ -250,7 +250,8 @@ pub(super) fn show_step_row(ui: &mut Ui, cx: &mut Cx, id: Id, top_left: Pos2, wi
 			let rect = slot(IdSalt::new((ICON, index)));
 			let response = place(ui, rect, |ui| ui.add(icon_button::IconButton::new(id.with(&button.icon), button)));
 			focus_if_pressed(state, &response);
-			if response.hovered() {
+			// The button only counts as hovered from the pass after it first shows
+			if hovered && ui.rect_contains_pointer(rect) {
 				ui.ctx().set_cursor_icon(CursorIcon::Default);
 			}
 			if response.clicked() {
