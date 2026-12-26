@@ -368,7 +368,8 @@ fn show_name_field(ui: &mut Ui, cx: &mut Cx, state: &mut State, id: Id, viewport
 
 	editor::frame(ui.ctx(), |frame| frame.open_floating_menus += 1);
 
-	let focused = ui.memory(|memory| memory.has_focus(edit_id));
+	// Escape pressed in the frame after the field opened has already taken its focus
+	let focused = field.focused || ui.memory(|memory| memory.has_focus(edit_id));
 	let ended_by = if focused { take_ending_key(ui) } else { None };
 
 	let scale = cx.stores.node_graph.transform.scale;
