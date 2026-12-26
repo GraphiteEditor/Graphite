@@ -374,7 +374,9 @@ impl App {
 				persist::write_state(state);
 			}
 			DesktopFrontendMessage::PersistenceReadState => {
-				responses.push(DesktopWrapperMessage::LoadPersistedState { state: persist::read_state() });
+				responses.push(DesktopWrapperMessage::LoadPersistedState {
+					state: persist::read_state_with_crash(),
+				});
 			}
 			DesktopFrontendMessage::PersistenceUpdatePreferences { preferences } => {
 				let old_preferences = self.preferences.clone();

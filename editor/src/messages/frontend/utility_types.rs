@@ -59,6 +59,15 @@ pub struct PersistedState {
 	pub current_document: Option<DocumentId>,
 	#[serde(default)]
 	pub workspace_layout: Option<WorkspacePanelLayout>,
+	/// The document being opened, written before any of it is read. Still being here at the next launch means opening it crashed the editor.
+	#[serde(default)]
+	pub opening_document: Option<DocumentId>,
+	/// Documents that crashed the editor when opened, which stay closed until the user tries one again.
+	#[serde(default)]
+	pub crashed_documents: Vec<DocumentId>,
+	/// What the previous session's crash printed, filled in as the state is read.
+	#[serde(default, skip_serializing)]
+	pub crash_log: Option<String>,
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]

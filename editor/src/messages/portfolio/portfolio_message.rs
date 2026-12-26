@@ -75,6 +75,14 @@ pub enum PortfolioMessage {
 	LoadPersistedState {
 		state: PersistedState,
 	},
+	/// Tells the user that opening `document_id` crashed the editor, and what they can do about it.
+	ShowCrashedDocumentDialog {
+		document_id: DocumentId,
+	},
+	/// Tries again to open a document that crashed the editor before.
+	OpenCrashedDocument {
+		document_id: DocumentId,
+	},
 	/// `document_ids` are the stored documents this tab now holds, and `held` the ones another tab has open.
 	StoredDocumentsListed {
 		document_ids: Option<Vec<DocumentId>>,
