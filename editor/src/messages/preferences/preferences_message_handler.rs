@@ -44,6 +44,10 @@ impl PreferencesMessageHandler {
 	pub fn get_selection_mode(&self) -> SelectionMode {
 		self.selection_mode
 	}
+
+	pub fn brush_tool_visible(&self) -> bool {
+		self.brush_tool && !cfg!(feature = "hide_experimental")
+	}
 }
 
 impl Default for PreferencesMessageHandler {

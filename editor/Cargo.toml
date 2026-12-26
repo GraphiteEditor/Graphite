@@ -14,6 +14,7 @@ publish.workspace = true
 workspace = true
 
 [features]
+hide_experimental = []
 wasm = ["graphene-std/wasm", "interpreted-executor/wasm", "graph-ui/wasm", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:tsify"]
 
 [dependencies]

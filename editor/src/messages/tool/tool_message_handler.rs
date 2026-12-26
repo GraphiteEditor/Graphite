@@ -288,7 +288,7 @@ impl ToolMessageHandler {
 				tool_data.tools.get(active_tool).unwrap().refresh_options(responses);
 
 				// Notify the frontend about the initial active tool
-				tool_data.send_layout(responses, LayoutTarget::ToolShelf, preferences.brush_tool);
+				tool_data.send_layout(responses, LayoutTarget::ToolShelf, preferences.brush_tool_visible());
 
 				// Notify the frontend about the initial working colors
 				document_data.update_working_colors(responses);
@@ -328,7 +328,7 @@ impl ToolMessageHandler {
 			}
 			ToolMessage::RefreshToolShelf => {
 				let tool_data = &mut self.tool_state.tool_data;
-				tool_data.send_layout(responses, LayoutTarget::ToolShelf, preferences.brush_tool);
+				tool_data.send_layout(responses, LayoutTarget::ToolShelf, preferences.brush_tool_visible());
 			}
 			ToolMessage::OpenContextMenu => {
 				if !self.tool_at_rest() {
@@ -605,7 +605,7 @@ impl ToolMessageHandler {
 	pub fn actions_with_preferences(&self, preferences: &PreferencesMessageHandler) -> ActionList {
 		let mut list = self.actions();
 
-		if preferences.brush_tool && !self.guide_drag_handler.is_dragging() {
+		if preferences.brush_tool_visible() && !self.guide_drag_handler.is_dragging() {
 			list.extend(actions!(ToolMessageDiscriminant;
 				ActivateToolBrush,
 			));

@@ -1618,10 +1618,13 @@ impl InputTypeConstraint {
 
 /// The node catalog's entries, ordered by category and then by their positions within it.
 pub fn collect_node_types() -> Vec<FrontendNodeType> {
+	let vectorize = DefinitionIdentifier::ProtoNode(vectorize_nodes::vectorize::IDENTIFIER);
+
 	let mut node_types: Vec<FrontendNodeType> = DOCUMENT_NODE_TYPES
 		.iter()
 		.filter(|(_, definition)| !registry::is_hidden_category(definition.category))
 		.filter(|(_, definition)| cfg!(debug_assertions) || !registry::is_development_category(definition.category))
+		.filter(|(identifier, _)| !cfg!(feature = "hide_experimental") || **identifier != vectorize)
 		.map(|(identifier, definition)| {
 			let mut name = definition.node_template.display_name.clone();
 			if name.is_empty() {

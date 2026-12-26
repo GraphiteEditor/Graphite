@@ -343,7 +343,11 @@ impl PreferencesDialogMessageHandler {
 					.widget_instance(),
 			];
 
-			rows.extend_from_slice(&[header, grid_aligned_wires, brush_tool, new_compiler]);
+			rows.extend([header, grid_aligned_wires]);
+			if !cfg!(feature = "hide_experimental") {
+				rows.push(brush_tool);
+			}
+			rows.push(new_compiler);
 		}
 
 		// =============
