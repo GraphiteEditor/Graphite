@@ -1001,6 +1001,28 @@ fn copy_after_dragging_over(harness: &mut Harness<Row>, rect: Rect, width: f32) 
 }
 
 #[test]
+fn holding_space_clicks_once_when_it_is_released() {
+	for (widget, label) in [
+		(TextButton::new("Apply").widget_instance(), "Apply"),
+		(CheckboxInput::new(false).tooltip_label("Snap").widget_instance(), "Snap"),
+	] {
+		let mut harness = row_in(LayoutTarget::DialogColumn1, vec![widget]);
+		harness.get_by_label(label).click();
+		harness.run();
+
+		for _ in 0..3 {
+			harness.key_down(Key::Space);
+			harness.run();
+		}
+		assert_eq!(harness.state().commands.len(), 1, "{label} while held");
+
+		harness.key_up(Key::Space);
+		harness.run();
+		assert_eq!(harness.state().commands.len(), 2, "{label} once released");
+	}
+}
+
+#[test]
 fn only_the_paragraphs_of_a_dialog_can_be_selected() {
 	let copied = |target, multiline| {
 		let mut harness = row_in(target, vec![TextLabel::new("Commit abc123").multiline(multiline).widget_instance()]);

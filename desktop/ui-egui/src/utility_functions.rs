@@ -11,5 +11,6 @@ pub(crate) mod numbers;
 pub(crate) mod rasterization;
 pub(crate) mod ribbon_layout;
 pub(crate) mod time;
+pub(crate) mod widget_click;
 pub(crate) mod widgets;
 pub(crate) mod woff;

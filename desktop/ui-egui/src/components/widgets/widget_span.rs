@@ -17,7 +17,7 @@ use crate::components::floating_menus::menu_list::MenuSearch;
 use crate::components::layout::flex::{self, FlexItem};
 use crate::components::layout::place;
 use crate::stores::color_picker::{ColorPickerEvent, EYEDROPPER_CONFIRMATION_TIMEOUT};
-use crate::utility_functions::drag_out;
+use crate::utility_functions::{drag_out, widget_click};
 use egui::{Id, Rect, Sense, Ui, pos2, vec2};
 use graphite_editor::messages::layout::utility_types::layout_widget::{LayoutTarget, Widget, WidgetId, WidgetInstance};
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::ColorInput;
@@ -487,8 +487,9 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 					.searchable(instance.widget_id, cx.stores.menu_search.reply.as_ref())
 					.show(ui)
 			});
+			let clicked = widget_click::clicked(ui, &output.response, true);
 			let dragged_out = props.drags_out && !props.disabled && drag_out::offer(ui, &output.response, || widget.commit_and_update_command(json!([]), true));
-			if output.response.clicked() && props.menu_list_children.is_empty() && !dragged_out {
+			if clicked && props.menu_list_children.is_empty() && !dragged_out {
 				focus_if_in_dialog(ui, target, id);
 				widget.commit_and_update(cx, json!([]), true);
 			}
