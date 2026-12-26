@@ -9,7 +9,7 @@ use crate::stores::tooltip::TooltipContent;
 use crate::theme::{self, *};
 use egui::class::{Classes, HasClasses};
 use egui::widget_style::{AtomLayoutStyle, StyleArgs, TextVisuals, WidgetState, WidgetStyle};
-use egui::{Align2, Atom, AtomExt, ContainerAtom, FontId, Frame, Id, IdSalt, Key, Margin, Modifiers, Pos2, Rect, Sense, TextBuffer, TextEdit, TextWrapMode, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{Align2, Atom, AtomExt, ContainerAtom, Event, FontId, Frame, Id, IdSalt, Key, Margin, Pos2, Rect, Sense, TextBuffer, TextEdit, TextWrapMode, Ui, UiBuilder, Vec2, pos2, vec2};
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::{MenuDirection, TextButton};
 use graphite_wasm_wrapper::EditorCommand;
 
@@ -323,6 +323,29 @@ fn end_name_edit(cx: &mut Cx, state: &mut State, name: Option<String>) {
 	cx.send(EditorCommand::EndGraphNameEdit { name });
 }
 
+/// Takes the key that ends the edit, along with what's typed after it.
+fn take_ending_key(ui: &Ui) -> Option<Key> {
+	ui.input_mut(|input| {
+		let ends_edit = |event: &Event| {
+			matches!(
+				event,
+				Event::Key {
+					key: Key::Enter | Key::Escape,
+					pressed: true,
+					..
+				}
+			)
+		};
+		let index = input.events.iter().position(ends_edit)?;
+		let mut later = input.events.split_off(index).into_iter();
+		let Some(Event::Key { key, .. }) = later.next() else { return None };
+
+		let types = |event: &Event| matches!(event, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Cut);
+		input.events.extend(later.filter(|event| !types(event)));
+		Some(key)
+	})
+}
+
 fn show_name_field(ui: &mut Ui, cx: &mut Cx, state: &mut State, id: Id, viewport: Rect) {
 	let edit_id = id.with("name-input");
 	let Some(dimmed) = cx.stores.node_graph.name_field.as_ref().map(|field| field.dimmed) else {
@@ -341,13 +364,8 @@ fn show_name_field(ui: &mut Ui, cx: &mut Cx, state: &mut State, id: Id, viewport
 
 	editor::frame(ui.ctx(), |frame| frame.open_floating_menus += 1);
 
-	if ui.memory(|memory| memory.has_focus(edit_id)) {
-		let (enter, escape) = ui.input_mut(|input| (input.consume_key(Modifiers::NONE, Key::Enter), input.consume_key(Modifiers::NONE, Key::Escape)));
-		if enter || escape {
-			ui.memory_mut(|memory| memory.surrender_focus(edit_id));
-			return end_name_edit(cx, state, enter.then_some(field.text));
-		}
-	}
+	let focused = ui.memory(|memory| memory.has_focus(edit_id));
+	let ended_by = if focused { take_ending_key(ui) } else { None };
 
 	let scale = cx.stores.node_graph.transform.scale;
 	let style = name_input_themed(ui, dimmed);
@@ -369,6 +387,11 @@ fn show_name_field(ui: &mut Ui, cx: &mut Cx, state: &mut State, id: Id, viewport
 		.event_filter(field_input::FIELD_EVENT_FILTER)
 		.return_key(None)
 		.show(&mut edit_ui);
+	// Only now has the text taken in what was typed ahead of the key
+	if let Some(key) = ended_by {
+		ui.memory_mut(|memory| memory.surrender_focus(edit_id));
+		return end_name_edit(cx, state, (key == Key::Enter).then_some(field.text));
+	}
 	text_editing::ignore_other_buttons(ui, edit_id, focused_before, &mut output);
 	text_editing::keep_caret_moves_out_of_undo(ui, edit_id, &field.text);
 	field_input::report_selection(ui.ctx(), output.cursor_range, &field.text);
@@ -391,6 +414,8 @@ fn show_name_field(ui: &mut Ui, cx: &mut Cx, state: &mut State, id: Id, viewport
 mod tests {
 	use super::*;
 	use crate::stores::Stores;
+	use graphite_editor::messages::portfolio::document::node_graph::graph_ui::GraphNameField;
+	use graphite_editor::messages::prelude::Message;
 	use std::cell::Cell;
 
 	const VIEWPORT: Rect = Rect::from_min_max(pos2(40., 30.), pos2(840., 630.));
@@ -428,5 +453,57 @@ mod tests {
 		let below_the_banner = offered(|banner| banner.center_bottom() + vec2(0., 40.));
 		assert_eq!(below_the_banner.map(|tooltip| tooltip.label), Some("Out".to_string()));
 		assert_eq!(offered(|banner| banner.left_center() + vec2(2., 0.)), None);
+	}
+
+	fn rename(frames: impl IntoIterator<Item = Vec<Event>>) -> Vec<Message> {
+		let ctx = egui::Context::default();
+		ctx.set_fonts(font_definitions());
+		register(&ctx);
+		ctx.options_mut(|options| options.input_options.surrender_focus_on = egui::SurrenderFocusOn::Presses);
+		let mut stores = Stores::default();
+		stores.document.graph_view_overlay_open = true;
+		stores.node_graph.name_field_opens = true;
+		stores.node_graph.name_field = Some(GraphNameField {
+			name: "Lake".into(),
+			x: 100.,
+			top: 100.,
+			align_right: false,
+			dimmed: false,
+		});
+		let mut commands = Vec::new();
+		// The field is focused in the first frame, and only gets to hear of Escape from the second on
+		for events in std::iter::repeat_n(Vec::new(), 2).chain(frames) {
+			let input = egui::RawInput { events, ..Default::default() };
+			let mut output = ctx.run_ui(input, |ui| {
+				let mut cx = Cx {
+					stores: &mut stores,
+					commands: &mut commands,
+				};
+				show(&mut ui.new_child(UiBuilder::new().max_rect(VIEWPORT)), &mut cx, Id::unique("document"));
+			});
+			output.textures_delta.clear();
+		}
+		commands
+	}
+
+	fn renamed(name: Option<&str>) -> [Message; 1] {
+		[EditorCommand::EndGraphNameEdit { name: name.map(str::to_string) }.into()]
+	}
+
+	fn key(key: Key) -> Event {
+		Event::Key {
+			key,
+			physical_key: None,
+			pressed: true,
+			repeat: false,
+			modifiers: Default::default(),
+		}
+	}
+
+	#[test]
+	fn a_name_has_what_was_typed_ahead_of_enter_in_the_same_frame_but_not_after_it() {
+		let typed = |text: &str| Event::Text(text.into());
+		assert_eq!(rename([vec![typed("Riv"), typed("er"), key(Key::Enter), typed("s")]]), renamed(Some("River")));
+		assert_eq!(rename([vec![typed("River"), key(Key::Escape)]]), renamed(None));
 	}
 }
