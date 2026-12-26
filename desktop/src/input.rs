@@ -223,14 +223,15 @@ impl InputState {
 
 				let count = mouse_button.map_or(1, |button| self.click_tracker.input(*position, button, *state));
 
-				let back_or_forward = matches!(mouse_button, Some(MouseButton::Back | MouseButton::Forward));
+				// These step through the selection history from anywhere, unless a dialog, menu, or the Text tool's box is open
+				let steps_through_history = self.direct_input && matches!(mouse_button, Some(MouseButton::Back | MouseButton::Forward));
 				let pointer = InputEvent::pointer().position(*position);
 				let input = match state {
 					ElementState::Pressed => pointer.pressed(button.clone(), count),
 					ElementState::Released => pointer.released(button.clone(), count),
 				}
 				.modifiers(self.modifiers);
-				if self.pointer_locked() || keys.is_empty() || !(back_or_forward || route == Route::Editor) {
+				if self.pointer_locked() || keys.is_empty() || !(steps_through_history || route == Route::Editor) {
 					ui_callback(input.build());
 					return;
 				}
@@ -629,6 +630,18 @@ mod tests {
 			button,
 			is_macos_activation_click: false,
 		}
+	}
+
+	#[test]
+	fn the_back_button_reaches_the_editor_from_anywhere_unless_a_dialog_is_open() {
+		let back = || button(500., 50., ElementState::Pressed, ButtonSource::Mouse(MouseButton::Back));
+		assert_eq!(process(&mut over_the_canvas(), back()).editor.len(), 1);
+
+		let mut behind_a_dialog = over_the_canvas();
+		behind_a_dialog.set_direct_input(false);
+		let received = process(&mut behind_a_dialog, back());
+		assert!(received.editor.is_empty(), "{:?}", received.editor);
+		assert_eq!(received.ui.len(), 1);
 	}
 
 	#[test]
