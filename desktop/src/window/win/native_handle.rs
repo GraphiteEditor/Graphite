@@ -407,8 +407,9 @@ unsafe fn center_in_work_area(main: HWND) {
 	let work_area = monitor_info.rcWork;
 
 	let (work_width, work_height) = (work_area.right - work_area.left, work_area.bottom - work_area.top);
-	let width = (rect.right - rect.left).min(work_width);
-	let height = (rect.bottom - rect.top).min(work_height);
+	// Leaves room for the resize band, without which a window filling the monitor would also count as fullscreen
+	let width = (rect.right - rect.left).min(work_width - RESIZE_BAND_THICKNESS * 2);
+	let height = (rect.bottom - rect.top).min(work_height - RESIZE_BAND_THICKNESS * 2);
 	let x = work_area.left + (work_width - width) / 2;
 	let y = work_area.top + (work_height - height) / 2;
 
