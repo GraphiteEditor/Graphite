@@ -8,7 +8,7 @@ mod wrap;
 
 pub(crate) use style::{chip_style, expand_style, row_style, style};
 
-use crate::components::editor::{Cx, keep_state, take_state};
+use crate::components::editor::{self, Cx, keep_state, take_state};
 use crate::components::layout::atoms;
 use crate::components::layout::place;
 use crate::components::layout::scrollbar::{self, Look};
@@ -61,6 +61,7 @@ struct State {
 	now: f64,
 	next_tick: f64,
 	pointer_inside: bool,
+	retirement_due: bool,
 	renaming: Option<OpenField>,
 	tagging: Option<OpenField>,
 }
@@ -92,11 +93,12 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	let history = cx.stores.history.state.clone();
 	let has_documents = !cx.stores.portfolio.documents.is_empty();
 	let time = ui.input(|input| input.time);
-	let inside = ui.rect_contains_pointer(body);
+	let inside = editor::hovers(ui, body);
 	let mut state: State = take_state(ui, id).unwrap_or_else(|| State {
 		now: epoch_ms(),
 		next_tick: time + CLOCK_INTERVAL,
-		pointer_inside: inside,
+		pointer_inside: false,
+		retirement_due: false,
 		renaming: None,
 		tagging: None,
 	});
@@ -111,10 +113,15 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 
 	let pending_head = !history.collaborating && !history.progress.is_empty();
 
-	if inside && !state.pointer_inside && pending_head {
+	// The step of a drag released over the panel is only listed some frames after the pointer enters
+	if inside != state.pointer_inside {
+		state.pointer_inside = inside;
+		state.retirement_due = inside;
+	}
+	if state.retirement_due && pending_head {
+		state.retirement_due = false;
 		cx.send(EditorCommand::RetirePendingHistory {});
 	}
-	state.pointer_inside = inside;
 
 	let shared = Shared {
 		history: &history,
@@ -235,4 +242,84 @@ fn list_end<'a>(style: &HistoryStyle, width: f32, more: Option<f32>, empty: bool
 		end.push_right(slot(IdSalt::new(EMPTY), vec2(width, style.label_height)));
 	}
 	end
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::stores::Stores;
+	use egui::Pos2;
+	use egui_kittest::Harness;
+	use graphite_editor::messages::portfolio::history::utility_types::HistoryProgressRow;
+	use graphite_editor::messages::prelude::Message;
+
+	const PANEL: Rect = Rect::from_min_max(pos2(100., 0.), pos2(400., 200.));
+	const CANVAS: Pos2 = pos2(50., 100.);
+
+	#[derive(Default)]
+	struct History {
+		stores: Stores,
+		commands: Vec<Message>,
+	}
+
+	fn history<'a>() -> Harness<'a, History> {
+		Harness::builder()
+			.with_size(PANEL.max.to_vec2())
+			.with_accessibility_check(false)
+			.with_context_setup(|ctx| {
+				ctx.set_fonts(theme::font_definitions());
+				theme::register(ctx);
+			})
+			.build_ui_state(
+				|ui, history: &mut History| {
+					let mut cx = Cx {
+						stores: &mut history.stores,
+						commands: &mut history.commands,
+					};
+					let mut panel = ui.new_child(UiBuilder::new().max_rect(PANEL));
+					panel.shrink_clip_rect(PANEL);
+					show(&mut panel, &mut cx, Id::unique("history"));
+				},
+				History::default(),
+			)
+	}
+
+	fn pending_step() -> HistoryProgressRow {
+		HistoryProgressRow {
+			label: "Move Layer".to_string(),
+			author: String::new(),
+			anonymous: false,
+			mine: true,
+			color: String::new(),
+			ops: 1,
+			open: false,
+		}
+	}
+
+	#[test]
+	fn a_step_made_by_a_drag_released_over_the_panel_enters_history_once_it_is_listed() {
+		let mut harness = history();
+		harness.hover_at(CANVAS);
+		harness.drag_at(CANVAS);
+		harness.hover_at(PANEL.center());
+		harness.step();
+		harness.state_mut().stores.history.state.progress = vec![pending_step()];
+		harness.step();
+		assert!(harness.state().commands.is_empty(), "mid-drag");
+
+		harness.state_mut().stores.history.state.progress.clear();
+		harness.event(egui::Event::PointerButton {
+			pos: PANEL.center(),
+			button: egui::PointerButton::Primary,
+			pressed: false,
+			modifiers: egui::Modifiers::NONE,
+		});
+		harness.step();
+		assert!(harness.state().commands.is_empty(), "nothing is listed yet");
+
+		harness.state_mut().stores.history.state.progress = vec![pending_step()];
+		harness.step();
+		harness.step();
+		assert_eq!(harness.state().commands, [Message::from(EditorCommand::RetirePendingHistory {})]);
+	}
 }
