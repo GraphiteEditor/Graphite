@@ -1,5 +1,6 @@
 use crate::components::editor::{TooltipExt, keep_state, take_state};
 use crate::components::layout::flex::FlexItem;
+use crate::components::widgets::widget_layout::SpanStyle;
 use crate::stores::tooltip::TooltipContent;
 use crate::theme;
 use crate::utility_functions::colors::paint_transparent_checkered;
@@ -17,6 +18,7 @@ use std::io::Cursor;
 
 const CORNER_RADIUS: u8 = 2;
 const DATA_URL_HEADER_LENGTH: usize = 4096;
+const MIN_HEIGHT: f32 = SpanStyle::DEFAULT.widget_height;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ImageLabelStyle {
@@ -73,16 +75,6 @@ pub(crate) fn displayed_size(natural: Option<(f32, f32)>, width: &Option<String>
 	}
 }
 
-/// The size scaled down, keeping its proportions, until its longer side fits within the largest side.
-fn size_within([width, height]: [usize; 2], largest_side: usize) -> [usize; 2] {
-	let longer_side = width.max(height);
-	if longer_side <= largest_side {
-		return [width, height];
-	}
-
-	[width, height].map(|side| (side * largest_side / longer_side).max(1))
-}
-
 fn scaled_down(image: &ColorImage, [width, height]: [usize; 2]) -> ColorImage {
 	let source = ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(image.width() as u32, image.height() as u32, bytemuck::cast_slice(&image.pixels));
 	let Some(source) = source else { return ColorImage::filled([width, height], Color32::TRANSPARENT) };
@@ -90,8 +82,8 @@ fn scaled_down(image: &ColorImage, [width, height]: [usize; 2]) -> ColorImage {
 	ColorImage::from_rgba_premultiplied([width, height], &imageops::thumbnail(&source, width as u32, height as u32))
 }
 
-/// Decodes an image and scales it down to within the largest side.
-fn decode(bytes: &[u8], largest_side: usize) -> ImageResult<ColorImage> {
+/// Decodes an image and scales it down to the size.
+fn decode(bytes: &[u8], scaled_size: [usize; 2]) -> ImageResult<ColorImage> {
 	let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
 
 	// The images shown are Graphite's own, which may be larger than the default limit allows
@@ -120,17 +112,17 @@ fn decode(bytes: &[u8], largest_side: usize) -> ImageResult<ColorImage> {
 	};
 	let image = ColorImage::new(size, pixels);
 
-	let shown_size = size_within(size, largest_side);
-	Ok(if shown_size == size { image } else { scaled_down(&image, shown_size) })
+	Ok(if scaled_size == size { image } else { scaled_down(&image, scaled_size) })
 }
 
-/// The longer side of the texture to paint an image with. That's the image's own halved to the nearest to the pixels shown, since
-/// the renderer skips pixels when it shrinks a texture to under half its size.
-fn texture_side(natural_size: Vec2, shown_pixels: Vec2, largest_side: usize) -> usize {
-	let reduction = (natural_size / shown_pixels).min_elem();
-	let halvings = reduction.log2().round().max(0.);
-	let side = (natural_size.max_elem() * 0.5_f32.powf(halvings)).round() as usize;
-	side.clamp(1, largest_side.max(1))
+/// The size of the texture to paint an image with. Each side is the image's own halved to the nearest to the pixels shown, since the
+/// renderer skips pixels when it shrinks a texture to under half its size.
+fn texture_size(natural_size: Vec2, shown_pixels: Vec2, largest_side: usize) -> [usize; 2] {
+	let side = |natural: f32, shown: f32| {
+		let halvings = (natural / shown).log2().round().max(0.);
+		((natural * 0.5_f32.powf(halvings)).round() as usize).clamp(1, largest_side.max(1))
+	};
+	[side(natural_size.x, shown_pixels.x), side(natural_size.y, shown_pixels.y)]
 }
 
 /// The texture to paint an image with in the rect, kept while it's drawn at about that size.
@@ -138,11 +130,11 @@ pub(crate) fn texture(ui: &Ui, name: &str, natural_size: Option<(f32, f32)>, rec
 	let ctx = ui.ctx();
 	let pixels_per_point = ctx.pixels_per_point();
 	let shown_pixels = rect.round_to_pixels(pixels_per_point).size() * pixels_per_point;
-	let side = texture_side(natural_size?.into(), shown_pixels, ctx.input(|input| input.max_texture_side));
+	let size = texture_size(natural_size?.into(), shown_pixels, ctx.input(|input| input.max_texture_side));
 
-	let id = Id::unique(("image", name, side));
+	let id = Id::unique(("image", name, size));
 	let texture: Option<TextureHandle> = take_state(ui, id).unwrap_or_else(|| {
-		let image = decode(&bytes()?, side).inspect_err(|error| tracing::warn!("Failed to decode an image: {error}")).ok()?;
+		let image = decode(&bytes()?, size).inspect_err(|error| tracing::warn!("Failed to decode an image: {error}")).ok()?;
 		let label: String = name.chars().take(64).collect();
 		Some(ctx.load_texture(label, image, TextureOptions::LINEAR))
 	});
@@ -157,7 +149,15 @@ pub(crate) fn paint(ui: &Ui, texture: &TextureHandle, rect: Rect, corner_radius:
 }
 
 fn size(label: &Props) -> Vec2 {
-	displayed_size(url_dimensions(&label.url), &label.width, &label.height)
+	let size = displayed_size(url_dimensions(&label.url), &label.width, &label.height);
+
+	// An image shorter than a row's widgets grows to their height, in proportion if there's room
+	let sized = css_pixels(&label.width).is_some() || css_pixels(&label.height).is_some();
+	if !sized && size.y > 0. && size.y < MIN_HEIGHT {
+		vec2(size.x * MIN_HEIGHT / size.y, MIN_HEIGHT)
+	} else {
+		size
+	}
 }
 
 pub(crate) fn flex(_ui: &Ui, label: &Props) -> FlexItem {
@@ -166,7 +166,8 @@ pub(crate) fn flex(_ui: &Ui, label: &Props) -> FlexItem {
 
 pub(crate) fn height(_ui: &Ui, label: &Props, width: f32) -> f32 {
 	let size = size(label);
-	if css_pixels(&label.height).is_some() { size.y } else { height_at_width(size, width) }
+	let height = if css_pixels(&label.height).is_some() { size.y } else { height_at_width(size, width) };
+	height.max(MIN_HEIGHT)
 }
 
 /// The height that keeps an image's proportions once its width is shrunk to fit.
@@ -218,24 +219,25 @@ mod tests {
 	#[test]
 	fn an_image_is_decoded_premultiplied_whether_or_not_it_has_color_and_alpha() {
 		let translucent = png(RgbaImage::from_pixel(3, 2, Rgba([255, 0, 0, 128])));
-		let image = decode(&translucent, 100).unwrap();
+		let image = decode(&translucent, [3, 2]).unwrap();
 		assert_eq!(image.size, [3, 2]);
 		assert!(image.pixels.iter().all(|&pixel| pixel == Color32::from_rgba_unmultiplied(255, 0, 0, 128)));
 
 		let gray = png(GrayImage::from_pixel(3, 2, Luma([90])));
-		assert_eq!(decode(&gray, 100).unwrap().pixels, [Color32::from_gray(90); 6]);
+		assert_eq!(decode(&gray, [3, 2]).unwrap().pixels, [Color32::from_gray(90); 6]);
 	}
 
 	#[test]
 	fn a_texture_is_halved_to_the_nearest_size_shown() {
-		let side_for = |shown_side: f32| texture_side(vec2(2048., 1024.), vec2(shown_side, shown_side / 2.), 16_384);
-		assert_eq!(side_for(4000.), 2048);
-		assert_eq!(side_for(2048.), 2048);
-		assert_eq!(side_for(370.), 512);
-		assert_eq!(side_for(257.), 256);
-		assert_eq!(side_for(0.), 1);
+		let size_for = |shown_width: f32| texture_size(vec2(2048., 1024.), vec2(shown_width, shown_width / 2.), 16_384);
+		assert_eq!(size_for(4000.), [2048, 1024]);
+		assert_eq!(size_for(2048.), [2048, 1024]);
+		assert_eq!(size_for(370.), [512, 256]);
+		assert_eq!(size_for(257.), [256, 128]);
+		assert_eq!(size_for(0.), [1, 1]);
 
-		assert_eq!(texture_side(vec2(20_000., 500.), vec2(18_000., 450.), 16_384), 16_384, "past the largest side");
+		assert_eq!(texture_size(vec2(20_000., 500.), vec2(18_000., 450.), 16_384), [16_384, 500], "past the largest side");
+		assert_eq!(texture_size(vec2(20_000., 1.), vec2(300., 24.), 16_384), [313, 1], "stretched");
 	}
 
 	fn drawn_at<'a>(pixels_per_point: f32) -> Harness<'a> {
@@ -292,6 +294,28 @@ mod tests {
 	}
 
 	#[test]
+	fn a_short_image_grows_to_the_height_of_a_rows_widgets_as_chromium_lays_it_out() {
+		// The size shown in a row 300 pixels wide
+		let shown = |width: u32, height: u32| {
+			let label = Props::new(format!("data:image/png;base64,{}", STANDARD.encode(png(RgbaImage::new(width, height)))));
+			let ctx = egui::Context::default();
+			let mut shown = Vec2::ZERO;
+			ctx.run_ui(egui::RawInput::default(), |ui| {
+				let shown_width = size(&label).x.min(300.);
+				shown = vec2(shown_width, super::height(ui, &label, shown_width));
+			})
+			.textures_delta
+			.clear();
+			shown
+		};
+		assert_eq!(shown(10, 10), vec2(24., 24.));
+		assert_eq!(shown(16, 8), vec2(48., 24.));
+		assert_eq!(shown(20_000, 1), vec2(300., 24.));
+		assert_eq!(shown(800, 400), vec2(300., 150.));
+		assert_eq!(shown(10, 100), vec2(10., 100.));
+	}
+
+	#[test]
 	fn an_image_too_large_for_memory_is_an_error() {
 		let mut header = b"IHDR".to_vec();
 		header.extend([1_000_000_u32, 2_000_000_000].iter().flat_map(|side| side.to_be_bytes()));
@@ -305,18 +329,13 @@ mod tests {
 			bytes.extend(chunk);
 			bytes.extend(checksum.sum().to_be_bytes());
 		}
-		assert!(matches!(decode(&bytes, 100), Err(image::ImageError::Limits(_))));
+		assert!(matches!(decode(&bytes, [1, 1]), Err(image::ImageError::Limits(_))));
 	}
 
 	#[test]
-	fn an_image_with_a_side_past_the_largest_is_scaled_down_in_proportion() {
-		assert_eq!(size_within([100, 40], 100), [100, 40]);
-		assert_eq!(size_within([20_000, 500], 16_384), [16_384, 409]);
-		assert_eq!(size_within([500, 20_000], 16_384), [409, 16_384]);
-		assert_eq!(size_within([20_000, 1], 16_384), [16_384, 1]);
-
+	fn a_decoded_image_is_scaled_down_to_the_size() {
 		let halves = RgbaImage::from_fn(40, 20, |x, _| if x < 20 { Rgba([255, 0, 0, 255]) } else { Rgba([0, 0, 255, 255]) });
-		let image = decode(&png(halves), 10).unwrap();
+		let image = decode(&png(halves), [10, 5]).unwrap();
 		assert_eq!(image.size, [10, 5]);
 		assert_eq!((image.pixels[0], image.pixels[9]), (Color32::RED, Color32::BLUE));
 	}
