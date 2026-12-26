@@ -338,6 +338,12 @@ fn show_group(ui: &mut Ui, cx: &mut Cx, group: u64, state: &PanelGroupState, rec
 				ui.ctx().request_repaint();
 			}
 		}
+		// Closing the document asks about it by name, so a rename goes first
+		if let Some((index, new_name)) = output.renamed.clone()
+			&& let Some(document) = documents.get(index)
+		{
+			cx.send(EditorCommand::RenameDocument { document_id: document.id.0, new_name });
+		}
 		if let Some(index) = output.closed
 			&& let Some(document) = documents.get(index)
 		{
@@ -353,11 +359,6 @@ fn show_group(ui: &mut Ui, cx: &mut Cx, group: u64, state: &PanelGroupState, rec
 				document_id: document.id.0,
 				new_index,
 			});
-		}
-		if let Some((index, new_name)) = output.renamed.clone()
-			&& let Some(document) = documents.get(index)
-		{
-			cx.send(EditorCommand::RenameDocument { document_id: document.id.0, new_name });
 		}
 		if let Some(index) = output.session_clicked
 			&& let Some(document) = documents.get(index)
@@ -660,6 +661,54 @@ mod tests {
 		closed.state_mut().stores.portfolio.documents.pop();
 		closed.run();
 		assert!(closed.query_by_role(Role::TextInput).is_none());
+	}
+
+	#[test]
+	fn a_middle_click_on_the_rename_field_renames_the_document_ahead_of_closing_it() {
+		let sent = |typed: Option<&str>, enter: bool| {
+			let mut harness = window();
+			harness.state_mut().stores.portfolio.apply(FrontendMessage::TriggerDocumentTabRename { document_id: DocumentId(1) });
+			harness.run_steps(2);
+			if let Some(typed) = typed {
+				harness.event(Event::Text(typed.to_string()));
+				harness.step();
+			}
+
+			let position = harness.get_by_role(Role::TextInput).rect().center();
+			let button = |pressed| Event::PointerButton {
+				pos: position,
+				button: PointerButton::Middle,
+				pressed,
+				modifiers: Modifiers::NONE,
+			};
+			harness.input_mut().events.extend([Event::PointerMoved(position), button(true)]);
+			harness.step();
+			let enter = enter.then_some(Event::Key {
+				key: Key::Enter,
+				physical_key: None,
+				pressed: true,
+				repeat: false,
+				modifiers: Modifiers::NONE,
+			});
+			harness.input_mut().events.extend(enter.into_iter().chain([button(false)]));
+			harness.step();
+
+			let close = Message::from(EditorCommand::CloseDocumentWithConfirmation { document_id: 1 });
+			let [rename, keep_name] = ["Typed", "One"].map(|name| {
+				Message::from(EditorCommand::RenameDocument {
+					document_id: 1,
+					new_name: name.to_string(),
+				})
+			});
+			let named = [(rename, "rename"), (keep_name, "keep name"), (close, "close")];
+			let commands = harness.state().commands.iter();
+			commands
+				.filter_map(|command| named.iter().find(|(message, _)| message == command).map(|(_, name)| *name))
+				.collect::<Vec<_>>()
+		};
+		assert_eq!(sent(Some("Typed"), false), ["rename", "close"]);
+		assert_eq!(sent(Some("Typed"), true), ["rename", "close"], "with Enter in the same frame");
+		assert_eq!(sent(None, false), ["close"], "with nothing typed");
 	}
 
 	/// Two empty groups side by side, with a quarter and three quarters of the room.

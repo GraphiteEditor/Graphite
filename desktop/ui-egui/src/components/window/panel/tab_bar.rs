@@ -181,15 +181,18 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 				.show(ui)
 			});
 			rename.text = field.text;
+			let closes = props.actions.close && field.middle_clicked;
 			if let Some(new_name) = field.text_changed {
 				output.renamed = Some((index, new_name));
 				state.rename = None;
 			} else if field.text_change_canceled {
 				state.rename = None;
+			} else if closes {
+				let typed = state.rename.take().map(|rename| rename.text);
+				output.renamed = typed.filter(|typed| *typed != label.name).map(|typed| (index, typed));
 			}
-			if props.actions.close && field.middle_clicked {
+			if closes {
 				output.closed = Some(index);
-				state.rename = None;
 			}
 		} else {
 			let text_box = part(TEXT);
