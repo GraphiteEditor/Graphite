@@ -12,8 +12,8 @@ use egui::text::{CCursor, CCursorRange, LayoutJob};
 use egui::text_edit::TextEditOutput;
 use egui::widget_style::{AtomLayoutStyle, StyleArgs, TextVisuals, WidgetState, WidgetStyle};
 use egui::{
-	Align2, Atom, AtomExt, AtomKind, Color32, ContainerAtom, CursorIcon, CustomRects, EventFilter, FontId, Frame, Galley, Id, IdSalt, IntoSizedResult, Key, LayerId, Margin, Mesh, Modifiers, Order,
-	Pos2, Rect, Response, ScrollArea, Sense, Shape, SizedAtomKind, Stroke, SurrenderFocusOn, TextBuffer, TextEdit, TextWrapMode, Ui, UiBuilder, Vec2, Widget, WidgetText, pos2, vec2,
+	Align2, Atom, AtomExt, AtomKind, Color32, ContainerAtom, CursorIcon, CustomRects, Event, EventFilter, FontId, Frame, Galley, Id, IdSalt, IntoSizedResult, Key, LayerId, Margin, Mesh, Modifiers,
+	Order, Pos2, Rect, Response, ScrollArea, Sense, Shape, SizedAtomKind, Stroke, SurrenderFocusOn, TextBuffer, TextEdit, TextWrapMode, Ui, UiBuilder, Vec2, Widget, WidgetText, pos2, vec2,
 };
 use std::sync::Arc;
 
@@ -632,8 +632,13 @@ fn take_pending_focus(ui: &Ui, id: Id) -> bool {
 	})
 }
 
+/// Takes Tab from the text editor, returning whether Shift is held with it. With other modifiers, it neither types nor moves the focus.
 pub(crate) fn consume_tab(ui: &Ui) -> Option<bool> {
 	ui.input_mut(|input| {
+		input
+			.events
+			.retain(|event| !matches!(event, Event::Key { key: Key::Tab, modifiers, .. } if modifiers.ctrl || modifiers.mac_cmd || modifiers.alt));
+
 		if input.consume_key(Modifiers::SHIFT, Key::Tab) {
 			Some(true)
 		} else if input.consume_key(Modifiers::NONE, Key::Tab) {

@@ -10,9 +10,7 @@ use graphite_editor::messages::frontend::FrontendMessage;
 use graphite_editor::messages::layout::utility_types::layout_widget::{DiffUpdate, Layout, LayoutGroup, WidgetDiff};
 use graphite_editor::messages::layout::utility_types::menu_search::MenuSearchResult;
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::{BreadcrumbTrailButtons, IconButton, PopoverButton, RibbonButton, RibbonPanel, TextButton};
-use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{
-	CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextAreaInput, TextInput,
-};
+use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextAreaInput, TextInput};
 use graphite_editor::messages::layout::utility_types::widgets::label_widgets::TextLabel;
 use graphite_editor::messages::prelude::Message;
 use graphite_wasm_wrapper::editor_commands::FillChoiceSRGBA8;
@@ -1048,4 +1046,19 @@ fn undo_in_a_text_field_passes_over_caret_moves() {
 	harness.key_press(Key::Enter);
 	harness.run();
 	assert!(harness.state().commands.is_empty(), "back to the text before typing: {:?}", harness.state().commands);
+}
+
+#[test]
+fn ctrl_and_tab_type_nothing_in_a_multi_line_text_field() {
+	let mut harness = row(vec![TextAreaInput::new("Lake").tooltip_label("Text").widget_instance()]);
+	harness.get_by_role(Role::MultilineTextInput).click();
+	harness.run();
+	for modifiers in [Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT] {
+		harness.key_press_modifiers(modifiers, Key::Tab);
+		harness.run();
+	}
+	harness.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!("Lake"), false);
+	assert_eq!(harness.state().commands, [expected]);
 }

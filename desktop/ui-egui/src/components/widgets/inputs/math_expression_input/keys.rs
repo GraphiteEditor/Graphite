@@ -78,7 +78,7 @@ impl Instance<'_> {
 			Key::Tab => {
 				if self.step_through_brackets(modifiers.shift) {
 					self.state.signature_open = true;
-				} else {
+				} else if !(modifiers.ctrl || modifiers.mac_cmd || modifiers.alt) {
 					field_input::move_tab_focus(&self.ctx, self.edit_id, modifiers.shift);
 				}
 				true
