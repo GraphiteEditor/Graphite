@@ -6,7 +6,7 @@ use crate::stores::tooltip::TooltipContent;
 use crate::theme::{self, *};
 use egui::class::{Classes, HasClasses};
 use egui::widget_style::{AtomLayoutStyle, StyleArgs, WidgetState, WidgetStyle};
-use egui::{Align2, Atom, Color32, ContainerAtom, Frame, Id, IdSalt, Response, Role, Sense, TextWrapMode, Ui, Vec2, Widget, WidgetInfo};
+use egui::{Align2, Atom, Color32, ContainerAtom, Frame, Id, IdSalt, Response, Role, Sense, TextWrapMode, Ui, Vec2, Widget, WidgetInfo, vec2};
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::IconButton as Props;
 
 const DISABLED: &str = "disabled";
@@ -48,18 +48,24 @@ pub(crate) fn flex(_ui: &Ui, button: &Props) -> FlexItem {
 pub(crate) struct IconButton<'a> {
 	id: Id,
 	props: &'a Props,
+	min_height: f32,
 }
 
 impl<'a> IconButton<'a> {
 	pub(crate) fn new(id: Id, props: &'a Props) -> Self {
-		Self { id, props }
+		Self { id, props, min_height: 0. }
+	}
+
+	pub(crate) fn min_height(self, min_height: f32) -> Self {
+		Self { min_height, ..self }
 	}
 }
 
 impl Widget for IconButton<'_> {
 	fn ui(self, ui: &mut Ui) -> Response {
-		let Self { id, props: button } = self;
-		let size = Vec2::splat(button.size as f32);
+		let Self { id, props: button, min_height } = self;
+		let size = button.size as f32;
+		let size = vec2(size, size.max(min_height));
 		let (_, room) = ui.allocate_space(size);
 		let rect = ui.layout().align_size_within_rect(size, room);
 		let sense = if button.disabled { Sense::hover() } else { Sense::click() };
