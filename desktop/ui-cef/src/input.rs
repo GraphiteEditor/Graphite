@@ -24,7 +24,7 @@ impl InputState {
 pub(crate) fn process(state: &mut InputState, browser: &Browser, event: &InputEvent) {
 	let Some(host) = browser.host() else { return };
 	match &event.kind {
-		InputEventKind::Pointer { position, action } => {
+		InputEventKind::Pointer { position, action, .. } => {
 			let position = position.unwrap_or(state.position);
 			match *action {
 				PointerAction::Move => {

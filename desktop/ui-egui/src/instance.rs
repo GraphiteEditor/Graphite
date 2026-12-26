@@ -134,6 +134,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 							clipboard::handle_other_shortcuts(&translated, frame, &mut input.events, &mut editor.selection_read);
 						});
 						editor::frame(&ctx, |frame| capture_press(&translated, frame, &mut editor.commands));
+						input_manager.pen = input.pen;
 						editor.stores.tooltip.handle(&translated, start.elapsed().as_secs_f64());
 						context_menu::handle(&ctx, &mut editor.stores.context_menu, &translated, &mut editor.commands);
 						editor::frame(&ctx, |frame| {

@@ -5,7 +5,7 @@ use winit::dpi::PhysicalPosition;
 use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, ScrollSource, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
 use winit::keyboard::ModifiersState;
 
-use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED, WindowArea};
+use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, Pen, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED, WindowArea};
 use crate::wrapper::messages::{EditorPointerState, InputMessage, ModifierKeys, MouseKeys, ScrollDelta};
 
 mod momentum;
@@ -135,6 +135,10 @@ impl InputState {
 			WindowEvent::PointerMoved { position, source, .. } => {
 				self.pointer_position = *position;
 
+				let pen = match source {
+					PointerSource::TabletTool { kind, data } => Some(pen_state(kind, data)),
+					_ => None,
+				};
 				let route = match self.pointer_state {
 					PointerState::Hover { .. } => {
 						let next = self.route(*position);
@@ -148,15 +152,12 @@ impl InputState {
 					},
 				};
 				match route {
-					Route::Ui => ui_callback(InputEvent::pointer().position(*position).moved().modifiers(self.modifiers).build()),
+					Route::Ui => ui_callback(InputEvent::pointer().position(*position).moved().pen(pen).modifiers(self.modifiers).build()),
 					Route::Editor => {
 						if !self.pointer_locked() {
 							ui_callback(InputEvent::pointer().position(*position).moved().modifiers(self.modifiers).observe_only().build());
 						}
-						let editor_mouse_state = match source {
-							PointerSource::TabletTool { kind, data } => self.tablet_pointer_state(kind, data),
-							_ => self.pointer_state(),
-						};
+						let editor_mouse_state = self.pointer_state(pen);
 						let modifier_keys = self.modifier_keys();
 						if self.shake_tracker.detect(*position, self.start.elapsed()) {
 							editor_callback(InputMessage::PointerShake { editor_mouse_state, modifier_keys });
@@ -181,6 +182,10 @@ impl InputState {
 			WindowEvent::PointerButton { state, button, position, .. } => {
 				self.pointer_position = *position;
 
+				let pen = match button {
+					ButtonSource::TabletTool { kind, data, .. } => Some(pen_state(kind, data)),
+					_ => None,
+				};
 				let mouse_button = button.clone().mouse_button();
 				let keys = match mouse_button {
 					Some(MouseButton::Left) => MouseKeys::LEFT,
@@ -197,6 +202,7 @@ impl InputState {
 					ElementState::Pressed => input.pressed(button.clone(), count),
 					ElementState::Released => input.released(button.clone(), count),
 				}
+				.pen(pen)
 				.modifiers(self.modifiers);
 
 				// These step through the selection history from anywhere, unless a dialog, menu, or the Text tool's box is open, even during a stroke
@@ -244,10 +250,7 @@ impl InputState {
 				// The UI observes the back and forward buttons wherever they're pressed, since that closes its menus
 				ui_callback(input.observe_only().build());
 
-				let editor_mouse_state = match button {
-					ButtonSource::TabletTool { kind, data, .. } => self.tablet_pointer_state(kind, data),
-					_ => self.pointer_state(),
-				};
+				let editor_mouse_state = self.pointer_state(pen);
 				let modifier_keys = self.modifier_keys();
 				match state {
 					ElementState::Pressed => editor_callback(InputMessage::PointerDown { editor_mouse_state, modifier_keys }),
@@ -292,7 +295,10 @@ impl InputState {
 
 				ui_callback(InputEvent::pointer().scrolled_canvas().modifiers(self.modifiers).build());
 				editor_callback(InputMessage::WheelScroll {
-					editor_mouse_state: EditorPointerState { scroll_delta, ..self.pointer_state() },
+					editor_mouse_state: EditorPointerState {
+						scroll_delta,
+						..self.pointer_state(None)
+					},
 					modifier_keys: self.modifier_keys(),
 				});
 			}
@@ -321,7 +327,7 @@ impl InputState {
 				let editor_mouse_state = EditorPointerState {
 					editor_position: (position.x / self.scale(), position.y / self.scale()).into(),
 					scroll_delta,
-					..self.pointer_state()
+					..self.pointer_state(None)
 				};
 				ui_callback(InputEvent::pointer().scrolled_canvas().modifiers(self.modifiers).build());
 				editor_callback(InputMessage::WheelScroll {
@@ -407,23 +413,25 @@ impl InputState {
 		}
 	}
 
-	fn pointer_state(&self) -> EditorPointerState {
+	fn pointer_state(&self, pen: Option<Pen>) -> EditorPointerState {
+		let Pen {
+			pressure,
+			tilt,
+			twist,
+			tangential_pressure,
+			eraser,
+		} = pen.unwrap_or_default();
+
 		EditorPointerState {
 			editor_position: (self.pointer_position.x / self.scale(), self.pointer_position.y / self.scale()).into(),
 			mouse_keys: self.pointer_keys(),
 			time: Some(self.start.elapsed().as_secs_f64() * 1000.),
+			pressure,
+			tilt: tilt.map(Into::into),
+			twist,
+			wheel: tangential_pressure,
+			eraser,
 			..Default::default()
-		}
-	}
-
-	fn tablet_pointer_state(&self, kind: &TabletToolKind, data: &TabletToolData) -> EditorPointerState {
-		EditorPointerState {
-			pressure: data.force.map(|force| force.normalized(None)),
-			tilt: data.clone().tilt().map(|tilt| (f64::from(tilt.x), f64::from(tilt.y)).into()),
-			twist: data.twist.map(f64::from),
-			wheel: data.tangential_force.map(f64::from),
-			eraser: matches!(kind, TabletToolKind::Eraser),
-			..self.pointer_state()
 		}
 	}
 
@@ -434,6 +442,16 @@ impl InputState {
 		keys.set(ModifierKeys::ALT, self.modifiers.alt_key());
 		keys.set(ModifierKeys::META_OR_COMMAND, self.modifiers.meta_key());
 		keys
+	}
+}
+
+fn pen_state(kind: &TabletToolKind, data: &TabletToolData) -> Pen {
+	Pen {
+		pressure: data.force.map(|force| force.normalized(None)),
+		tilt: data.clone().tilt().map(|tilt| (f64::from(tilt.x), f64::from(tilt.y))),
+		twist: data.twist.map(f64::from),
+		tangential_pressure: data.tangential_force.map(f64::from),
+		eraser: matches!(kind, TabletToolKind::Eraser),
 	}
 }
 
@@ -609,6 +627,7 @@ mod tests {
 	use super::*;
 	use graphite_desktop_ui_types::{InputEventKind, PointerAction};
 	use winit::dpi::PhysicalSize;
+	use winit::event::{Force, TabletToolButton};
 
 	#[derive(Default)]
 	struct Received {
@@ -639,6 +658,34 @@ mod tests {
 			button,
 			is_macos_activation_click: false,
 		}
+	}
+
+	#[test]
+	fn a_pen_stroke_sent_through_the_ui_keeps_how_the_pen_is_held() {
+		let mut state = over_the_canvas();
+		state.set_direct_input(false);
+
+		let data = TabletToolData {
+			force: Some(Force::Normalized(0.25)),
+			twist: Some(90),
+			..Default::default()
+		};
+		let pen_tip = ButtonSource::TabletTool {
+			kind: TabletToolKind::Pen,
+			button: TabletToolButton::Contact,
+			data,
+		};
+		let received = process(&mut state, button(500., 200., ElementState::Pressed, pen_tip));
+		let [
+			InputEvent {
+				kind: InputEventKind::Pointer { pen, .. },
+				..
+			},
+		] = received.ui[..]
+		else {
+			panic!("{:?}", received.ui)
+		};
+		assert_eq!(pen.and_then(|pen| pen.pressure.zip(pen.twist)), Some((0.25, 90.)));
 	}
 
 	#[test]

@@ -2,7 +2,7 @@ use crate::managers::file_drop::IncomingDrag;
 use crate::utility_functions::keyboard_entry::{localized_scan_code, modifier_keys};
 use egui::{Event, Key as EguiKey, Modifiers as EguiModifiers, MouseWheelUnit, PointerButton, Pos2, pos2, vec2};
 use graphite_desktop_ui_types::{
-	DragAction, InputEvent, InputEventKind, KeyAction, Modifiers, MouseButton, PINCH_ZOOM_SPEED, PointerAction, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED,
+	DragAction, InputEvent, InputEventKind, KeyAction, Modifiers, MouseButton, PINCH_ZOOM_SPEED, Pen, PointerAction, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED,
 };
 use graphite_editor::messages::input_mapper::utility_types::keyboard::ModifierKeys;
 use graphite_editor::messages::input_mapper::utility_types::pointer::MouseKeys;
@@ -14,6 +14,8 @@ pub(crate) struct InputTranslator {
 	/// The host's click count for each of the presses and releases in the events.
 	pub(crate) click_counts: Vec<u32>,
 	pub(crate) incoming_drag: Option<IncomingDrag>,
+	/// The pen that made the latest pointer event, if it was one.
+	pub(crate) pen: Option<Pen>,
 	modifiers: EguiModifiers,
 	pointer: Option<Pos2>,
 	buttons: MouseKeys,
@@ -73,7 +75,8 @@ impl InputTranslator {
 		}
 
 		match kind {
-			InputEventKind::Pointer { position, action } => {
+			InputEventKind::Pointer { position, action, pen } => {
+				self.pen = pen;
 				let position = position.map(|position| pos2(position.x as f32 / scale, position.y as f32 / scale));
 				if let Some(position) = position {
 					self.pointer = Some(position);
