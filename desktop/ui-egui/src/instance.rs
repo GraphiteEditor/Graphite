@@ -2,6 +2,7 @@ use crate::components::editor::{self, Editor};
 use crate::components::floating_menus::context_menu;
 use crate::input::InputTranslator;
 use crate::managers::font_previews;
+use crate::managers::clipboard;
 use crate::managers::input::{InputManager, capture_press};
 use crate::managers::press_hold::PressHold;
 use crate::renderer::Renderer;
@@ -115,6 +116,9 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 					if let Some(translated) = input.translate(event, scale) {
 						let first_command = editor.commands.len();
 						editor::frame(&ctx, |frame| press_hold.handle(&translated, frame));
+						editor::frame(&ctx, |frame| {
+							clipboard::handle_other_shortcuts(&translated, frame, &mut input.events, &mut editor.commands);
+						});
 						editor::frame(&ctx, |frame| capture_press(&translated, frame, &mut editor.commands));
 						editor.stores.tooltip.handle(&translated, start.elapsed().as_secs_f64());
 						context_menu::handle(&ctx, &mut editor.stores.context_menu, &translated, &mut editor.commands);
