@@ -394,7 +394,8 @@ fn should_redirect_keyboard_event(name: &str, modifiers: ModifierKeys, stores: &
 		return (accel && !other_modifiers && matches!(name, "KeyX" | "KeyC")) || pastes_text(name, modifiers, frame);
 	}
 
-	if accel && matches!(name, "KeyX" | "KeyC" | "KeyV") {
+	// With a menu or popover open, there's only text to cut or copy
+	if accel && (name == "KeyV" || (frame.text_field_focused && matches!(name, "KeyX" | "KeyC"))) {
 		return true;
 	}
 
@@ -555,6 +556,25 @@ mod tests {
 		for (position, part) in [(pos2(8., 8.), RulerPart::Corner), (pos2(100., 8.), RulerPart::Top), (pos2(8., 100.), RulerPart::Left)] {
 			assert_eq!(press(position, MouseButton::Left), [EditorCommand::PressRuler { part }.into(), mouse_down(position)]);
 		}
+	}
+
+	#[test]
+	fn cutting_and_copying_with_a_menu_open_only_reach_the_editor_from_a_text_field() {
+		let accel = if cfg!(target_os = "macos") { ModifierKeys::META_OR_COMMAND } else { ModifierKeys::CONTROL };
+		let redirected = |name: &str, open_floating_menus: usize, text_field_focused: bool| {
+			let frame = FrameState {
+				open_floating_menus,
+				text_field_focused,
+				..Default::default()
+			};
+			should_redirect_keyboard_event(name, accel, &Stores::default(), &frame)
+		};
+		for name in ["KeyX", "KeyC"] {
+			assert!(redirected(name, 0, false), "{name} with nothing open");
+			assert!(!redirected(name, 1, false), "{name} with a menu open");
+			assert!(redirected(name, 1, true), "{name} in a popover's text field");
+		}
+		assert!(redirected("KeyV", 1, false));
 	}
 
 	#[test]
