@@ -9,6 +9,8 @@ pub(crate) struct ClickRules {
 	held: Vec<Event>,
 	/// What the held button was pressed on, if that senses clicks.
 	pressed_on: Option<WidgetRect>,
+	/// Whether the held button was pressed on what senses drags.
+	may_drag: bool,
 	latest_press: Option<Press>,
 }
 
@@ -31,6 +33,13 @@ impl ClickRules {
 
 		let clicked_recently = |pointer: &PointerState| since_last_pass + f64::from(pointer.time_since_last_click()) < MULTICLICK_TIMEOUT.as_secs_f64();
 		!self.repeats(ctx, button, pos) && ctx.input(|input| !input.pointer.any_down() && clicked_recently(&input.pointer))
+	}
+
+	/// Whether the event releases a button away from where it was pressed, before the drag has begun.
+	fn ends_unstarted_drag(&self, ctx: &Context, event: &Event) -> bool {
+		let &Event::PointerButton { pos, pressed: false, .. } = event else { return false };
+
+		self.may_drag && ctx.viewport(|viewport| viewport.interact_widgets.dragged.is_none() && viewport.input.pointer.press_origin().is_some_and(|origin| origin != pos))
 	}
 
 	fn press(&mut self, ctx: &Context, button: PointerButton, position: Pos2) -> bool {
@@ -77,8 +86,9 @@ impl Plugin for ClickRules {
 
 		// A press and its release each end a pass, so the interface responds to the press before the release can click
 		if let Some(index) = input.events.iter().position(is_button) {
-			// Starting the count over forgets where the pointer was, so the moves before it get a pass of their own
-			let waits = index > 0 && self.starts_count_over(ctx, &input.events[index], since_last_pass);
+			// Moves get their own pass ahead of what would undo them: a release ending a drag, or starting the count over
+			let event = &input.events[index];
+			let waits = index > 0 && (self.starts_count_over(ctx, event, since_last_pass) || self.ends_unstarted_drag(ctx, event));
 			self.held = input.events.split_off(if waits { index } else { index + 1 });
 		}
 		if !self.held.is_empty() {
@@ -111,15 +121,17 @@ impl Plugin for ClickRules {
 	}
 
 	fn on_begin_pass(&mut self, ui: &mut Ui) {
-		let (pressed, released, under_pointer) = ui.ctx().viewport(|viewport| {
+		let (pressed, released, clickable, draggable) = ui.ctx().viewport(|viewport| {
 			let pointer = &viewport.input.pointer;
-			(pointer.any_pressed(), pointer.any_released(), viewport.hits.click)
+			(pointer.any_pressed(), pointer.any_released(), viewport.hits.click, viewport.hits.drag.is_some())
 		});
 
 		if released {
 			self.pressed_on = None;
+			self.may_drag = false;
 		} else if pressed {
-			self.pressed_on = self.pressed_on.or(under_pointer);
+			self.pressed_on = self.pressed_on.or(clickable);
+			self.may_drag |= draggable;
 		}
 	}
 }
@@ -297,6 +309,19 @@ mod tests {
 
 		slide(&mut harness, pos2(100., 75.), pos2(120., 75.));
 		assert_eq!((harness.state().handle_clicks, harness.state().handle_drags), (1, 1), "past it");
+	}
+
+	#[test]
+	fn a_flick_within_one_frame_still_drags() {
+		let mut harness = harness(Shown::default());
+		let (from, to) = (pos2(100., 75.), pos2(120., 75.));
+		let events = [
+			button_event(PointerButton::Primary, from, true),
+			Event::PointerMoved(to),
+			button_event(PointerButton::Primary, to, false),
+		];
+		send(&mut harness, events);
+		assert_eq!((harness.state().handle_clicks, harness.state().handle_drags), (0, 1));
 	}
 
 	#[test]
