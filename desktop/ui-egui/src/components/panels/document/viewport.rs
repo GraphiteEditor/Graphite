@@ -89,11 +89,12 @@ pub(super) fn send_viewport_bounds(ui: &Ui, cx: &mut Cx, id: Id, viewport: Rect,
 	let id = id.with("viewport-bounds");
 	let scale = ui.ctx().pixels_per_point();
 	let bounds = (viewport, inset, scale);
-	let previous: Option<(Rect, Vec2, f32)> = ui.data(|data| data.get_temp(id));
+	// Forgotten while no document is shown, so the first one opened after that gets the message its zoom to fit waits for
+	let previous: Option<(Rect, Vec2, f32)> = take_state(ui, id);
+	keep_state(ui, id, bounds);
 	if previous == Some(bounds) {
 		return;
 	}
-	ui.data_mut(|data| data.insert_temp(id, bounds));
 	cx.send(EditorCommand::UpdateViewport {
 		x: f64::from(viewport.min.x),
 		y: f64::from(viewport.min.y),

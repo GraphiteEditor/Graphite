@@ -178,6 +178,21 @@ mod tests {
 			Rect::from_min_max(viewport.min - Vec2::splat(17.), viewport.min)
 		}
 
+		fn viewport_updates(&mut self, inset_x: f64, inset_y: f64) -> usize {
+			self.pass(Vec::new());
+			let viewport = editor::frame(&self.ctx, |frame| frame.viewport).expect("the panel lays out a viewport");
+			let update = Message::from(EditorCommand::UpdateViewport {
+				x: f64::from(viewport.min.x),
+				y: f64::from(viewport.min.y),
+				width: f64::from(viewport.width()),
+				height: f64::from(viewport.height()),
+				scale: 1.,
+				inset_x,
+				inset_y,
+			});
+			self.commands.drain(..).filter(|command| *command == update).count()
+		}
+
 		fn tooltip(&self) -> Option<TooltipContent> {
 			editor::frame(&self.ctx, |frame| frame.tooltip.clone())
 		}
@@ -332,27 +347,22 @@ mod tests {
 	}
 
 	#[test]
+	fn a_document_opened_after_none_was_shown_sends_the_viewport_again() {
+		let mut panel = Panel::new(Stores::default());
+		assert_eq!(panel.viewport_updates(17., 17.), 0, "unchanged while the document stays open");
+
+		panel.ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+		assert_eq!(panel.viewport_updates(17., 17.), 1);
+	}
+
+	#[test]
 	fn the_viewport_inset_counts_the_rulers_and_the_shelf_columns_past_the_first() {
 		let mut panel = Panel::new(Stores::default());
-		let inset_sent = |panel: &mut Panel, inset_x: f64, inset_y: f64| {
-			panel.pass(Vec::new());
-			let viewport = editor::frame(&panel.ctx, |frame| frame.viewport).expect("the panel lays out a viewport");
-			let update = Message::from(EditorCommand::UpdateViewport {
-				x: f64::from(viewport.min.x),
-				y: f64::from(viewport.min.y),
-				width: f64::from(viewport.width()),
-				height: f64::from(viewport.height()),
-				scale: 1.,
-				inset_x,
-				inset_y,
-			});
-			panel.commands.drain(..).filter(|command| *command == update).count() == 1
-		};
 		panel.stores.document.rulers_visible = false;
-		assert!(inset_sent(&mut panel, 0., 0.));
+		assert_eq!(panel.viewport_updates(0., 0.), 1);
 		panel.stores.document.rulers_visible = true;
-		assert!(inset_sent(&mut panel, 17., 17.));
+		assert_eq!(panel.viewport_updates(17., 17.), 1);
 		panel.stores.document.tool_shelf_layout = tools(20);
-		assert!(inset_sent(&mut panel, 49., 17.), "twenty tools need a second column");
+		assert_eq!(panel.viewport_updates(49., 17.), 1, "twenty tools need a second column");
 	}
 }
