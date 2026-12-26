@@ -1,3 +1,4 @@
+use crate::components::editor;
 use crate::components::layout::floating_menu::{self, RestoreClicks};
 use egui::{Context, Event, Id, InputOptions, Plugin, PointerState, Pos2, RawInput, Ui, WidgetRect};
 use graphite_desktop_ui_types::MULTICLICK_TIMEOUT;
@@ -121,7 +122,7 @@ pub(crate) fn any_waiting(ctx: &Context, events: &[Event]) -> bool {
 
 fn is_over(ctx: &Context, widget: Id, position: Pos2) -> bool {
 	let shown = ctx.viewport(|viewport| viewport.prev_pass.widgets.get(widget).copied());
-	shown.is_some_and(|widget| widget.interact_rect.contains(position) && ctx.layer_id_at(position) == Some(widget.layer_id))
+	shown.is_some_and(|widget| editor::covers(widget.interact_rect, position) && ctx.layer_id_at(position) == Some(widget.layer_id))
 }
 
 #[cfg(test)]
@@ -288,8 +289,10 @@ mod tests {
 	#[test]
 	fn a_release_just_outside_a_button_does_not_click_it() {
 		let mut harness = harness(Shown::default());
-		slide(&mut harness, pos2(318., 35.), pos2(321., 35.));
-		assert_eq!(harness.state().clicks, 0);
+		for just_outside in [321., BUTTON.max.x] {
+			slide(&mut harness, pos2(318., 35.), pos2(just_outside, 35.));
+			assert_eq!(harness.state().clicks, 0, "released at {just_outside}");
+		}
 
 		tap(&mut harness, PointerButton::Primary, BUTTON.center());
 		assert_eq!(harness.state().clicks, 1, "the next tap clicks again");
