@@ -38,7 +38,12 @@ pub(super) fn process_events(ui: &Ui, cx: &mut Cx, drag: &mut TabDrag, bar: &Tab
 		input
 			.events
 			.iter()
-			.filter(|event| matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. } | Event::Key { key: Key::Escape, pressed: true, .. }))
+			.filter(|event| {
+				matches!(
+					event,
+					Event::PointerMoved(_) | Event::PointerButton { .. } | Event::Key { key: Key::Escape, pressed: true, .. } | Event::WindowFocused(false)
+				)
+			})
 			.cloned()
 			.collect()
 	});
@@ -85,7 +90,7 @@ pub(super) fn process_events(ui: &Ui, cx: &mut Cx, drag: &mut TabDrag, bar: &Tab
 					output.context_menu_requested = bar.tabs.iter().position(|tab| tab.contains(pos));
 				}
 			}
-			Event::Key { .. } if drag.start.is_some() => end_drag(drag, store),
+			Event::Key { .. } | Event::WindowFocused(_) if drag.start.is_some() => end_drag(drag, store),
 			_ => {}
 		}
 	}
@@ -283,8 +288,81 @@ pub(super) fn calculate_insertion_index(drag: &mut TabDrag, bar: &TabBar) {
 
 #[cfg(test)]
 mod tests {
+	use super::super::PanelActions;
 	use super::*;
-	use egui::{pos2, vec2};
+	use crate::stores::Stores;
+	use egui::{Context, Modifiers, RawInput, pos2, vec2};
+	use graphite_editor::messages::portfolio::utility_types::PanelType;
+
+	#[test]
+	fn a_tab_drag_ends_without_a_drop_once_the_window_loses_focus() {
+		let props = PanelProps {
+			panel_id: 1,
+			is_document_panel: false,
+			panel_types: vec![PanelType::Layers],
+			tab_labels: Vec::new(),
+			tab_active_index: 0,
+			tab_close_buttons: false,
+			tab_min_widths: false,
+			begin_rename: None,
+			actions: PanelActions {
+				cross_panel_drop: true,
+				..Default::default()
+			},
+		};
+		let bar = TabBar {
+			props: &props,
+			group: Rect::from_min_size(Pos2::ZERO, vec2(300., 28.)),
+			tabs: Vec::new(),
+			buttons: Vec::new(),
+		};
+		let mut drag = TabDrag {
+			start: Some(DragStart {
+				tab_index: 0,
+				pointer: pos2(10., 10.),
+				is_group_drag: false,
+			}),
+			dragging: true,
+			..Default::default()
+		};
+		let panel_drag = PanelDragStore {
+			drag: Some(CrossPanelDrag {
+				source_panel_id: 1,
+				dragged_tabs: vec![PanelType::Layers],
+				source_tab_index: 0,
+				dragging_group: false,
+			}),
+			hover: Some(DragHover::Docking {
+				panel_id: 2,
+				edge: DockingEdge::Center,
+			}),
+		};
+		let mut stores = Stores { panel_drag, ..Default::default() };
+
+		let released = Event::PointerButton {
+			pos: pos2(500., 300.),
+			button: PointerButton::Primary,
+			pressed: false,
+			modifiers: Modifiers::NONE,
+		};
+		let input = RawInput {
+			events: vec![Event::WindowFocused(false), released],
+			..Default::default()
+		};
+		let mut output = PanelOutput::default();
+		Context::default()
+			.run_ui(input, |ui| {
+				let mut cx = Cx {
+					stores: &mut stores,
+					commands: &mut Vec::new(),
+				};
+				process_events(ui, &mut cx, &mut drag, &bar, None, &mut output);
+			})
+			.textures_delta
+			.clear();
+		assert!(output.cross_panel_dropped.is_none());
+		assert!(drag.start.is_none() && stores.panel_drag.drag.is_none());
+	}
 
 	#[test]
 	fn the_insertion_point_is_the_gap_nearest_the_pointer_and_at_least_2px_in() {
