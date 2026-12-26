@@ -5,7 +5,7 @@ use crate::utility_functions::menu_approach::{self, APPROACH_MOVES};
 use egui::class::{Classes, HasClasses};
 use egui::emath::GUI_ROUNDING;
 use egui::widget_style::{StyleArgs, WidgetState, WidgetStyle};
-use egui::{Area, Color32, Context, Frame, Id, Key, LayerId, Modifiers, Order, Painter, Plugin, PointerButton, Pos2, Rect, Shadow, Shape, Stroke, Ui, UiBuilder, Vec2, pos2};
+use egui::{Area, Color32, Context, Event, Frame, Id, Key, LayerId, Modifiers, Order, Painter, Plugin, PointerButton, Pos2, Rect, Shadow, Shape, Stroke, Ui, UiBuilder, Vec2, pos2};
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::MenuDirection;
 
 const PADDING: f32 = 8.;
@@ -598,29 +598,52 @@ fn outside(menus: &[Rect], pointer: Pos2, distance: f32) -> bool {
 }
 
 #[derive(Default)]
-struct RestoreClicks(Option<f64>);
+struct RestoreClicks {
+	duration: Option<f64>,
+	/// The press to cancel the click of, once it reaches the interface.
+	upcoming: Option<(PointerButton, Pos2)>,
+}
+
+impl RestoreClicks {
+	fn cancel(&mut self, ctx: &Context) {
+		self.duration
+			.get_or_insert_with(|| ctx.options_mut(|options| std::mem::replace(&mut options.input_options.max_click_duration, -1.)));
+	}
+}
 
 impl Plugin for RestoreClicks {
 	fn debug_name(&self) -> &'static str {
 		"RestoreClicks"
 	}
 
+	fn on_begin_pass(&mut self, ui: &mut Ui) {
+		let Some(upcoming) = self.upcoming else { return };
+		let is_upcoming = |event: &Event| matches!(event, &Event::PointerButton { pos, button, pressed: true, .. } if (button, pos) == upcoming);
+
+		if ui.input(|input| input.events.iter().any(is_upcoming)) {
+			self.upcoming = None;
+			self.cancel(ui.ctx());
+		}
+	}
+
 	fn on_end_pass(&mut self, ui: &mut Ui) {
 		let ctx = ui.ctx();
 		if !ctx.input(|input| input.pointer.any_down())
-			&& let Some(duration) = self.0.take()
+			&& let Some(duration) = self.duration.take()
 		{
 			ctx.options_mut(|options| options.input_options.max_click_duration = duration);
 		}
 	}
 }
 
+/// Cancels the click of the buttons that are down.
 pub(crate) fn cancel_click(ctx: &Context) {
-	let plugin = ctx.plugin_or_default::<RestoreClicks>();
-	let mut saved = plugin.lock();
-	if saved.0.is_none() {
-		saved.0 = Some(ctx.options_mut(|options| std::mem::replace(&mut options.input_options.max_click_duration, -1.)));
-	}
+	ctx.plugin_or_default::<RestoreClicks>().lock().cancel(ctx);
+}
+
+/// Cancels the click of a press that has yet to reach the interface, however many passes later it does.
+pub(crate) fn cancel_upcoming_click(ctx: &Context, button: PointerButton, position: Pos2) {
+	ctx.plugin_or_default::<RestoreClicks>().lock().upcoming = Some((button, position));
 }
 
 /// Whether the click that a release would now make was canceled, for what works out its clicks without egui.
@@ -642,7 +665,7 @@ fn tail_points(tip: Pos2, tail: &TailStyle) -> [Pos2; 3] {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use egui::{Event, vec2};
+	use egui::vec2;
 
 	const WINDOW: Rect = Rect::from_min_max(Pos2::ZERO, pos2(800., 600.));
 

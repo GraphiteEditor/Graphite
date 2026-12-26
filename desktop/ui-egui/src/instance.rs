@@ -3,6 +3,7 @@ use crate::components::floating_menus::context_menu;
 use crate::input::InputTranslator;
 use crate::managers::clipboard;
 use crate::managers::font_previews;
+use crate::managers::clicks::ClickRules;
 use crate::managers::input::{InputManager, capture_press};
 use crate::managers::press_hold::PressHold;
 use crate::renderer::Renderer;
@@ -30,6 +31,7 @@ fn context() -> Context {
 	ctx.add_font_provider(Arc::new(SystemFontProvider::new()));
 	theme::register(&ctx);
 	font_previews::install(&ctx);
+	ctx.add_plugin(ClickRules::default());
 	ctx.all_styles_mut(|style| {
 		style.spacing.item_spacing = egui::Vec2::ZERO;
 		style.interaction.interact_radius = 0.;

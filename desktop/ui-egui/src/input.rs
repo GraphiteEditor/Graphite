@@ -249,7 +249,7 @@ fn modifier_of_key(key: &Key) -> ModifierKeys {
 	}
 }
 
-fn egui_button(button: MouseButton) -> Option<PointerButton> {
+pub(crate) fn egui_button(button: MouseButton) -> Option<PointerButton> {
 	match button {
 		MouseButton::Left => Some(PointerButton::Primary),
 		MouseButton::Right => Some(PointerButton::Secondary),

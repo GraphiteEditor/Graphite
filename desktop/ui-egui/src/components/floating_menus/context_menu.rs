@@ -2,7 +2,7 @@ use crate::components::editor::{self, Cx, keep_state, take_state};
 use crate::components::floating_menus::menu_list::{self, MenuListProps};
 use crate::components::layout::floating_menu;
 use crate::components::widgets::widget_span::WidgetRef;
-use crate::input::Translated;
+use crate::input::{Translated, egui_button};
 use crate::stores::context_menu::{ContextMenuStore, menu_button};
 use crate::stores::dropdown_menus;
 use egui::{Context, Id, LayerId, Pos2, Rect, Ui, Vec2};
@@ -87,8 +87,12 @@ pub(crate) fn handle(ctx: &Context, store: &mut ContextMenuStore, event: &Transl
 	} else {
 		LayerId::background()
 	};
-	if editor::frame(ctx, |frame| store.handle(event, &frame.context_menus, &frame.spawners, top_layer, commands)) {
-		floating_menu::cancel_click(ctx);
+	let on_its_button = editor::frame(ctx, |frame| store.handle(event, &frame.context_menus, &frame.spawners, top_layer, commands));
+	if on_its_button
+		&& let Translated::PointerPressed { position, button, .. } = event
+		&& let Some(button) = egui_button(*button)
+	{
+		floating_menu::cancel_upcoming_click(ctx, button, *position);
 	}
 }
 

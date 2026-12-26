@@ -1,3 +1,4 @@
+pub(crate) mod clicks;
 pub(crate) mod clipboard;
 pub(crate) mod drag_toggle;
 pub(crate) mod font_previews;
