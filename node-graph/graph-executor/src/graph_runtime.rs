@@ -1,3 +1,4 @@
+use crate::running::Running;
 use crate::{DocumentOverlay, GraphExecutor, GraphHandle, Graphs, HostValues, NodeErrorTrace, NodeKey, NodePaths, Wrapping};
 use core_types::registry::Any;
 use core_types::{Context, ContextFeatures, NodeError, Poll, SourceId};
@@ -160,6 +161,7 @@ impl GraphExecutor for GraphRuntimeExecutor {
 
 	fn execute(&self, graph: &GraphHandle, context: Context<'static>) -> Result<Poll<TaggedValue>, Box<dyn Error>> {
 		let (runtime, document) = self.compiled_document(graph).ok_or("The graph is not compiled")?;
+		let _running = Running::start();
 		runtime.execute(document, &context).map_err(|error| format!("{error}").into())
 	}
 
@@ -224,6 +226,7 @@ impl GraphExecutor for GraphRuntimeExecutor {
 
 	fn evaluate(&self, graph: &GraphHandle, node: NodeKey, context: &Context<'static>) -> Option<Poll<Any>> {
 		let (runtime, document, node) = self.node(graph, node)?;
+		let _running = Running::start();
 		runtime.evaluate_unrecorded(document, node, context).ok()
 	}
 

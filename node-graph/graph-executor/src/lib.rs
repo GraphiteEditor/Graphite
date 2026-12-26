@@ -4,11 +4,13 @@
 mod graph_runtime;
 mod legacy;
 mod overlay;
+mod running;
 
 pub use graph_runtime::GraphRuntimeExecutor;
 pub use graphene_compiler_executor::{HostValues, Wrapping};
 pub use legacy::LegacyGraphExecutor;
 pub use overlay::DocumentOverlay;
+pub use running::stopped_while_running;
 
 use core_types::registry::Any;
 use core_types::{Context, ContextFeatures, NodeError, Poll, SourceId};

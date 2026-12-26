@@ -1,9 +1,29 @@
 import init from "/wrapper/pkg/graphite_wasm_wrapper";
 import wasmBinaryUrl from "/wrapper/pkg/graphite_wasm_wrapper_bg.wasm?url";
 
-// Initializes the editor's Wasm module, rejoining the parts that CI deployments split the binary into
-// to fit under the single-file size limit (see `wasmSplitting` in `vite.config.ts`)
+let stackPointer: WebAssembly.Global | undefined = undefined;
+let emptyStackPointer = 0;
+
 export async function initWasm() {
+	const wasm = await loadWasm();
+
+	if ("__stack_pointer" in wasm && wasm.__stack_pointer instanceof WebAssembly.Global) {
+		stackPointer = wasm.__stack_pointer;
+		emptyStackPointer = stackPointer.value;
+	}
+
+	return wasm;
+}
+
+// Reclaims the stack memory of Wasm code that an error stopped, which nothing else does since the error doesn't unwind Wasm's own stack.
+// This must only be called while no Wasm code is running, as its memory would be overwritten.
+export function resetWasmStack() {
+	if (stackPointer) stackPointer.value = emptyStackPointer;
+}
+
+// Loads the editor's Wasm module, rejoining the parts that CI deployments split the binary into
+// to fit under the single-file size limit (see `wasmSplitting` in `vite.config.ts`)
+async function loadWasm() {
 	if (__WASM_PART_COUNT__ <= 1 && __WASM_SIZE__ === 0) return init();
 
 	const partUrls = __WASM_PART_COUNT__ <= 1 ? [wasmBinaryUrl] : Array.from({ length: __WASM_PART_COUNT__ }, (_, index) => wasmBinaryUrl.replace(/\.wasm$/, `-part${index}.wasm`));

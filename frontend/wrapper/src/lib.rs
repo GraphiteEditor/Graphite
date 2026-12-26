@@ -63,26 +63,8 @@ pub fn panic_hook(info: &panic::PanicHookInfo) {
 
 	// Node graph panics can only originate here when the node graph runs inside this wasm module
 	#[cfg(feature = "editor")]
-	{
-		// V8 records only 10 frames by default, too few to reach the node frame beneath the panic machinery
-		let previous_stack_trace_limit = js_sys::Error::stack_trace_limit();
-		js_sys::Error::set_stack_trace_limit(&f64::INFINITY.into());
-		let backtrace = Error::new("stack").stack().to_string();
-		js_sys::Error::set_stack_trace_limit(&previous_stack_trace_limit);
-
-		if backtrace.contains("DynAnyNode") {
-			log::error!("Node graph evaluation panicked {info}");
-
-			// When the graph panics, the node runtime lock may not be released properly
-			#[cfg(not(feature = "native"))]
-			if NODE_RUNTIME.try_lock().is_none() {
-				unsafe { NODE_RUNTIME.force_unlock() };
-			}
-
-			wrapper(|wrapper| wrapper.send_frontend_message_to_js(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Panic }));
-
-			return;
-		}
+	if recover_stopped_graph(&info) {
+		return;
 	}
 
 	EDITOR_HAS_CRASHED.store(true, Ordering::SeqCst);
@@ -95,6 +77,39 @@ pub fn panic_hook(info: &panic::PanicHookInfo) {
 	}
 }
 
+/// If a graph was running when it was stopped, let the editor continue without its result. Returns whether that was the case.
+#[cfg(feature = "editor")]
+fn recover_stopped_graph(reason: &str) -> bool {
+	if !editor::node_graph_executor::stopped_while_running() {
+		return false;
+	}
+
+	log::error!("Node graph evaluation stopped: {reason}");
+
+	// The node runtime's lock isn't released when the graph is stopped
+	#[cfg(not(feature = "native"))]
+	if NODE_RUNTIME.try_lock().is_none() {
+		unsafe { NODE_RUNTIME.force_unlock() };
+	}
+
+	wrapper(|wrapper| wrapper.send_frontend_message_to_js(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Panic }));
+	true
+}
+
+/// Report an error caught by the frontend that may have stopped a running graph without a panic or a trap, as overflowing the call stack does.
+/// Returns whether it did.
+#[wasm_bindgen(js_name = reportUncaughtError)]
+pub fn report_uncaught_error(reason: String) -> bool {
+	#[cfg(feature = "editor")]
+	return recover_stopped_graph(&reason);
+
+	#[cfg(not(feature = "editor"))]
+	{
+		drop(reason);
+		false
+	}
+}
+
 /// Report a Wasm trap caught by the frontend. Returns whether the frontend should show the crash dialog, which is not the
 /// case for the trap that ends a panic or once the editor has crashed.
 #[wasm_bindgen(js_name = reportTrap)]
@@ -102,6 +117,11 @@ pub fn report_trap() -> bool {
 	if PANIC_TRAP_PENDING.swap(false, Ordering::SeqCst) {
 		return false;
 	}
+
+	// The whole editor is taken to have crashed even if a graph was running, since running out of memory would only happen again
+	#[cfg(feature = "editor")]
+	let _ = editor::node_graph_executor::stopped_while_running();
+
 	!EDITOR_HAS_CRASHED.swap(true, Ordering::SeqCst)
 }
 
@@ -148,19 +168,6 @@ fn send_panic_dialog_deferred(panic_info: String) {
 #[cfg(feature = "native")]
 fn send_panic_dialog_deferred(_panic_info: String) {
 	// Native builds do not use `setTimeout`, so just log the failure in the caller's context.
-}
-
-#[wasm_bindgen]
-extern "C" {
-	/// The JavaScript `Error` type
-	#[derive(Clone, Debug)]
-	pub type Error;
-
-	#[wasm_bindgen(constructor)]
-	pub fn new(msg: &str) -> Error;
-
-	#[wasm_bindgen(structural, method, getter)]
-	fn stack(error: &Error) -> String;
 }
 
 /// Logging to the JS console
