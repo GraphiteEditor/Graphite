@@ -105,10 +105,12 @@ pub(crate) fn scroll_to_dragged_caret(ui: &Ui, output: &TextEditOutput) {
 /// How much of a page the caret moves by, which leaves some of what was in view to go on from.
 const PAGE_MOVED: f32 = 0.875;
 
-/// Has Page Up and Page Down move the caret by a page, by way of the arrow keys, which is all that egui moves it by.
+/// Has Page Up and Page Down move the caret by a page, by way of the arrow keys, which is all that egui moves it by. The scroll area has to follow.
 pub(crate) fn move_by_pages(ui: &Ui, page_height: f32, line_height: f32) {
 	// On a Mac, these keys scroll and leave the caret where it is
 	if cfg!(target_os = "macos") {
+		let pages = ui.input(|input| f32::from(input.key_pressed(Key::PageUp)) - f32::from(input.key_pressed(Key::PageDown)));
+		ui.scroll_with_delta(vec2(0., pages * page_height * PAGE_MOVED));
 		return;
 	}
 
