@@ -38,6 +38,8 @@ pub(crate) struct FrameState {
 	pub tooltip: Option<TooltipContent>,
 	pub text_field_selection: Option<String>,
 	pub text_field_focused: bool,
+	/// Whether F2 opens a text field to rename a layer, which gets the keys pressed after it.
+	pub renames_on_f2: bool,
 	pub text_tool_input: Option<(Rect, String)>,
 	pub spawners: Vec<Spawner>,
 	pub open_dropdown_menus: usize,

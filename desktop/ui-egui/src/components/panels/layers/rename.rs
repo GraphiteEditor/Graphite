@@ -50,14 +50,47 @@ pub(super) fn start_editing(state: &mut LayersState, styles: &Styles, id: Id, li
 	});
 }
 
+/// Which layer F2 renames.
+pub(super) fn layer_to_rename(state: &LayersState) -> Option<usize> {
+	if state.editing.is_some() || state.pending_edit.is_some() {
+		return None;
+	}
+	state.layers.iter().position(|layer| layer.selected)
+}
+
 pub(super) fn handle_layer_panel_key_down(ui: &Ui, state: &mut LayersState) {
-	if state.editing.is_some() || ui.ctx().text_edit_focused() {
+	if ui.ctx().text_edit_focused() {
 		return;
 	}
+	let Some(layer) = layer_to_rename(state) else { return };
 
-	if let Some(selected_layer) = state.layers.iter().position(|layer| layer.selected) {
-		state.pending_edit = Some((selected_layer, EditingKind::Layer));
+	let pressed = ui.ctx().input_mut(|input| {
+		let is_rename_key = |event: &Event| matches!(event, Event::Key { key: Key::F2, pressed: true, .. });
+		let Some(position) = input.events.iter().position(is_rename_key) else { return false };
+
+		// The field opens in this same frame, where it's only meant to get what was typed after the key
+		let after = input.events.split_off(position);
+		input.events.retain(|event| !is_typing(event));
+		input.events.extend(after);
+		true
+	});
+	if pressed {
+		state.pending_edit = Some((layer, EditingKind::Layer));
 	}
+}
+
+/// Whether a layer's rename has begun but can't show its field until the details of its row arrive.
+fn awaiting_field(state: &LayersState) -> bool {
+	state.editing.as_ref().is_some_and(|editing| !editing.started && editing.kind == EditingKind::Layer)
+}
+
+/// Keeps what is typed for a rename field that has yet to open, giving whether one has.
+pub(super) fn hold_keys_for_field(ui: &Ui, state: &mut LayersState) -> bool {
+	if awaiting_field(state) {
+		state.held_keys = ui.ctx().input_mut(|input| take_typing(input, 0));
+		return true;
+	}
+	state.pending_edit.is_some()
 }
 
 fn is_typing(event: &Event) -> bool {

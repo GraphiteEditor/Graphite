@@ -464,12 +464,34 @@ mod tests {
 	}
 
 	#[test]
+	fn only_what_is_typed_after_f2_in_the_same_frame_goes_in_the_name() {
+		let mut harness = panel("First");
+		harness.input_mut().events.extend([typed("v"), key_down(Key::F2), typed("New")]);
+		harness.step();
+		assert_eq!(harness.get_by_role(Role::TextInput).value().as_deref(), Some("New"));
+	}
+
+	#[test]
+	fn what_is_typed_while_a_layers_details_are_on_their_way_goes_in_its_name_once_they_arrive() {
+		let mut harness = panel("First");
+		let details = harness.state_mut().stores.portfolio.layer_cache.remove(&NodeId(1)).expect("the layer is listed");
+		for event in [key_down(Key::F2), typed("Ne"), typed("w")] {
+			harness.event(event);
+			harness.step();
+			assert!(harness.query_by_role(Role::TextInput).is_none());
+			assert!(takes_keys(&harness));
+		}
+
+		harness.state_mut().stores.portfolio.layer_cache.insert(details.id, details);
+		harness.step();
+		assert_eq!(harness.get_by_role(Role::TextInput).value().as_deref(), Some("New"));
+	}
+
+	#[test]
 	fn moving_to_the_next_layer_in_the_frame_a_rename_opens_goes_there() {
 		let mut harness = panel("First");
-		for key in [Key::F2, Key::ArrowDown] {
-			harness.key_down(key);
-			harness.step();
-		}
+		harness.input_mut().events.extend([key_down(Key::F2), key_down(Key::ArrowDown)]);
+		harness.step();
 		harness.step();
 		assert_eq!(harness.get_by_role(Role::TextInput).value().as_deref(), Some("Second"));
 		assert!(takes_keys(&harness));

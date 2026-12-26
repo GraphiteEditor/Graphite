@@ -250,7 +250,11 @@ impl InputManager {
 				if down && name == "Escape" && frame.pointer_locked {
 					return;
 				}
-				if !should_redirect_keyboard_event(&name, modifiers, stores, frame) {
+				let redirected = should_redirect_keyboard_event(&name, modifiers, stores, frame);
+				if down && name == "F2" {
+					frame.text_field_focused |= frame.renames_on_f2;
+				}
+				if !redirected {
 					if down && stores.dialog.visible && name == "Escape" && frame.open_floating_menus <= 1 && !frame.text_field_focused && !frame.escape_cancels_press {
 						send(EditorCommand::OnDialogDismiss {});
 					}
@@ -677,6 +681,26 @@ mod tests {
 		assert!(held_after(key(true, ModifierKeys::META_OR_COMMAND)));
 		assert!(held_after(Translated::PointerLeft));
 		assert!(!held_after(key(false, ModifierKeys::empty())));
+	}
+
+	#[test]
+	fn a_key_pressed_after_f2_goes_to_the_rename_it_begins_rather_than_the_editor() {
+		let reaches_editor = |renames_on_f2| {
+			let mut frame = FrameState { renames_on_f2, ..Default::default() };
+			["F2", "Delete"].map(|name| {
+				let key = Translated::Key {
+					name: Some(name.into()),
+					down: true,
+					repeat: false,
+					modifiers: ModifierKeys::empty(),
+				};
+				let mut commands = Vec::new();
+				InputManager::default().handle(key, 0., &Stores::default(), &mut frame, &mut commands);
+				!commands.is_empty()
+			})
+		};
+		assert_eq!(reaches_editor(true), [true, false]);
+		assert_eq!(reaches_editor(false), [true, true], "with no layer to rename");
 	}
 
 	const BUTTON: Rect = Rect::from_min_max(pos2(0., 0.), pos2(32., 32.));

@@ -24,7 +24,7 @@ use chain_drag::{ChainDragState, ChainDrop};
 use click::LastClick;
 use drag::{DraggingData, InternalDragState, abort_drags, dragging_pointer_move};
 use egui::emath::GuiRounding;
-use egui::{CursorIcon, Event, Id, Key, Pos2, Rect, Ui, pos2};
+use egui::{CursorIcon, Event, Id, Pos2, Rect, Ui, pos2};
 use graph_craft::document::NodeId;
 use graphite_wasm_wrapper::EditorCommand;
 use hover::{clipping_hover, offer_tooltip, update_hover};
@@ -32,7 +32,7 @@ use input::{DragToggleGroup, FrameInput, drag_toggle_ended, process_events};
 use layout::{ListFrame, lay_out_list};
 use listing::{LayerListingInfo, rebuild_layer_hierarchy, update_rendered_rows, update_scroll};
 use paint::Textures;
-use rename::{Editing, EditingKind, handle_layer_panel_key_down, start_editing};
+use rename::{Editing, EditingKind, handle_layer_panel_key_down, hold_keys_for_field, layer_to_rename, start_editing};
 use rows::show_list;
 use std::collections::HashSet;
 use style::Styles;
@@ -158,6 +158,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	rebuild_layer_hierarchy(&mut state, cx, &styles);
 	let pixels_per_point = ui.pixels_per_point();
 	let shown_scroll_top = state.scroll_top.round_to_pixels(pixels_per_point);
+	handle_layer_panel_key_down(ui, &mut state);
 	if let Some((row, kind)) = state.pending_edit.take() {
 		start_editing(&mut state, &styles, id, list_area, row, kind);
 	}
@@ -166,10 +167,6 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 		state.hover_paused_by_scroll = true;
 	}
 	update_rendered_rows(&mut state, cx, style, list_area);
-
-	if ui.input(|input| input.key_pressed(Key::F2)) {
-		handle_layer_panel_key_down(ui, &mut state);
-	}
 
 	let bottom_bar_layout = lay_out_bottom_bar(ui, cx, &mut state, style, bottom_bar);
 
@@ -226,10 +223,11 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	if state.auto_scroller.running() || state.pending_edit.is_some() {
 		ui.ctx().request_repaint();
 	}
+	let field_opening = hold_keys_for_field(ui, &mut state);
 	editor::frame(ui.ctx(), |frame| {
 		frame.abortable_drag |= state.dragging();
-		// The rename's text field opens in the next frame, but already takes the keys pressed until then
-		frame.text_field_focused |= state.pending_edit.is_some();
+		frame.text_field_focused |= field_opening;
+		frame.renames_on_f2 = layer_to_rename(&state).is_some();
 	});
 	keep_mounted(ui, id, state);
 }
