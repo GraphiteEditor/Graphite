@@ -93,6 +93,8 @@ mod tests {
 		assert_eq!(ago(3. * 3600.), "3 h ago");
 		assert_eq!(ago(30. * 3600.), "yesterday");
 		assert_eq!(ago(4. * 86400.), "4 days ago");
-		assert!(ago(8. * 86400.).contains("01"), "the date in 2001");
+
+		let date = DateTime::from_timestamp_millis(now as i64 - 8 * 86_400_000).unwrap();
+		assert_eq!(ago(8. * 86400.), short_date(date.with_timezone(&Local)));
 	}
 }

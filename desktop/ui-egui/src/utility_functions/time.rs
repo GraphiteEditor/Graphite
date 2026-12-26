@@ -15,6 +15,12 @@ pub(crate) fn short_date(date: DateTime<Local>) -> String {
 
 #[cfg(target_os = "windows")]
 fn system_short_date(date: DateTime<Local>) -> Option<String> {
+	// A null name means the user's default locale
+	short_date_in_locale(windows::core::PCWSTR::null(), date)
+}
+
+#[cfg(target_os = "windows")]
+fn short_date_in_locale(locale: windows::core::PCWSTR, date: DateTime<Local>) -> Option<String> {
 	use windows::Win32::Foundation::SYSTEMTIME;
 	use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx};
 	use windows::core::PCWSTR;
@@ -28,9 +34,8 @@ fn system_short_date(date: DateTime<Local>) -> Option<String> {
 		..Default::default()
 	};
 
-	// A null locale name means the user's default locale
 	let mut buffer = [0_u16; BUFFER_LENGTH];
-	let length_with_terminator = unsafe { GetDateFormatEx(PCWSTR::null(), DATE_SHORTDATE, Some(&system_time), PCWSTR::null(), Some(&mut buffer), PCWSTR::null()) };
+	let length_with_terminator = unsafe { GetDateFormatEx(locale, DATE_SHORTDATE, Some(&system_time), PCWSTR::null(), Some(&mut buffer), PCWSTR::null()) };
 
 	let length = usize::try_from(length_with_terminator).ok()?.checked_sub(1)?;
 	String::from_utf16(buffer.get(..length)?).ok()
@@ -61,21 +66,17 @@ fn system_short_date(_: DateTime<Local>) -> Option<String> {
 	None
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 mod tests {
 	use super::*;
 	use chrono::TimeZone;
+	use windows::core::w;
 
 	#[test]
-	fn a_short_date_holds_the_day_and_the_year() {
+	fn a_short_date_follows_the_locale() {
 		let date = Local.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).single().expect("noon is never skipped or repeated");
-		let written = short_date(date);
-		assert!(written.contains("25") && written.contains("26"), "{written}");
-	}
-
-	#[cfg(target_os = "windows")]
-	#[test]
-	fn windows_formats_the_date() {
-		assert!(system_short_date(Local::now()).is_some_and(|date| !date.is_empty()));
+		assert_eq!(short_date_in_locale(w!("de-DE"), date).as_deref(), Some("25.12.2026"));
+		assert_eq!(short_date_in_locale(w!("ja-JP"), date).as_deref(), Some("2026/12/25"));
+		assert!(system_short_date(date).is_some_and(|date| !date.is_empty()), "the user's own locale");
 	}
 }

@@ -221,6 +221,7 @@ impl Widget for ImageLabel<'_> {
 mod tests {
 	use super::*;
 	use crate::components::layout::place;
+	use egui::TextureId;
 	use egui_kittest::Harness;
 	use image::{GrayImage, ImageFormat, Luma, RgbaImage};
 
@@ -307,10 +308,21 @@ mod tests {
 
 	#[test]
 	fn only_the_size_shown_is_uploaded() {
-		let harness = drawn_at(1.);
-		let textures = harness.ctx.tex_manager();
-		let textures = textures.read();
-		let uploaded: Vec<[usize; 2]> = textures.allocated().filter(|(_, texture)| texture.name.starts_with("data:")).map(|(_, texture)| texture.size).collect();
+		let label = Props::new(format!("data:image/png;base64,{}", STANDARD.encode(png(RgbaImage::new(200, 100)))));
+		let ctx = egui::Context::default();
+		ctx.set_fonts(theme::font_definitions());
+		theme::register(&ctx);
+
+		let mut uploaded = Vec::new();
+		for _ in 0..3 {
+			let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+				let rect = Rect::from_min_size(pos2(10., 10.), vec2(100., 50.));
+				place(ui, rect, |ui| ui.add(ImageLabel::new(Id::unique("image_label"), &label, 0)));
+			});
+			let textures = output.textures_delta.set.iter().filter(|(id, _)| **id != TextureId::default());
+			uploaded.extend(textures.flat_map(|(_, deltas)| deltas.iter().map(|delta| delta.image.size())));
+			output.textures_delta.clear();
+		}
 		assert_eq!(uploaded, [[100, 50]]);
 	}
 
