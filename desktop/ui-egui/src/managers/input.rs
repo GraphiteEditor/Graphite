@@ -119,7 +119,11 @@ impl InputManager {
 					return;
 				}
 				let in_floating_menu = frame.in_floating_menu(position);
-				if !in_floating_menu && let Some(panel) = frame.panels.iter().find(|panel| panel.body.contains(position)).and_then(|panel| panel.active) {
+				let toggles_visibility = button == MouseButton::Middle && frame.middle_press_targets.iter().any(|target| target.contains(position));
+				if !in_floating_menu
+					&& !toggles_visibility
+					&& let Some(panel) = frame.panels.iter().find(|panel| panel.body.contains(position)).and_then(|panel| panel.active)
+				{
 					send(EditorCommand::SetActivePanel { panel: format!("{panel:?}") });
 				}
 				if observe_only {
@@ -438,10 +442,12 @@ impl ShakeDetector {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::stores::panel_drag::PanelBounds;
 	use egui::{Id, Rect, pos2};
 	use graphite_editor::messages::input_mapper::utility_types::pointer::MouseKeys;
 	use graphite_editor::messages::layout::utility_types::layout_widget::LayoutTarget;
 	use graphite_editor::messages::portfolio::document::rulers::RulerPart;
+	use graphite_editor::messages::portfolio::utility_types::PanelType;
 
 	fn frame_with_rulers() -> FrameState {
 		FrameState {
@@ -496,6 +502,35 @@ mod tests {
 	fn a_press_on_a_ruler_with_another_button_does_not_reach_the_editor() {
 		assert!(press(pos2(100., 8.), MouseButton::Right).is_empty());
 		assert!(press(pos2(8., 8.), MouseButton::Middle).is_empty());
+	}
+
+	#[test]
+	fn a_middle_press_that_toggles_visibility_leaves_the_active_panel_alone() {
+		let activated = |button| {
+			let body = Rect::from_min_size(Pos2::ZERO, vec2(200., 200.));
+			let mut frame = FrameState {
+				panels: vec![PanelBounds {
+					panel_id: 0,
+					body,
+					tab_bar: None,
+					active: Some(PanelType::Layers),
+				}],
+				middle_press_targets: vec![Rect::from_min_size(Pos2::ZERO, vec2(24., 24.))],
+				..Default::default()
+			};
+			let pressed = Translated::PointerPressed {
+				position: pos2(8., 8.),
+				button,
+				buttons: mouse_key(button),
+				modifiers: ModifierKeys::empty(),
+				observe_only: false,
+			};
+			let mut commands = Vec::new();
+			InputManager::default().handle(pressed, 0., &Stores::default(), &mut frame, &mut commands);
+			!commands.is_empty()
+		};
+		assert!(activated(MouseButton::Left));
+		assert!(!activated(MouseButton::Middle));
 	}
 
 	const BUTTON: Rect = Rect::from_min_max(pos2(0., 0.), pos2(32., 32.));

@@ -93,6 +93,10 @@ impl LayersState {
 		self.editing.is_none() && self.pending_edit.is_none()
 	}
 
+	fn middle_drag_toggling(&self) -> bool {
+		self.drag_toggle.active_group() == Some(DragToggleGroup::ChainVisibility)
+	}
+
 	fn dragging(&self) -> bool {
 		self.internal_drag_state.as_ref().is_some_and(|drag| drag.active) || self.chain_drag_state.as_ref().is_some_and(|drag| drag.active)
 	}
@@ -163,14 +167,19 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	{
 		let frame = lay_out_list(ui, &state, &styles, &layer_cache, list_area, bottom_bar_layout);
 
+		let middle_press_targets = frame.middle_press_targets();
+		editor::frame(ui.ctx(), |frame| frame.middle_press_targets.extend(middle_press_targets));
+
 		process_events(&mut state, cx, &frame, &input);
 		if scrolled_by_auto_scroller && let Some(pointer) = state.last_drag_pointer {
 			dragging_pointer_move(&mut state, cx, &frame, pointer);
 		}
 		if !input.primary_down {
 			abort_drags(&mut state);
-			let engaged = state.drag_toggle.cancel();
-			drag_toggle_ended(cx, engaged);
+			if !(state.middle_drag_toggling() && input.middle_down && input.focused) {
+				let engaged = state.drag_toggle.cancel();
+				drag_toggle_ended(cx, engaged);
+			}
 		}
 
 		let target = input.pointer.map_or(Target::Outside, |pointer| frame.target_at(pointer));

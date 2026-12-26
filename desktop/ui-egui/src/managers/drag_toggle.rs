@@ -46,6 +46,15 @@ impl<T: Copy + PartialEq, G: Copy + PartialEq> DragToggle<T, G> {
 		true
 	}
 
+	/// Engages on the press itself, rather than once the pointer reaches another member. The caller toggles the source.
+	pub(crate) fn press_engaged(&mut self, target: T, member: Member<G>) {
+		self.press(target, Some(member));
+		if let Some(pressed) = &mut self.pressed {
+			pressed.engaged = true;
+			pressed.visited.push(target);
+		}
+	}
+
 	pub(crate) fn engaged(&self) -> bool {
 		self.pressed.as_ref().is_some_and(|pressed| pressed.engaged)
 	}
@@ -96,6 +105,20 @@ impl<T: Copy + PartialEq, G: Copy + PartialEq> DragToggle<T, G> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_press_that_engages_at_once_toggles_each_matching_member_the_pointer_enters_once() {
+		let mut toggle = DragToggle::default();
+		let buttons = states([true, false, true]);
+
+		toggle.press_engaged(0, buttons(0).unwrap());
+		assert!(toggle.engaged());
+		assert!(toggle.enter(0, &buttons).is_empty(), "the press already toggled the source");
+		assert!(toggle.enter(1, &buttons).is_empty(), "it was already hidden");
+		assert_eq!(toggle.enter(2, &buttons), [2]);
+		assert!(toggle.enter(2, &buttons).is_empty());
+		assert!(toggle.release());
+	}
 
 	const GROUP: u8 = 0;
 
