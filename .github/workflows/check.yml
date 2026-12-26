@@ -171,6 +171,21 @@ jobs:
       - name: 🦀 Fetch Rust dependencies
         run: cargo fetch --locked
 
+      # The desktop app embeds these, which `cargo run desktop` would otherwise download for it
+      - name: 🔤 Download the desktop app's fonts and icons
+        run: |
+          download() {
+            mkdir -p "$2"
+            grep -v '^$' "$1" | paste -d ' ' - - | while read -r url sha256; do
+              curl --fail --silent --show-error --location --retry 3 --output archive.tgz "$url"
+              echo "$sha256  archive.tgz" | sha256sum --check
+              tar --extract --gzip --file archive.tgz --strip-components 1 --directory "$2"
+              rm archive.tgz
+            done
+          }
+          download desktop/ui-egui/.assets desktop/ui-egui/assets
+          download .branding branding
+
       - name: 🧪 Run Rust tests
         env:
           # `--cfg=web_sys_unstable_apis` mirrors the `[build]` section of `.cargo/config.toml`
@@ -179,12 +194,18 @@ jobs:
           WGPU_BACKEND: vulkan
           # Tests in `node-docs` and `editor-message-tree` write the website's generated files here, reusing this build of the editor
           WEBSITE_GENERATED_DIRECTORY: ${{ github.workspace }}/website/generated
-        # The desktop crates need CEF, and `third-party-licenses` only pulls it in through its `desktop` feature, so it runs on its own without `--all-features`
+        # `--all-features` brings in CEF for the excluded desktop crates and `third-party-licenses`, so the desktop app is checked and the latter tested without it
+        # The desktop app embeds a generated list of licenses, for which an empty file will do when only checking
         run: >-
           cargo test --workspace --all-features
-          --exclude 'graphite-desktop*'
+          --exclude graphite-desktop
+          --exclude graphite-desktop-bundle
+          --exclude 'graphite-desktop-platform-*'
+          --exclude graphite-desktop-ui-cef
           --exclude third-party-licenses
           && cargo test --package third-party-licenses
+          && touch desktop/third-party-licenses.txt.xz
+          && cargo check --tests --package graphite-desktop --no-default-features --features ui_egui
 
       # The website's builds download these from master's latest run, rather than compiling the editor themselves
       - name: 📤 Upload the website's generated files
