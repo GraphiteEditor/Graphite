@@ -303,6 +303,11 @@ mod test_eyedropper {
 	const BLUE: [u8; 4] = [0, 0, 255, 255];
 	const TRANSPARENT: [u8; 4] = [0; 4];
 
+	/// Whether the color is one of the checkerboard's, which shows wherever there's no artwork.
+	fn is_checkerboard(color: [u8; 4]) -> bool {
+		[[255; 4], [204, 204, 204, 255]].contains(&color)
+	}
+
 	/// A sampled image, with the working color it sets.
 	type Sample = (EyedropperPreviewImage, Option<PrimarySecondary>);
 
@@ -486,7 +491,11 @@ mod test_eyedropper {
 			.iter()
 			.filter_map(|(image, choice)| Some((center(image), (*choice)?)))
 			.collect();
-		assert_eq!(picks, [(BLUE, PrimarySecondary::Primary), (TRANSPARENT, PrimarySecondary::Secondary)]);
+		let [(first, PrimarySecondary::Primary), (second, PrimarySecondary::Secondary)] = picks[..] else {
+			panic!("expected two picks, got {picks:?}")
+		};
+		assert_eq!(first, BLUE);
+		assert!(is_checkerboard(second), "{second:?}");
 	}
 
 	#[tokio::test]
@@ -497,20 +506,24 @@ mod test_eyedropper {
 
 				let case = format!("{render_mode:?} at {scale}x");
 
+				let inside = center(&preview_at(&mut editor, &spawner, 40., 40.).await);
 				// Outline mode draws the rectangle's edges alone
-				let inside = if render_mode == RenderMode::Outline { TRANSPARENT } else { BLUE };
-				assert_eq!(center(&preview_at(&mut editor, &spawner, 40., 40.).await), inside, "{case}, inside");
-				assert_eq!(center(&preview_at(&mut editor, &spawner, 80., 40.).await), TRANSPARENT, "{case}, outside");
+				let shows_fill = render_mode != RenderMode::Outline;
+				assert!(if shows_fill { inside == BLUE } else { is_checkerboard(inside) }, "{case}, inside: {inside:?}");
+				let outside = center(&preview_at(&mut editor, &spawner, 80., 40.).await);
+				assert!(is_checkerboard(outside), "{case}, outside: {outside:?}");
 
 				// Pixel Preview shows the edge within one of the document's pixels, at least half of which is covered from 2 pixels in
 				let edge = if render_mode == RenderMode::PixelPreview { 22. } else { 20. };
-				assert_ne!(center(&preview_at(&mut editor, &spawner, edge, 40.).await), TRANSPARENT, "{case}, on the edge");
+				let on_edge = center(&preview_at(&mut editor, &spawner, edge, 40.).await);
+				assert!(!is_checkerboard(on_edge), "{case}, on the edge: {on_edge:?}");
 
 				// The preview is transparent past the viewport's edges
-				for corner in [0., 100.] {
+				for (corner, outward) in [(0., -1), (100., 1)] {
 					let image = preview_at(&mut editor, &spawner, corner, corner).await;
 					assert_eq!((image.width, image.height), (11, 11));
-					assert!(image.data.iter().all(|&byte| byte == 0), "{case}, at the corner ({corner}, {corner})");
+					assert!(is_checkerboard(center(&image)), "{case}, at the corner ({corner}, {corner})");
+					assert_eq!(pixel_from_center(&image, 5 * outward, 5 * outward), TRANSPARENT, "{case}, past the corner ({corner}, {corner})");
 				}
 			}
 		}
@@ -549,7 +562,7 @@ mod test_eyedropper {
 		}
 		let previews = finish_sampling(&mut editor, &spawner).await;
 		let previewed: Vec<_> = previews.iter().map(|(image, _)| center(image)).collect();
-		assert_eq!(previewed, [TRANSPARENT, BLUE], "the first position, then the latest");
+		assert!(is_checkerboard(previewed[0]) && previewed[1..] == [BLUE], "the first position, then the latest: {previewed:?}");
 
 		// Released over the rectangle while a sample of the empty canvas is still being read back
 		drag(&mut editor, 80., 80.);
@@ -608,7 +621,7 @@ mod test_eyedropper {
 
 		editor.dispatch(NavigationMessage::CanvasPan { delta: DVec2::splat(50.) });
 		let samples = render_viewport(&mut editor, &spawner).await;
-		assert_eq!(samples.last().map(|(image, _)| center(image)), Some(TRANSPARENT));
+		assert!(samples.last().is_some_and(|(image, _)| is_checkerboard(center(image))));
 
 		release(&mut editor, 40., 40., ModifierKeys::empty());
 		finish_sampling(&mut editor, &spawner).await;
