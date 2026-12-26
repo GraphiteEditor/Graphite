@@ -1,12 +1,13 @@
-use crate::components::editor::{self, Cx, TooltipExt};
+use crate::components::editor::{self, Cx, TooltipExt, keep_state, take_state};
 use crate::components::layout::atoms;
+use crate::components::layout::scrollbar;
 use crate::components::widgets::labels::icon_label;
 use crate::components::widgets::widget_layout::{self, SpanStyle};
 use crate::stores::tooltip::TooltipContent;
 use crate::theme::{self, *};
 use egui::class::{Classes, HasClasses};
 use egui::widget_style::{AtomLayoutStyle, StyleArgs, WidgetState, WidgetStyle};
-use egui::{Align2, Atom, AtomExt, Color32, ContainerAtom, Frame, IdSalt, Margin, Rect, Sense, TextWrapMode, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Atom, AtomExt, Color32, ContainerAtom, Frame, IdSalt, Margin, Rect, Sense, TextWrapMode, Ui, UiBuilder, Vec2, pos2, vec2};
 use graphite_editor::messages::app_window::app_window_message_handler::AppWindowPlatform;
 use graphite_editor::messages::input_mapper::utility_types::misc::ActionShortcut;
 use graphite_editor::messages::layout::utility_types::layout_widget::LayoutTarget;
@@ -133,19 +134,6 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx) {
 	let show_fullscreen_button = platform == AppWindowPlatform::Web || is_fullscreen;
 	let style = themed(ui, cx);
 
-	let mut menu_width = 0.;
-	if platform != AppWindowPlatform::Mac {
-		let span = SpanStyle {
-			row_height: rect.height(),
-			widget_height: rect.height(),
-			..Default::default()
-		};
-		menu_width = cx.with_layout(
-			|stores| &mut stores.menu_bar_layout,
-			|cx, layout| widget_layout::show_row_of_natural_width(ui, cx, rect.left_top(), layout, LayoutTarget::MenuBar, span),
-		);
-	}
-
 	let buttons: Vec<WindowButton> = if platform == AppWindowPlatform::Mac {
 		Vec::new()
 	} else if show_fullscreen_button {
@@ -197,6 +185,33 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx) {
 		.map(|(index, button)| atoms::natural_size(ui, button_container(button.icon, &button_style(ui, index, WidgetState::Inactive))).x)
 		.collect();
 
+	let mut menu_width = 0.;
+	if platform != AppWindowPlatform::Mac {
+		let span = SpanStyle {
+			row_height: rect.height(),
+			widget_height: rect.height(),
+			..Default::default()
+		};
+		let natural_width = widget_layout::natural_row_width(ui, &cx.stores.menu_bar_layout, span);
+		let buttons_width = atoms::natural_size(ui, window_buttons(&style.layout, rect.height(), &button_widths)).x;
+		let menus = rect.with_max_x((rect.max.x - buttons_width).max(rect.min.x));
+		menu_width = natural_width.min(menus.width());
+
+		// The menus scroll sideways in a window too narrow to fit them beside the window buttons
+		let scroll_id = ui.scope_id().with("menu-bar-scroll");
+		let mut scroll_left: f32 = take_state(ui, scroll_id).unwrap_or_default();
+		scrollbar::scroll_sideways(ui, menus, natural_width, &mut scroll_left);
+		keep_state(ui, scroll_id, scroll_left);
+
+		let mut menus_ui = ui.new_child(UiBuilder::new().max_rect(menus));
+		menus_ui.shrink_clip_rect(menus);
+		let position = menus.left_top() - vec2(scroll_left, 0.);
+		cx.with_layout(
+			|stores| &mut stores.menu_bar_layout,
+			|cx, layout| widget_layout::show_row_of_natural_width(&mut menus_ui, cx, position, layout, LayoutTarget::MenuBar, span),
+		);
+	}
+
 	let custom = window_buttons(&style.layout, rect.height(), &button_widths).measure(ui, rect.size()).paint_at(ui, rect);
 	let buttons_start = custom.first().map_or(rect.max.x, |(_, button)| button.min.x);
 
@@ -237,6 +252,12 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::stores::Stores;
+	use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Shape, TouchPhase};
+	use egui_kittest::Harness;
+	use graphite_editor::messages::layout::utility_types::layout_widget::{Layout, LayoutGroup};
+	use graphite_editor::messages::layout::utility_types::widgets::button_widgets::TextButton;
+	use graphite_editor::messages::prelude::Message;
 
 	#[test]
 	fn a_hovered_button_has_the_native_colors_only_on_windows_outside_fullscreen() {
@@ -246,5 +267,69 @@ mod tests {
 		assert_eq!(colors(&[WINDOWS, LAST], true), (Some(WINDOWS_CLOSE_HOVER), COLOR_F_WHITE));
 		assert_eq!(colors(&[WINDOWS, FULLSCREEN, LAST], true), (Some(COLOR_6_LOWERGRAY), COLOR_F_WHITE));
 		assert_eq!(colors(&[LINUX, LAST], true), (Some(COLOR_6_LOWERGRAY), COLOR_F_WHITE));
+	}
+
+	#[derive(Default)]
+	struct Bar {
+		stores: Stores,
+		commands: Vec<Message>,
+	}
+
+	/// The bounds of a menu's name and the area it's clipped to.
+	fn menu_name(harness: &Harness<Bar>, name: &str) -> (Rect, Rect) {
+		let shapes = &harness.output().shapes;
+		let found = shapes.iter().find_map(|clipped| match &clipped.shape {
+			Shape::Text(text) if text.galley.text() == name => Some((text.visual_bounding_rect(), clipped.clip_rect)),
+			_ => None,
+		});
+		found.unwrap_or_else(|| panic!("{name} isn't drawn"))
+	}
+
+	#[test]
+	fn menus_that_do_not_fit_beside_the_window_buttons_end_there_and_scroll_sideways() {
+		const WIDTH: f32 = 300.;
+
+		let mut bar = Bar::default();
+		bar.stores.app_window.platform = AppWindowPlatform::Windows;
+		let menus = ["File", "Edit", "Layer", "Select", "View", "Window", "Help"].map(|name| TextButton::new(name).widget_instance());
+		bar.stores.menu_bar_layout = Layout(vec![LayoutGroup::row(menus.to_vec())]);
+
+		let mut harness = Harness::builder()
+			.with_size(vec2(WIDTH, 100.))
+			.with_context_setup(|ctx| {
+				ctx.set_fonts(theme::font_definitions());
+				theme::register(ctx);
+			})
+			.build_ui_state(
+				|ui, bar: &mut Bar| {
+					let title_bar = Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, HEIGHT));
+					let mut cx = Cx {
+						stores: &mut bar.stores,
+						commands: &mut bar.commands,
+					};
+					show(&mut ui.new_child(UiBuilder::new().max_rect(title_bar)), &mut cx);
+				},
+				bar,
+			);
+		harness.run();
+
+		let buttons_start = WIDTH - 3. * (2. * 17. + icon_label::icon_size("WindowButtonWinClose"));
+		let (help, clip) = menu_name(&harness, "Help");
+		assert!(help.max.x > buttons_start, "the menus don't fit");
+		assert!(clip.max.x < buttons_start + 0.1, "they end where the buttons begin");
+
+		harness.input_mut().events.extend([
+			Event::PointerMoved(pos2(20., 14.)),
+			Event::MouseWheel {
+				unit: MouseWheelUnit::Point,
+				delta: vec2(0., -1000.),
+				phase: TouchPhase::Move,
+				modifiers: Modifiers::NONE,
+				source: MouseWheelSource::Unknown,
+			},
+		]);
+		harness.run_steps(10);
+		let (help, _) = menu_name(&harness, "Help");
+		assert!(help.max.x < buttons_start, "the last menu is scrolled into view");
 	}
 }
