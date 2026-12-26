@@ -457,7 +457,8 @@ impl InputState {
 
 fn pen_state(kind: &TabletToolKind, data: &TabletToolData) -> Pen {
 	Pen {
-		pressure: data.force.map(|force| force.normalized(None)),
+		// On Windows, winit reports a pressure of zero as there being none
+		pressure: Some(data.force.map_or(0., |force| force.normalized(None))),
 		tilt: data.clone().tilt().map(|tilt| (f64::from(tilt.x), f64::from(tilt.y))),
 		twist: data.twist.map(f64::from),
 		tangential_pressure: data.tangential_force.map(f64::from),
@@ -696,6 +697,20 @@ mod tests {
 			panic!("{:?}", received.ui)
 		};
 		assert_eq!(pen.and_then(|pen| pen.pressure.zip(pen.twist)), Some((0.25, 90.)));
+	}
+
+	#[test]
+	fn a_pen_that_reports_no_pressure_is_barely_touching() {
+		let pen_tip = ButtonSource::TabletTool {
+			kind: TabletToolKind::Pen,
+			button: TabletToolButton::Contact,
+			data: TabletToolData::default(),
+		};
+		let received = process(&mut over_the_canvas(), button(500., 200., ElementState::Pressed, pen_tip));
+		let [InputMessage::PointerDown { editor_mouse_state, .. }] = received.editor[..] else {
+			panic!("{:?}", received.editor)
+		};
+		assert_eq!(editor_mouse_state.pressure, Some(0.));
 	}
 
 	#[test]
