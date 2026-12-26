@@ -29,7 +29,7 @@ pub(crate) fn handle_message(message: FrontendMessage, ctx: &Context, editor: &m
 			}
 			editor.commands.push(EditorCommand::ReadSelection { content: Some(content), cut }.into());
 		}
-		FrontendMessage::TriggerSelectionWrite { content } => events.push(Event::Paste(content)),
+		FrontendMessage::TriggerSelectionWrite { content } => events.push(Event::Paste(with_plain_line_breaks(&content))),
 		message => return Some(message),
 	}
 	None
@@ -77,6 +77,11 @@ pub(crate) fn answer_selection_read(editor: &mut Editor, commands: &[OutputComma
 		return;
 	}
 	editor.commands.push(EditorCommand::ReadSelection { content, cut }.into());
+}
+
+/// Turns the line breaks of Windows and old Macs into plain ones, as browsers do when pasting.
+fn with_plain_line_breaks(text: &str) -> String {
+	text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 #[cfg(test)]
@@ -159,5 +164,10 @@ mod tests {
 			}
 			.into()]
 		);
+	}
+
+	#[test]
+	fn pasted_text_has_no_carriage_returns() {
+		assert_eq!(with_plain_line_breaks("one\r\ntwo\rthree\nfour\r\n\r\n"), "one\ntwo\nthree\nfour\n\n");
 	}
 }
