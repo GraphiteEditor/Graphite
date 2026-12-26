@@ -108,7 +108,9 @@ fn best_effort_remove_dir_all(dir: &Path) {
 }
 
 pub fn build_wasm(release: bool, native: bool) -> Result<(), Error> {
-	sequence(build_wasm_steps(release, native)).wait();
+	if !sequence(build_wasm_steps(release, native)).wait() {
+		return Err(Error::WasmBuild);
+	}
 	Ok(())
 }
 
@@ -168,7 +170,10 @@ pub fn vite() -> Expression {
 pub fn watch(release: bool) -> Result<(), Error> {
 	use crate::cmd::prelude::*;
 
-	build_wasm(release, false)?;
+	// Serve even after a failed build, since fixing the code then rebuilds it
+	if let Err(e) = build_wasm(release, false) {
+		eprintln!("Error: {e}");
+	}
 
 	let vite = vite().env("FORCE_COLOR", "1").env("CARGO_TERM_COLOR", "always");
 	let rust = utils::internal("watch")
