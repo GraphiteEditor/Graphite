@@ -13,7 +13,6 @@ use winit::window::{Window as WinitWindow, WindowAttributes};
 
 pub(crate) trait NativeWindow {
 	fn init() {}
-	fn allow_focus_by_other_instances() {}
 	fn configure(attributes: WindowAttributes, event_loop: &dyn ActiveEventLoop) -> WindowAttributes;
 	fn new(window: &dyn WinitWindow, app_event_scheduler: AppEventScheduler) -> Self;
 	fn can_render(&self) -> bool {
@@ -57,11 +56,6 @@ pub(crate) struct Window {
 impl Window {
 	pub(crate) fn init() {
 		native::NativeWindowImpl::init();
-	}
-
-	/// Lets the instance that's already running bring its window forward, which Windows only allows the app launched last to do.
-	pub(crate) fn allow_focus_by_other_instances() {
-		native::NativeWindowImpl::allow_focus_by_other_instances();
 	}
 
 	pub(crate) fn new(event_loop: &dyn ActiveEventLoop, app_event_scheduler: AppEventScheduler) -> Self {

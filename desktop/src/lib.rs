@@ -65,8 +65,6 @@ pub fn start() -> ExitCode {
 		Err(_) => {
 			tracing::error!("Another instance is already running, Exiting.");
 			let message = if cli.files.is_empty() { socket::Message::Focus } else { socket::Message::OpenFiles(cli.files) };
-
-			window::Window::allow_focus_by_other_instances();
 			if let Err(error) = socket::send(message) {
 				tracing::error!("Failed to send socket message to running instance: {}", error);
 				return ExitCode::FAILURE;

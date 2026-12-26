@@ -38,6 +38,13 @@ fn handle_message(message: Message, app_event_scheduler: &AppEventScheduler) {
 pub(crate) fn send(message: Message) -> std::io::Result<()> {
 	let data = ron::ser::to_string(&message).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
 	let mut connection = connect()?;
+
+	// Lets that instance bring its window forward, which Windows only allows the app launched last to do
+	#[cfg(target_os = "windows")]
+	if let Ok(process_id) = connection.server_process_id() {
+		let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(process_id) };
+	}
+
 	connection.write_all(data.as_bytes())?;
 
 	// Windows drops whatever hasn't been read when this process exits, so this waits for the other instance to read it
