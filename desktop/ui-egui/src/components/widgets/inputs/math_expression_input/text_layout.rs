@@ -94,6 +94,19 @@ impl TextLayout {
 		(baseline - ascent, baseline + descent)
 	}
 
+	/// The caret's top and bottom, which are those of the character it follows, or at the start of a row, of the one after it.
+	pub(super) fn caret_area(&self, cursor: CCursor) -> (f32, f32) {
+		let row = self.galley.layout_from_cursor(cursor).row;
+		let caret = cursor.index.0;
+		let mut beside = [caret.checked_sub(1), Some(caret)].into_iter().flatten().filter_map(|index| self.chars.get(index));
+		if let Some(found) = beside.find(|found| found.row == row) {
+			return self.content_area(found);
+		}
+
+		let top = self.row_span(row).0 + self.baseline - self.ascent;
+		(top, top + self.font_size)
+	}
+
 	pub(super) fn char_at_point(&self, point: Pos2) -> Option<usize> {
 		self.chars.iter().position(|found| {
 			let (top, bottom) = self.content_area(found);
@@ -361,6 +374,30 @@ mod tests {
 		})
 		.textures_delta
 		.clear();
+	}
+
+	#[test]
+	fn the_caret_is_as_tall_as_the_character_it_follows() {
+		themed(|ui| {
+			let exponent = MathExpressionToken {
+				start: 1,
+				end: 2,
+				role: MathExpressionRole::Number,
+				superscript: 1,
+				subscript: None,
+				partner: None,
+				separates: None,
+				tooltip: None,
+				literal: None,
+			};
+			let layout = layout_text(ui.ctx(), "x2", &[exponent], &look(ui, false), f32::INFINITY);
+			let empty = layout_text(ui.ctx(), "", &[], &look(ui, false), f32::INFINITY);
+
+			let areas = [0, 1, 2].map(|caret| layout.caret_area(CCursor::new(caret)));
+			assert_eq!((areas[0], areas[1]), (empty.caret_area(CCursor::new(0)), areas[0]));
+			let (top, bottom) = areas[2];
+			assert!(bottom - top < areas[1].1 - areas[1].0 && bottom < areas[1].1, "{areas:?}");
+		});
 	}
 
 	#[test]
