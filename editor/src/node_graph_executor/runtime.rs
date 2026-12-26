@@ -2,6 +2,8 @@ use super::*;
 use crate::messages::frontend::utility_types::{ExportBounds, FileType};
 use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, RenderedLayers};
 use crate::task::{Spawn, Spawner, Task};
+pub use artwork_sampler::ArtworkSample;
+use artwork_sampler::{ArtworkSampler, SampledRegion, transparent_preview};
 use graph_craft::application_io::resource::ResourceRegistry;
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
@@ -30,6 +32,7 @@ use thumbnails::Thumbnails;
 use vello_gpu::peniko::ImageSampler;
 use wgpu_executor::{VelloCanvas, VelloSceneBuilder};
 
+mod artwork_sampler;
 #[cfg(test)]
 mod layer_path_tests;
 mod observer;
@@ -58,16 +61,17 @@ pub struct NodeRuntime {
 	viewport: GraphHandle,
 
 	pending: Option<ExecutionRequest>,
-	pending_eyedropper: Option<ExecutionRequest>,
 	pending_thumbnails: Option<DocumentId>,
 	#[cfg(test)]
 	pub(super) delta_updates: usize,
 
 	viewport_artwork: Option<Texture>,
+	artwork_sampler: ArtworkSampler,
 
 	exports: Vec<(u64, RenderConfig, GraphHandle)>,
 
 	async_runtime: Option<AsyncRuntime>,
+	task_executor: Option<Arc<NodeTaskExecutor>>,
 	editor_api: Arc<PlatformEditorApi>,
 	resources: ResourceRegistry,
 
@@ -119,6 +123,8 @@ pub enum GraphRuntimeRequest {
 		document_id: DocumentId,
 	},
 	RenderOverlays(OverlayContext),
+	/// Reads back some of the viewport's artwork for the Eyedropper tool, or with `None` stops previewing it.
+	SampleArtwork(Option<ArtworkSample>),
 	/// Cancels the work in progress of the sources within the node at this full path from the root network.
 	Cancel(Vec<NodeId>),
 	Observe {
@@ -213,16 +219,17 @@ impl NodeRuntime {
 			viewport,
 
 			pending: None,
-			pending_eyedropper: None,
 			pending_thumbnails: None,
 			#[cfg(test)]
 			delta_updates: 0,
 
 			viewport_artwork: None,
+			artwork_sampler: ArtworkSampler::default(),
 
 			exports: Vec::new(),
 
 			async_runtime: None,
+			task_executor: None,
 			editor_api: PlatformEditorApi {
 				#[cfg(not(test))]
 				application_io: None,
@@ -283,7 +290,6 @@ impl NodeRuntime {
 						None => update,
 					});
 				}
-				GraphRuntimeRequest::ExecutionRequest(request) if request.render_config.for_eyedropper => self.pending_eyedropper = Some(request),
 				GraphRuntimeRequest::ExecutionRequest(request) => {
 					self.pending = Some(request);
 					self.dirty.store(true, Ordering::Release);
@@ -321,6 +327,8 @@ impl NodeRuntime {
 					self.overlays = Some(context);
 					self.overlays_stale = true;
 				}
+				GraphRuntimeRequest::SampleArtwork(Some(sample)) => self.artwork_sampler.request(sample),
+				GraphRuntimeRequest::SampleArtwork(None) => self.artwork_sampler.stop_previewing(),
 				GraphRuntimeRequest::Cancel(node_path) => {
 					let mut canceled = false;
 					for (source, _) in self.executor.source_paths().iter().filter(|(_, path)| path.starts_with(&node_path)) {
@@ -400,12 +408,12 @@ impl NodeRuntime {
 			self.sender.send(NodeGraphUpdate::Observations(observations)).expect("Failed to send response");
 		}
 
-		if let Some(eyedropper) = self.pending_eyedropper.take() {
-			self.run_eyedropper(eyedropper).await;
-		}
+		// Before rendering new artwork, which can take a while, so the sample is of what's still displayed
+		self.sample_artwork();
 
 		if let Some(viewport) = viewport {
 			self.run_viewport(viewport).await;
+			self.sample_artwork();
 		}
 
 		if let Some(request) = self.pending.clone() {
@@ -437,6 +445,7 @@ impl NodeRuntime {
 			};
 			if content.is_some() {
 				self.viewport_artwork = content;
+				self.artwork_sampler.artwork_changed();
 				let path_contents = path_contents(&observations);
 				self.rendered_layers = RenderedLayers::new(metadata, &path_contents, self.executor.document(&self.viewport));
 			}
@@ -573,24 +582,45 @@ impl NodeRuntime {
 		self.send_export(id, result);
 	}
 
-	async fn run_eyedropper(&mut self, mut request: ExecutionRequest) {
-		// Eyedropper should use the same time and pointer to not invalidate the cache
-		if let Some(viewport) = &self.pending {
-			request.render_config.time = viewport.render_config.time;
-			request.render_config.pointer = viewport.render_config.pointer;
-		}
+	#[cfg(test)]
+	pub(crate) fn is_sampling_artwork(&self) -> bool {
+		self.artwork_sampler.is_busy()
+	}
 
-		let viewport = self.viewport.clone();
-		if self.executor.is_compiled(&viewport)
-			&& let Some(mut result) = self.evaluate(&viewport, request)
-			&& let Some(RenderOutput {
-				data: RenderOutputType::Texture(texture),
-				..
-			}) = result.render_output()
-		{
-			let raster = self.read_back(texture.clone()).await;
-			self.sender.send(NodeGraphUpdate::EyedropperPreview(raster)).expect("Failed to send response");
-		}
+	/// Starts reading back the next queued sample of the viewport's artwork, unless one is still in flight.
+	fn sample_artwork(&mut self) {
+		let Some(task_executor) = &self.task_executor else { return };
+		let Some((sample, in_flight)) = self.artwork_sampler.start_next() else { return };
+
+		let executor = self.editor_api.application_io.as_ref().and_then(|application_io| application_io.gpu_executor());
+		let download = self.viewport_artwork.as_ref().zip(executor).and_then(|(artwork, executor)| {
+			let region = SampledRegion::around(sample.pixel, UVec2::new(artwork.width(), artwork.height()))?;
+			Some((region, executor.download_region(artwork.clone(), region.origin, region.size)))
+		});
+
+		let sender = self.sender.clone();
+		let editor_wake = self.editor_wake.clone();
+		let runtime_wake = task_executor.wake.clone();
+		task_executor.spawner.spawn(Box::pin(async move {
+			let mut image = transparent_preview();
+			let downloaded = match download {
+				Some((region, download)) => download.await.map(|pixels| region.copy_into(&mut image, &pixels.to_flat_u8().0)),
+				None => Ok(()),
+			};
+
+			match downloaded {
+				Ok(()) => {
+					let set_color_choice = sample.set_color_choice;
+					let _ = sender.send(NodeGraphUpdate::ArtworkSample { image, set_color_choice });
+					editor_wake();
+				}
+				Err(error) => log::error!("Failed to sample the artwork: {error}"),
+			}
+
+			// The runtime starts on the latest sample requested in the meantime
+			drop(in_flight);
+			runtime_wake();
+		}));
 	}
 
 	fn evaluate(&mut self, output: &GraphHandle, request: ExecutionRequest) -> Option<ExecutionResult> {
@@ -832,7 +862,9 @@ impl NodeRuntime {
 			dirty: self.dirty.clone(),
 			wake,
 		};
-		self.async_runtime = Some(AsyncRuntime::new(Arc::new(spawn)));
+		let task_executor = Arc::new(spawn);
+		self.async_runtime = Some(AsyncRuntime::new(task_executor.clone()));
+		self.task_executor = Some(task_executor);
 	}
 
 	fn async_runtime(&self) -> &AsyncRuntime {

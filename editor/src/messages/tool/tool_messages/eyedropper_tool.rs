@@ -1,6 +1,9 @@
 use super::tool_prelude::*;
 use crate::messages::frontend::utility_types::EyedropperPreviewImage;
 use crate::messages::tool::utility_types::DocumentToolData;
+use crate::messages::viewport::ToPhysical;
+use crate::node_graph_executor::ArtworkSample;
+use glam::UVec2;
 use graphene_std::color::SRGBA8;
 
 #[derive(Default, ExtractField)]
@@ -23,7 +26,12 @@ pub enum EyedropperToolMessage {
 	SampleSecondaryColorBegin,
 	SampleSecondaryColorEnd,
 
-	PreviewImage { data: Vec<u8>, width: u32, height: u32 },
+	PreviewImage {
+		data: Vec<u8>,
+		width: u32,
+		height: u32,
+		set_color_choice: Option<PrimarySecondary>,
+	},
 }
 
 impl ToolMetadata for EyedropperTool {
@@ -64,10 +72,20 @@ impl LayoutHolder for EyedropperTool {
 #[message_handler_data]
 impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for EyedropperTool {
 	fn process_message(&mut self, message: ToolMessage, responses: &mut VecDeque<Message>, context: &mut ToolActionMessageContext<'a>) {
-		if let ToolMessage::Eyedropper(EyedropperToolMessage::PreviewImage { data, width, height }) = message {
-			let image = EyedropperPreviewImage { data: data.into(), width, height };
+		if let ToolMessage::Eyedropper(EyedropperToolMessage::PreviewImage {
+			data,
+			width,
+			height,
+			set_color_choice,
+		}) = message
+		{
+			// A preview can arrive after the sampling it was for has ended
+			if !self.data.preview && set_color_choice.is_none() {
+				return;
+			}
 
-			show_cursor_preview(responses, image, context.input, context.global_tool_data, self.data.color_choice.take());
+			let image = EyedropperPreviewImage { data: data.into(), width, height };
+			show_cursor_preview(responses, image, context.input, context.global_tool_data, set_color_choice);
 
 			if !self.data.preview {
 				disable_cursor_preview(responses, &mut self.data);
@@ -107,7 +125,7 @@ enum EyedropperToolFsmState {
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PrimarySecondary {
 	#[default]
 	Primary,
@@ -117,8 +135,6 @@ pub enum PrimarySecondary {
 #[derive(Clone, Debug, Default)]
 struct EyedropperToolData {
 	preview: bool,
-	/// The color a released sample sets once the next preview render arrives, which a later press can't clear.
-	color_choice: Option<PrimarySecondary>,
 }
 
 impl Fsm for EyedropperToolFsmState {
@@ -132,7 +148,7 @@ impl Fsm for EyedropperToolFsmState {
 		match (self, event) {
 			// Ready -> Sampling
 			(EyedropperToolFsmState::Ready, mouse_down) if matches!(mouse_down, EyedropperToolMessage::SamplePrimaryColorBegin | EyedropperToolMessage::SampleSecondaryColorBegin) => {
-				request_cursor_preview(responses, tool_data);
+				request_cursor_preview(responses, tool_data, input, viewport);
 
 				if mouse_down == EyedropperToolMessage::SamplePrimaryColorBegin {
 					EyedropperToolFsmState::SamplingPrimary
@@ -144,7 +160,7 @@ impl Fsm for EyedropperToolFsmState {
 			(EyedropperToolFsmState::SamplingPrimary | EyedropperToolFsmState::SamplingSecondary, EyedropperToolMessage::PointerMove) => {
 				let mouse_position = viewport.logical(input.mouse.position);
 				if viewport.is_in_bounds(mouse_position + viewport.offset()) {
-					request_cursor_preview(responses, tool_data);
+					request_cursor_preview(responses, tool_data, input, viewport);
 				} else {
 					disable_cursor_preview(responses, tool_data);
 				}
@@ -161,8 +177,11 @@ impl Fsm for EyedropperToolFsmState {
 
 				let mouse_position = viewport.logical(input.mouse.position);
 				if viewport.is_in_bounds(mouse_position + viewport.offset()) {
-					tool_data.color_choice = Some(set_color_choice);
-					request_cursor_preview(responses, tool_data);
+					let sample = ArtworkSample {
+						pixel: pixel_under_pointer(input.mouse.position, viewport),
+						set_color_choice: Some(set_color_choice),
+					};
+					responses.add(PortfolioMessage::SampleArtwork { sample: Some(sample) });
 				}
 				disable_cursor_preview(responses, tool_data);
 
@@ -205,6 +224,7 @@ impl Fsm for EyedropperToolFsmState {
 
 fn disable_cursor_preview(responses: &mut VecDeque<Message>, tool_data: &mut EyedropperToolData) {
 	tool_data.preview = false;
+	responses.add(PortfolioMessage::SampleArtwork { sample: None });
 	responses.add(FrontendMessage::UpdateEyedropperSamplingState {
 		image: None,
 		mouse_position: None,
@@ -214,11 +234,24 @@ fn disable_cursor_preview(responses: &mut VecDeque<Message>, tool_data: &mut Eye
 	});
 }
 
-fn request_cursor_preview(responses: &mut VecDeque<Message>, tool_data: &mut EyedropperToolData) {
+fn request_cursor_preview(responses: &mut VecDeque<Message>, tool_data: &mut EyedropperToolData, input: &InputPreprocessorMessageHandler, viewport: &ViewportMessageHandler) {
 	tool_data.preview = true;
 
-	// The Vello render of the area under the cursor returns as `EyedropperToolMessage::PreviewImage`
-	responses.add(PortfolioMessage::SubmitEyedropperPreviewRender);
+	// The artwork's pixels around the pointer return as `EyedropperToolMessage::PreviewImage`
+	let sample = ArtworkSample {
+		pixel: pixel_under_pointer(input.mouse.position, viewport),
+		set_color_choice: None,
+	};
+	responses.add(PortfolioMessage::SampleArtwork { sample: Some(sample) });
+}
+
+/// The physical pixel under a `position` in the viewport, the far edges of which count as its last pixels.
+fn pixel_under_pointer(position: DVec2, viewport: &ViewportMessageHandler) -> UVec2 {
+	let last_pixel = (viewport.size().to_physical().into_dvec2().round() - 1.).max(DVec2::ZERO);
+
+	// Pointer positions are rounded in logical pixels, which can put one at a pixel's start a sliver before it
+	const ROUNDING: f64 = 1e-3;
+	(position * viewport.scale() + ROUNDING).floor().clamp(DVec2::ZERO, last_pixel).as_uvec2()
 }
 
 fn show_cursor_preview(
@@ -239,9 +272,127 @@ fn show_cursor_preview(
 
 #[cfg(test)]
 mod test_eyedropper {
-	use super::PrimarySecondary;
+	use super::{PrimarySecondary, pixel_under_pointer};
+	use crate::messages::frontend::utility_types::EyedropperPreviewImage;
 	use crate::messages::input_mapper::utility_types::pointer::EditorPointerState;
+	use crate::test_utils::QueuedSpawner;
 	pub use crate::test_utils::test_prelude::*;
+	use document_container::store::MemoryStore;
+	use graphene_std::vector::style::RenderMode;
+	use std::sync::Arc;
+	use std::time::{Duration, Instant};
+
+	const BLUE: [u8; 4] = [0, 0, 255, 255];
+	const TRANSPARENT: [u8; 4] = [0; 4];
+
+	/// A sampled image, with the working color it sets.
+	type Sample = (EyedropperPreviewImage, Option<PrimarySecondary>);
+
+	/// The Eyedropper tool over a viewport of 100 by 100 logical pixels, `scale` physical pixels each, showing a blue rectangle from (20, 20) to (60, 60).
+	async fn eyedropper_over_rectangle(scale: f64, render_mode: RenderMode) -> (EditorTestUtils, QueuedSpawner) {
+		let (mut editor, spawner) = EditorTestUtils::create_with_queued_tasks(Arc::new(MemoryStore::default()));
+		editor.new_document().await;
+		editor.handle_message(DocumentMessage::SetRenderMode { render_mode }).await;
+		let viewport = ViewportMessage::Update {
+			x: 0.,
+			y: 0.,
+			width: 100.,
+			height: 100.,
+			scale,
+			inset: (0., 0.),
+		};
+		editor.handle_message(viewport).await;
+
+		let blue = Color::from_rgbaf32_unchecked(0., 0., 1., 1.);
+		editor.select_primary_color(blue).await;
+		editor.select_secondary_color(blue).await;
+		editor.draw_rect(20., 20., 60., 60.).await;
+		editor.select_tool(ToolType::Eyedropper).await;
+
+		render_viewport(&mut editor, &spawner).await;
+		(editor, spawner)
+	}
+
+	/// Renders the viewport at its physical size, giving back the samples read back along the way.
+	async fn render_viewport(editor: &mut EditorTestUtils, spawner: &QueuedSpawner) -> Vec<Sample> {
+		editor.dispatch(PortfolioMessage::SubmitActiveGraphRender);
+		finish_sampling(editor, spawner).await
+	}
+
+	/// Runs the runtime and the tasks it spawns until every requested sample is read back, giving them back.
+	/// Other tasks can stay pending, like the one waiting for as long as the window is open to hear from other windows.
+	async fn finish_sampling(editor: &mut EditorTestUtils, spawner: &QueuedSpawner) -> Vec<Sample> {
+		const TIME_LIMIT: Duration = Duration::from_secs(20);
+		let start = Instant::now();
+
+		let mut messages = Vec::new();
+		loop {
+			editor.runtime.update();
+			editor.runtime.run().await;
+			messages.extend(editor.dispatch(Message::Wake));
+
+			if !editor.runtime.is_sampling_artwork() {
+				break;
+			}
+			assert!(start.elapsed() < TIME_LIMIT, "the samples weren't read back within {TIME_LIMIT:?}");
+
+			match editor.run_queued_task(spawner) {
+				Some(responses) => messages.extend(responses),
+				None => std::thread::sleep(Duration::from_millis(1)),
+			}
+		}
+
+		messages
+			.into_iter()
+			.filter_map(|message| match message {
+				FrontendMessage::UpdateEyedropperSamplingState { image, set_color_choice, .. } => Some((image?, set_color_choice)),
+				_ => None,
+			})
+			.collect()
+	}
+
+	/// The pixel at an offset from the center of a sampled image, which the frontend takes as the sampled color.
+	fn pixel_from_center(image: &EyedropperPreviewImage, x: i32, y: i32) -> [u8; 4] {
+		let (column, row) = (image.width as i32 / 2 + x, image.height as i32 / 2 + y);
+		let start = (row * image.width as i32 + column) as usize * 4;
+		image.data[start..start + 4].try_into().unwrap()
+	}
+
+	fn center(image: &EyedropperPreviewImage) -> [u8; 4] {
+		pixel_from_center(image, 0, 0)
+	}
+
+	fn pointer_at(x: f64, y: f64, mouse_keys: MouseKeys) -> EditorPointerState {
+		EditorPointerState {
+			editor_position: (x, y).into(),
+			mouse_keys,
+			..Default::default()
+		}
+	}
+
+	// The pointer events below are dispatched without running the runtime, which `finish_sampling` does
+
+	fn press(editor: &mut EditorTestUtils, x: f64, y: f64, modifier_keys: ModifierKeys) {
+		editor.dispatch(InputPreprocessorMessage::PointerDown {
+			editor_mouse_state: pointer_at(x, y, MouseKeys::LEFT),
+			modifier_keys,
+		});
+	}
+
+	fn drag(editor: &mut EditorTestUtils, x: f64, y: f64) {
+		editor.dispatch(InputPreprocessorMessage::PointerMove {
+			earlier: Default::default(),
+			editor_mouse_state: pointer_at(x, y, MouseKeys::LEFT),
+			modifier_keys: ModifierKeys::empty(),
+		});
+	}
+
+	fn release(editor: &mut EditorTestUtils, x: f64, y: f64, modifier_keys: ModifierKeys) {
+		editor.dispatch(InputPreprocessorMessage::PointerUp {
+			editor_mouse_state: pointer_at(x, y, MouseKeys::empty()),
+			modifier_keys,
+		});
+	}
 
 	// Whether a batch of frontend messages hides the sampling preview, which ends a sample
 	fn ends_sampling(messages: &[FrontendMessage]) -> bool {
@@ -276,46 +427,149 @@ mod test_eyedropper {
 	}
 
 	#[tokio::test]
-	async fn pressing_again_before_the_sample_renders_keeps_its_color() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		editor.set_viewport_size(DVec2::ZERO, DVec2::splat(100.)).await;
+	async fn pressing_again_before_the_sample_is_read_keeps_its_color() {
+		let (mut editor, spawner) = eyedropper_over_rectangle(1., RenderMode::Normal).await;
+
+		press(&mut editor, 40., 40., ModifierKeys::empty());
+		release(&mut editor, 40., 40., ModifierKeys::empty());
+		press(&mut editor, 80., 80., ModifierKeys::SHIFT);
+		release(&mut editor, 80., 80., ModifierKeys::SHIFT);
+		press(&mut editor, 40., 40., ModifierKeys::empty());
+
+		let picks: Vec<_> = finish_sampling(&mut editor, &spawner)
+			.await
+			.iter()
+			.filter_map(|(image, choice)| Some((center(image), (*choice)?)))
+			.collect();
+		assert_eq!(picks, [(BLUE, PrimarySecondary::Primary), (TRANSPARENT, PrimarySecondary::Secondary)]);
+	}
+
+	#[tokio::test]
+	async fn every_render_mode_and_scale_samples_the_displayed_pixels() {
+		for render_mode in [RenderMode::Normal, RenderMode::SvgPreview, RenderMode::Outline] {
+			for scale in [1., 1.5, 2.] {
+				let (mut editor, spawner) = eyedropper_over_rectangle(scale, render_mode).await;
+
+				let mut sample_at = async |x: f64, y: f64| {
+					press(&mut editor, x, y, ModifierKeys::empty());
+					let samples = finish_sampling(&mut editor, &spawner).await;
+					editor.dispatch(EyedropperToolMessage::Abort);
+
+					let [(image, None)] = &samples[..] else { panic!("expected one preview, got {}", samples.len()) };
+					assert_eq!((image.width, image.height), (11, 11));
+					image.clone()
+				};
+				let case = format!("{render_mode:?} at {scale}x");
+
+				// Outline mode draws the rectangle's edges alone
+				let inside = if render_mode == RenderMode::Outline { TRANSPARENT } else { BLUE };
+				assert_eq!(center(&sample_at(40., 40.).await), inside, "{case}, inside");
+				assert_eq!(center(&sample_at(80., 40.).await), TRANSPARENT, "{case}, outside");
+				assert_ne!(center(&sample_at(20., 40.).await), TRANSPARENT, "{case}, on the edge");
+
+				// The preview is transparent past the viewport's edges
+				for corner in [0., 100.] {
+					let image = sample_at(corner, corner).await;
+					assert!(image.data.iter().all(|&byte| byte == 0), "{case}, at the corner ({corner}, {corner})");
+				}
+			}
+		}
+	}
+
+	#[tokio::test]
+	async fn samples_reach_the_viewports_last_pixels() {
+		let (mut editor, spawner) = eyedropper_over_rectangle(1.5, RenderMode::Normal).await;
+		editor.draw_rect(-50., -50., 150., 150.).await;
 		editor.select_tool(ToolType::Eyedropper).await;
+		render_viewport(&mut editor, &spawner).await;
 
-		let pointer = |mouse_keys| EditorPointerState {
-			editor_position: (50., 50.).into(),
-			mouse_keys,
-			..Default::default()
-		};
-		let modifier_keys = ModifierKeys::empty();
+		for (corner, inward) in [(0., 1), (100., -1)] {
+			press(&mut editor, corner, corner, ModifierKeys::empty());
+			let samples = finish_sampling(&mut editor, &spawner).await;
+			editor.dispatch(EyedropperToolMessage::Abort);
 
-		// Dispatched without running the runtime in between, so the second press comes before the first sample's render
-		editor.dispatch(InputPreprocessorMessage::PointerDown {
-			editor_mouse_state: pointer(MouseKeys::LEFT),
-			modifier_keys,
-		});
-		editor.dispatch(InputPreprocessorMessage::PointerUp {
-			editor_mouse_state: pointer(MouseKeys::empty()),
-			modifier_keys,
-		});
-		editor.dispatch(InputPreprocessorMessage::PointerDown {
-			editor_mouse_state: pointer(MouseKeys::LEFT),
-			modifier_keys,
-		});
+			let (image, _) = samples.last().expect("the corner is sampled");
+			assert_eq!(center(image), BLUE, "({corner}, {corner})");
+			assert_eq!(pixel_from_center(image, 5 * inward, 5 * inward), BLUE, "({corner}, {corner})");
+			assert_eq!(pixel_from_center(image, -inward, 0), TRANSPARENT, "({corner}, {corner})");
+		}
+	}
 
+	#[tokio::test]
+	async fn moving_during_a_readback_samples_only_the_latest_position_and_the_release() {
+		let (mut editor, spawner) = eyedropper_over_rectangle(1., RenderMode::Normal).await;
+
+		press(&mut editor, 80., 80., ModifierKeys::empty());
 		editor.runtime.update();
 		editor.runtime.run().await;
-		let messages = editor.dispatch(Message::Wake);
+		let pending = spawner.pending();
+		for step in 0..10 {
+			drag(&mut editor, 80. - step as f64, 80.);
+			editor.runtime.update();
+			editor.runtime.run().await;
+			assert_eq!(spawner.pending(), pending, "only one readback is in flight");
+		}
+		let previews = finish_sampling(&mut editor, &spawner).await;
+		assert_eq!(previews.len(), 2, "the first position, then the latest");
 
-		let sets_primary_color = messages.iter().any(|message| {
-			matches!(
-				message,
-				FrontendMessage::UpdateEyedropperSamplingState {
-					set_color_choice: Some(PrimarySecondary::Primary),
-					..
-				}
-			)
-		});
-		assert!(sets_primary_color, "the first sample's color was lost to the second press");
+		// Released over the rectangle while a sample of the empty canvas is still being read back
+		drag(&mut editor, 80., 80.);
+		editor.runtime.update();
+		editor.runtime.run().await;
+		release(&mut editor, 40., 40., ModifierKeys::empty());
+
+		let samples = finish_sampling(&mut editor, &spawner).await;
+		let [(image, Some(PrimarySecondary::Primary))] = &samples[..] else {
+			panic!("expected only the pick, got {}", samples.len())
+		};
+		assert_eq!(center(image), BLUE);
+	}
+
+	#[tokio::test]
+	async fn artwork_changing_under_a_held_pointer_is_sampled_again() {
+		let (mut editor, spawner) = eyedropper_over_rectangle(1., RenderMode::Normal).await;
+
+		press(&mut editor, 40., 40., ModifierKeys::empty());
+		finish_sampling(&mut editor, &spawner).await;
+
+		editor.dispatch(NavigationMessage::CanvasPan { delta: DVec2::splat(50.) });
+		let samples = render_viewport(&mut editor, &spawner).await;
+		assert_eq!(samples.last().map(|(image, _)| center(image)), Some(TRANSPARENT));
+
+		release(&mut editor, 40., 40., ModifierKeys::empty());
+		finish_sampling(&mut editor, &spawner).await;
+		assert!(render_viewport(&mut editor, &spawner).await.is_empty(), "nothing is sampled once released");
+	}
+
+	#[tokio::test]
+	async fn positions_map_to_the_physical_pixel_beneath_them() {
+		let mut editor = EditorTestUtils::create();
+		let mut pixel_at = |scale: f64, x: f64, y: f64| {
+			editor.dispatch(ViewportMessage::Update {
+				x: 30.,
+				y: 40.,
+				width: 100.,
+				height: 60.,
+				scale,
+				inset: (0., 0.),
+			});
+			pixel_under_pointer(DVec2::new(x, y), editor.viewport()).to_array()
+		};
+
+		assert_eq!(pixel_at(1., 7., 9.), [7, 9]);
+		assert_eq!(pixel_at(2., 7.5, 9.), [15, 18]);
+		assert_eq!(pixel_at(1.5, 7., 9.), [10, 13]);
+
+		// The viewport's far edges belong to its last pixels
+		assert_eq!(pixel_at(1., 100., 60.), [99, 59]);
+		assert_eq!(pixel_at(1.25, 100., 60.), [124, 74]);
+
+		// Every pixel's start maps to it, though dividing by the scale rounds
+		for scale in [1.1, 1.25, 1.75, 3.] {
+			for pixel in 0..60 {
+				let logical = (pixel as f64 / scale) as f32 as f64;
+				assert_eq!(pixel_at(scale, logical, 0.), [pixel, 0], "at {scale}x");
+			}
+		}
 	}
 }

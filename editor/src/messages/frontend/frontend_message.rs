@@ -319,7 +319,7 @@ pub enum FrontendMessage {
 		scale: f64,
 	},
 
-	/// Wakes the desktop's graph runtime so it draws the new overlays.
+	/// Wakes the desktop's graph runtime so it draws the new overlays or samples the artwork.
 	#[cfg(not(target_family = "wasm"))]
 	WakeNodeRuntime,
 
