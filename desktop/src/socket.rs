@@ -2,10 +2,14 @@ use interprocess::local_socket::{GenericFilePath, GenericNamespaced, ListenerNon
 use std::io::{ErrorKind, Read, Write};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::consts::APP_SOCKET_FILE_NAME;
 use crate::event::{AppEvent, AppEventScheduler};
+
+/// How long to wait for an instance that's still starting to listen, since it creates the GPU context first.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
 // TODO: Needs to be integrated/replaced with the action system.
 // TODO: At that point this should just wrap the action, meaning all actions bindable by the user can also be accessed via the socket.
@@ -24,8 +28,17 @@ fn handle_message(message: Message, app_event_scheduler: &AppEventScheduler) {
 
 pub(crate) fn send(message: Message) -> std::io::Result<()> {
 	let data = ron::ser::to_string(&message).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-	let mut connection = interprocess::local_socket::Stream::connect(socket_name())?;
-	connection.write_all(data.as_bytes())
+	connect()?.write_all(data.as_bytes())
+}
+
+fn connect() -> std::io::Result<interprocess::local_socket::Stream> {
+	let deadline = Instant::now() + CONNECT_TIMEOUT;
+	loop {
+		match interprocess::local_socket::Stream::connect(socket_name()) {
+			Err(_) if Instant::now() < deadline => thread::sleep(CONNECT_RETRY_INTERVAL),
+			result => return result,
+		}
+	}
 }
 
 pub(crate) struct SocketHandle {
