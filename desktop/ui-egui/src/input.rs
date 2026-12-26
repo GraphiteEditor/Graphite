@@ -53,6 +53,19 @@ pub(crate) enum Translated {
 	},
 }
 
+impl Translated {
+	pub(crate) fn modifiers(&self) -> Option<ModifierKeys> {
+		match *self {
+			Self::PointerMoved { modifiers, .. }
+			| Self::PointerPressed { modifiers, .. }
+			| Self::PointerReleased { modifiers, .. }
+			| Self::Scrolled { modifiers, .. }
+			| Self::Key { modifiers, .. } => Some(modifiers),
+			Self::PointerLeft => None,
+		}
+	}
+}
+
 impl InputTranslator {
 	pub(crate) fn translate(&mut self, input: InputEvent, scale: f32) -> Option<Translated> {
 		let InputEvent { kind, modifiers } = input;

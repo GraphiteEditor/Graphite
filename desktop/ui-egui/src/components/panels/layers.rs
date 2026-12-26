@@ -200,7 +200,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 		}
 		show_list(ui, cx, id, &mut state, &styles, &frame, hover);
 
-		if matches!(hover, Target::Layer { .. } | Target::ChainRow { .. } | Target::List) && state.layer_to_clip(&frame, input.modifiers.alt).is_some() {
+		if matches!(hover, Target::Layer { .. } | Target::ChainRow { .. } | Target::List) && !frame.is_button(hover) && state.layer_to_clip(&frame, input.modifiers.alt).is_some() {
 			ui.ctx().set_cursor_icon(CursorIcon::Alias);
 		}
 		offer_tooltip(ui, cx, &state, &frame, hover);

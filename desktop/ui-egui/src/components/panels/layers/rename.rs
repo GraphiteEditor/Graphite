@@ -88,8 +88,9 @@ pub(super) fn show_name_input(ui: &mut Ui, cx: &mut Cx, state: &mut LayersState,
 		editing.original = value.to_string();
 	}
 
+	// The content may outgrow the name's room by the padding, on top of the padding it has on both sides
 	let shown_text = if editing.text.is_empty() { placeholder } else { &editing.text };
-	let width = (measure_name(ui, shown_text, &style.layout.text_style) + field_input::CARET_WIDTH + 2. * padding).min(name.width() + padding);
+	let width = (measure_name(ui, shown_text, &style.layout.text_style) + field_input::CARET_WIDTH + 2. * padding).min(name.width() + 3. * padding);
 	let rect = Rect::from_min_size(name.min - vec2(padding, 0.), vec2(width, name.height()));
 	editing.rect = rect;
 

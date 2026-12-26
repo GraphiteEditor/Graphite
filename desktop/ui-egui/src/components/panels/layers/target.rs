@@ -162,6 +162,11 @@ impl ListFrame<'_> {
 		rows.map(|rect| rect.intersect(self.list_area)).filter(|rect| rect.is_positive()).collect()
 	}
 
+	/// Whether the target is a button, which keeps the default cursor whatever the cursor of the list is.
+	pub(super) fn is_button(&self, target: Target) -> bool {
+		target.row().and_then(|row| self.row(row)).is_some_and(|row| is_button(target, row))
+	}
+
 	pub(super) fn context_menu_area(&self, target: Target) -> Option<ContextMenuArea> {
 		context_menu_area(target, target.row().and_then(|row| self.row(row)))
 	}
@@ -211,6 +216,18 @@ fn middle_drag_toggle_member(target: Target, row: &RowLayout) -> Option<(Member<
 	};
 	let group = DragToggleGroup::ChainVisibility;
 	Some((Member { group, state }, node_id))
+}
+
+fn is_button(target: Target, row: &RowLayout) -> bool {
+	match target {
+		Target::Layer { part, .. } => match part {
+			LayerPart::Visibility | LayerPart::ExpandArrow | LayerPart::Lock | LayerPart::ChainButton | LayerPart::LayerIcon => true,
+			LayerPart::ChainItem(item) => row.chain_items.get(item).is_some_and(|item| matches!(item.slot, Some(ChainSlot::Node { .. }))),
+			LayerPart::Row | LayerPart::Clipped | LayerPart::Name => false,
+		},
+		Target::ChainRow { part, .. } => part == ChainRowPart::Visibility,
+		_ => false,
+	}
 }
 
 fn context_menu_area(target: Target, row: Option<&RowLayout>) -> Option<ContextMenuArea> {
@@ -386,6 +403,20 @@ mod tests {
 
 		assert_eq!(middle_drag_toggle_target(chain_row(0, ChainRowPart::Name)), middle_drag_toggle_target(chain_row(0, ChainRowPart::Icon)));
 		assert_eq!(middle_drag_toggle_target(layer(LayerPart::LayerIcon)), layer(LayerPart::ChainButton));
+	}
+
+	#[test]
+	fn the_toggles_arrows_and_chain_icons_of_a_layer_are_its_buttons() {
+		let entry = entry(vec![node(10)], None);
+		let row = row(&entry);
+		let button = |part| is_button(Target::Layer { row: 0, part }, &row);
+
+		for part in [LayerPart::Visibility, LayerPart::ExpandArrow, LayerPart::Lock, LayerPart::ChainItem(0), LayerPart::LayerIcon] {
+			assert!(button(part), "{part:?}");
+		}
+		for part in [LayerPart::Row, LayerPart::Name, LayerPart::Clipped, LayerPart::ChainItem(1)] {
+			assert!(!button(part), "{part:?}");
+		}
 	}
 
 	#[test]

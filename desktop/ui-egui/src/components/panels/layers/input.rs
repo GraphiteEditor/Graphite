@@ -202,7 +202,8 @@ mod tests {
 	use crate::components::layout::floating_menu::{FloatingMenu, MenuType};
 	use crate::stores::Stores;
 	use crate::theme;
-	use egui::{Event, Id, Key, Pos2, Rect, Role, Sense, UiBuilder, pos2, vec2};
+	use egui::epaint::ClippedShape;
+	use egui::{Event, Id, Key, Pos2, Rangef, Rect, Role, Sense, Shape, UiBuilder, pos2, vec2};
 	use egui_kittest::Harness;
 	use egui_kittest::kittest::Queryable;
 	use graph_craft::document::NodeId;
@@ -373,6 +374,32 @@ mod tests {
 		click(&mut harness, text.right_center() + vec2(8., 0.));
 		harness.step();
 		assert!(harness.query_by_role(Role::TextInput).is_none());
+	}
+
+	#[test]
+	fn the_rename_field_of_a_name_too_long_for_its_row_reaches_past_its_room_by_the_padding() {
+		let mut harness = panel(&"Long name ".repeat(20));
+		begin_rename(&mut harness);
+
+		let field = harness.output().shapes.iter().find_map(|ClippedShape { shape, .. }| match shape {
+			Shape::Rect(shape) if shape.fill == theme::COLOR_1_NEARBLACK => Some(shape.rect.x_range()),
+			_ => None,
+		});
+		// The name's room is from 92 to 288
+		assert_eq!(field, Some(Rangef::new(88., 296.)));
+	}
+
+	#[cfg(not(target_os = "macos"))]
+	#[test]
+	fn clicking_a_layer_with_the_windows_key_held_does_nothing() {
+		let mut harness = panel("First");
+		editor::frame(&harness.ctx, |frame| frame.meta_held = true);
+		click(&mut harness, SECOND_NAME);
+		assert_eq!(sent(&harness, select_second()), 0);
+
+		editor::frame(&harness.ctx, |frame| frame.meta_held = false);
+		click(&mut harness, SECOND_NAME);
+		assert_eq!(sent(&harness, select_second()), 1);
 	}
 
 	fn takes_keys(harness: &Harness<Panel>) -> bool {

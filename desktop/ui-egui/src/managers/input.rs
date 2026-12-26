@@ -50,6 +50,9 @@ struct DragOutPress {
 
 impl InputManager {
 	pub(crate) fn handle(&mut self, event: Translated, time: f64, stores: &Stores, frame: &mut FrameState, commands: &mut Vec<Message>) {
+		if let Some(modifiers) = event.modifiers() {
+			frame.meta_held = modifiers.contains(ModifierKeys::META_OR_COMMAND);
+		}
 		self.follow_drag_out(&event, frame, commands);
 		let mut send = |command: EditorCommand| commands.push(command.into());
 
@@ -656,6 +659,24 @@ mod tests {
 			assert!(pasted(true, modifiers));
 			assert!(!pasted(false, modifiers));
 		}
+	}
+
+	#[test]
+	fn the_windows_key_is_held_until_an_event_comes_without_it() {
+		let mut frame = FrameState::default();
+		let mut held_after = |event| {
+			InputManager::default().handle(event, 0., &Stores::default(), &mut frame, &mut Vec::new());
+			frame.meta_held
+		};
+		let key = |down, modifiers| Translated::Key {
+			name: Some("MetaLeft".into()),
+			down,
+			repeat: false,
+			modifiers,
+		};
+		assert!(held_after(key(true, ModifierKeys::META_OR_COMMAND)));
+		assert!(held_after(Translated::PointerLeft));
+		assert!(!held_after(key(false, ModifierKeys::empty())));
 	}
 
 	const BUTTON: Rect = Rect::from_min_max(pos2(0., 0.), pos2(32., 32.));
