@@ -9,10 +9,11 @@ use egui::class::{Classes, HasClasses};
 use egui::emath::GuiRounding;
 use egui::layers::ShapeIdx;
 use egui::text::{CCursor, CCursorRange, LayoutJob};
+use egui::text_edit::TextEditOutput;
 use egui::widget_style::{AtomLayoutStyle, StyleArgs, TextVisuals, WidgetState, WidgetStyle};
 use egui::{
 	Align2, Atom, AtomExt, AtomKind, Color32, ContainerAtom, CursorIcon, CustomRects, EventFilter, FontId, Frame, Galley, Id, IdSalt, IntoSizedResult, Key, LayerId, Margin, Mesh, Modifiers, Order,
-	Pos2, Rect, Response, ScrollArea, Sense, Shape, SizedAtomKind, Stroke, TextBuffer, TextEdit, TextWrapMode, Ui, UiBuilder, Vec2, Widget, WidgetText, pos2, vec2,
+	Pos2, Rect, Response, ScrollArea, Sense, Shape, SizedAtomKind, Stroke, SurrenderFocusOn, TextBuffer, TextEdit, TextWrapMode, Ui, UiBuilder, Vec2, Widget, WidgetText, pos2, vec2,
 };
 use std::sync::Arc;
 
@@ -86,6 +87,7 @@ pub(crate) struct FieldInputProps<'a> {
 	pub monospace: bool,
 	pub narrow: bool,
 	pub textarea: bool,
+	/// Whether this renames something in place, where the space beside the text is padding that takes presses rather than a margin.
 	pub rename: bool,
 	pub inset: (f32, f32),
 	pub centered: bool,
@@ -311,10 +313,18 @@ impl<'a> FieldInput<'a> {
 				ui.fonts_mut(|fonts| fonts.layout_job(job))
 			};
 
+			// Registered ahead of the text, which takes what's pressed within it
+			let padding = (state.editing && props.rename).then(|| ui.interact(rect, id.with("padding"), Sense::CLICK | Sense::DRAG));
+			let surrender_focus_on = ui.ctx().options(|options| options.input_options.surrender_focus_on);
+			if padding.as_ref().is_some_and(Response::contains_pointer) {
+				ui.ctx().set_cursor_icon(CursorIcon::Text);
+				ui.ctx().options_mut(|options| options.input_options.surrender_focus_on = SurrenderFocusOn::Never);
+			}
+
 			let mut edit_ui = ui.new_child(UiBuilder::new().id_salt(id.with("edit_ui")).max_rect(text_rect));
 			edit_ui.shrink_clip_rect(text_rect);
 			style_text_edit(&mut edit_ui, edit_id, text_color);
-			let edit_output = TextEdit::singleline(&mut state.text)
+			let mut edit_output = TextEdit::singleline(&mut state.text)
 				.id(edit_id)
 				.frame(Frame::NONE)
 				.desired_width(text_rect.width())
@@ -324,6 +334,11 @@ impl<'a> FieldInput<'a> {
 				.event_filter(FIELD_EVENT_FILTER)
 				.return_key(None)
 				.show(&mut edit_ui);
+
+			ui.ctx().options_mut(|options| options.input_options.surrender_focus_on = surrender_focus_on);
+			if let Some(padding) = padding {
+				select_from_padding(ui, &padding, edit_id, &mut edit_output);
+			}
 			report_selection(ui.ctx(), edit_output.cursor_range, &state.text);
 			name(edit_output.response.response, &props);
 		} else {
@@ -415,6 +430,17 @@ fn put_caret_at_end(ui: &Ui, edit_id: Id, text: &str) {
 	let end = CCursorRange::select_all_str(text).primary;
 	edit_state.cursor.set_char_range(Some(CCursorRange::one(end)));
 	TextEdit::store_state(ui.ctx(), edit_id, edit_state);
+}
+
+/// Moves the caret, or selects text, by a press or drag that began in the padding just as if it began at the nearest end of the text.
+fn select_from_padding(ui: &Ui, padding: &Response, edit_id: Id, output: &mut TextEditOutput) {
+	let Some(pointer) = padding.interact_pointer_pos() else { return };
+
+	let cursor = output.galley.cursor_from_pos(pointer - output.galley_pos);
+	if output.state.cursor.pointer_interaction(ui, padding, cursor, &output.galley, padding.dragged()) {
+		TextEdit::store_state(ui.ctx(), edit_id, output.state.clone());
+		ui.ctx().request_repaint();
+	}
 }
 
 pub(crate) fn select_all_text(ui: &Ui, edit_id: Id, text: &str) {

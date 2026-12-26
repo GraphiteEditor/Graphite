@@ -202,7 +202,7 @@ mod tests {
 	use crate::components::layout::floating_menu::{FloatingMenu, MenuType};
 	use crate::stores::Stores;
 	use crate::theme;
-	use egui::{Id, Pos2, Rect, Role, Sense, UiBuilder, pos2, vec2};
+	use egui::{Event, Id, Key, Pos2, Rect, Role, Sense, UiBuilder, pos2, vec2};
 	use egui_kittest::Harness;
 	use egui_kittest::kittest::Queryable;
 	use graph_craft::document::NodeId;
@@ -306,6 +306,12 @@ mod tests {
 		harness.state().commands.iter().filter(|sent| **sent == message).count()
 	}
 
+	fn begin_rename(harness: &mut Harness<Panel>) {
+		harness.key_press(Key::F2);
+		harness.step();
+		harness.step();
+	}
+
 	fn select_second() -> EditorCommand {
 		EditorCommand::SelectLayer { id: 2, ctrl: false, shift: false }
 	}
@@ -340,5 +346,32 @@ mod tests {
 		click(&mut harness, FIRST_NAME);
 		harness.step();
 		assert!(harness.query_by_role(Role::TextInput).is_some());
+	}
+
+	#[test]
+	fn a_press_beside_the_text_of_a_rename_field_puts_the_caret_at_the_nearer_end() {
+		for (at_start, expected) in [(true, "*First"), (false, "First*")] {
+			let mut harness = panel("First");
+			begin_rename(&mut harness);
+
+			let text = harness.get_by_role(Role::TextInput).rect();
+			let x = if at_start { text.left() - 2. } else { text.right() + 2. };
+			click(&mut harness, pos2(x, text.center().y));
+			harness.event(Event::Text("*".into()));
+			harness.step();
+			harness.step();
+			assert_eq!(harness.get_by_role(Role::TextInput).value().as_deref(), Some(expected));
+		}
+	}
+
+	#[test]
+	fn a_press_outside_a_rename_field_ends_the_rename() {
+		let mut harness = panel("First");
+		begin_rename(&mut harness);
+
+		let text = harness.get_by_role(Role::TextInput).rect();
+		click(&mut harness, text.right_center() + vec2(8., 0.));
+		harness.step();
+		assert!(harness.query_by_role(Role::TextInput).is_none());
 	}
 }
