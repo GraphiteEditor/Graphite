@@ -1,4 +1,4 @@
-use crate::components::editor::{Editor, FrameState, SelectionRead, self};
+use crate::components::editor::{self, Editor, FrameState, SelectionRead};
 use crate::input::Translated;
 use egui::text_selection::LabelSelectionState;
 use egui::{Context, Event, OutputCommand};

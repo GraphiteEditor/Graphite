@@ -10,7 +10,9 @@ use graphite_editor::messages::frontend::FrontendMessage;
 use graphite_editor::messages::layout::utility_types::layout_widget::{DiffUpdate, Layout, LayoutGroup, WidgetDiff};
 use graphite_editor::messages::layout::utility_types::menu_search::MenuSearchResult;
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::{BreadcrumbTrailButtons, IconButton, PopoverButton, RibbonButton, RibbonPanel, TextButton};
-use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MathExpressionInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextAreaInput, TextInput};
+use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{
+	CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MathExpressionInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextAreaInput, TextInput,
+};
 use graphite_editor::messages::layout::utility_types::widgets::label_widgets::TextLabel;
 use graphite_editor::messages::prelude::Message;
 use graphite_wasm_wrapper::editor_commands::FillChoiceSRGBA8;

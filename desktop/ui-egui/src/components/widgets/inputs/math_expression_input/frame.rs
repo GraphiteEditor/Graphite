@@ -141,7 +141,7 @@ impl Instance<'_> {
 		edit_ui.shrink_clip_rect(self.field);
 		edit_ui.set_opacity(0.);
 
-		TextEdit::multiline(&mut buffer)
+		let output = TextEdit::multiline(&mut buffer)
 			.id(self.edit_id)
 			.frame(Frame::NONE.inner_margin(self.look.editor_padding))
 			.font(self.look.layout.text_style.font_id.clone())
@@ -153,7 +153,11 @@ impl Instance<'_> {
 			.event_filter(field_input::FIELD_EVENT_FILTER)
 			.return_key(None)
 			.interactive(!self.props.disabled)
-			.show(&mut edit_ui)
+			.show(&mut edit_ui);
+		if !self.props.tooltip_label.is_empty() {
+			output.response.response.clone().accessible_name(&self.props.tooltip_label);
+		}
+		output
 	}
 
 	fn notify_selection(&mut self) {
