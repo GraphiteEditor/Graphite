@@ -1000,3 +1000,31 @@ fn a_disabled_text_area_can_be_selected_but_not_edited() {
 	assert!(!editor::frame(&harness.ctx, |frame| frame.text_field_focused));
 	assert!(harness.state().commands.is_empty(), "nothing was edited");
 }
+
+fn undo(harness: &mut Harness<Row>) {
+	harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+	harness.run();
+}
+
+#[test]
+fn undo_in_a_text_field_does_not_bring_back_the_text_of_the_layer_edited_before() {
+	let mut harness = row(vec![TextInput::new("Lake").tooltip_label("Name").widget_instance()]);
+	harness.get_by_role(Role::TextInput).click();
+	harness.run();
+	harness.get_by_role(Role::TextInput).type_text("River");
+	harness.key_press(Key::Enter);
+	harness.run();
+
+	let Widget::TextInput(input) = &mut *harness.state_mut().widgets[0].widget else {
+		panic!("the row holds a text input")
+	};
+	input.value = "Hill".into();
+	harness.run();
+	harness.state_mut().commands.clear();
+	harness.get_by_role(Role::TextInput).click();
+	harness.run();
+	undo(&mut harness);
+	harness.key_press(Key::Enter);
+	harness.run();
+	assert!(harness.state().commands.is_empty(), "{:?}", harness.state().commands);
+}

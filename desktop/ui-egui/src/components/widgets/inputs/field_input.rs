@@ -17,6 +17,8 @@ use egui::{
 };
 use std::sync::Arc;
 
+pub(crate) mod text_editing;
+
 pub(crate) const FIELD_MARGIN: f32 = 8.;
 const AFTER_LABEL_SPACER: f32 = 4.;
 const VERTICAL_PADDING: f32 = 3.;
@@ -241,7 +243,7 @@ impl<'a> FieldInput<'a> {
 
 		let mut select_all = false;
 		if !state.editing && !props.disabled && ui.memory(|memory| memory.has_focus(edit_id)) {
-			begin_editing(&mut state, &props);
+			begin_editing(ui, edit_id, &mut state, &props);
 			select_all = props.select_all;
 		}
 		if let Some(text) = props.set_text {
@@ -352,7 +354,7 @@ impl<'a> FieldInput<'a> {
 
 		let has_focus = ui.memory(|memory| memory.has_focus(edit_id));
 		if !state.editing && !props.disabled && has_focus {
-			begin_editing(&mut state, &props);
+			begin_editing(ui, edit_id, &mut state, &props);
 			if props.select_all {
 				select_all_text(ui, edit_id, &state.text);
 				ui.ctx().request_repaint();
@@ -402,8 +404,9 @@ pub(crate) const FIELD_EVENT_FILTER: EventFilter = EventFilter {
 	escape: true,
 };
 
-fn begin_editing(state: &mut FieldState, props: &FieldInputProps) {
+fn begin_editing(ui: &Ui, edit_id: Id, state: &mut FieldState, props: &FieldInputProps) {
 	state.editing = true;
+	text_editing::forget_undo_steps(ui, edit_id);
 	if let Some(text) = props.editing_value {
 		state.text = text.to_string();
 	}

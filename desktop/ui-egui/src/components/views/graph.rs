@@ -3,7 +3,7 @@ use crate::components::layout::atoms;
 use crate::components::layout::floating_menu::{FloatingMenu, MenuType};
 use crate::components::layout::place;
 use crate::components::widgets::buttons::text_button::{self, TextButtonShape};
-use crate::components::widgets::inputs::field_input::{self, FieldInputProps};
+use crate::components::widgets::inputs::field_input::{self, FieldInputProps, text_editing};
 use crate::components::widgets::labels::{icon_label, text_label};
 use crate::stores::tooltip::TooltipContent;
 use crate::theme::{self, *};
@@ -334,6 +334,7 @@ fn show_name_field(ui: &mut Ui, cx: &mut Cx, state: &mut State, id: Id, viewport
 		let text = cx.stores.node_graph.name_field.as_ref().map(|field| field.name.clone()).unwrap_or_default();
 		ui.memory_mut(|memory| memory.request_focus(edit_id));
 		field_input::select_all_text(ui, edit_id, &text);
+		text_editing::forget_undo_steps(ui, edit_id);
 		state.name_field = Some(NameFieldState { text, focused: false });
 	}
 	let Some(mut field) = state.name_field.take() else { return };
