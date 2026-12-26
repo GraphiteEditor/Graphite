@@ -206,6 +206,14 @@ pub(crate) fn natural_width(ui: &Ui, widgets: &[WidgetInstance], style: SpanStyl
 	flex_items(ui, widgets, style).iter().map(|item| item.margin_left + item.natural()).sum()
 }
 
+pub(crate) fn width_beside_wrapping_text(ui: &Ui, widgets: &[WidgetInstance], style: SpanStyle) -> f32 {
+	let width = |(instance, item): (&WidgetInstance, &FlexItem)| {
+		let wraps = matches!(&*instance.widget, Widget::TextLabel(label) if label.multiline);
+		item.margin_left + if wraps { item.min } else { item.natural() }
+	};
+	widgets.iter().zip(&flex_items(ui, widgets, style)).map(width).sum()
+}
+
 pub(crate) fn widget_height(ui: &Ui, instance: &WidgetInstance, target: LayoutTarget, width: f32, style: SpanStyle) -> f32 {
 	match &*instance.widget {
 		Widget::MathExpressionInput(input) => inputs::math_expression_input::height(ui, widget_id(target, instance), input, width),

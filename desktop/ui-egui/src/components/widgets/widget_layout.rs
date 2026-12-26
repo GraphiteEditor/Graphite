@@ -63,16 +63,21 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, layout: &Layout, target: LayoutTarg
 }
 
 pub(crate) fn natural_width(ui: &Ui, layout: &Layout, style: SpanStyle) -> f32 {
+	width(ui, layout, |widgets| widget_span::natural_width(ui, widgets, style))
+}
+
+/// The natural width if text that wraps took up no room.
+pub(crate) fn width_beside_wrapping_text(ui: &Ui, layout: &Layout, style: SpanStyle) -> f32 {
+	width(ui, layout, |widgets| widget_span::width_beside_wrapping_text(ui, widgets, style))
+}
+
+fn width(ui: &Ui, layout: &Layout, width_of: impl Fn(&[WidgetInstance]) -> f32) -> f32 {
 	layout
 		.0
 		.iter()
 		.map(|group| match group {
-			LayoutGroup::Row(row) => widget_span::natural_width(ui, &row.widgets, style),
-			LayoutGroup::Column(column) => column
-				.widgets
-				.iter()
-				.map(|widget| widget_span::natural_width(ui, std::slice::from_ref(widget), style))
-				.fold(0., f32::max),
+			LayoutGroup::Row(row) => width_of(&row.widgets),
+			LayoutGroup::Column(column) => column.widgets.iter().map(|widget| width_of(std::slice::from_ref(widget))).fold(0., f32::max),
 			LayoutGroup::Table(table) => widget_table::natural_width(ui, table, TableStyle::of(ui, table)),
 			LayoutGroup::NodeSection(_) => 0.,
 		})
