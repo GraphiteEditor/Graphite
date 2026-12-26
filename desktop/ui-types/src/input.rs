@@ -1,5 +1,5 @@
 use winit::dpi::PhysicalPosition;
-use winit::event::{ElementState, KeyEvent};
+use winit::event::{ElementState, Ime, KeyEvent};
 use winit::keyboard::{Key, KeyLocation, ModifiersState, PhysicalKey, SmolStr};
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -27,6 +27,11 @@ impl InputEvent {
 			text: event.text_with_all_modifiers.clone(),
 			action,
 		})
+	}
+
+	/// Text being composed with an input method, as Chinese, Japanese, and Korean are typed.
+	pub fn ime(event: &Ime) -> InputEventBuilder {
+		InputEventBuilder::new(InputEventKind::Ime(event.clone()))
 	}
 
 	pub fn window_focused(focused: bool) -> InputEventBuilder {
@@ -241,6 +246,7 @@ pub enum InputEventKind {
 		text: Option<SmolStr>,
 		action: KeyAction,
 	},
+	Ime(Ime),
 	WindowFocused(bool),
 	Drag(DragAction),
 }

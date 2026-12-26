@@ -72,6 +72,7 @@ windows = { version = "0.62.2", features = [
 	"Win32_System_Console",
 	"Win32_System_SystemServices",
 	"Win32_UI_Controls",
+	"Win32_UI_Input_Ime",
 	"Win32_UI_Input_KeyboardAndMouse",
 	"Win32_UI_Input_Pointer",
 	"Win32_UI_WindowsAndMessaging",

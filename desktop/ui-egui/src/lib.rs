@@ -162,6 +162,11 @@ pub enum UiEvent {
 	DropTarget(Option<DropTarget>),
 	/// The parts of the viewport that take presses and scrolls instead of the canvas under them.
 	KeptAreas(Vec<WindowArea>),
+	/// Where text is being typed, or none if it isn't. Text still being composed there is dropped if it was interrupted.
+	TextCaret {
+		area: Option<WindowArea>,
+		interrupted: bool,
+	},
 	Message(Box<Message>),
 	Failure(String),
 	Crashed,

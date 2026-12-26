@@ -1,11 +1,13 @@
 use crate::managers::file_drop::IncomingDrag;
 use crate::utility_functions::keyboard_entry::{localized_scan_code, modifier_keys};
-use egui::{Event, InputState, Key as EguiKey, Modifiers as EguiModifiers, MouseWheelUnit, PointerButton, Pos2, pos2, vec2};
+use egui::{Event, ImeEvent, InputState, Key as EguiKey, Modifiers as EguiModifiers, MouseWheelUnit, PointerButton, Pos2, pos2, vec2};
 use graphite_desktop_ui_types::{
 	DragAction, InputEvent, InputEventKind, KeyAction, Modifiers, MouseButton, PINCH_ZOOM_SPEED, Pen, PointerAction, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED,
 };
 use graphite_editor::messages::input_mapper::utility_types::keyboard::ModifierKeys;
 use graphite_editor::messages::input_mapper::utility_types::pointer::MouseKeys;
+use std::ops::Range;
+use winit::event::Ime;
 use winit::keyboard::{Key, NamedKey, PhysicalKey};
 
 #[derive(Default)]
@@ -22,6 +24,8 @@ pub(crate) struct InputTranslator {
 	buttons: MouseKeys,
 	/// The modifier keys held down, with each of a left and right pair on its own.
 	held_modifier_keys: Vec<(PhysicalKey, ModifierKeys)>,
+	/// The keys held down that an input method took the presses of.
+	ime_keys: Vec<PhysicalKey>,
 }
 
 pub(crate) enum Translated {
@@ -192,6 +196,20 @@ impl InputTranslator {
 				..
 			} => {
 				let down = action != KeyAction::Release;
+
+				// On Windows, the keys an input method takes are still reported, but they're only for composing text
+				let was_ime_key = self.ime_keys.contains(&physical_key);
+				self.ime_keys.retain(|held| *held != physical_key);
+				if key == Key::Named(NamedKey::Process) {
+					if down {
+						self.ime_keys.push(physical_key);
+					}
+					return None;
+				}
+				if was_ime_key && !down {
+					return None;
+				}
+
 				let repeat = action == KeyAction::Repeat;
 				let egui_key = egui_key(&key_without_modifiers).or_else(|| egui_key(&key));
 				// This is a shortcut for cutting, but egui would delete the text ahead of that on Linux
@@ -232,6 +250,10 @@ impl InputTranslator {
 					modifiers: if down || twin_held { keys | modifier } else { keys - modifier },
 				})
 			}
+			InputEventKind::Ime(event) => {
+				self.events.extend(ime_event(event).map(Event::Ime));
+				None
+			}
 			InputEventKind::WindowFocused(focused) => {
 				self.window_unfocused = !focused;
 				self.events.push(Event::WindowFocused(focused));
@@ -268,6 +290,24 @@ impl InputTranslator {
 
 pub(crate) fn window_lost_focus(input: &InputState) -> bool {
 	input.events.contains(&Event::WindowFocused(false))
+}
+
+fn ime_event(event: Ime) -> Option<ImeEvent> {
+	match event {
+		Ime::Preedit(text, active_range) => {
+			// On Windows, winit has the caret at the start of Korean text while it's being composed
+			let misplaced = cfg!(target_os = "windows") && active_range == Some((0, 0));
+
+			let characters = |bytes: Range<usize>| text.get(bytes).map(|text| text.chars().count());
+			let active_range_chars = active_range.filter(|_| !misplaced).and_then(|(start, end)| {
+				let first = characters(0..start)?;
+				Some(first..first + characters(start..end)?)
+			});
+			Some(ImeEvent::Preedit { text, active_range_chars })
+		}
+		Ime::Commit(text) => Some(ImeEvent::Commit(text)),
+		Ime::Enabled | Ime::Disabled | Ime::DeleteSurrounding { .. } => None,
+	}
 }
 
 fn is_printable(character: char) -> bool {
@@ -413,6 +453,41 @@ mod tests {
 			_ => None,
 		};
 		translator.events.into_iter().filter_map(text).collect()
+	}
+
+	#[test]
+	fn a_key_that_an_input_method_takes_does_nothing_else() {
+		let mut translator = InputTranslator::default();
+		let mut escape = |key: Key, action: KeyAction| {
+			let kind = InputEventKind::Key {
+				key,
+				key_without_modifiers: Key::Named(NamedKey::Escape),
+				physical_key: PhysicalKey::Code(KeyCode::Escape),
+				location: KeyLocation::Standard,
+				text: None,
+				action,
+			};
+			let modifiers = Modifiers::default();
+			translator.translate(InputEvent { kind, modifiers }, 1.).is_some()
+		};
+		assert!(!escape(Key::Named(NamedKey::Process), KeyAction::Press));
+		assert!(!escape(Key::Named(NamedKey::Escape), KeyAction::Release), "winit reports the release as the key's own");
+		assert!(escape(Key::Named(NamedKey::Escape), KeyAction::Press));
+		assert!(escape(Key::Named(NamedKey::Escape), KeyAction::Release));
+		assert_eq!(translator.events.len(), 2);
+	}
+
+	#[test]
+	fn the_part_of_composed_text_being_changed_is_counted_in_characters() {
+		let composed = |active_range| ime_event(Ime::Preedit("にほんご".into(), active_range));
+		let expected = |active_range_chars| {
+			let text = "にほんご".into();
+			Some(ImeEvent::Preedit { text, active_range_chars })
+		};
+		assert_eq!(composed(Some((3, 9))), expected(Some(1..3)));
+		assert_eq!(composed(Some((12, 12))), expected(Some(4..4)));
+		assert_eq!(composed(Some((1, 3))), expected(None), "not between characters");
+		assert_eq!(composed(None), expected(None));
 	}
 
 	#[test]

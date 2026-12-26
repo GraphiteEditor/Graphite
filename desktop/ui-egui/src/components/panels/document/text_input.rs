@@ -171,7 +171,8 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 		size,
 		text: state.text.clone(),
 	};
-	let pressed = drawable && select_with_pointer(ui, id, edit_id, &input, screen_bounds(to_screen, size).intersect(viewport), &laid_out, &mut state);
+	let bounds = if drawable { screen_bounds(to_screen, size) } else { Rect::NOTHING };
+	let pressed = drawable && select_with_pointer(ui, id, edit_id, &input, bounds.intersect(viewport), &laid_out, &mut state);
 
 	let has_focus = ui.memory(|memory| memory.has_focus(edit_id));
 	field_input::report_selection(ui.ctx(), Some(character_range(&state.text, &state.selection)).filter(|_| has_focus), &state.text);
@@ -192,11 +193,23 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 			painter.image(texture.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
 		}
 
-		if has_focus && ui.input(|input| input.focused) && state.selection.is_collapsed() {
+		if has_focus && ui.input(|input| input.focused) {
 			let caret = state.selection.focus().geometry(&laid_out.layout, 0.);
 			let ends = [caret.y0, caret.y1].map(|y| transform_point(to_screen, Point::new(caret.x0, y)));
-			let in_view = viewport.intersects(Rect::from_two_pos(ends[0], ends[1]).expand(style.text_caret_width));
-			if in_view && laid_out.shows_caret(&caret) && caret_blinks_on(ui, state.caret_shown_at) {
+			let cursor_rect = Rect::from_two_pos(ends[0], ends[1]);
+
+			// The hidden TextEdit doesn't report an IME position, so use the selection's active end even between blinks
+			ui.output_mut(|output| {
+				output.ime = Some(egui::output::IMEOutput {
+					purpose: egui::IMEPurpose::Normal,
+					rect: bounds,
+					cursor_rect,
+					should_interrupt_composition: false,
+				});
+			});
+
+			let in_view = viewport.intersects(cursor_rect.expand(style.text_caret_width));
+			if state.selection.is_collapsed() && in_view && laid_out.shows_caret(&caret) && caret_blinks_on(ui, state.caret_shown_at) {
 				painter.line_segment(ends, Stroke::new(style.text_caret_width, color));
 			}
 		}

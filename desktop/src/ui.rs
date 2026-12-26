@@ -51,6 +51,12 @@ pub(crate) enum UiEvent {
 	/// The parts of the viewport that take presses and scrolls instead of the canvas under them.
 	#[cfg_attr(not(feature = "ui_egui"), allow(dead_code))]
 	KeptAreas(Vec<WindowArea>),
+	/// Where text is being typed, or none if it isn't. Text still being composed there is dropped if it was interrupted.
+	#[cfg_attr(not(feature = "ui_egui"), allow(dead_code))]
+	TextCaret {
+		area: Option<WindowArea>,
+		interrupted: bool,
+	},
 	Message(DesktopWrapperMessage),
 	Crashed,
 }

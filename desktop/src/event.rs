@@ -12,6 +12,10 @@ pub(crate) enum AppEvent {
 	},
 	DropTargetChange(Option<TransferTarget>),
 	KeptAreasChange(Vec<WindowArea>),
+	TextCaretChange {
+		area: Option<WindowArea>,
+		interrupted: bool,
+	},
 	UiInitialized,
 	DesktopWrapperMessage(DesktopWrapperMessage),
 	ViewportTexture {
