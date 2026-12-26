@@ -2,7 +2,9 @@
 
 use crate::messages::input_mapper::utility_types::pointer::EditorPointerState;
 use crate::messages::portfolio::document::node_graph::context_menus::context_menu_sections;
+use crate::messages::portfolio::document::node_graph::graph_ui;
 use crate::test_utils::test_prelude::*;
+use ::graph_ui::wire::WireStyle;
 
 const RULERS: DVec2 = DVec2::splat(17.);
 const WINDOW: DVec2 = DVec2::new(1000., 800.);
@@ -116,4 +118,25 @@ async fn a_nodes_context_menu_previews_it_and_ends_its_preview() {
 	editor.handle_message(NodeGraphMessage::TogglePreview { node_id: node }).await;
 	right_click(&mut editor, middle).await;
 	assert_eq!(preview_label(&editor), ("End Preview".to_string(), false));
+}
+
+#[tokio::test]
+async fn the_graph_fades_out_in_place_as_the_rulers_return() {
+	let origin_in_window = |editor: &EditorTestUtils| {
+		let config = graph_ui::config(editor.active_document(), editor.viewport(), WireStyle::default()).expect("the graph should still be drawn");
+		config.view.transform_point2(DVec2::ZERO) + editor.viewport().offset().into_dvec2()
+	};
+
+	let mut editor = editor_with_graph_open().await;
+	let started_at = origin_in_window(&editor);
+
+	// It has nothing to fade out until it has faded in
+	for timestamp in [1000, 2000] {
+		editor.handle_message(InputPreprocessorMessage::CurrentTime { timestamp }).await;
+		editor.handle_message(NodeGraphMessage::AnimationTick).await;
+	}
+	editor.handle_message(DocumentMessage::GraphViewOverlay { open: false }).await;
+	assert_eq!(origin_in_window(&editor), started_at);
+	editor.set_viewport_beside_rulers(RULERS, WINDOW, RULERS).await;
+	assert_eq!(origin_in_window(&editor), started_at);
 }

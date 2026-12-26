@@ -21,7 +21,7 @@ use crate::frame_clock::{FrameClock, FrameTick};
 use crate::input::InputState;
 use crate::persist;
 use crate::preferences::{self, Acceleration};
-use crate::render::{RenderError, RenderState};
+use crate::render::{RenderError, RenderState, ViewportBounds};
 use crate::spawner::TokioSpawner;
 use crate::ui::{InputEvent, Ui, UiBackend, UiCommand};
 use crate::window::Window;
@@ -360,18 +360,8 @@ impl App {
 			DesktopFrontendMessage::UpdateViewportPhysicalBounds { x, y, width, height } => {
 				self.input_state.set_viewport_info(x, y, width, height, self.window_scale);
 
-				if let Some(render_state) = &mut self.render_state
-					&& let Some(window) = &self.window
-				{
-					let window_size = window.surface_size();
-
-					let viewport_offset_x = x / window_size.width as f64;
-					let viewport_offset_y = y / window_size.height as f64;
-					render_state.set_viewport_offset([viewport_offset_x as f32, viewport_offset_y as f32]);
-
-					let viewport_scale_x = if width != 0. { window_size.width as f64 / width } else { 1. };
-					let viewport_scale_y = if height != 0. { window_size.height as f64 / height } else { 1. };
-					render_state.set_viewport_scale([viewport_scale_x as f32, viewport_scale_y as f32]);
+				if let Some(render_state) = &mut self.render_state {
+					render_state.set_viewport_bounds(ViewportBounds { x, y, width, height });
 				}
 			}
 			DesktopFrontendMessage::WindowUpdateDirectInput { enabled } => {
