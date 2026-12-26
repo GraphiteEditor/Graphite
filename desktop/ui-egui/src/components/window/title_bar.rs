@@ -1,4 +1,4 @@
-use crate::components::editor::{Cx, TooltipExt};
+use crate::components::editor::{self, Cx, TooltipExt};
 use crate::components::layout::atoms;
 use crate::components::widgets::labels::icon_label;
 use crate::components::widgets::widget_layout::{self, SpanStyle};
@@ -199,6 +199,11 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx) {
 
 	let custom = window_buttons(&style.layout, rect.height(), &button_widths).measure(ui, rect.size()).paint_at(ui, rect);
 	let buttons_start = custom.first().map_or(rect.max.x, |(_, button)| button.min.x);
+
+	// There's no window to move in fullscreen, so the bar between the menus and the buttons is only background
+	let window_frame_start = if is_fullscreen { buttons_start } else { (rect.min.x + menu_width).min(buttons_start) };
+	let window_frame = rect.with_min_x(window_frame_start);
+	editor::frame(ui.ctx(), |frame| frame.window_frame = Some(window_frame));
 
 	for (index, button) in buttons.into_iter().enumerate() {
 		let Some(button_rect) = atoms::custom_rect(&custom, IdSalt::new((BUTTON, index))) else {

@@ -1,4 +1,4 @@
-use crate::components::editor::FrameState;
+use crate::components::editor::{self, FrameState};
 use crate::input::{Translated, mouse_key};
 use crate::stores::Stores;
 use crate::utility_functions::drag_out::{DRAG_DISTANCE, DragOutButton};
@@ -132,7 +132,8 @@ impl InputManager {
 
 				let ruler = frame.ruler_at(position).filter(|_| button == MouseButton::Left);
 				let targeting_canvas = frame.targets_canvas(position) || ruler.is_some();
-				if stores.dialog.visible && !in_floating_menu {
+				let in_window_frame = frame.window_frame.is_some_and(|window_frame| editor::covers(window_frame, position));
+				if stores.dialog.visible && !in_floating_menu && !in_window_frame {
 					send(EditorCommand::OnDialogDismiss {});
 				}
 
@@ -489,6 +490,33 @@ mod tests {
 			eraser: false,
 		}
 		.into()
+	}
+
+	#[test]
+	fn a_dialog_is_dismissed_by_presses_outside_it_except_on_the_window_frame() {
+		let dismissed = |position| {
+			let mut stores = Stores::default();
+			stores.dialog.visible = true;
+			let mut frame = FrameState {
+				window_frame: Some(Rect::from_min_max(pos2(300., 0.), pos2(800., 28.))),
+				..Default::default()
+			};
+			let pressed = Translated::PointerPressed {
+				position,
+				button: MouseButton::Left,
+				buttons: MouseKeys::LEFT,
+				modifiers: ModifierKeys::empty(),
+				observe_only: false,
+			};
+
+			let mut commands = Vec::new();
+			InputManager::default().handle(pressed, 0., &stores, &mut frame, &mut commands);
+			commands.contains(&EditorCommand::OnDialogDismiss {}.into())
+		};
+
+		assert!(!dismissed(pos2(500., 10.)), "dragging the window or clicking its buttons");
+		assert!(dismissed(pos2(100., 10.)), "the menu bar");
+		assert!(dismissed(pos2(500., 300.)), "behind the dialog");
 	}
 
 	#[test]

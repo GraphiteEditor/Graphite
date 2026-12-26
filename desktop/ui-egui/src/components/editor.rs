@@ -25,6 +25,8 @@ pub(crate) struct FrameState {
 	pub floating_menu_tails: Vec<Rect>,
 	pub context_menus: Vec<Rect>,
 	pub kept_presses: Vec<Rect>,
+	/// The title bar beyond its menus, which moves and controls the window rather than anything in it.
+	pub window_frame: Option<Rect>,
 	pub kept_wheel: Vec<Rect>,
 	pub scroll_latch: ScrollLatch,
 	pub open_floating_menus: usize,
