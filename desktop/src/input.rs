@@ -371,6 +371,7 @@ impl InputState {
 			WindowEvent::ModifiersChanged(modifiers) => {
 				self.modifiers = modifiers.state();
 			}
+			WindowEvent::Focused(focused) => ui_callback(InputEvent::window_focused(*focused).modifiers(self.modifiers).build()),
 			WindowEvent::KeyboardInput { event, .. } => ui_callback(InputEvent::key(event).modifiers(self.modifiers).build()),
 			_ => {}
 		}

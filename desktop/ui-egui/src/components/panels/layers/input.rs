@@ -1,7 +1,7 @@
 use super::LayersState;
 use super::chain_drag::chain_node_pointer_down;
 use super::click::click;
-use super::drag::{abort_active_drags, dragging_pointer_move, dragging_pointer_up, layer_pointer_down};
+use super::drag::{abort_active_drags, abort_drags, dragging_pointer_move, dragging_pointer_up, layer_pointer_down};
 use super::layout::ListFrame;
 use super::target::{Target, common_ancestor, contains, middle_drag_toggle_target};
 use crate::components::editor::Cx;
@@ -34,7 +34,12 @@ impl FrameInput {
 			events: input
 				.events
 				.iter()
-				.filter(|event| matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. } | Event::Key { key: Key::Escape, .. }))
+				.filter(|event| {
+					matches!(
+						event,
+						Event::PointerMoved(_) | Event::PointerButton { .. } | Event::Key { key: Key::Escape, .. } | Event::WindowFocused(false)
+					)
+				})
 				.cloned()
 				.collect(),
 			pointer: input.pointer.latest_pos(),
@@ -104,6 +109,7 @@ pub(super) fn process_events(state: &mut LayersState, cx: &mut Cx, frame: &ListF
 			Event::Key { key: Key::Escape, pressed: true, .. } => {
 				abort_active_drags(state);
 			}
+			Event::WindowFocused(false) => abort_gestures(state, cx),
 			_ => {}
 		}
 	}
@@ -184,6 +190,12 @@ pub(super) fn drag_toggle_ended(cx: &mut Cx, engaged: bool) {
 	if engaged {
 		cx.send(EditorCommand::EndTransaction {});
 	}
+}
+
+pub(super) fn abort_gestures(state: &mut LayersState, cx: &mut Cx) {
+	abort_drags(state);
+	let engaged = state.drag_toggle.cancel();
+	drag_toggle_ended(cx, engaged);
 }
 
 fn pointer_up(state: &mut LayersState, cx: &mut Cx, frame: &ListFrame, position: Pos2, modifiers: Modifiers, time: f64) {

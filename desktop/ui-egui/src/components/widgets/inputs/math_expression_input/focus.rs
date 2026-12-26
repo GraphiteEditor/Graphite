@@ -53,6 +53,15 @@ impl Instance<'_> {
 		self.finish_editing();
 	}
 
+	/// Commits the text when the window loses focus, and goes on editing it once the window has the focus again.
+	pub(super) fn on_window_focused(&mut self, focused: bool) {
+		if focused {
+			self.on_focus();
+		} else if !self.state.adjusting {
+			self.finish_editing();
+		}
+	}
+
 	fn finish_editing(&mut self) {
 		if self.state.editing {
 			self.apply_held_events();

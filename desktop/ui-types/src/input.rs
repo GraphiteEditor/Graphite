@@ -29,6 +29,10 @@ impl InputEvent {
 		})
 	}
 
+	pub fn window_focused(focused: bool) -> InputEventBuilder {
+		InputEventBuilder::new(InputEventKind::WindowFocused(focused))
+	}
+
 	/// Something from another application being dragged over the window.
 	pub fn drag(position: PhysicalPosition<f64>, has_files: bool) -> InputEventBuilder {
 		InputEventBuilder::new(InputEventKind::Drag(DragAction::Over { position, has_files }))
@@ -237,6 +241,7 @@ pub enum InputEventKind {
 		text: Option<SmolStr>,
 		action: KeyAction,
 	},
+	WindowFocused(bool),
 	Drag(DragAction),
 }
 

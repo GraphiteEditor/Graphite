@@ -1,6 +1,6 @@
 use crate::managers::file_drop::IncomingDrag;
 use crate::utility_functions::keyboard_entry::{localized_scan_code, modifier_keys};
-use egui::{Event, Key as EguiKey, Modifiers as EguiModifiers, MouseWheelUnit, PointerButton, Pos2, pos2, vec2};
+use egui::{Event, InputState, Key as EguiKey, Modifiers as EguiModifiers, MouseWheelUnit, PointerButton, Pos2, pos2, vec2};
 use graphite_desktop_ui_types::{
 	DragAction, InputEvent, InputEventKind, KeyAction, Modifiers, MouseButton, PINCH_ZOOM_SPEED, Pen, PointerAction, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED,
 };
@@ -14,6 +14,7 @@ pub(crate) struct InputTranslator {
 	/// The host's click count for each of the presses and releases in the events.
 	pub(crate) click_counts: Vec<u32>,
 	pub(crate) incoming_drag: Option<IncomingDrag>,
+	pub(crate) window_unfocused: bool,
 	/// The pen that made the latest pointer event, if it was one.
 	pub(crate) pen: Option<Pen>,
 	modifiers: EguiModifiers,
@@ -216,6 +217,15 @@ impl InputTranslator {
 					modifiers: if down { keys | modifier_of_key(&key) } else { keys - modifier_of_key(&key) },
 				})
 			}
+			InputEventKind::WindowFocused(focused) => {
+				self.window_unfocused = !focused;
+				self.events.push(Event::WindowFocused(focused));
+				if !focused {
+					// Egui lets go of its modifiers too
+					self.modifiers = EguiModifiers::default();
+				}
+				None
+			}
 			InputEventKind::Drag(action) => {
 				self.incoming_drag = match action {
 					DragAction::Over { position, has_files } => Some(IncomingDrag {
@@ -239,6 +249,10 @@ impl InputTranslator {
 		});
 		(x, y)
 	}
+}
+
+pub(crate) fn window_lost_focus(input: &InputState) -> bool {
+	input.events.contains(&Event::WindowFocused(false))
 }
 
 fn is_printable(character: char) -> bool {

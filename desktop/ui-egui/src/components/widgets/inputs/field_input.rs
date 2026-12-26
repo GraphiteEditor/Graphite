@@ -3,6 +3,7 @@ use crate::components::layout::atoms;
 use crate::components::layout::scrollbar::{self, Look};
 use crate::components::widgets::labels::text_label;
 use crate::components::widgets::widget_span;
+use crate::input::window_lost_focus;
 use crate::stores::tooltip::TooltipContent;
 use crate::theme::{self, *};
 use egui::class::{Classes, HasClasses};
@@ -271,6 +272,7 @@ impl<'a> FieldInput<'a> {
 				if !props.textarea {
 					commit |= input.consume_key(Modifiers::NONE, Key::Enter);
 				}
+				commit |= window_lost_focus(input);
 			});
 			tab_between_text_fields(ui, edit_id);
 		}

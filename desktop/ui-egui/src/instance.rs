@@ -200,6 +200,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 					},
 				))
 				.collect(),
+				focused: !input.window_unfocused,
 				max_texture_side: Some(device.limits().max_texture_dimension_2d as usize),
 				..Default::default()
 			};

@@ -110,6 +110,10 @@ impl Instance<'_> {
 				}
 				true
 			}
+			Event::WindowFocused(focused) => {
+				self.on_window_focused(*focused);
+				false
+			}
 			Event::Ime(_) | Event::MiddleClickPaste { .. } => true,
 			_ => false,
 		}
