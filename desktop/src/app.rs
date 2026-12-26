@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use winit::application::ApplicationHandler;
 use winit::data_transfer::TypeHint;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DndAction, EventLoop};
 use winit::window::WindowId;
@@ -31,6 +31,9 @@ use crate::wrapper::{DesktopWrapper, FolderStore, MmapResourceStorage, WgpuConte
 mod frame_pacer;
 use frame_pacer::FramePacer;
 
+/// How far the pointer moves before a press on the title bar drags the window, in logical pixels.
+const WINDOW_DRAG_THRESHOLD: f64 = 4.;
+
 pub(crate) struct App {
 	render_state: Option<RenderState>,
 	wgpu_executor: WgpuExecutor,
@@ -40,6 +43,9 @@ pub(crate) struct App {
 	window_maximized: bool,
 	window_fullscreen: bool,
 	window_pending_drag: bool,
+	left_press_position: Option<PhysicalPosition<f64>>,
+	/// Where the pointer is in the window while dragging it, which stays the same as the window follows.
+	window_drag_position: Option<PhysicalPosition<f64>>,
 	transfer_reads: TransferReads,
 	input_state: InputState,
 	app_event_receiver: Receiver<AppEvent>,
@@ -148,6 +154,8 @@ impl App {
 			window_maximized: false,
 			window_fullscreen: false,
 			window_pending_drag: false,
+			left_press_position: None,
+			window_drag_position: None,
 			transfer_reads: TransferReads::default(),
 			input_state: InputState::new(),
 			app_event_receiver,
@@ -434,7 +442,8 @@ impl App {
 				}
 			}
 			DesktopFrontendMessage::WindowDrag => {
-				self.window_pending_drag = true;
+				// The button may already be released by the time this arrives, and Winit ignores all later drags once one starts without it held
+				self.window_pending_drag = self.left_press_position.is_some();
 			}
 			DesktopFrontendMessage::WindowFocus => {
 				if let Some(window) = &self.window {
@@ -596,7 +605,14 @@ impl App {
 			}
 		}
 	}
+
+	fn moved_enough_to_drag_window(&self, position: PhysicalPosition<f64>) -> bool {
+		let threshold = WINDOW_DRAG_THRESHOLD * self.window_scale;
+		self.left_press_position
+			.is_some_and(|press| (position.x - press.x).abs() > threshold || (position.y - press.y).abs() > threshold)
+	}
 }
+
 impl ApplicationHandler for App {
 	fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
 		let window = Window::new(event_loop, self.app_event_scheduler.clone());
@@ -639,6 +655,20 @@ impl ApplicationHandler for App {
 			self.ui.send(UiCommand::Input(
 				InputEvent::pointer().position(pointer_lock_position).moved().modifiers(self.input_state.modifiers()).build(),
 			));
+		}
+
+		// Winit reports the release that ends a window drag at the window's corner, so it's replaced with one that isn't a click there
+		if let WindowEvent::PointerButton {
+			state: ElementState::Released,
+			button,
+			..
+		} = &event
+			&& button.clone().mouse_button() == Some(MouseButton::Left)
+			&& let Some(position) = self.window_drag_position.take()
+		{
+			self.left_press_position = None;
+			self.input_state.finish_window_drag(position, button, |input| self.ui.send(UiCommand::Input(input)));
+			return;
 		}
 
 		self.input_state.process(
@@ -699,20 +729,20 @@ impl ApplicationHandler for App {
 				}
 			}
 
-			WindowEvent::PointerMoved { .. } | WindowEvent::PointerLeft { position: Some(_), .. } | WindowEvent::PointerEntered { .. }
-				if !self.input_state.pointer_locked() && self.window_pending_drag =>
+			// Dragging the window swallows the button's release, so a click has to be told apart from a drag for double-clicks to work
+			WindowEvent::PointerMoved { position, .. } | WindowEvent::PointerLeft { position: Some(position), .. } | WindowEvent::PointerEntered { position, .. }
+				if !self.input_state.pointer_locked() && self.window_pending_drag && self.moved_enough_to_drag_window(position) =>
 			{
 				self.window_pending_drag = false;
+				self.window_drag_position = Some(position);
 				if let Some(window) = &self.window {
 					window.start_drag();
 				}
 			}
 
-			WindowEvent::PointerButton {
-				button,
-				state: ElementState::Released,
-				..
-			} if button.clone().mouse_button() == Some(MouseButton::Left) => {
+			WindowEvent::PointerButton { button, state, position, .. } if button.clone().mouse_button() == Some(MouseButton::Left) => {
+				self.left_press_position = state.is_pressed().then_some(position);
+				self.window_drag_position = None;
 				self.window_pending_drag = false;
 			}
 

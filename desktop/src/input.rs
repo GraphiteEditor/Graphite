@@ -84,6 +84,19 @@ impl InputState {
 		Some(restore)
 	}
 
+	/// Tells the UI that the press which began dragging the window has ended, without it counting as a click or toward a double-click.
+	pub(crate) fn finish_window_drag(&mut self, position: PhysicalPosition<f64>, button: &ButtonSource, mut ui_callback: impl FnMut(InputEvent)) {
+		self.pointer_position = position;
+		self.pointer_state = PointerState::Hover { route: Route::Ui };
+		self.click_tracker = ClickTracker::default();
+
+		// Releasing far from the press, where there's nothing to hover, rules out a click
+		let outside = PhysicalPosition::new(-10_000., -10_000.);
+		ui_callback(InputEvent::pointer().position(outside).moved().modifiers(self.modifiers).build());
+		ui_callback(InputEvent::pointer().position(outside).released(button.clone(), 1).modifiers(self.modifiers).build());
+		ui_callback(InputEvent::pointer().position(position).moved().modifiers(self.modifiers).build());
+	}
+
 	pub(crate) fn pointer_locked(&self) -> bool {
 		matches!(self.pointer_state, PointerState::Locked { .. })
 	}
