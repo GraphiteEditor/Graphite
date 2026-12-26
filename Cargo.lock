@@ -3259,6 +3259,8 @@ dependencies = [
  "graphite-wasm-wrapper",
  "image",
  "kurbo",
+ "objc2",
+ "objc2-foundation",
  "parley",
  "reqwest",
  "resvg",
@@ -3270,6 +3272,7 @@ dependencies = [
  "usvg",
  "wgpu",
  "wgpu-sync",
+ "windows",
  "winit",
 ]
 

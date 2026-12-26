@@ -1,5 +1,6 @@
 use super::column;
 use super::style::HistoryRowStyle;
+use crate::utility_functions::time::short_date;
 use chrono::{DateTime, Local};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Align2, Atom, AtomExt, Color32, ContainerAtom, FontId, Galley, Ui, WidgetText, vec2};
@@ -73,7 +74,7 @@ pub(super) fn when(ms: Option<f64>, now: f64) -> String {
 	if days < 7. {
 		return if days == 1. { "yesterday".into() } else { format!("{days} days ago") };
 	}
-	DateTime::from_timestamp_millis(ms as i64).map_or_else(String::new, |date| date.with_timezone(&Local).format("%-m/%-d/%Y").to_string())
+	DateTime::from_timestamp_millis(ms as i64).map_or_else(String::new, |date| short_date(date.with_timezone(&Local)))
 }
 
 #[cfg(test)]
@@ -92,6 +93,6 @@ mod tests {
 		assert_eq!(ago(3. * 3600.), "3 h ago");
 		assert_eq!(ago(30. * 3600.), "yesterday");
 		assert_eq!(ago(4. * 86400.), "4 days ago");
-		assert!(ago(8. * 86400.).contains('/'));
+		assert!(ago(8. * 86400.).contains("01"), "the date in 2001");
 	}
 }

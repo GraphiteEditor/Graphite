@@ -45,5 +45,20 @@ skrifa = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 base64 = { workspace = true }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = [
+	"Win32_Foundation",
+	"Win32_Globalization",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6.1", default-features = false }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+	"NSDate",
+	"NSDateFormatter",
+	"NSFormatter",
+	"NSString",
+] }
+
 [dev-dependencies]
 egui_kittest = { version = "0.37", default-features = false }
