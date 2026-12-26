@@ -137,8 +137,9 @@ impl Frame<'_> {
 		let reorder = props.allow_reorder && props.allow_select;
 
 		let held = if !reorder && !props.allow_wrap {
-			let lower = neighbor_bound(self.markers[..first].iter().rev()).unwrap_or(0.);
-			let upper = neighbor_bound(self.markers[last + 1..].iter()).unwrap_or(1.) - spacing;
+			// The markers may have become fewer since the drag began
+			let lower = neighbor_bound(self.markers.iter().take(first).rev()).unwrap_or(0.);
+			let upper = neighbor_bound(self.markers.iter().skip(last + 1)).unwrap_or(1.) - spacing;
 			position.min(upper).max(lower)
 		} else if !reorder && last - first + 1 < count {
 			let lower_neighbor = self.markers[(first + count - 1) % count].position;
@@ -198,6 +199,26 @@ mod tests {
 		assert_eq!(frame.hold_between_neighbors(0, 0, 0.25, 0., -0.125, true), 0.875);
 		assert_eq!(frame.hold_between_neighbors(0, 0, 0.25, 0., -0.5, true), 0.75);
 		assert_eq!(frame.hold_between_neighbors(0, 0, 0.25, 0., 0.625, true), 0.5);
+	}
+
+	#[test]
+	fn a_marker_that_is_gone_while_dragged_is_held_after_those_left() {
+		let props = Props::default();
+		let markers = [marker(0.25)];
+		let frame = Frame {
+			props: &props,
+			style: &layout_style(&props),
+			markers: &markers,
+			rect: Rect::NOTHING,
+			strip: Rect::NOTHING,
+			lane: Rect::NOTHING,
+			strips: Vec::new(),
+			dashes: Vec::new(),
+			midpoints: Vec::new(),
+			time: 0.,
+		};
+		assert_eq!(frame.hold_between_neighbors(2, 2, 0.75, 0., 0.5, false), 0.5);
+		assert_eq!(frame.hold_between_neighbors(2, 2, 0.75, 0., 0.125, false), 0.25);
 	}
 
 	#[test]
