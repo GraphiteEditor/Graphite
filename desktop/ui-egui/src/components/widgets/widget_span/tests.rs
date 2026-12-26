@@ -5,12 +5,14 @@ use crate::theme;
 use egui::{Event, Key, Modifiers, Pos2, Role, Shape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use graphene_std::vector::style::FillChoice;
 use graphite_editor::messages::frontend::FrontendMessage;
 use graphite_editor::messages::layout::utility_types::layout_widget::{DiffUpdate, Layout, LayoutGroup, WidgetDiff};
 use graphite_editor::messages::layout::utility_types::menu_search::MenuSearchResult;
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::{BreadcrumbTrailButtons, IconButton, PopoverButton, RibbonButton, RibbonPanel, TextButton};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{CheckboxInput, CornerRadiusInput, DropdownInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextInput};
 use graphite_editor::messages::prelude::Message;
+use graphite_wasm_wrapper::editor_commands::FillChoiceSRGBA8;
 
 const TARGET: LayoutTarget = LayoutTarget::ToolOptions;
 
@@ -669,6 +671,36 @@ fn a_popover_closes_once_its_layout_is_empty() {
 	harness.state_mut().widgets[0].widget = filled;
 	harness.run();
 	assert!(!shown(&harness), "it takes another click to open again");
+}
+
+#[test]
+fn a_color_picker_opens_again_after_another_took_over_from_it() {
+	let color_input = |label: &str| ColorInput::new(FillChoice::None).tooltip_label(label).widget_instance();
+	let mut harness = row(vec![color_input("First"), color_input("Second")]);
+	let opened = |harness: &Harness<Row>| {
+		let command = EditorCommand::OpenColorPicker {
+			initial_value: FillChoiceSRGBA8(FillChoice::None),
+			allow_none: true,
+			disabled: false,
+		};
+		let message = Message::from(command);
+		harness.state().commands.iter().filter(|sent| **sent == message).count()
+	};
+
+	// Unlike with the pointer, the second opens without a press outside the first closing it
+	for label in ["First", "Second"] {
+		harness.get_by_label(label).click_accesskit();
+		harness.run_steps(3);
+	}
+	assert_eq!(opened(&harness), 2);
+
+	click_at(&harness, pos2(500., 280.));
+	harness.run_steps(3);
+	assert!(editor::frame(&harness.ctx, |frame| frame.floating_menus.is_empty()));
+
+	harness.get_by_label("First").click_accesskit();
+	harness.run_steps(3);
+	assert_eq!(opened(&harness), 3);
 }
 
 #[test]
