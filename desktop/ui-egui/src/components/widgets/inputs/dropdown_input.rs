@@ -28,7 +28,6 @@ const ICON_MARGIN_X: f32 = 8.;
 const ARROW_ICON: &str = "DropdownArrow";
 const ARROW_MARGIN_LEFT: f32 = 4.;
 const ARROW_MARGIN_RIGHT: f32 = 2.;
-pub(crate) const FILE_DROP_OUTLINE_REACH: f32 = 4.;
 
 const DISABLED: &str = "disabled";
 const OPEN: &str = "open";
@@ -67,7 +66,7 @@ pub(crate) fn style(args: &StyleArgs<'_>) -> DropdownInputStyle {
 		arrow_gap: ARROW_MARGIN_LEFT,
 		file_drop_outline: Stroke::new(1., COLOR_E_NEARWHITE),
 		file_drop_outline_radius: 4.,
-		file_drop_outline_reach: FILE_DROP_OUTLINE_REACH,
+		file_drop_outline_reach: 4.,
 	}
 }
 
@@ -388,7 +387,11 @@ fn file_drop(ui: &Ui, events: &mut Vec<DropdownInputEvent>, rect: Rect, props: &
 		let mut points = Vec::new();
 		path::rounded_rectangle(&mut points, RoundedRect::new(outline, style.file_drop_outline_radius - half));
 		points.extend(points.first().copied());
-		ui.painter().add(Shape::dashed_line(&points, stroke, 3., 3.));
+
+		// Shown in full beside a dropdown at the edge of a row that cuts off what's too wide for it
+		let mut painter = ui.painter().clone();
+		painter.set_clip_rect(ui.clip_rect().expand2(vec2(style.file_drop_outline_reach, 0.)));
+		painter.add(Shape::dashed_line(&points, stroke, 3., 3.));
 	}
 
 	let dropped = ui.input(|input| input.raw.dropped_files.first().cloned());

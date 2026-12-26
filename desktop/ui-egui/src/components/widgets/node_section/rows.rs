@@ -1,6 +1,5 @@
 use crate::components::editor::{Cx, TooltipExt};
 use crate::components::layout::flex::{self, FlexItem};
-use crate::components::widgets::inputs::dropdown_input;
 use crate::components::widgets::labels::text_label;
 use crate::components::widgets::widget_layout::{SpanClass, SpanStyle};
 use crate::components::widgets::widget_span;
@@ -106,10 +105,8 @@ pub(super) fn show_parameter_row(ui: &mut Ui, cx: &mut Cx, widgets: &[WidgetInst
 
 	let ui = &mut ui.new_child(UiBuilder::new().id_salt(("row", widgets.first().map(|instance| instance.widget_id))).max_rect(row));
 
-	// Fields too wide for the row are cut off at its sides, with room for the outline around a dropdown that files are dragged over
-	let takes_file_drop = widgets.iter().any(|instance| matches!(&*instance.widget, Widget::DropdownInput(dropdown) if dropdown.takes_file_drop));
-	let overhang = if takes_file_drop { dropdown_input::FILE_DROP_OUTLINE_REACH } else { 0. };
-	ui.shrink_clip_rect(Rect::from_x_y_ranges(row.x_range().expand(overhang), Rangef::EVERYTHING));
+	// Fields too wide for the row are cut off at its sides, but not at its top and bottom because Tab only moves between fields with overlapping clips
+	ui.shrink_clip_rect(Rect::from_x_y_ranges(row.x_range(), Rangef::EVERYTHING));
 
 	let mut x = left;
 	for ((&index, item), &item_width) in shown.iter().zip(&items).zip(&widths) {
