@@ -3,37 +3,103 @@ use super::text_outlines::{glyph_outlines, rasterize_outlines};
 use crate::components::editor::{self, Cx, TextToolInput};
 use crate::components::widgets::inputs::field_input;
 use crate::stores::document::EditableTextbox;
-use egui::epaint::text::{FontInsert, FontPriority, FontTweak, InsertFontFamily};
-use egui::text::{CCursorRange, LayoutJob};
+use crate::theme::FONT;
+use egui::os::OperatingSystem;
+use egui::text::{CCursor, CCursorRange, LayoutJob};
 use egui::text_edit::TextEditState;
 use egui::{
-	Color32, CursorIcon, EventFilter, FontData, FontFamily, FontId, Frame, Galley, Id, Mesh, Pos2, Rect, Sense, Shape, Stroke, TextBuffer, TextEdit, TextFormat, TextureHandle, TextureOptions, Ui,
-	UiBuilder, Vec2, pos2, vec2,
+	Color32, CursorIcon, Event, EventFilter, Frame, Id, Key, Mesh, Modifiers, Pos2, Rect, Sense, Shape, Stroke, TextBuffer, TextEdit, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, pos2, vec2,
 };
+use graph_craft::application_io::resource::ResourceHash;
+use graphene_std::text::{FALLBACK_FONT_RESOURCE, TextContext, TypesettingConfig};
 use graphite_wasm_wrapper::EditorCommand;
-use kurbo::{Affine, Point};
+use kurbo::{Affine, BezPath, Point};
+use parley::{Affinity, AlignmentOptions, BoundingBox, Cursor, Layout, Selection};
 use std::sync::Arc;
-
-const LAYOUT_PIXELS_PER_EM: f64 = 128.;
-const LAYOUT_MIN_LINE_PIXELS: f64 = 8.;
 
 #[derive(Clone, Default)]
 struct TextInputState {
 	generation: Option<u64>,
 	text: String,
+	laid_out: Option<Arc<LaidOutText>>,
+	selection: Selection,
 	selecting: bool,
-	selection: Option<CCursorRange>,
+	last_press: Option<Press>,
 	caret_shown_at: f64,
 	drawn: Option<DrawnText>,
 }
 
+#[derive(Clone, Copy)]
+struct Press {
+	time: f64,
+	position: Pos2,
+	count: u32,
+}
+
 #[derive(Clone)]
 struct DrawnText {
-	galley: Arc<Galley>,
+	laid_out: Arc<LaidOutText>,
 	to_pixels: Affine,
-	height: f32,
 	viewport: kurbo::Rect,
+	color: Color32,
 	image: Option<(Rect, TextureHandle)>,
+}
+
+/// Text laid out as it is in the artwork, so it stays in place when its editing starts and ends.
+struct LaidOutText {
+	text: String,
+	font: ResourceHash,
+	typesetting: TypesettingConfig,
+	layout: Layout<()>,
+	outlines: Vec<BezPath>,
+}
+
+impl LaidOutText {
+	fn new(text: &str, textbox: &EditableTextbox) -> Self {
+		let typesetting = textbox.typesetting;
+		let mut layout = TextContext::with_thread_local(|context| {
+			let layout = context.layout_text(text, &textbox.font, typesetting);
+			layout.or_else(|| context.layout_text(text, &FALLBACK_FONT_RESOURCE, typesetting)).unwrap_or_default()
+		});
+		let outlines = glyph_outlines(&layout, text, typesetting);
+
+		// The artwork aligns the last line of each paragraph as it draws it, so the caret and the selection need that in the layout
+		if let Some(last_line_alignment) = typesetting.align.last_line_correction() {
+			let options = AlignmentOptions {
+				last_line_alignment: Some(last_line_alignment),
+				..Default::default()
+			};
+			layout.align(typesetting.align.into(), options);
+		}
+
+		Self {
+			text: text.to_string(),
+			font: textbox.font.hash(),
+			typesetting,
+			layout,
+			outlines,
+		}
+	}
+
+	fn is_of(&self, text: &str, textbox: &EditableTextbox) -> bool {
+		self.text == text && self.font == textbox.font.hash() && self.typesetting == textbox.typesetting
+	}
+
+	fn size(&self) -> Vec2 {
+		// The height of a layout leaves out an empty last line
+		let lines_bottom = self.layout.lines().last().map_or(0., |line| line.metrics().block_max_coord);
+		let width = self.typesetting.max_width.map_or(self.layout.full_width(), |width| width as f32);
+		let height = self.typesetting.max_height.map_or(self.layout.height().max(lines_bottom), |height| height as f32);
+		vec2(width, height)
+	}
+
+	/// Whether the line that a caret or a part of the selection is on is within the maximum height, past which lines aren't drawn.
+	fn shows_line_of(&self, bounds: &BoundingBox) -> bool {
+		let Some(max_height) = self.typesetting.max_height else { return true };
+		let middle = ((bounds.y0 + bounds.y1) / 2.) as f32;
+		let line = self.layout.lines().find(|line| middle < line.metrics().block_max_coord);
+		line.is_none_or(|line| f64::from(line.metrics().baseline) <= max_height)
+	}
 }
 
 pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &DocumentStyle) {
@@ -56,125 +122,59 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 		field_input::select_all_text(ui, edit_id, &state.text);
 	}
 
-	// The text is laid out at the same size however large it's drawn, and transformed from there
 	let viewport = ui.max_rect();
-	let layout_size = layout_pixels_per_em(textbox.line_height_ratio) / f64::from(ui.ctx().pixels_per_point());
-	let layout_scale = layout_size / textbox.font_size.max(f64::EPSILON);
-	let viewport_origin = Affine::translate((f64::from(viewport.min.x), f64::from(viewport.min.y)));
-	let to_screen = viewport_origin * Affine::new(textbox.transform) * Affine::scale(1. / layout_scale);
+	let to_screen = Affine::translate((f64::from(viewport.min.x), f64::from(viewport.min.y))) * Affine::new(textbox.transform);
 	let drawable = to_screen.is_finite() && to_screen.determinant().is_normal();
-
-	let family = text_tool_font(ui, textbox);
-	let font_id = FontId::new(layout_size as f32, family.clone());
-	let line_height = ((textbox.line_height_ratio * layout_size) as f32).max(1e-3);
 	let color = Color32::from_hex(&textbox.color).unwrap_or(Color32::BLACK);
-	let max_width = textbox.max_width.map(|width| (width * layout_scale) as f32);
-	let max_height = textbox.max_height.map(|height| ((height * layout_scale) as f32 / line_height).floor() * line_height);
-	let justify = textbox.align == "justify";
-	let align = if justify { &textbox.align_last } else { &textbox.align };
-	let align = match align.as_str() {
-		"center" => egui::Align::Center,
-		"right" | "end" => egui::Align::Max,
-		_ => egui::Align::Min,
-	};
 
-	let layout = |ui: &Ui, text: &str| -> Arc<Galley> {
-		let mut job = LayoutJob::single_section(
-			text.to_string(),
-			TextFormat {
-				font_id: font_id.clone(),
-				color,
-				line_height: Some(line_height),
-				..Default::default()
-			},
-		);
-		job.wrap.max_width = max_width.unwrap_or(f32::INFINITY);
-		job.halign = align;
-		job.justify = justify;
-		job.keep_trailing_whitespace = true;
-		ui.fonts_mut(|fonts| fonts.layout_job(job))
-	};
-	let mut layouter = |ui: &Ui, text: &dyn TextBuffer, _wrap_width: f32| layout(ui, text.as_str());
-	let natural_size = |galley: &Galley| vec2(max_width.unwrap_or(galley.size().x), max_height.unwrap_or_else(|| galley.size().y.max(line_height)));
+	let selection_before = state.selection;
+	let laid_out = lay_out(&mut state, textbox);
+	state.selection = synced_selection(ui, edit_id, &laid_out, state.selection);
 
+	let mut movements = CaretMovements::default();
 	if ui.memory(|memory| memory.has_focus(edit_id)) {
 		field_input::consume_tab(ui);
+		movements = CaretMovements::take(ui);
 	}
+	move_caret(ui, edit_id, &laid_out, &mut state.selection, &movements.before_edits);
 
-	// Nothing of this widget is within its clip, so it only handles the keyboard, while the pointer and the drawing follow the transform below
-	let size = natural_size(&layout(ui, &state.text));
-	let mut edit_ui = ui.new_child(UiBuilder::new().id_salt(id).max_rect(Rect::from_min_size(viewport.min, size)));
-	edit_ui.set_clip_rect(Rect::NOTHING);
-	let output = TextEdit::multiline(&mut state.text)
-		.id(edit_id)
-		.frame(Frame::NONE)
-		.desired_width(size.x)
-		.desired_rows(1)
-		.min_size(size)
-		.align(egui::Align2([align, egui::Align::Min]))
-		.layouter(&mut layouter)
-		.event_filter(EventFilter {
-			horizontal_arrows: true,
-			vertical_arrows: true,
-			tab: true,
-			escape: false,
-		})
-		.show(&mut edit_ui);
-	let changed = output.response.changed();
-	let mut edit_state = output.state;
+	let changed = edit_text(ui, id, edit_id, &mut state.text);
 
-	// The X coordinate of a galley's origin is the line its rows are aligned to
-	let galley = layout(ui, &state.text);
-	let size = natural_size(&galley);
-	let aligned_to = vec2(size.x * align.to_factor(), 0.);
+	let laid_out = lay_out(&mut state, textbox);
+	state.selection = synced_selection(ui, edit_id, &laid_out, state.selection);
+	move_caret(ui, edit_id, &laid_out, &mut state.selection, &movements.after_edits);
+
+	let size = laid_out.size();
 	let input = TextToolInput {
 		from_screen: to_screen.inverse(),
 		size,
 		text: state.text.clone(),
 	};
+	let pressed = drawable && select_with_pointer(ui, id, edit_id, &input, screen_bounds(to_screen, size).intersect(viewport), &laid_out, &mut state);
 
-	let mut interacted = false;
-	if drawable {
-		interacted = select_with_pointer(
-			ui,
-			id,
-			edit_id,
-			&input,
-			screen_bounds(to_screen, size).intersect(viewport),
-			&galley,
-			aligned_to,
-			&mut state,
-			&mut edit_state,
-		);
-	}
-
-	let selection = edit_state.cursor.range(&galley).filter(|_| ui.memory(|memory| memory.has_focus(edit_id)));
-	field_input::report_selection(ui.ctx(), selection, &state.text);
-	if changed || interacted || selection != state.selection {
-		state.selection = selection;
+	let has_focus = ui.memory(|memory| memory.has_focus(edit_id));
+	field_input::report_selection(ui.ctx(), Some(character_range(&state.text, &state.selection)).filter(|_| has_focus), &state.text);
+	if changed || pressed || state.selection != selection_before {
 		state.caret_shown_at = ui.input(|input| input.time);
 	}
 
 	if drawable {
 		let painter = ui.painter().with_clip_rect(viewport);
-		let area = Rect::from_min_size(Pos2::ZERO, size);
 
-		if let Some(selection) = selection.filter(|selection| !selection.is_empty()) {
-			let rects = selection_rects(&galley, &selection).into_iter().map(|rect| rect.translate(aligned_to));
-			let rects = rects.map(|rect| Rect::from_x_y_ranges(rect.x_range(), rect.y_range().intersection(area.y_range())));
-			painter.add(Shape::mesh(transformed_rects(rects.filter(Rect::is_positive), to_screen, style.text_selection)));
+		if has_focus && !state.selection.is_collapsed() {
+			let selected = state.selection.geometry(&laid_out.layout).into_iter().map(|(bounds, _)| bounds);
+			let selected = selected.filter(|bounds| laid_out.shows_line_of(bounds));
+			painter.add(Shape::mesh(transformed_boxes(selected, to_screen, style.text_selection)));
 		}
 
-		if let Some((rect, texture)) = drawn_text(ui, &mut state, &galley, &family, to_screen * Affine::translate((f64::from(aligned_to.x), 0.)), size.y, viewport) {
+		if let Some((rect, texture)) = drawn_text(ui, &mut state, &laid_out, to_screen, viewport, color) {
 			painter.image(texture.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
 		}
 
-		if let Some(selection) = selection {
-			let caret = galley.pos_from_cursor(selection.primary).translate(aligned_to);
-			if area.y_range().contains(caret.center().y) && caret_blinks_on(ui, state.caret_shown_at) {
-				let ends = [caret.left_top(), caret.left_bottom()].map(|end| transform_point(to_screen, end));
-				painter.line_segment(ends, Stroke::new(style.text_caret_width, color));
-			}
+		let caret = state.selection.focus().geometry(&laid_out.layout, 0.);
+		if has_focus && laid_out.shows_line_of(&caret) && caret_blinks_on(ui, state.caret_shown_at) {
+			let ends = [caret.y0, caret.y1].map(|y| transform_point(to_screen, Point::new(caret.x0, y)));
+			painter.line_segment(ends, Stroke::new(style.text_caret_width, color));
 		}
 	}
 
@@ -189,25 +189,177 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 	}
 
 	editor::frame(ui.ctx(), |frame| frame.text_tool_input = Some(input));
-	if ui.memory(|memory| memory.has_focus(edit_id)) {
+	if has_focus {
 		editor::frame(ui.ctx(), |frame| frame.text_field_focused = true);
 	}
 	ui.data_mut(|data| data.insert_temp(id, state));
 }
 
-/// How large to lay out text, which bounds the size of its glyphs in the font atlas.
-/// Its lines are whole numbers of pixels tall since egui rounds the height of each, which would add up to a visible drift.
-fn layout_pixels_per_em(line_height_ratio: f64) -> f64 {
-	let line_height = (line_height_ratio * LAYOUT_PIXELS_PER_EM).round();
-	if line_height >= LAYOUT_MIN_LINE_PIXELS {
-		line_height / line_height_ratio
-	} else {
-		LAYOUT_PIXELS_PER_EM
+fn lay_out(state: &mut TextInputState, textbox: &EditableTextbox) -> Arc<LaidOutText> {
+	if let Some(laid_out) = &state.laid_out
+		&& laid_out.is_of(&state.text, textbox)
+	{
+		return laid_out.clone();
+	}
+
+	let laid_out = Arc::new(LaidOutText::new(&state.text, textbox));
+	state.laid_out = Some(laid_out.clone());
+	laid_out
+}
+
+/// Lets egui's text editing widget apply what is typed, pasted, deleted, and undone. Returns whether that changed the text.
+fn edit_text(ui: &mut Ui, id: Id, edit_id: Id, text: &mut String) -> bool {
+	// The widget only needs a character for each of the text's, since it's never seen and the caret is moved by the artwork's layout
+	let mut layouter = |ui: &Ui, text: &dyn TextBuffer, _wrap_width: f32| {
+		let stand_in = text.as_str().chars().map(|character| if character == '\n' { '\n' } else { 'x' }).collect();
+		let job = LayoutJob::simple(stand_in, FONT, Color32::BLACK, f32::INFINITY);
+		ui.fonts_mut(|fonts| fonts.layout_job(job))
+	};
+
+	// Nothing is within its clip, which leaves the pointer to the text as it's drawn
+	let mut edit_ui = ui.new_child(UiBuilder::new().id_salt(id));
+	edit_ui.set_clip_rect(Rect::NOTHING);
+	let output = TextEdit::multiline(text)
+		.id(edit_id)
+		.frame(Frame::NONE)
+		.desired_rows(1)
+		.layouter(&mut layouter)
+		.event_filter(EventFilter {
+			horizontal_arrows: true,
+			vertical_arrows: true,
+			tab: true,
+			escape: false,
+		})
+		.show(&mut edit_ui);
+	output.response.changed()
+}
+
+fn byte_index(text: &str, character_index: usize) -> usize {
+	text.char_indices().nth(character_index).map_or(text.len(), |(index, _)| index)
+}
+
+fn character_range(text: &str, selection: &Selection) -> CCursorRange {
+	let [anchor, focus] = [selection.anchor(), selection.focus()].map(|cursor| CCursor::new(text[..cursor.index()].chars().count()));
+	CCursorRange::two(anchor, focus)
+}
+
+/// The selection as egui's widget has it, which keeps what more is known of it if it hasn't changed there.
+fn synced_selection(ui: &Ui, edit_id: Id, laid_out: &LaidOutText, selection: Selection) -> Selection {
+	let LaidOutText { text, layout, .. } = laid_out;
+	let selection = selection.refresh(layout);
+	let Some(range) = TextEdit::load_state(ui.ctx(), edit_id).and_then(|state| state.cursor.char_range()) else {
+		return selection;
+	};
+
+	let [anchor, focus] = [range.secondary, range.primary].map(|cursor| byte_index(text, cursor.index.0));
+	if (selection.anchor().index(), selection.focus().index()) == (anchor, focus) {
+		return selection;
+	}
+
+	// The caret stays beside what was typed at the end of a line, unless that began a new line
+	let cursor = |index: usize| {
+		let affinity = if text[..index].ends_with('\n') { Affinity::Downstream } else { Affinity::Upstream };
+		Cursor::from_byte_index(layout, index, affinity)
+	};
+	Selection::new(cursor(anchor), cursor(focus))
+}
+
+fn store_selection(ui: &Ui, edit_id: Id, text: &str, selection: &Selection) {
+	let mut edit_state = TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
+	edit_state.cursor.set_char_range(Some(character_range(text, selection)));
+	edit_state.store(ui.ctx(), edit_id);
+}
+
+/// The presses of keys that move the caret, before and after the first press that edits the text in the same frame.
+#[derive(Default)]
+struct CaretMovements {
+	before_edits: Vec<(Key, Modifiers)>,
+	after_edits: Vec<(Key, Modifiers)>,
+}
+
+impl CaretMovements {
+	fn take(ui: &Ui) -> Self {
+		let mut movements = Self::default();
+		let mut edited = false;
+		let is_mac = ui.ctx().os() == OperatingSystem::Mac;
+
+		ui.input_mut(|input| {
+			input.events.retain(|event| match event {
+				Event::Key { key, pressed: true, modifiers, .. } => {
+					let Some(movement) = caret_movement(*key, *modifiers, is_mac) else {
+						edited = true;
+						return true;
+					};
+					let presses = if edited { &mut movements.after_edits } else { &mut movements.before_edits };
+					presses.push(movement);
+					false
+				}
+				Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_) => {
+					edited = true;
+					true
+				}
+				_ => true,
+			});
+		});
+		movements
 	}
 }
 
-fn transform_point(transform: Affine, position: Pos2) -> Pos2 {
-	let point = transform * Point::new(f64::from(position.x), f64::from(position.y));
+/// The movement that a key makes, where macOS has its own for letters pressed with Control.
+fn caret_movement(key: Key, modifiers: Modifiers, is_mac: bool) -> Option<(Key, Modifiers)> {
+	match key {
+		Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End => Some((key, modifiers)),
+		_ if !is_mac || !modifiers.ctrl || modifiers.shift => None,
+		Key::B => Some((Key::ArrowLeft, Modifiers::NONE)),
+		Key::F => Some((Key::ArrowRight, Modifiers::NONE)),
+		Key::P => Some((Key::ArrowUp, Modifiers::NONE)),
+		Key::N => Some((Key::ArrowDown, Modifiers::NONE)),
+		Key::A => Some((Key::Home, Modifiers::NONE)),
+		Key::E => Some((Key::End, Modifiers::NONE)),
+		_ => None,
+	}
+}
+
+fn move_caret(ui: &Ui, edit_id: Id, laid_out: &LaidOutText, selection: &mut Selection, movements: &[(Key, Modifiers)]) {
+	if movements.is_empty() {
+		return;
+	}
+
+	*selection = movements
+		.iter()
+		.fold(*selection, |selection, (key, modifiers)| moved_selection(&laid_out.layout, selection, *key, *modifiers));
+	store_selection(ui, edit_id, &laid_out.text, selection);
+}
+
+fn moved_selection(layout: &Layout<()>, selection: Selection, key: Key, modifiers: Modifiers) -> Selection {
+	let extend = modifiers.shift;
+	let by_word = modifiers.alt || modifiers.ctrl;
+	let move_to = |index: usize| {
+		let cursor = Cursor::from_byte_index(layout, index, Affinity::Downstream);
+		if extend { selection.extend(cursor) } else { cursor.into() }
+	};
+
+	match key {
+		Key::ArrowLeft if by_word => selection.previous_visual_word(layout, extend),
+		Key::ArrowLeft if modifiers.mac_cmd => selection.line_start(layout, extend),
+		Key::ArrowLeft => selection.previous_visual(layout, extend),
+		Key::ArrowRight if by_word => selection.next_visual_word(layout, extend),
+		Key::ArrowRight if modifiers.mac_cmd => selection.line_end(layout, extend),
+		Key::ArrowRight => selection.next_visual(layout, extend),
+		Key::ArrowUp if modifiers.command => move_to(0),
+		Key::ArrowUp => selection.previous_line(layout, extend),
+		Key::ArrowDown if modifiers.command => move_to(usize::MAX),
+		Key::ArrowDown => selection.next_line(layout, extend),
+		Key::Home if modifiers.ctrl => move_to(0),
+		Key::Home => selection.line_start(layout, extend),
+		Key::End if modifiers.ctrl => move_to(usize::MAX),
+		Key::End => selection.line_end(layout, extend),
+		_ => selection,
+	}
+}
+
+fn transform_point(transform: Affine, point: Point) -> Pos2 {
+	let point = transform * point;
 	pos2(point.x as f32, point.y as f32)
 }
 
@@ -216,57 +368,71 @@ fn screen_bounds(to_screen: Affine, size: Vec2) -> Rect {
 	Rect::from_min_max(pos2(bounds.x0 as f32, bounds.y0 as f32), pos2(bounds.x1 as f32, bounds.y1 as f32))
 }
 
-/// Places the caret and selects text where the pointer is once mapped back through the text's transform. Returns whether it did either.
-#[allow(clippy::too_many_arguments)]
-fn select_with_pointer(ui: &Ui, id: Id, edit_id: Id, input: &TextToolInput, bounds: Rect, galley: &Galley, aligned_to: Vec2, state: &mut TextInputState, edit_state: &mut TextEditState) -> bool {
+/// Places the caret and selects text where the pointer is once mapped back through the text's transform. Returns whether the text was pressed.
+fn select_with_pointer(ui: &Ui, id: Id, edit_id: Id, input: &TextToolInput, bounds: Rect, laid_out: &LaidOutText, state: &mut TextInputState) -> bool {
 	let response = ui.interact(bounds, id.with("pointer"), Sense::CLICK | Sense::DRAG);
 	let (pressed, press_origin, pointer) = ui.input(|input| (input.pointer.any_pressed(), input.pointer.press_origin(), input.pointer.interact_pos()));
 
 	// The bounds of a rotated box cover more than the box
+	let position = press_origin.or(pointer);
 	if pressed {
-		state.selecting = response.hovered() && press_origin.or(pointer).is_some_and(|position| input.contains(position));
+		state.selecting = response.hovered() && position.is_some_and(|position| input.contains(position));
 	}
 	let selecting = state.selecting && response.is_pointer_button_down_on();
 	if selecting || (response.hovered() && pointer.is_some_and(|position| input.contains(position))) {
 		ui.ctx().set_cursor_icon(CursorIcon::Text);
 	}
 
-	let Some(position) = response.interact_pointer_pos().filter(|_| state.selecting) else {
-		return false;
-	};
-	let cursor = galley.cursor_from_pos(input.position_within(position).to_vec2() - aligned_to);
-	let dragged = ui.ctx().is_being_dragged(response.id);
-	let interacted = edit_state.cursor.pointer_interaction(ui, &response, cursor, galley, dragged) || response.clicked();
-	if interacted {
+	let layout = &laid_out.layout;
+	let pressed_text = pressed && state.selecting;
+	if pressed_text && let Some(position) = position {
+		let count = count_press(ui, state, position);
+		let Pos2 { x, y } = input.position_within(position);
+
+		state.selection = if ui.input(|input| input.modifiers.shift) {
+			state.selection.shift_click_extension(layout, x, y)
+		} else {
+			match count {
+				1 => Selection::from_point(layout, x, y),
+				2 => Selection::word_from_point(layout, x, y),
+				_ => Selection::hard_line_from_point(layout, x, y),
+			}
+		};
 		ui.memory_mut(|memory| memory.request_focus(edit_id));
-		edit_state.clone().store(ui.ctx(), edit_id);
 	}
-	interacted
+
+	let moved = press_origin != pointer || !pressed;
+	if selecting
+		&& moved
+		&& let Some(position) = pointer
+	{
+		let Pos2 { x, y } = input.position_within(position);
+		state.selection = state.selection.extend_to_point(layout, x, y);
+	}
+
+	if pressed_text || selecting {
+		store_selection(ui, edit_id, &laid_out.text, &state.selection);
+	}
+	pressed_text
 }
 
-/// The selected part of each row, in the space of the galley.
-fn selection_rects(galley: &Galley, selection: &CCursorRange) -> Vec<Rect> {
-	let [first, last] = selection.sorted_cursors().map(|cursor| galley.layout_from_cursor(cursor));
+/// How many presses in a row this one makes, which egui only tells on release.
+fn count_press(ui: &Ui, state: &mut TextInputState, position: Pos2) -> u32 {
+	let time = ui.input(|input| input.time);
+	let (delay, distance) = ui.ctx().options(|options| (options.input_options.max_double_click_delay, options.input_options.max_click_dist));
 
-	let row_rect = |index: usize| {
-		let row = galley.rows.get(index)?;
-		let left = if index == first.row { row.x_offset(first.column) } else { 0. };
-
-		// A selected line break shows as half a line's height past the end of its row
-		let line_break = if row.ends_with_newline { row.height() / 2. } else { 0. };
-		let right = if index == last.row { row.x_offset(last.column) } else { row.size.x + line_break };
-
-		Some(Rect::from_min_max(pos2(left, 0.), pos2(right, row.height())).translate(row.pos.to_vec2()))
-	};
-	(first.row..=last.row).filter_map(row_rect).collect()
+	let repeated = state.last_press.filter(|last| time - last.time < delay && last.position.distance(position) < distance);
+	let count = repeated.map_or(1, |last| last.count + 1);
+	state.last_press = Some(Press { time, position, count });
+	count
 }
 
-fn transformed_rects(rects: impl Iterator<Item = Rect>, transform: Affine, color: Color32) -> Mesh {
+fn transformed_boxes(boxes: impl Iterator<Item = BoundingBox>, transform: Affine, color: Color32) -> Mesh {
 	let mut mesh = Mesh::default();
-	for rect in rects {
+	for BoundingBox { x0, y0, x1, y1 } in boxes {
 		let first = mesh.vertices.len() as u32;
-		for corner in [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()] {
-			mesh.colored_vertex(transform_point(transform, corner), color);
+		for corner in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+			mesh.colored_vertex(transform_point(transform, corner.into()), color);
 		}
 		mesh.add_triangle(first, first + 1, first + 2);
 		mesh.add_triangle(first, first + 2, first + 3);
@@ -275,37 +441,30 @@ fn transformed_rects(rects: impl Iterator<Item = Rect>, transform: Affine, color
 }
 
 /// The image of the text and where it goes, which is drawn again only when something about it changes.
-fn drawn_text(ui: &Ui, state: &mut TextInputState, galley: &Arc<Galley>, family: &FontFamily, to_screen: Affine, height: f32, viewport: Rect) -> Option<(Rect, TextureHandle)> {
+fn drawn_text(ui: &Ui, state: &mut TextInputState, laid_out: &Arc<LaidOutText>, to_screen: Affine, viewport: Rect, color: Color32) -> Option<(Rect, TextureHandle)> {
 	let pixels_per_point = ui.ctx().pixels_per_point();
 	let to_pixels = Affine::scale(f64::from(pixels_per_point)) * to_screen;
 	let [left, top, right, bottom] = [viewport.min.x, viewport.min.y, viewport.max.x, viewport.max.y].map(|edge| f64::from(edge * pixels_per_point));
 	let viewport = kurbo::Rect::new(left, top, right, bottom).expand();
 
 	if let Some(drawn) = &state.drawn
-		&& (drawn.to_pixels, drawn.height, drawn.viewport) == (to_pixels, height, viewport)
-		&& drawn.galley == *galley
+		&& (drawn.to_pixels, drawn.viewport, drawn.color) == (to_pixels, viewport, color)
+		&& Arc::ptr_eq(&drawn.laid_out, laid_out)
 	{
 		return drawn.image.clone();
 	}
 
-	let font = ui.ctx().fonts_mut(|fonts| {
-		let definitions = fonts.definitions();
-		let name = definitions.families.get(family)?.first()?;
-		definitions.font_data.get(name).cloned()
-	});
-	let format = &galley.job.sections.first()?.format;
-	let outlines = font.map(|font| glyph_outlines(&font, format.font_id.size, galley)).unwrap_or_default();
-	let image = rasterize_outlines(&outlines, to_pixels, f64::from(height), viewport, format.color).map(|(covered, image)| {
+	let image = rasterize_outlines(&laid_out.outlines, to_pixels, viewport, color).map(|(covered, image)| {
 		let [left, top, right, bottom] = [covered.x0, covered.y0, covered.x1, covered.y1].map(|edge| edge as f32 / pixels_per_point);
 		let rect = Rect::from_min_max(pos2(left, top), pos2(right, bottom));
 		(rect, ui.ctx().load_texture("text-tool-input", image, TextureOptions::NEAREST))
 	});
 
 	state.drawn = Some(DrawnText {
-		galley: galley.clone(),
+		laid_out: laid_out.clone(),
 		to_pixels,
-		height,
 		viewport,
+		color,
 		image: image.clone(),
 	});
 	image
@@ -324,32 +483,6 @@ fn caret_blinks_on(ui: &Ui, shown_at: f64) -> bool {
 	on
 }
 
-fn text_tool_font(ui: &Ui, textbox: &EditableTextbox) -> FontFamily {
-	let Some(name) = &textbox.font_family else {
-		return FontFamily::Proportional;
-	};
-	let family = FontFamily::Name(name.as_str().into());
-	if ui.ctx().fonts_mut(|fonts| fonts.definitions().families.contains_key(&family)) {
-		return family;
-	}
-
-	// Its glyphs are drawn from their outlines, so the atlas doesn't need a copy of each for every subpixel offset
-	let tweak = FontTweak {
-		subpixel_binning: Some(false),
-		..Default::default()
-	};
-	ui.ctx().add_font(FontInsert::new(
-		name,
-		FontData::from_owned(textbox.font_data.clone()).tweak(tweak),
-		vec![InsertFontFamily {
-			family,
-			priority: FontPriority::Highest,
-		}],
-	));
-	ui.ctx().request_repaint();
-	FontFamily::Proportional
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -357,10 +490,34 @@ mod tests {
 	use crate::theme;
 	use egui::class::Classes;
 	use egui::widget_style::WidgetState;
-	use egui::{Context, Event, Modifiers, PointerButton};
+	use egui::{Context, PointerButton};
+	use graphene_std::text::TextAlign;
 	use graphite_editor::messages::prelude::Message;
 
 	const VIEWPORT: Rect = Rect::from_min_max(pos2(40., 30.), pos2(840., 630.));
+
+	fn textbox(text: &str, transform: [f64; 6]) -> EditableTextbox {
+		EditableTextbox {
+			text: text.into(),
+			font: FALLBACK_FONT_RESOURCE.clone(),
+			typesetting: TypesettingConfig { font_size: 20., ..Default::default() },
+			color: "#000000".into(),
+			transform,
+			generation: 1,
+			commit_requested: false,
+		}
+	}
+
+	fn laid_out(text: &str, max_width: f64, align: TextAlign) -> LaidOutText {
+		let mut textbox = textbox(text, [1., 0., 0., 1., 0., 0.]);
+		textbox.typesetting.max_width = Some(max_width);
+		textbox.typesetting.align = align;
+		LaidOutText::new(text, &textbox)
+	}
+
+	fn caret_x(laid_out: &LaidOutText, index: usize) -> f64 {
+		Cursor::from_byte_index(&laid_out.layout, index, Affinity::Upstream).geometry(&laid_out.layout, 0.).x0
+	}
 
 	struct Editing {
 		ctx: Context,
@@ -369,28 +526,14 @@ mod tests {
 	}
 
 	impl Editing {
-		fn new(text: &str, transform: [f64; 6]) -> Self {
+		fn new(textbox: EditableTextbox) -> Self {
 			let ctx = Context::default();
 			ctx.set_fonts(theme::font_definitions());
 			theme::register(&ctx);
 			ctx.options_mut(|options| options.input_options.surrender_focus_on = egui::SurrenderFocusOn::Presses);
 
 			let mut stores = Stores::default();
-			stores.document.editable_textbox = Some(EditableTextbox {
-				text: text.into(),
-				line_height_ratio: 1.2,
-				font_size: 20.,
-				color: "#000000".into(),
-				font_data: Vec::new(),
-				font_family: None,
-				transform,
-				max_width: None,
-				max_height: None,
-				align: "left".into(),
-				align_last: "left".into(),
-				generation: 1,
-				commit_requested: false,
-			});
+			stores.document.editable_textbox = Some(textbox);
 
 			let mut editing = Self { ctx, stores, commands: Vec::new() };
 			editing.pass(Vec::new());
@@ -411,6 +554,16 @@ mod tests {
 			output.textures_delta.clear();
 		}
 
+		fn key(&mut self, key: Key) {
+			self.pass(vec![Event::Key {
+				key,
+				physical_key: None,
+				pressed: true,
+				repeat: false,
+				modifiers: Modifiers::NONE,
+			}]);
+		}
+
 		fn button(&mut self, position: Pos2, pressed: bool) {
 			self.pass(vec![Event::PointerButton {
 				pos: position,
@@ -427,7 +580,7 @@ mod tests {
 			self.button(to, false);
 		}
 
-		/// Where the primary and secondary ends of the selection are, counted in characters.
+		/// Where the caret and the other end of the selection are, counted in characters.
 		fn selection(&self) -> Option<(usize, usize)> {
 			let edit_id = Id::unique("document").with("text-tool-input").with("edit");
 			let range = TextEdit::load_state(&self.ctx, edit_id)?.cursor.char_range()?;
@@ -443,35 +596,82 @@ mod tests {
 	}
 
 	#[test]
-	fn text_is_laid_out_with_lines_of_whole_pixels_at_a_bounded_size() {
-		for ratio in [0.001, 0.06, 0.5, 1., 1.2, 1.37, 10.] {
-			let size = layout_pixels_per_em(ratio);
-			assert!((110.0..150.).contains(&size), "{size} for {ratio}");
+	fn the_caret_follows_the_alignment_of_the_last_line() {
+		let text = "Lake Hut";
+		let end = |align| caret_x(&laid_out(text, 300., align), text.len());
 
-			let line_height = size * ratio;
-			assert!(line_height < LAYOUT_MIN_LINE_PIXELS || (line_height - line_height.round()).abs() < 1e-9, "{line_height} for {ratio}");
+		let left = end(TextAlign::JustifyLeft);
+		assert!(left < 200.);
+		for align in [TextAlign::AlignRight, TextAlign::JustifyRight, TextAlign::JustifyAll] {
+			assert!((end(align) - 300.).abs() < 0.1, "{align:?}");
+		}
+		for align in [TextAlign::AlignCenter, TextAlign::JustifyCenter] {
+			assert!((end(align) - (300. + left) / 2.).abs() < 0.1, "{align:?}");
 		}
 	}
 
 	#[test]
+	fn the_space_a_line_breaks_at_doesnt_move_an_aligned_line() {
+		let text = "Lake Hut";
+		let width = caret_x(&laid_out(text, 300., TextAlign::AlignLeft), "Lake".len()) + 1.;
+		let wrapped = laid_out(text, width, TextAlign::AlignRight);
+		assert_eq!(wrapped.layout.len(), 2);
+		assert!((caret_x(&wrapped, "Lake".len()) - width).abs() < 0.1);
+	}
+
+	#[test]
+	fn typing_goes_where_the_arrow_keys_moved_the_caret() {
+		let mut editing = Editing::new(textbox("Lake\nHut", [1., 0., 0., 1., 100., 100.]));
+		assert_eq!(editing.selection(), Some((8, 0)), "all of the text starts out selected");
+
+		editing.key(Key::ArrowLeft);
+		assert_eq!(editing.selection(), Some((0, 0)));
+		editing.key(Key::ArrowDown);
+		assert_eq!(editing.selection(), Some((5, 5)));
+		editing.key(Key::End);
+		editing.pass(vec![Event::Text("s".into())]);
+		assert_eq!(editing.selection(), Some((9, 9)));
+		assert!(editing.commands.contains(&EditorCommand::UpdateBounds { new_text: "Lake\nHuts".into() }.into()));
+	}
+
+	#[test]
+	fn arrow_keys_follow_the_direction_of_right_to_left_text() {
+		let mut editing = Editing::new(textbox("\u{5d0}\u{5d1}\u{5d2}", [1., 0., 0., 1., 100., 100.]));
+		editing.key(Key::ArrowRight);
+		assert_eq!(editing.selection(), Some((0, 0)), "the text starts at its right");
+		editing.key(Key::ArrowLeft);
+		assert_eq!(editing.selection(), Some((1, 1)));
+	}
+
+	#[test]
 	fn dragging_along_flipped_or_rotated_text_selects_from_its_start_to_its_end() {
-		let flipped = [-4., 0., 0., 4., 500., 100.];
-		let mut editing = Editing::new("Lake", flipped);
+		let mut editing = Editing::new(textbox("Lake", [-4., 0., 0., 4., 500., 100.]));
 		let start = VIEWPORT.min + vec2(499., 148.);
 		editing.drag(start, start - vec2(editing.width() - 2., 0.));
 		assert_eq!(editing.selection(), Some((4, 0)), "flipped");
 
-		let turned_clockwise = [0., 4., -4., 0., 500., 100.];
-		let mut editing = Editing::new("Lake", turned_clockwise);
+		let mut editing = Editing::new(textbox("Lake", [0., 4., -4., 0., 500., 100.]));
 		let start = VIEWPORT.min + vec2(452., 101.);
 		editing.drag(start, start + vec2(0., editing.width() - 2.));
 		assert_eq!(editing.selection(), Some((4, 0)), "turned clockwise");
 	}
 
 	#[test]
+	fn pressing_a_word_twice_selects_it() {
+		let mut editing = Editing::new(textbox("Lake Hut", [4., 0., 0., 4., 100., 100.]));
+		let start = VIEWPORT.min + vec2(105., 148.);
+		editing.pass(vec![Event::PointerMoved(start)]);
+		editing.button(start, true);
+		editing.button(start, false);
+		assert_eq!(editing.selection(), Some((0, 0)));
+		editing.button(start, true);
+		assert_eq!(editing.selection(), Some((4, 0)));
+	}
+
+	#[test]
 	fn a_press_beside_rotated_text_within_its_bounds_is_outside_the_box() {
 		let diagonal = std::f64::consts::FRAC_1_SQRT_2 * 4.;
-		let editing = Editing::new("Lake", [diagonal, diagonal, -diagonal, diagonal, 400., 100.]);
+		let editing = Editing::new(textbox("Lake", [diagonal, diagonal, -diagonal, diagonal, 400., 100.]));
 		editor::frame(&editing.ctx, |frame| {
 			let input = frame.text_tool_input.as_ref().expect("the text is edited");
 			let bounds = screen_bounds(input.from_screen.inverse(), input.size);
@@ -484,7 +684,7 @@ mod tests {
 	#[test]
 	fn zooming_in_adds_nothing_to_the_font_atlas() {
 		let atlas_size = |editing: &Editing| editing.ctx.fonts_mut(|fonts| fonts.font_image_size());
-		let mut editing = Editing::new("Lake", [1., 0., 0., 1., 100., 100.]);
+		let mut editing = Editing::new(textbox("Lake", [1., 0., 0., 1., 100., 100.]));
 		let before = atlas_size(&editing);
 
 		for zoom in [10., 1000., 1e5] {

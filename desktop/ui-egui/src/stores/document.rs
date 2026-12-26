@@ -1,11 +1,12 @@
 use crate::utility_functions::widgets::patch_layout;
+use graph_craft::application_io::resource::Resource;
 use graphene_std::color::SRGBA8;
+use graphene_std::text::{TextAlign, TypesettingConfig};
 use graphite_editor::messages::frontend::FrontendMessage;
 use graphite_editor::messages::frontend::utility_types::{EyedropperPreviewImage, MouseCursorIcon, RenderStatus};
 use graphite_editor::messages::layout::utility_types::layout_widget::{Layout, LayoutTarget, WidgetDiff};
 use graphite_editor::messages::portfolio::document::node_graph::utility_types::FrontendRemoteCursor;
 use graphite_editor::messages::portfolio::document::rulers::FrontendRuler;
-use std::hash::{Hash, Hasher};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Rulers {
@@ -54,16 +55,10 @@ pub(crate) struct EyedropperSampling {
 #[derive(Debug)]
 pub(crate) struct EditableTextbox {
 	pub text: String,
-	pub line_height_ratio: f64,
-	pub font_size: f64,
+	pub font: Resource,
+	pub typesetting: TypesettingConfig,
 	pub color: String,
-	pub font_data: Vec<u8>,
-	pub font_family: Option<String>,
 	pub transform: [f64; 6],
-	pub max_width: Option<f64>,
-	pub max_height: Option<f64>,
-	pub align: String,
-	pub align_last: String,
 	pub generation: u64,
 	pub commit_requested: bool,
 }
@@ -176,6 +171,8 @@ impl DocumentStore {
 				text,
 				line_height_ratio,
 				font_size,
+				letter_spacing,
+				letter_tilt,
 				color,
 				font_data,
 				transform,
@@ -187,24 +184,25 @@ impl DocumentStore {
 				self.textbox_generation += 1;
 				self.editable_textbox = Some(EditableTextbox {
 					text,
-					line_height_ratio,
-					font_size,
+					font: Resource::new(font_data.into_vec()),
+					typesetting: TypesettingConfig {
+						font_size,
+						line_height_ratio,
+						letter_spacing,
+						letter_tilt,
+						max_width: max_width.filter(|width| *width > 0.),
+						max_height: max_height.filter(|height| *height > 0.),
+						align: text_align(&align, &align_last),
+					},
 					color,
-					font_family: font_family(&font_data),
-					font_data: font_data.into_vec(),
 					transform,
-					max_width,
-					max_height,
-					align,
-					align_last,
 					generation: self.textbox_generation,
 					commit_requested: false,
 				});
 			}
 			FrontendMessage::DisplayEditableTextboxUpdateFontData { font_data } => {
 				if let Some(textbox) = &mut self.editable_textbox {
-					textbox.font_family = font_family(&font_data);
-					textbox.font_data = font_data.into_vec();
+					textbox.font = Resource::new(font_data.into_vec());
 				}
 			}
 			FrontendMessage::DisplayEditableTextboxTransform { transform } => {
@@ -233,13 +231,18 @@ impl DocumentStore {
 	}
 }
 
-fn font_family(font_data: &[u8]) -> Option<String> {
-	if font_data.is_empty() {
-		return None;
-	}
-	let mut hasher = std::collections::hash_map::DefaultHasher::new();
-	font_data.hash(&mut hasher);
-	Some(format!("text-tool-{:x}", hasher.finish()))
+/// The alignment that the editor describes by the CSS values of its `text-align` and `text-align-last`.
+fn text_align(align: &str, align_last: &str) -> TextAlign {
+	let alignments = [
+		TextAlign::AlignLeft,
+		TextAlign::AlignCenter,
+		TextAlign::AlignRight,
+		TextAlign::JustifyLeft,
+		TextAlign::JustifyCenter,
+		TextAlign::JustifyRight,
+		TextAlign::JustifyAll,
+	];
+	alignments.into_iter().find(|alignment| alignment.css() == (align, align_last)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -251,6 +254,8 @@ mod tests {
 			text: String::new(),
 			line_height_ratio: 1.2,
 			font_size: 24.,
+			letter_spacing: 0.,
+			letter_tilt: 0.,
 			color: String::new(),
 			font_data: Default::default(),
 			transform: [1., 0., 0., 1., 0., 0.],
@@ -269,6 +274,14 @@ mod tests {
 		store.apply(FrontendMessage::DisplayRemoveEditableTextbox);
 		store.apply(display_textbox());
 		assert_ne!(store.editable_textbox.as_ref().map(|textbox| textbox.generation), first);
+	}
+
+	#[test]
+	fn a_textbox_has_the_alignment_its_css_values_stand_for() {
+		for alignment in [TextAlign::AlignRight, TextAlign::JustifyLeft, TextAlign::JustifyAll] {
+			let (align, align_last) = alignment.css();
+			assert_eq!(text_align(align, align_last), alignment);
+		}
 	}
 
 	#[test]

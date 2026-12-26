@@ -526,6 +526,8 @@ impl TextToolData {
 				text: editing_text.text.clone(),
 				line_height_ratio: editing_text.typesetting.line_height_ratio,
 				font_size: editing_text.typesetting.font_size,
+				letter_spacing: editing_text.typesetting.letter_spacing,
+				letter_tilt: editing_text.typesetting.letter_tilt,
 				color: editing_text.color.map_or("#000000".to_string(), |color| SRGBA8::from(color).to_css_hex()),
 				font_data,
 				transform: editing_text.transform.to_cols_array(),

@@ -28,6 +28,7 @@ winit = { workspace = true, features = ["serde"] }
 tracing = { workspace = true }
 bytemuck = { workspace = true }
 kurbo = { workspace = true }
+parley = { workspace = true }
 usvg = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -36,7 +37,6 @@ epaint = { version = "0.37", default-features = false, features = ["bytemuck"] }
 egui = { version = "0.37", default-features = false, features = ["experimental"] }
 egui-wgpu = { version = "0.37", default-features = false }
 egui_system_font_provider = { version = "0.37", default-features = false }
-harfrust = "0.12"
 resvg = { workspace = true }
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 image = { workspace = true }
