@@ -33,6 +33,8 @@ pub(crate) struct InputState {
 	modifiers: ModifiersState,
 	pointer_position: PhysicalPosition<f64>,
 	pointer_state: PointerState,
+	/// Whether a pen has reported any pressure, so it's known to be able to.
+	pen_has_pressure: bool,
 	click_tracker: ClickTracker,
 	shake_tracker: ShakeTracker,
 	pinch_tracker: PinchTracker,
@@ -53,6 +55,7 @@ impl InputState {
 			modifiers: ModifiersState::default(),
 			pointer_position: PhysicalPosition::default(),
 			pointer_state: PointerState::Hover { route: Route::Ui },
+			pen_has_pressure: false,
 			click_tracker: ClickTracker::default(),
 			shake_tracker: ShakeTracker::default(),
 			pinch_tracker: PinchTracker::default(),
@@ -136,7 +139,7 @@ impl InputState {
 				self.pointer_position = *position;
 
 				let pen = match source {
-					PointerSource::TabletTool { kind, data } => Some(pen_state(kind, data)),
+					PointerSource::TabletTool { kind, data } => Some(self.pen_state(kind, data)),
 					_ => None,
 				};
 				match self.route_of_move(*position) {
@@ -177,7 +180,7 @@ impl InputState {
 				self.pointer_position = *position;
 
 				let pen = match button {
-					ButtonSource::TabletTool { kind, data, .. } => Some(pen_state(kind, data)),
+					ButtonSource::TabletTool { kind, data, .. } => Some(self.pen_state(kind, data)),
 					_ => None,
 				};
 				let mouse_button = if is_eraser(button) { None } else { button.clone().mouse_button() };
@@ -416,6 +419,19 @@ impl InputState {
 		}
 	}
 
+	fn pen_state(&mut self, kind: &TabletToolKind, data: &TabletToolData) -> Pen {
+		self.pen_has_pressure |= data.force.is_some();
+
+		Pen {
+			// On Windows, winit reports a pressure of zero as there being none, like it does for a pen that can't sense any
+			pressure: data.force.map(|force| force.normalized(None)).or(self.pen_has_pressure.then_some(0.)),
+			tilt: data.clone().tilt().map(|tilt| (f64::from(tilt.x), f64::from(tilt.y))),
+			twist: data.twist.map(f64::from),
+			tangential_pressure: data.tangential_force.map(f64::from),
+			eraser: matches!(kind, TabletToolKind::Eraser),
+		}
+	}
+
 	fn pointer_keys(&self) -> MouseKeys {
 		match self.pointer_state {
 			PointerState::Hover { .. } => MouseKeys::empty(),
@@ -465,17 +481,6 @@ fn is_eraser(button: &ButtonSource) -> bool {
 		}
 	);
 	cfg!(target_os = "windows") && numbered_as_eraser
-}
-
-fn pen_state(kind: &TabletToolKind, data: &TabletToolData) -> Pen {
-	Pen {
-		// On Windows, winit reports a pressure of zero as there being none
-		pressure: Some(data.force.map_or(0., |force| force.normalized(None))),
-		tilt: data.clone().tilt().map(|tilt| (f64::from(tilt.x), f64::from(tilt.y))),
-		twist: data.twist.map(f64::from),
-		tangential_pressure: data.tangential_force.map(f64::from),
-		eraser: matches!(kind, TabletToolKind::Eraser),
-	}
 }
 
 #[derive(Clone, Copy)]
@@ -712,17 +717,23 @@ mod tests {
 	}
 
 	#[test]
-	fn a_pen_that_reports_no_pressure_is_barely_touching() {
+	fn a_pen_known_to_sense_pressure_is_barely_touching_while_it_reports_none() {
 		let pen_tip = ButtonSource::TabletTool {
 			kind: TabletToolKind::Pen,
 			button: TabletToolButton::Contact,
 			data: TabletToolData::default(),
 		};
-		let received = process(&mut over_the_canvas(), button(500., 200., ElementState::Pressed, pen_tip));
-		let [InputMessage::PointerDown { editor_mouse_state, .. }] = received.editor[..] else {
-			panic!("{:?}", received.editor)
+		let pressure = |pen_has_pressure| {
+			let mut state = over_the_canvas();
+			state.pen_has_pressure = pen_has_pressure;
+			let received = process(&mut state, button(500., 200., ElementState::Pressed, pen_tip.clone()));
+			let [InputMessage::PointerDown { editor_mouse_state, .. }] = received.editor[..] else {
+				panic!("{:?}", received.editor)
+			};
+			editor_mouse_state.pressure
 		};
-		assert_eq!(editor_mouse_state.pressure, Some(0.));
+		assert_eq!(pressure(true), Some(0.));
+		assert_eq!(pressure(false), None, "a pen that can't sense it");
 	}
 
 	#[test]
