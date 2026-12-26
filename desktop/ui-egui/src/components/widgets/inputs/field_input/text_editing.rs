@@ -1,6 +1,6 @@
 //! What browsers do in their text fields where egui's text editor does something else.
 
-use egui::text::CCursorRange;
+use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditOutput;
 use egui::{Id, TextEdit, Ui, vec2};
 
@@ -9,6 +9,13 @@ pub(crate) fn forget_undo_steps(ui: &Ui, edit_id: Id) {
 	if let Some(mut edit_state) = TextEdit::load_state(ui.ctx(), edit_id) {
 		edit_state.clear_undoer();
 	}
+}
+
+/// Places the caret as in a text area just given its text, rather than where it was in the text it held before.
+pub(crate) fn place_caret_at_end(ui: &Ui, edit_id: Id, text: &str) {
+	let mut edit_state = TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
+	edit_state.cursor.set_char_range(Some(CCursorRange::one(CCursor::end_of_str(text))));
+	TextEdit::store_state(ui.ctx(), edit_id, edit_state);
 }
 
 /// Folds a caret move into the undo step before it, so undoing only steps through changes to the text.

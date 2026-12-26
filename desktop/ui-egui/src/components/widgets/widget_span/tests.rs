@@ -1083,3 +1083,28 @@ fn a_middle_click_does_not_focus_a_text_field() {
 	harness.run();
 	assert!(!editor::frame(&harness.ctx, |frame| frame.text_field_focused));
 }
+
+#[test]
+fn a_multi_line_text_field_focused_after_it_was_given_other_text_has_the_caret_at_the_end() {
+	let mut harness = row(vec![TextAreaInput::new("Lake").tooltip_label("Text").widget_instance()]);
+	let id = widget_id(TARGET, &harness.state().widgets[0]);
+	let append = |harness: &mut Harness<Row>, text: &str| {
+		inputs::field_input::focus(&harness.ctx, id);
+		harness.run();
+		harness.event(Event::Text(text.into()));
+		harness.key_press(Key::Home);
+		harness.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+		harness.run();
+		assert!(harness.state().commands.len() == 1, "{:?}", harness.state().commands);
+		harness.state_mut().commands.remove(0)
+	};
+	harness.run();
+	assert_eq!(append(&mut harness, "s"), commit_and_update(&harness, 0, json!("Lakes"), false));
+
+	let Widget::TextAreaInput(input) = &mut *harness.state_mut().widgets[0].widget else {
+		panic!("the row holds a text area")
+	};
+	input.value = "Hill".into();
+	harness.run();
+	assert_eq!(append(&mut harness, "s"), commit_and_update(&harness, 0, json!("Hills"), false));
+}

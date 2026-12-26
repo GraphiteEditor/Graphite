@@ -238,6 +238,9 @@ impl<'a> FieldInput<'a> {
 
 		if props.value != state.last_value {
 			state.last_value = props.value.to_string();
+			if props.textarea && state.text != state.last_value {
+				text_editing::place_caret_at_end(ui, edit_id, &state.last_value);
+			}
 			state.text.clone_from(&state.last_value);
 		}
 
