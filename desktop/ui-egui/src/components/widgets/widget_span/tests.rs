@@ -10,7 +10,7 @@ use graphite_editor::messages::frontend::FrontendMessage;
 use graphite_editor::messages::layout::utility_types::layout_widget::{DiffUpdate, Layout, LayoutGroup, WidgetDiff};
 use graphite_editor::messages::layout::utility_types::menu_search::MenuSearchResult;
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::{BreadcrumbTrailButtons, IconButton, PopoverButton, RibbonButton, RibbonPanel, TextButton};
-use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextAreaInput, TextInput};
+use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MathExpressionInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextAreaInput, TextInput};
 use graphite_editor::messages::layout::utility_types::widgets::label_widgets::TextLabel;
 use graphite_editor::messages::prelude::Message;
 use graphite_wasm_wrapper::editor_commands::FillChoiceSRGBA8;
@@ -1149,4 +1149,40 @@ fn ctrl_and_backspace_in_a_text_field_deletes_a_whole_decimal_number() {
 	harness.run();
 	let expected = commit_and_update(&harness, 0, json!("2 "), true);
 	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn keys_pressed_in_a_math_expression_before_it_is_analyzed_wait_and_keep_their_order() {
+	let mut harness = row(vec![MathExpressionInput::new("").tooltip_label("Expression").widget_instance()]);
+	harness.get_by_role(Role::MultilineTextInput).click();
+	harness.run();
+
+	let analyze = |harness: &Harness<Row>, source: &str, caret: u32| -> Message {
+		EditorCommand::AnalyzeMathExpression {
+			layout_target: TARGET,
+			widget_id: harness.state().widgets[0].widget_id.0,
+			source: source.into(),
+			caret: Some(caret),
+			asked: false,
+		}
+		.into()
+	};
+	for text in ["a", "b"] {
+		harness.event(Event::Text(text.into()));
+	}
+	harness.key_press(Key::ArrowLeft);
+	harness.event(Event::Text("c".into()));
+	harness.step();
+	assert_eq!(harness.state().commands.last(), Some(&analyze(&harness, "ab", 2)));
+
+	let analysis = FrontendMessage::UpdateMathExpressionAnalysis {
+		widget_id: harness.state().widgets[0].widget_id,
+		source: "ab".into(),
+		tokens: Vec::new(),
+		tooltips: Vec::new(),
+		completions: None,
+	};
+	assert!(harness.state_mut().stores.apply(analysis).is_none());
+	harness.run_steps(3);
+	assert_eq!(harness.state().commands.last(), Some(&analyze(&harness, "acb", 2)));
 }

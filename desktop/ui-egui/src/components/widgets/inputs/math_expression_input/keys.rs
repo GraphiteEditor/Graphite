@@ -1,17 +1,80 @@
 use super::Instance;
 use crate::components::widgets::inputs::field_input;
 use egui::{Event, Key, Modifiers};
+use std::time::Duration;
+
+/// How many seconds a key waits at most for the editor to analyze the text it was pressed in.
+const MAX_WAIT: f64 = 1.;
+
+fn is_typed(event: &Event) -> bool {
+	matches!(event, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut | Event::Ime(_))
+}
+
+/// Whether the event is a key that the text editor moves the caret by.
+fn moves_caret(event: &Event) -> bool {
+	let Event::Key { key, pressed: true, modifiers, .. } = event else { return false };
+	match key {
+		Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End => true,
+		Key::A => modifiers.command,
+		_ => false,
+	}
+}
 
 impl Instance<'_> {
+	/// Whether the event acts on what the editor has yet to tell about the text, which is where its characters are and which names complete it.
+	fn awaits_analysis(&self, event: &Event) -> bool {
+		let list_awaited = self.state.completion_asked.is_some();
+		let any_awaited = list_awaited || !self.up_to_date();
+		match event {
+			Event::Key {
+				key: Key::Enter | Key::Escape,
+				pressed: true,
+				..
+			} => list_awaited,
+			Event::Key { key: Key::Tab, pressed: true, .. } => any_awaited,
+			event => moves_caret(event) && any_awaited,
+		}
+	}
+
 	pub(super) fn key_input(&mut self) -> Vec<Event> {
-		let events = self.ctx.input_mut(|input| std::mem::take(&mut input.events));
-		let mut kept = Vec::with_capacity(events.len());
+		let new_events = self.ctx.input_mut(|input| std::mem::take(&mut input.events));
+		let held_events = std::mem::take(&mut self.state.held_events);
+		let held_since = self.state.held_since.take().unwrap_or(self.now);
+		let overdue = self.now - held_since >= MAX_WAIT;
+		if overdue {
+			self.state.completion_asked = None;
+		}
+
+		let mut kept = Vec::with_capacity(new_events.len());
 		let mut menu_events = Vec::new();
-		for event in events {
+		let (mut caret_moved, mut picked, mut awaits_analysis) = (false, false, false);
+		for event in held_events.into_iter().chain(new_events) {
 			if !self.state.focused {
 				kept.push(event);
 				continue;
 			}
+
+			if is_typed(&event) {
+				// The text editor and the list of completions only take what they're given after all of these are handled
+				let after_caret_move = caret_moved && !moves_caret(&event);
+				let after_list = picked || (!menu_events.is_empty() && !self.is_for_completions(&event));
+				if self.state.held_events.is_empty() && !overdue {
+					awaits_analysis = self.awaits_analysis(&event);
+				}
+				if !self.state.held_events.is_empty() || after_caret_move || after_list || awaits_analysis {
+					self.state.held_events.push(event);
+					continue;
+				}
+				picked = self.is_for_completions(&event)
+					&& !matches!(
+						event,
+						Event::Key {
+							key: Key::ArrowUp | Key::ArrowDown,
+							..
+						}
+					);
+			}
+
 			let taken = match &event {
 				Event::Key { key, pressed: true, modifiers, .. } => self.key_down(*key, *modifiers, &event, &mut menu_events),
 				Event::Text(text) => {
@@ -34,22 +97,41 @@ impl Instance<'_> {
 				_ => false,
 			};
 			if !taken {
+				caret_moved |= moves_caret(&event);
 				kept.push(event);
 			}
 		}
 		self.ctx.input_mut(|input| input.events = kept);
+
+		if !self.state.held_events.is_empty() {
+			self.state.held_since = Some(if overdue { self.now } else { held_since });
+			// The analysis repaints as it arrives
+			let delay = if awaits_analysis { MAX_WAIT } else { 0. };
+			self.ctx.request_repaint_after(Duration::from_secs_f64(delay));
+		}
 		menu_events
+	}
+
+	/// Whether the open list of completions takes the key.
+	fn is_for_completions(&self, event: &Event) -> bool {
+		let Event::Key { key, pressed: true, modifiers, .. } = event else { return false };
+		let list_key = match key {
+			Key::ArrowUp | Key::ArrowDown => true,
+			Key::Enter | Key::Tab => !modifiers.shift,
+			_ => false,
+		};
+		self.state.completion_open && list_key
 	}
 
 	fn key_down(&mut self, key: Key, modifiers: Modifiers, event: &Event, menu_events: &mut Vec<Event>) -> bool {
 		let accel = modifiers.command;
 
 		if self.state.completion_open {
-			if matches!(key, Key::ArrowUp | Key::ArrowDown) {
-				menu_events.push(event.clone());
-				return true;
-			}
-			if matches!(key, Key::Enter | Key::Tab) && !modifiers.shift {
+			if self.is_for_completions(event) {
+				if matches!(key, Key::ArrowUp | Key::ArrowDown) {
+					menu_events.push(event.clone());
+					return true;
+				}
 				menu_events.push(Event::Key {
 					key: Key::Enter,
 					physical_key: None,

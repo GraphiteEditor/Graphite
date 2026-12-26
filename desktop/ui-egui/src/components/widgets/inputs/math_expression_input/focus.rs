@@ -58,6 +58,8 @@ impl Instance<'_> {
 		self.close_signature();
 		self.close_constant();
 		self.state.pending = None;
+		self.state.held_events.clear();
+		self.state.held_since = None;
 		if !self.state.editing {
 			return;
 		}

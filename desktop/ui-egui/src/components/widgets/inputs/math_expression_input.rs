@@ -22,7 +22,7 @@ use crate::stores::math_expression::MathExpressionStore;
 use crate::stores::tooltip::TooltipContent;
 use crate::utility_functions::decimal::Digit;
 use egui::emath::GuiRounding;
-use egui::{Atom, AtomExt, ContainerAtom, Context, Id, IdSalt, Rect, Response, TextWrapMode, Ui, Vec2, Widget, vec2};
+use egui::{Atom, AtomExt, ContainerAtom, Context, Event, Id, IdSalt, Rect, Response, TextWrapMode, Ui, Vec2, Widget, vec2};
 use graphite_editor::messages::layout::utility_types::layout_widget::WidgetId;
 use graphite_editor::messages::layout::utility_types::math_expression::MathExpressionCompletions;
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{MathExpressionInput as Props, MathExpressionRange, MathExpressionToken, MathExpressionTooltip};
@@ -171,6 +171,10 @@ struct State {
 	completions_menu: Option<Rect>,
 	popover_field_focused: bool,
 	released_at: Option<u64>,
+
+	/// What was typed but has to wait, in order, and since when.
+	held_events: Vec<Event>,
+	held_since: Option<f64>,
 }
 
 fn editor_width(field_width: f32, look: &MathExpressionInputStyle) -> f32 {
