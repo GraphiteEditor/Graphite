@@ -8,7 +8,7 @@ use crate::stores::dropdown_menus::Spawner;
 use crate::stores::panel_drag::PanelBounds;
 use crate::stores::tooltip::TooltipContent;
 use crate::utility_functions::drag_out::DragOutButton;
-use egui::{Context, Event, Id, Plugin, Pos2, Rect, Ui};
+use egui::{Context, Event, Id, Plugin, PointerButton, Pos2, Rect, SurrenderFocusOn, Ui};
 use graphite_editor::messages::layout::utility_types::layout_widget::Layout;
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::CheckboxId;
 use graphite_editor::messages::portfolio::document::rulers::RulerPart;
@@ -260,6 +260,8 @@ pub(crate) struct Editor {
 
 impl Editor {
 	pub(crate) fn ui(&mut self, ui: &mut Ui) {
+		choose_presses_that_take_focus(ui, self.stores.document.graph_view_overlay_open);
+
 		let mut cx = Cx {
 			stores: &mut self.stores,
 			commands: &mut self.commands,
@@ -269,10 +271,56 @@ impl Editor {
 	}
 }
 
+/// Keeps a text field focused through a middle press, like one that pans the node graph, unless it's on the artwork, as browsers do.
+fn choose_presses_that_take_focus(ui: &Ui, graph_open: bool) {
+	let presses: Vec<(PointerButton, Pos2)> = ui.input(|input| {
+		let press = |event: &Event| match *event {
+			Event::PointerButton { pos, button, pressed: true, .. } => Some((button, pos)),
+			_ => None,
+		};
+		input.events.iter().filter_map(press).collect()
+	});
+
+	let on_artwork = |position| !graph_open && last_frame(ui.ctx(), |last| last.targets_canvas(position));
+	let any_take_focus = presses.iter().any(|&(button, position)| button != PointerButton::Middle || on_artwork(position));
+	let surrender_focus_on = if any_take_focus { SurrenderFocusOn::Presses } else { SurrenderFocusOn::Never };
+	ui.ctx().options_mut(|options| options.input_options.surrender_focus_on = surrender_focus_on);
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use egui::{pos2, vec2};
+
+	#[test]
+	fn a_middle_press_takes_the_focus_only_on_the_artwork() {
+		let takes_focus = |button: PointerButton, position: Pos2, graph_open: bool| {
+			let ctx = egui::Context::default();
+			let mut surrenders = SurrenderFocusOn::Never;
+			let press = Event::PointerButton {
+				pos: position,
+				button,
+				pressed: true,
+				modifiers: Default::default(),
+			};
+			for events in [Vec::new(), vec![press]] {
+				let input = egui::RawInput { events, ..Default::default() };
+				ctx.run_ui(input, |ui| {
+					choose_presses_that_take_focus(ui, graph_open);
+					surrenders = ui.ctx().options(|options| options.input_options.surrender_focus_on);
+					frame(ui.ctx(), |frame| frame.viewport = Some(Rect::from_min_size(pos2(0., 0.), vec2(800., 600.))));
+				})
+				.textures_delta
+				.clear();
+			}
+			surrenders == SurrenderFocusOn::Presses
+		};
+		let (canvas, panel) = (pos2(100., 100.), pos2(900., 100.));
+		assert!(takes_focus(PointerButton::Primary, panel, true));
+		assert!(takes_focus(PointerButton::Middle, canvas, false));
+		assert!(!takes_focus(PointerButton::Middle, canvas, true), "panning the node graph");
+		assert!(!takes_focus(PointerButton::Middle, panel, false));
+	}
 
 	#[test]
 	fn state_is_gone_after_a_pass_that_doesnt_draw_its_component() {
