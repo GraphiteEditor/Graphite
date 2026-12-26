@@ -2,7 +2,7 @@ use super::*;
 use crate::components::editor;
 use crate::stores::Stores;
 use crate::theme;
-use egui::{Event, Key, Modifiers, Pos2, Role, Shape};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Role, Shape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use graphene_std::vector::style::FillChoice;
@@ -1061,4 +1061,25 @@ fn ctrl_and_tab_type_nothing_in_a_multi_line_text_field() {
 	harness.run();
 	let expected = commit_and_update(&harness, 0, json!("Lake"), false);
 	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn a_right_or_middle_click_on_selected_text_keeps_it_selected() {
+	for button in [PointerButton::Secondary, PointerButton::Middle] {
+		let mut harness = row(vec![TextInput::new("Lake").tooltip_label("Name").widget_instance()]);
+		harness.get_by_role(Role::TextInput).click();
+		harness.run();
+		harness.get_by_role(Role::TextInput).click_button(button);
+		harness.run();
+		let selected = editor::frame(&harness.ctx, |frame| frame.text_field_selection.clone());
+		assert_eq!(selected.as_deref(), Some("Lake"), "{button:?}");
+	}
+}
+
+#[test]
+fn a_middle_click_does_not_focus_a_text_field() {
+	let mut harness = row(vec![TextInput::new("Lake").tooltip_label("Name").widget_instance()]);
+	harness.get_by_role(Role::TextInput).click_button(PointerButton::Middle);
+	harness.run();
+	assert!(!editor::frame(&harness.ctx, |frame| frame.text_field_focused));
 }

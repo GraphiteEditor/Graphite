@@ -326,6 +326,7 @@ impl<'a> FieldInput<'a> {
 			let mut edit_ui = ui.new_child(UiBuilder::new().id_salt(id.with("edit_ui")).max_rect(text_rect));
 			edit_ui.shrink_clip_rect(text_rect);
 			style_text_edit(&mut edit_ui, edit_id, text_color);
+			let focused_before = ui.memory(|memory| memory.focused());
 			let mut edit_output = TextEdit::singleline(&mut state.text)
 				.id(edit_id)
 				.frame(Frame::NONE)
@@ -338,6 +339,7 @@ impl<'a> FieldInput<'a> {
 				.show(&mut edit_ui);
 
 			ui.ctx().options_mut(|options| options.input_options.surrender_focus_on = surrender_focus_on);
+			text_editing::ignore_other_buttons(ui, edit_id, focused_before, &mut edit_output);
 			if let Some(padding) = padding {
 				select_from_padding(ui, &padding, edit_id, &mut edit_output);
 			}
@@ -439,6 +441,9 @@ fn put_caret_at_end(ui: &Ui, edit_id: Id, text: &str) {
 /// Moves the caret, or selects text, by a press or drag that began in the padding just as if it began at the nearest end of the text.
 fn select_from_padding(ui: &Ui, padding: &Response, edit_id: Id, output: &mut TextEditOutput) {
 	let Some(pointer) = padding.interact_pointer_pos() else { return };
+	if !ui.input(|input| input.pointer.primary_down() || input.pointer.primary_released()) {
+		return;
+	}
 
 	let selected_before = output.state.cursor.char_range();
 	let cursor = output.galley.cursor_from_pos(pointer - output.galley_pos);
@@ -488,6 +493,7 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 	let scroll_area = |scroll: ScrollArea| scroll.auto_shrink(false).max_height(area.height());
 	scrollbar::show_area(&mut area_ui, id.with("scroll"), Look::SCROLLABLE, [false, true], scroll_area, |ui| {
 		let width = ui.available_width();
+		let focused_before = ui.memory(|memory| memory.focused());
 		let mut read_only;
 		let text: &mut dyn TextBuffer = if props.disabled {
 			read_only = state.text.as_str();
@@ -495,7 +501,7 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 		} else {
 			&mut state.text
 		};
-		let edit_output = TextEdit::multiline(text)
+		let mut edit_output = TextEdit::multiline(text)
 			.id(edit_id)
 			.frame(Frame::NONE.inner_margin(style.text_padding))
 			.desired_width(width)
@@ -505,6 +511,7 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 			.layouter(&mut layouter)
 			.event_filter(FIELD_EVENT_FILTER)
 			.show(ui);
+		text_editing::ignore_other_buttons(ui, edit_id, focused_before, &mut edit_output);
 		text_editing::keep_caret_moves_out_of_undo(ui, edit_id, &state.text);
 		report_selection(ui.ctx(), edit_output.cursor_range, &state.text);
 		// Text that can't be edited has nothing to undo, and it can be long enough for copies of it to add up

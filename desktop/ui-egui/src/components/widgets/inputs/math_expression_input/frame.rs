@@ -1,7 +1,7 @@
 use super::indices::{slice, unit_of_char};
 use super::{Instance, TextRange, paint_field};
 use crate::components::editor::{self, TooltipExt};
-use crate::components::widgets::inputs::field_input;
+use crate::components::widgets::inputs::field_input::{self, text_editing};
 use crate::stores::tooltip::TooltipContent;
 use egui::text::LayoutJob;
 use egui::{Align2, Color32, Frame, Pos2, Rect, Response, Sense, TextBuffer, TextEdit, Ui, UiBuilder, vec2};
@@ -52,7 +52,9 @@ impl Instance<'_> {
 		self.editor = paint_field(ui, self.field, self.width, &self.look);
 
 		let selection_before = self.state.selection;
-		let output = self.show_text_edit(ui);
+		let focused_before = self.ctx.memory(|memory| memory.focused());
+		let mut output = self.show_text_edit(ui);
+		text_editing::ignore_other_buttons(ui, self.edit_id, focused_before, &mut output);
 
 		if self.state.focused && pressed_in_menus && !self.ctx.memory(|memory| memory.has_focus(self.edit_id)) {
 			self.ctx.memory_mut(|memory| memory.request_focus(self.edit_id));

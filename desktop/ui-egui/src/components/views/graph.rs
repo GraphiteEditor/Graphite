@@ -358,7 +358,8 @@ fn show_name_field(ui: &mut Ui, cx: &mut Cx, state: &mut State, id: Id, viewport
 	let mut layouter = name_layouter(&style, scale);
 	let mut edit_ui = ui.new_child(UiBuilder::new().id_salt(id.with("name-input-ui")).max_rect(text_rect));
 	field_input::style_text_edit(&mut edit_ui, edit_id, style.text.color);
-	let output = TextEdit::singleline(&mut field.text)
+	let focused_before = ui.memory(|memory| memory.focused());
+	let mut output = TextEdit::singleline(&mut field.text)
 		.id(edit_id)
 		.frame(Frame::NONE)
 		.desired_width(text_rect.width())
@@ -368,6 +369,7 @@ fn show_name_field(ui: &mut Ui, cx: &mut Cx, state: &mut State, id: Id, viewport
 		.event_filter(field_input::FIELD_EVENT_FILTER)
 		.return_key(None)
 		.show(&mut edit_ui);
+	text_editing::ignore_other_buttons(ui, edit_id, focused_before, &mut output);
 	text_editing::keep_caret_moves_out_of_undo(ui, edit_id, &field.text);
 	field_input::report_selection(ui.ctx(), output.cursor_range, &field.text);
 	if output.response.changed() {

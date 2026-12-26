@@ -1,6 +1,8 @@
 //! What browsers do in their text fields where egui's text editor does something else.
 
-use egui::{Id, TextEdit, Ui};
+use egui::text::CCursorRange;
+use egui::text_edit::TextEditOutput;
+use egui::{Id, TextEdit, Ui, vec2};
 
 /// Forgets the undo steps of what the text editor held before, like the text of another layer or node.
 pub(crate) fn forget_undo_steps(ui: &Ui, edit_id: Id) {
@@ -31,4 +33,41 @@ pub(crate) fn keep_caret_moves_out_of_undo(ui: &Ui, edit_id: Id, text: &str) {
 	undoer.feed_state(time, &present);
 	undoer.add_undo(&present);
 	edit_state.set_undoer(undoer);
+}
+
+/// Keeps the middle button from doing anything to a text editor, and the right button from deselecting the text it's pressed on.
+pub(crate) fn ignore_other_buttons(ui: &Ui, edit_id: Id, focused_before: Option<Id>, output: &mut TextEditOutput) {
+	let Some(pointer) = output.response.response.interact_pointer_pos() else { return };
+	let (left, right, right_pressed) = ui.input(|input| {
+		let pointer = &input.pointer;
+		(
+			pointer.primary_down() || pointer.primary_pressed() || pointer.primary_released(),
+			pointer.secondary_down() || pointer.secondary_pressed(),
+			pointer.secondary_pressed(),
+		)
+	});
+	if left {
+		return;
+	}
+
+	// This is the selection from before the pointer changed it, which an editor that wasn't focused doesn't have
+	let Some(selection) = output.cursor_range else {
+		if !right {
+			ui.memory_mut(|memory| match focused_before {
+				Some(focused) if memory.has_focus(edit_id) => memory.request_focus(focused),
+				_ => memory.surrender_focus(edit_id),
+			});
+		}
+		return;
+	};
+
+	let caret = output.galley.cursor_from_pos(pointer - output.galley_pos + vec2(output.galley.rect.left(), 0.));
+	let [start, end] = selection.sorted_cursors();
+	let on_selection = !selection.is_empty() && (start.index..=end.index).contains(&caret.index);
+	let kept = if right_pressed && !on_selection { CCursorRange::one(caret) } else { selection };
+	if output.state.cursor.char_range() != Some(kept) {
+		output.state.cursor.set_char_range(Some(kept));
+		TextEdit::store_state(ui.ctx(), edit_id, output.state.clone());
+		ui.ctx().request_discard("The left button alone changes what's selected");
+	}
 }
