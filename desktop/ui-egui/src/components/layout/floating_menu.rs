@@ -598,7 +598,7 @@ fn outside(menus: &[Rect], pointer: Pos2, distance: f32) -> bool {
 }
 
 #[derive(Default)]
-struct RestoreClicks {
+pub(crate) struct RestoreClicks {
 	duration: Option<f64>,
 	/// The press to cancel the click of, once it reaches the interface.
 	upcoming: Option<(PointerButton, Pos2)>,
