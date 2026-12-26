@@ -87,7 +87,7 @@ pub struct PortfolioMessageHandler {
 	/// Documents another tab writes. Selecting one joins that tab's room, and it is taken over once that tab lets it go.
 	written_elsewhere: HashSet<DocumentId>,
 	joining: HashSet<DocumentId>,
-	/// Whether a document changed, opened, or closed since unused resources were last collected.
+	/// Whether a document changed, opened, failed to open, or closed since unused resources were last collected.
 	resource_collection_due: bool,
 	/// The persisted session's documents, kept aside until the store listing tells which of them this tab can open.
 	/// The session isn't written back while this is `Some`, since this tab doesn't know its documents yet.
@@ -675,6 +675,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				saved_state,
 			} => {
 				self.pending_opens = self.pending_opens.saturating_sub(1);
+				self.resource_collection_due = true;
 				if self.decoding == Some(document_id) {
 					self.decoding = None;
 				}
@@ -951,6 +952,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			} => {
 				self.pending_opens = self.pending_opens.saturating_sub(1);
 				self.opening_files.remove(&document_id);
+				self.resource_collection_due = true;
 
 				let Some(mut document) = document.map(|boxed| *boxed) else {
 					let document_name = opened_document_name(document_name, document_path.as_deref());
@@ -1913,8 +1915,14 @@ impl PortfolioMessageHandler {
 	}
 
 	/// The resources of documents that are not loaded yet are unknown, so GC waits for every load and for a successful store listing.
+	/// Those of documents that failed to load stay unknown until they are discarded.
 	fn can_collect_resources(&self) -> bool {
-		self.persistent_state.loaded() && self.pending_opens == 0 && self.loading_documents.is_empty() && !self.store_unavailable && !self.keeps_unused_resources
+		self.persistent_state.loaded()
+			&& self.pending_opens == 0
+			&& self.loading_documents.is_empty()
+			&& !self.failed_documents.has_failures()
+			&& !self.store_unavailable
+			&& !self.keeps_unused_resources
 	}
 
 	fn save_if_needed(&self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
@@ -2107,7 +2115,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn unused_resources_are_collected_only_after_a_change() {
+	async fn unused_resources_are_collected_only_after_a_document_changes_or_fails_to_open() {
 		use graph_craft::application_io::resource::ResourceStorage;
 
 		async fn auto_save(editor: &mut EditorTestUtils) {
@@ -2127,9 +2135,44 @@ mod tests {
 		auto_save(&mut editor).await;
 		assert!(resources.contains(&unused), "nothing changed since the last collection");
 
+		editor.draw_rect(0., 0., 100., 100.).await;
+		auto_save(&mut editor).await;
+		auto_save(&mut editor).await;
+		assert!(!resources.contains(&unused), "the open document changed");
+
+		// Opening an archive stores its resources before the document inside turns out to be unreadable
+		let unused = resources.store(b"unused");
+		editor
+			.handle_message(PortfolioMessage::OpenDocumentFile {
+				document_name: None,
+				document_path: None,
+				content: b"not an archive".to_vec(),
+				fresh_identity: false,
+			})
+			.await;
+		auto_save(&mut editor).await;
+		assert!(!resources.contains(&unused), "a document failed to open");
+	}
+
+	#[tokio::test]
+	async fn resources_stay_uncollected_until_documents_that_failed_to_load_are_discarded() {
+		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		auto_save(&mut editor).await;
-		auto_save(&mut editor).await;
-		assert!(!resources.contains(&unused));
+		editor.handle_message(PersistentStateMessage::LoadState { state: PersistedState::default() }).await;
+		assert!(editor.portfolio_message_handler().can_collect_resources());
+
+		let info = DocumentInfo {
+			id: DocumentId(7),
+			name: String::new(),
+			path: None,
+			is_saved: true,
+			session: None,
+			session_token: None,
+		};
+		editor.portfolio_message_handler_mut().failed_documents.record_failure(info.id, info);
+		assert!(!editor.portfolio_message_handler().can_collect_resources());
+
+		editor.handle_message(FailedDocumentsMessage::DiscardFailedToLoadDocuments).await;
+		assert!(editor.portfolio_message_handler().can_collect_resources());
 	}
 }
