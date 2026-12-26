@@ -274,7 +274,7 @@ mod tests {
 		let harness = parameter_row(120., vec![TextLabel::new("Size").widget_instance(), field("Width"), field("Height")]);
 
 		assert!(harness.get_by_role_and_label(Role::SpinButton, "Height").rect().max.x > 120.);
-		let fields = harness.output().shapes.iter().filter_map(|ClippedShape { shape, clip_rect }| match shape {
+		let fields = harness.output().shapes.iter().filter_map(|ClippedShape { shape, clip_rect, .. }| match shape {
 			Shape::Rect(shape) if shape.fill == theme::COLOR_1_NEARBLACK => Some(shape.rect.intersect(*clip_rect)),
 			_ => None,
 		});
