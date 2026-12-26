@@ -84,8 +84,8 @@ pub(crate) struct DocumentStore {
 	pub scrollbars: Scrollbars,
 	pub canvas_cursor: MouseCursorIcon,
 	pub eyedropper: Option<EyedropperSampling>,
-	/// The sampled image a released Eyedropper sets a working color from, held apart from the preview since hiding that comes along with it.
-	pub eyedropper_pick: Option<(EyedropperPreviewImage, PrimarySecondary)>,
+	/// The sampled images each release of the Eyedropper sets a working color from, oldest first, held apart from the preview since hiding that comes along with them.
+	pub eyedropper_picks: Vec<(EyedropperPreviewImage, PrimarySecondary)>,
 	pub gradient_stop_picker: Option<(SRGBA8, (f64, f64))>,
 	pub editable_textbox: Option<EditableTextbox>,
 	textbox_generation: u64,
@@ -112,7 +112,7 @@ impl Default for DocumentStore {
 			},
 			canvas_cursor: MouseCursorIcon::Default,
 			eyedropper: None,
-			eyedropper_pick: None,
+			eyedropper_picks: Vec::new(),
 			gradient_stop_picker: None,
 			editable_textbox: None,
 			textbox_generation: 0,
@@ -152,9 +152,7 @@ impl DocumentStore {
 				secondary_color,
 				set_color_choice,
 			} => {
-				if let Some(pick) = image.clone().zip(set_color_choice) {
-					self.eyedropper_pick = Some(pick);
-				}
+				self.eyedropper_picks.extend(image.clone().zip(set_color_choice));
 				self.eyedropper = mouse_position.map(|position| EyedropperSampling {
 					image,
 					mouse_position: position,
@@ -263,7 +261,7 @@ mod tests {
 	}
 
 	#[test]
-	fn the_color_a_released_eyedropper_picks_outlives_its_preview() {
+	fn the_colors_a_released_eyedropper_picks_outlive_its_preview() {
 		let sampling = |mouse_position, image, set_color_choice| FrontendMessage::UpdateEyedropperSamplingState {
 			image,
 			mouse_position,
@@ -275,12 +273,14 @@ mod tests {
 		let mut store = DocumentStore::default();
 
 		store.apply(sampling(Some((8., 8.)), Some(image.clone()), None));
-		assert!(store.eyedropper.is_some() && store.eyedropper_pick.is_none(), "only previewing");
+		assert!(store.eyedropper.is_some() && store.eyedropper_picks.is_empty(), "only previewing");
 
-		store.apply(sampling(Some((8., 8.)), Some(image.clone()), Some(PrimarySecondary::Secondary)));
-		store.apply(sampling(None, None, None));
+		for choice in [PrimarySecondary::Primary, PrimarySecondary::Secondary] {
+			store.apply(sampling(Some((8., 8.)), Some(image.clone()), Some(choice)));
+			store.apply(sampling(None, None, None));
+		}
 		assert!(store.eyedropper.is_none());
-		assert_eq!(store.eyedropper_pick, Some((image, PrimarySecondary::Secondary)));
+		assert_eq!(store.eyedropper_picks, [(image.clone(), PrimarySecondary::Primary), (image, PrimarySecondary::Secondary)]);
 	}
 
 	#[test]

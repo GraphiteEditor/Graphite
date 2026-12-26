@@ -53,9 +53,8 @@ pub(super) fn show_gradient_stop_picker(ui: &Ui, cx: &mut Cx, id: Id) {
 }
 
 pub(super) fn show_eyedropper_preview(ui: &Ui, cx: &mut Cx, id: Id, style: &DocumentStyle) {
-	if let Some((image, choice)) = cx.stores.document.eyedropper_pick.take()
-		&& let Some(color) = center_color(&over_canvas(&image, style))
-	{
+	for (image, choice) in std::mem::take(&mut cx.stores.document.eyedropper_picks) {
+		let Some(color) = center_color(&over_canvas(&image, style)) else { continue };
 		cx.send(match choice {
 			PrimarySecondary::Primary => EditorCommand::UpdatePrimaryColor { color },
 			PrimarySecondary::Secondary => EditorCommand::UpdateSecondaryColor { color },
