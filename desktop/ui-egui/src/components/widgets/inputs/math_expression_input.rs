@@ -256,7 +256,7 @@ impl<'a> MathExpressionInput<'a> {
 
 		let edit_id = id.with("editor");
 		editor::frame(ui.ctx(), |frame| frame.text_field_rects.push(rect.intersect(ui.clip_rect())));
-		let focused_by_tab = field_input::register_text_field(ui, edit_id, props.disabled);
+		let focused_by_tab = field_input::register_text_field(ui, edit_id, rect, props.disabled);
 		let ctx = ui.ctx().clone();
 		let now = ui.input(|input| input.time);
 		let pass = ctx.cumulative_pass_nr();

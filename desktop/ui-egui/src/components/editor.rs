@@ -1,4 +1,5 @@
 use crate::components::layout::scroll_latch::ScrollLatch;
+use crate::components::layout::scrollbar::Revealed;
 use crate::components::panels::inspector::{ReorderableSection, SectionHeader};
 use crate::components::widgets::inputs::checkbox_input::LabelState;
 use crate::components::widgets::inputs::field_input::TextField;
@@ -31,6 +32,7 @@ pub(crate) struct FrameState {
 	pub window_frame: Option<Rect>,
 	pub kept_wheel: Vec<Rect>,
 	pub scroll_latch: ScrollLatch,
+	pub revealed: Option<Revealed>,
 	pub open_floating_menus: usize,
 	/// Whether an open menu stays open when the pointer strays from it, or presses the canvas, which leaves the menus it's nested in open too.
 	pub kept_open_on_stray: bool,

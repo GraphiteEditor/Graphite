@@ -1,13 +1,13 @@
-use crate::components::editor::{keep_state, take_state};
+use crate::components::editor::{self, keep_state, take_state};
 use crate::components::layout::scroll_latch;
 use crate::theme::{self, *};
 use egui::class::{Classes, HasClasses};
 use egui::containers::scroll_area::{ScrollAreaOutput, ScrollBarVisibility, ScrollSource};
 use egui::epaint::tessellator::path;
 use egui::epaint::{CornerRadiusF32, RoundedRect};
-use egui::style::{ScrollFadeStyle, ScrollStyle};
+use egui::style::{ScrollAnimation, ScrollFadeStyle, ScrollStyle};
 use egui::widget_style::{StyleArgs, WidgetState, WidgetStyle};
-use egui::{Color32, Id, Mesh, Pos2, Rangef, Rect, Response, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, Vec2b, pos2, vec2};
+use egui::{Color32, Id, LayerId, Mesh, Pos2, Rangef, Rect, Response, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, Vec2b, pos2, vec2};
 
 const LINE: f32 = 40.;
 const PAGE_FRACTION: f32 = 0.875;
@@ -505,13 +505,59 @@ pub(crate) fn scroll_sideways(ui: &Ui, rect: Rect, content_width: f32, offset: &
 	let id = ui.scope_id().with(("scroll-sideways", rect.min.x.to_bits(), rect.min.y.to_bits()));
 	let wheel = scroll_latch::scroll_delta(ui, id, ui.rect_contains_pointer(rect));
 	*offset -= wheel.y + wheel.x;
+
+	let revealed = editor::last_frame(ui.ctx(), |last| last.revealed);
+	if let Some(revealed) = revealed.filter(|revealed| revealed.layer == ui.layer_id() && rect.contains(revealed.view.center())) {
+		*offset += revealed.sideways_distance();
+	}
+
 	*offset = offset.clamp(0., (content_width - rect.width()).max(0.));
+}
+
+/// What was asked to be scrolled into view, and the view it was drawn in.
+#[derive(Clone, Copy)]
+pub(crate) struct Revealed {
+	layer: LayerId,
+	view: Rect,
+	rect: Rect,
+}
+
+impl Revealed {
+	fn sideways_distance(&self) -> f32 {
+		if self.rect.min.x < self.view.min.x {
+			self.rect.min.x - self.view.min.x
+		} else {
+			(self.rect.max.x - self.view.max.x).max(0.)
+		}
+	}
+}
+
+/// Scrolls what surrounds the rectangle by the next frame so it's in view.
+pub(crate) fn reveal(ui: &Ui, rect: Rect) {
+	let view = ui.clip_rect();
+	if view.contains_rect(rect) {
+		return;
+	}
+
+	let rect = Rect::from_x_y_ranges(range_to_reveal(rect.x_range(), view.x_range()), range_to_reveal(rect.y_range(), view.y_range()));
+	ui.scroll_to_rect_animation(rect, None, ScrollAnimation::none());
+
+	// The bars that scroll sideways aren't scroll areas of egui's
+	let layer = ui.layer_id();
+	editor::frame(ui.ctx(), |frame| frame.revealed = Some(Revealed { layer, view, rect }));
+	ui.ctx().request_repaint();
+}
+
+/// Browsers center what was wholly out of view, and otherwise scroll no farther than they need to.
+fn range_to_reveal(range: Rangef, view: Rangef) -> Rangef {
+	let out_of_view = range.max <= view.min || view.max <= range.min;
+	if out_of_view { Rangef::point(range.center()).expand(view.span() / 2.) } else { range }
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use egui::{Context, Event, PointerButton, RawInput};
+	use egui::{Context, Event, PointerButton, RawInput, UiBuilder};
 
 	const AREA: Rect = Rect::from_min_max(pos2(20., 20.), pos2(140., 320.));
 	const CONTENT: f32 = 656.;
@@ -672,5 +718,77 @@ mod tests {
 		let mut pointer = Pointer::new();
 		pointer.offset = 89.;
 		assert_eq!(pointer.pass(pos2(135., 100.), true, 1.), 89.);
+	}
+
+	#[test]
+	fn only_what_is_wholly_out_of_view_is_centered() {
+		let view = Rangef::new(100., 200.);
+		assert_eq!(range_to_reveal(Rangef::new(190., 214.), view), Rangef::new(190., 214.), "partly in view");
+		assert_eq!(range_to_reveal(Rangef::new(300., 324.), view), Rangef::new(262., 362.), "after the view");
+		assert_eq!(range_to_reveal(Rangef::new(20., 44.), view), Rangef::new(-18., 82.), "before the view");
+	}
+
+	#[test]
+	fn a_scroll_area_scrolls_to_what_is_revealed_in_it() {
+		let ctx = Context::default();
+		theme::register(&ctx);
+		let pass = |top: Option<f32>| {
+			let mut offset = 0.;
+			ctx.run_ui(RawInput::default(), |ui| {
+				let mut view = ui.new_child(UiBuilder::new().max_rect(AREA));
+				view.shrink_clip_rect(AREA);
+				view.spacing_mut().item_spacing = Vec2::ZERO;
+				let output = show_area(
+					&mut view,
+					Id::unique("area"),
+					Look::SCROLLABLE,
+					[false, true],
+					|area| area.auto_shrink(false),
+					|ui| {
+						let origin = ui.cursor().min;
+						ui.allocate_exact_size(vec2(50., CONTENT), Sense::hover());
+						if let Some(top) = top {
+							reveal(ui, Rect::from_min_size(origin + vec2(0., top), vec2(50., 24.)));
+						}
+					},
+				);
+				offset = output.state.clamped_offset().y;
+			})
+			.drop_without_applying_deltas();
+			offset
+		};
+
+		pass(None);
+		pass(Some(100.));
+		assert_eq!(pass(None), 0., "already in view");
+		pass(Some(400.));
+		assert_eq!(pass(None), 412. - AREA.height() / 2.);
+	}
+
+	#[test]
+	fn a_bar_scrolls_sideways_to_what_is_revealed_in_it() {
+		const BAR: Rect = Rect::from_min_max(pos2(20., 20.), pos2(220., 52.));
+		let ctx = Context::default();
+		let mut offset = 0.;
+		let mut pass = |left: Option<f32>, bar: Rect| {
+			ctx.run_ui(RawInput::default(), |ui| {
+				scroll_sideways(ui, BAR, 1000., &mut offset);
+				let mut view = ui.new_child(UiBuilder::new().max_rect(bar));
+				view.shrink_clip_rect(bar);
+				if let Some(left) = left {
+					reveal(&view, Rect::from_min_size(bar.min + vec2(left - offset, 4.), vec2(80., 24.)));
+				}
+			})
+			.drop_without_applying_deltas();
+			offset
+		};
+
+		pass(Some(600.), BAR.translate(vec2(0., 100.)));
+		assert_eq!(pass(None, BAR), 0., "revealed in another bar");
+		pass(Some(600.), BAR);
+		assert_eq!(pass(None, BAR), 540.);
+		assert_eq!(pass(None, BAR), 540., "only once");
+		pass(Some(500.), BAR);
+		assert_eq!(pass(None, BAR), 500., "partly in view");
 	}
 }
