@@ -198,7 +198,7 @@ fn pointer_up(state: &mut LayersState, cx: &mut Cx, frame: &ListFrame, position:
 #[cfg(test)]
 mod tests {
 	use super::super::show;
-	use crate::components::editor::Cx;
+	use crate::components::editor::{self, Cx};
 	use crate::components::layout::floating_menu::{FloatingMenu, MenuType};
 	use crate::stores::Stores;
 	use crate::theme;
@@ -373,5 +373,36 @@ mod tests {
 		click(&mut harness, text.right_center() + vec2(8., 0.));
 		harness.step();
 		assert!(harness.query_by_role(Role::TextInput).is_none());
+	}
+
+	fn takes_keys(harness: &Harness<Panel>) -> bool {
+		editor::frame(&harness.ctx, |frame| frame.text_field_focused)
+	}
+
+	#[test]
+	fn a_rename_takes_the_keys_from_the_frame_it_is_asked_for_on_through_moving_to_the_next_layer() {
+		let mut harness = panel("First");
+		assert!(!takes_keys(&harness));
+
+		for (key, name) in [(Key::F2, "First"), (Key::ArrowDown, "Second")] {
+			harness.key_down(key);
+			harness.step();
+			assert!(takes_keys(&harness), "in the frame of {key:?}");
+			harness.step();
+			assert!(takes_keys(&harness), "in the frame after {key:?}");
+			assert_eq!(harness.get_by_role(Role::TextInput).value().as_deref(), Some(name));
+		}
+	}
+
+	#[test]
+	fn moving_to_the_next_layer_in_the_frame_a_rename_opens_goes_there() {
+		let mut harness = panel("First");
+		for key in [Key::F2, Key::ArrowDown] {
+			harness.key_down(key);
+			harness.step();
+		}
+		harness.step();
+		assert_eq!(harness.get_by_role(Role::TextInput).value().as_deref(), Some("Second"));
+		assert!(takes_keys(&harness));
 	}
 }

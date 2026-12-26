@@ -216,7 +216,11 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	if state.auto_scroller.running() || state.pending_edit.is_some() {
 		ui.ctx().request_repaint();
 	}
-	editor::frame(ui.ctx(), |frame| frame.abortable_drag |= state.dragging());
+	editor::frame(ui.ctx(), |frame| {
+		frame.abortable_drag |= state.dragging();
+		// The rename's text field opens in the next frame, but already takes the keys pressed until then
+		frame.text_field_focused |= state.pending_edit.is_some();
+	});
 	keep_mounted(ui, id, state);
 }
 

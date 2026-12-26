@@ -147,7 +147,11 @@ pub(super) fn show_name_input(ui: &mut Ui, cx: &mut Cx, state: &mut LayersState,
 		state.editing = None;
 		return;
 	}
-	let Some(text) = output.text_changed else { return };
+	// Moving on in the frame the field opens leaves it no chance to be focused and then report losing the focus
+	let moved_on_at_once = starting && navigate_to.is_some();
+	let Some(text) = output.text_changed.or_else(|| moved_on_at_once.then(|| editing.text.clone())) else {
+		return;
+	};
 
 	let commit = enter || navigate_to.is_some() || text != editing.original;
 	state.editing = None;
