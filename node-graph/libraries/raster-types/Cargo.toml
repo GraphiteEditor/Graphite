@@ -25,6 +25,7 @@ wasm = ["core-types/wasm", "tsify", "wasm-bindgen"]
 core-types = { workspace = true }
 graphene-hash = { workspace = true }
 node-macro = { workspace = true }
+rawkit = { workspace = true }
 
 # Workspace dependencies
 dyn-any = { workspace = true }

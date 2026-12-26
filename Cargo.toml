@@ -27,6 +27,8 @@ members = [
 	"libraries/dyn-any",
 	"libraries/math-parser",
 	"libraries/ipsum",
+	"libraries/rawkit",
+	"libraries/rawkit/rawkit-proc-macros",
 	"libraries/snapping",
 	"libraries/graph-layout",
 	"libraries/wgpu-sync",
@@ -150,6 +152,8 @@ graphite-editor = { path = "editor" }
 control-protocol = { path = "libraries/control-protocol" }
 graphene-canvas-utils = { path = "node-graph/libraries/canvas-utils" }
 ipsum = { path = "libraries/ipsum" }
+rawkit = { path = "libraries/rawkit" }
+rawkit-proc-macros = { path = "libraries/rawkit/rawkit-proc-macros/" }
 snapping = { path = "libraries/snapping" }
 graph-layout = { path = "libraries/graph-layout" }
 
