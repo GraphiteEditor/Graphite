@@ -215,6 +215,7 @@ impl MessageHandler<IngestMessage, IngestMessageContext> for IngestMessageHandle
 						.into(),
 					],
 				});
+				responses.add(ViewportMessage::RepropagateUpdate);
 				responses.add(DeferMessage::AfterNavigationReady {
 					messages: vec![DocumentMessage::ZoomCanvasToFitAll.into()],
 				});
