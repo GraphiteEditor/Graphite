@@ -628,6 +628,7 @@ impl App {
 				}
 				drag.target = target;
 			}
+			AppEvent::KeptAreasChange(areas) => self.input_state.set_kept_areas(areas),
 			AppEvent::Exit => {
 				tracing::info!("Exiting main event loop");
 				if let Some(window) = &mut self.window {

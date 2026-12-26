@@ -5,7 +5,7 @@ use winit::dpi::PhysicalPosition;
 use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, ScrollSource, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
 use winit::keyboard::ModifiersState;
 
-use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED};
+use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED, WindowArea};
 use crate::wrapper::messages::{EditorPointerState, InputMessage, ModifierKeys, MouseKeys, ScrollDelta};
 
 mod momentum;
@@ -29,6 +29,7 @@ pub(crate) struct InputState {
 	start: Instant,
 	viewport_info: Option<ViewportInfo>,
 	direct_input: bool,
+	kept_areas: Vec<WindowArea>,
 	modifiers: ModifiersState,
 	pointer_position: PhysicalPosition<f64>,
 	pointer_state: PointerState,
@@ -48,6 +49,7 @@ impl InputState {
 			start: Instant::now(),
 			viewport_info: None,
 			direct_input: false,
+			kept_areas: Vec::new(),
 			modifiers: ModifiersState::default(),
 			pointer_position: PhysicalPosition::default(),
 			pointer_state: PointerState::Hover { route: Route::Ui },
@@ -66,6 +68,11 @@ impl InputState {
 
 	pub(crate) fn set_direct_input(&mut self, enabled: bool) {
 		self.direct_input = enabled;
+	}
+
+	/// Sets the parts of the viewport that the UI takes the input of.
+	pub(crate) fn set_kept_areas(&mut self, areas: Vec<WindowArea>) {
+		self.kept_areas = areas;
 	}
 
 	pub(crate) fn lock_pointer(&mut self) {
@@ -376,7 +383,8 @@ impl InputState {
 	}
 
 	fn ui_captures(&self, position: PhysicalPosition<f64>) -> bool {
-		!self.direct_input || !self.viewport_info.as_ref().is_some_and(|info| info.contains(position))
+		let in_viewport = self.viewport_info.as_ref().is_some_and(|info| info.contains(position));
+		!self.direct_input || !in_viewport || self.kept_areas.iter().any(|area| area.contains(position))
 	}
 
 	fn route(&self, position: PhysicalPosition<f64>) -> Route {
@@ -584,5 +592,71 @@ impl ShakeTracker {
 		}
 
 		false
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use winit::dpi::PhysicalSize;
+
+	#[derive(Default)]
+	struct Received {
+		editor: Vec<InputMessage>,
+		ui: Vec<InputEvent>,
+	}
+
+	/// An input state with a viewport over all but the top 100 pixels of the window.
+	fn over_the_canvas() -> InputState {
+		let mut state = InputState::new();
+		state.set_viewport_info(0., 100., 1000., 900., 1.);
+		state.set_direct_input(true);
+		state
+	}
+
+	fn process(state: &mut InputState, event: WindowEvent) -> Received {
+		let mut received = Received::default();
+		state.process(&event, |message| received.editor.push(message), |input| received.ui.push(input));
+		received
+	}
+
+	fn button(x: f64, y: f64, state: ElementState, button: ButtonSource) -> WindowEvent {
+		WindowEvent::PointerButton {
+			device_id: None,
+			state,
+			position: PhysicalPosition::new(x, y),
+			primary: true,
+			button,
+			is_macos_activation_click: false,
+		}
+	}
+
+	#[test]
+	fn a_press_or_scroll_on_an_area_the_ui_keeps_does_not_reach_the_editor() {
+		let mut state = over_the_canvas();
+		state.set_kept_areas(vec![WindowArea {
+			position: PhysicalPosition::new(400., 110.),
+			size: PhysicalSize::new(200., 30.),
+		}]);
+
+		let left = ButtonSource::Mouse(MouseButton::Left);
+		let pressed = process(&mut state, button(500., 120., ElementState::Pressed, left.clone()));
+		let released = process(&mut state, button(500., 120., ElementState::Released, left.clone()));
+		let scrolled = process(
+			&mut state,
+			WindowEvent::MouseWheel {
+				device_id: None,
+				delta: MouseScrollDelta::LineDelta(0., 1.),
+				phase: TouchPhase::Moved,
+				source: ScrollSource::Wheel,
+			},
+		);
+		for received in [pressed, released, scrolled] {
+			assert!(received.editor.is_empty(), "{:?}", received.editor);
+			assert_eq!(received.ui.len(), 1);
+		}
+
+		let beside = process(&mut state, button(500., 200., ElementState::Pressed, left));
+		assert!(matches!(beside.editor[..], [InputMessage::PointerDown { .. }]));
 	}
 }

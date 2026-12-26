@@ -3,7 +3,7 @@ use crate::wrapper::WgpuContext;
 use crate::wrapper::messages::{DesktopWrapperMessage, FrontendMessage};
 
 pub(crate) use graphite_desktop_ui_types::{
-	Cursor, InputEvent, InputEventBuilder, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED,
+	Cursor, InputEvent, InputEventBuilder, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED, WindowArea,
 };
 
 #[cfg(not(feature = "ui_egui"))]
@@ -48,6 +48,9 @@ pub(crate) enum UiEvent {
 	/// Where the drag over the window would be dropped, or none to refuse it there.
 	#[cfg_attr(not(feature = "ui_egui"), allow(dead_code))]
 	DropTarget(Option<TransferTarget>),
+	/// The parts of the viewport that take presses and scrolls instead of the canvas under them.
+	#[cfg_attr(not(feature = "ui_egui"), allow(dead_code))]
+	KeptAreas(Vec<WindowArea>),
 	Message(DesktopWrapperMessage),
 	Crashed,
 }
