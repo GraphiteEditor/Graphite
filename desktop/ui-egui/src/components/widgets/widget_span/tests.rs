@@ -307,6 +307,8 @@ fn escape_while_dragging_a_number_puts_its_value_back() {
 	}
 	assert!(editor::frame(&harness.ctx, |frame| frame.pointer_locked));
 
+	// Movement that arrives along with Escape isn't followed
+	harness.input_mut().events.push(Event::MouseMoved(vec2(10., 0.)));
 	key(&mut harness, Key::Escape);
 	assert!(!editor::frame(&harness.ctx, |frame| frame.pointer_locked));
 	harness.event(Event::MouseMoved(vec2(10., 0.)));

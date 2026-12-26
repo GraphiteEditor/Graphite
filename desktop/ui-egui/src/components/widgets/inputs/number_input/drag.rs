@@ -176,6 +176,12 @@ impl Instance<'_> {
 		}
 
 		if self.state.drag_press == DragPress::Dragging {
+			// Checked ahead of the movements, since exact mode can't take back a number its owner hasn't been told of yet
+			if consume_escape(ui) || secondary_down {
+				self.abort_drag();
+				return;
+			}
+
 			let movements: Vec<f32> = ui.input(|input| {
 				input
 					.events
@@ -195,9 +201,7 @@ impl Instance<'_> {
 				self.state.ignored_first_movement = true;
 			}
 
-			if consume_escape(ui) || secondary_down {
-				self.abort_drag();
-			} else if primary_released || !primary_down {
+			if primary_released || !primary_down {
 				self.drag_pointer_up(moved);
 			}
 		}
