@@ -222,6 +222,8 @@ pub struct TextButton {
 
 	// Styling
 	pub emphasized: bool,
+	/// Colors the text red, for a button that reports a problem.
+	pub error: bool,
 	pub flush: bool,
 	pub narrow: bool,
 	pub sizing: WidgetSizing,

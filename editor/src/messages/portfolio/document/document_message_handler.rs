@@ -1751,6 +1751,37 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				self.render_mode = render_mode;
 				responses.add_front(NodeGraphMessage::RunDocumentGraph);
 			}
+			DocumentMessage::ShowIncompleteNodesInGraph { cause } => {
+				let node_paths = self.node_graph_handler.incomplete_node_paths(cause, &self.network_interface);
+				let Some((_, network_path)) = node_paths.first().and_then(|path| path.split_last()) else {
+					return;
+				};
+				let in_network = node_paths.iter().filter_map(|path| path.split_last()).filter(|(_, network)| *network == network_path);
+				let nodes: Vec<_> = in_network.map(|(node, _)| *node).collect();
+				let single_node = nodes.len() == 1;
+
+				// The graph opens first, since entering a network zooms whichever of the graph and artwork is showing
+				responses.add(DocumentMessage::GraphViewOverlay { open: true });
+				if self.breadcrumb_network_path != network_path {
+					if !self.breadcrumb_network_path.is_empty() {
+						responses.add(DocumentMessage::ExitNestedNetwork {
+							steps_back: self.breadcrumb_network_path.len(),
+						});
+					}
+					for &node_id in network_path {
+						responses.add(DocumentMessage::EnterNestedNetwork { node_id });
+					}
+				} else {
+					// The Layers panel could have left the selection in the document's network
+					self.selection_network_path.clone_from(&self.breadcrumb_network_path);
+				}
+
+				responses.add(NodeGraphMessage::SelectedNodesSet { nodes });
+				responses.add(NavigationMessage::FitViewportToSelection);
+				if single_node {
+					responses.add(DocumentMessage::ZoomCanvasTo100Percent);
+				}
+			}
 			DocumentMessage::ShowNodeInGraph { node_id } => {
 				// The node is in the document network, so the graph first leaves any nested network it's showing
 				if !self.breadcrumb_network_path.is_empty() {

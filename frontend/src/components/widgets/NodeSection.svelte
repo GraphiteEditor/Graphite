@@ -110,9 +110,9 @@
 			</div>
 			<TextLabel tooltipLabel={widgetData.name} tooltipDescription={widgetData.description}>{widgetData.name}</TextLabel>
 			{#if typeof widgetData.progress === "number"}
-				<ProgressBar fraction={widgetData.progress} label={`${Math.floor(Math.min(Math.max(widgetData.progress, 0), 1) * 100)}%`} />
+				<ProgressBar fraction={widgetData.progress} />
 				<IconButton
-					icon="CloseX"
+					icon="Close"
 					tooltipDescription="Stop the work in progress, keeping its result so far."
 					size={24}
 					action={(e) => {
@@ -499,7 +499,7 @@
 			.progress-bar {
 				flex: 1 1 auto;
 				min-width: 0;
-				margin-left: 8px;
+				margin: 0 16px;
 			}
 		}
 

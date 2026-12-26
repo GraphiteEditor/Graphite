@@ -6,7 +6,7 @@ use egui::{Margin, Rect, Response, Role, Sense, Stroke, Ui, Widget, WidgetInfo, 
 use graphite_editor::messages::layout::utility_types::widgets::label_widgets::{Separator as Props, SeparatorDirection, SeparatorStyle};
 
 pub(crate) const RELATED: f32 = 4.;
-pub(crate) const UNRELATED: f32 = 16.;
+const UNRELATED: f32 = 16.;
 const SECTION_MARGIN: f32 = 12.;
 const LINE_MARGIN: f32 = 4.;
 const LINE_WIDTH: f32 = 1.;

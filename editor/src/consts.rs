@@ -233,6 +233,10 @@ pub const FONT_CATALOG_REQUEST_TIMEOUT_MILLISECONDS: u64 = 60_000;
 pub const FONT_CATALOG_RETRY_DELAY_MILLISECONDS: u64 = 10_000;
 
 // UI
+/// How long a render must wait on async work before the status bar shows that it's going on, so brief work doesn't flash there.
+pub const RENDER_STATUS_DELAY_MILLISECONDS: u64 = 500;
+/// The widest the name of the node doing the work gets in the status bar, in pixels, so a long one leaves room for the hints.
+pub const RENDER_STATUS_NAME_MAX_WIDTH: u32 = 160;
 pub const UI_SCALE_DEFAULT: f64 = 1.;
 pub const UI_SCALE_MIN: f64 = 0.5;
 pub const UI_SCALE_MAX: f64 = 3.;

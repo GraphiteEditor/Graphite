@@ -631,3 +631,85 @@ fn a_text_button_that_drags_out_offers_its_action_while_hovered() {
 	harness.run();
 	assert_eq!(offered(&harness), Some((id, commit_and_update(&harness, 0, json!([]), true))));
 }
+
+#[test]
+fn the_status_bar_spaces_its_progress_and_counts() {
+	use graphite_editor::messages::layout::utility_types::widgets::label_widgets::{ProgressBar, Separator, SeparatorStyle, TextLabel};
+
+	let ctx = egui::Context::default();
+	ctx.set_fonts(theme::font_definitions());
+	theme::register(&ctx);
+	let style = SpanStyle {
+		row_height: 24.,
+		widget_height: 24.,
+		class: SpanClass::StatusBarInfo,
+	};
+	let widgets = [
+		Separator::new(SeparatorStyle::Section).widget_instance(),
+		TextLabel::new("Vectorize").disabled(true).widget_instance(),
+		Separator::new(SeparatorStyle::Related).widget_instance(),
+		IconButton::new("CloseX", 16).widget_instance(),
+		Separator::new(SeparatorStyle::Related).widget_instance(),
+		ProgressBar::new(Some(0.5)).widget_instance(),
+		Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+		TextButton::new("1 Node Stopped").icon("Stopped").flush(true).narrow(true).widget_instance(),
+	];
+
+	let mut items = Vec::new();
+	let mut placed = Vec::new();
+	let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+		items = flex_items(ui, &widgets, style);
+		placed = flex::place(&items, natural_width(ui, &widgets, style));
+	});
+	output.textures_delta.clear();
+
+	let margins: Vec<_> = items.iter().map(|item| item.margin_left).collect();
+	assert_eq!(margins, [0.; 8]);
+	assert_eq!(items[5].natural(), 80.);
+	assert!(
+		placed.iter().zip(&items).all(|((_, width), item)| (width - item.natural()).abs() < 0.01),
+		"nothing is squeezed at the row's natural width"
+	);
+}
+
+#[test]
+fn the_status_bar_cuts_off_only_a_name_wider_than_its_limit() {
+	use graphite_editor::messages::layout::utility_types::layout_widget::WidgetSizing;
+	use graphite_editor::messages::layout::utility_types::widgets::label_widgets::TextLabel;
+
+	let ctx = egui::Context::default();
+	ctx.set_fonts(theme::font_definitions());
+	theme::register(&ctx);
+	let style = SpanStyle {
+		row_height: 24.,
+		widget_height: 24.,
+		class: SpanClass::StatusBarInfo,
+	};
+
+	for (name, cut_off) in [("Vectorize", false), ("A custom name for a node that is much longer than usual", true)] {
+		let widgets = [TextLabel::new(name).disabled(true).sizing(WidgetSizing::default().max_width(160)).widget_instance()];
+		let mut stores = Stores::default();
+		let mut width = 0.;
+		let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+			width = natural_width(ui, &widgets, style);
+			let mut row = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(Pos2::ZERO, vec2(width, 24.))));
+			let mut cx = Cx {
+				stores: &mut stores,
+				commands: &mut Vec::new(),
+			};
+			show(&mut row, &mut cx, &widgets, Direction::Row, LayoutTarget::StatusBarInfo, style);
+		});
+		output.textures_delta.clear();
+
+		let elided: Vec<_> = output
+			.shapes
+			.iter()
+			.filter_map(|clipped| match &clipped.shape {
+				Shape::Text(text) => Some(text.galley.elided),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(elided, [cut_off], "{name}");
+		assert_eq!(width == 160., cut_off, "{name} is {width} wide");
+	}
+}

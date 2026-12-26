@@ -129,6 +129,18 @@ impl From<NodeError> for Interrupt {
 	}
 }
 
+/// The error of a node with work the user stopped, so the editor can tell it apart from a failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkStopped;
+
+impl std::fmt::Display for WorkStopped {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str("Stopped before finishing")
+	}
+}
+
+impl Error for WorkStopped {}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Finality {
 	#[default]

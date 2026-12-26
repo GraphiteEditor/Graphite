@@ -90,14 +90,13 @@ pub(super) fn show_header(
 	let name_left = title.min.x + style.icon_slot.x + style.name_margin;
 	let name_room = (buttons_left - name_left).max(0.);
 	let name_width = text_label::measure(ui, &section.name);
-	let progress = section.progress.map(|progress| (progress, format!("{}%", (progress.clamp(0., 1.) * 100.).floor() as u32)));
-	let (name_width, progress_width) = match &progress {
-		Some((_, label)) => {
+	let (name_width, progress_width) = match section.progress {
+		Some(_) => {
 			let bar = FlexItem {
 				margin_left: style.progress_margin,
-				..FlexItem::grow(progress_bar::natural_width(ui, label))
+				..progress_bar::flex()
 			};
-			let widths = flex::resolve(&[FlexItem::hug(name_width), bar], name_room);
+			let widths = flex::resolve(&[FlexItem::hug(name_width), bar], (name_room - style.progress_margin).max(0.));
 			(widths[0], Some(widths[1]))
 		}
 		None => (name_width.min(name_room), None),
@@ -136,8 +135,8 @@ pub(super) fn show_header(
 	if let Some(name_rect) = atoms::custom_rect(&start, IdSalt::new(NAME)).filter(|name_rect| name_rect.width() > 0.) {
 		place(ui, name_rect, |ui| ui.add(text_label::TextLabel::new(id.with("name"), &name).ellipsis(true)));
 	}
-	if let (Some((fraction, label)), Some(progress_rect)) = (&progress, atoms::custom_rect(&start, IdSalt::new(PROGRESS))) {
-		place(ui, progress_rect, |ui| ui.add(progress_bar::ProgressBar::new(id.with("progress"), *fraction, label)));
+	if let Some(progress_rect) = atoms::custom_rect(&start, IdSalt::new(PROGRESS)) {
+		place(ui, progress_rect, |ui| ui.add(progress_bar::ProgressBar::new(id.with("progress"), section.progress)));
 	}
 
 	let mut on_button = false;
@@ -150,7 +149,7 @@ pub(super) fn show_header(
 	};
 	if let Some(rect) = cancel {
 		let button = IconButton {
-			icon: "CloseX".to_string(),
+			icon: "Close".to_string(),
 			size: BUTTON_SIZE,
 			tooltip_description: "Stop the work in progress, keeping its result so far.".to_string(),
 			..Default::default()
@@ -308,20 +307,12 @@ mod tests {
 	}
 
 	#[test]
-	fn the_progress_bar_shows_the_progress_as_a_whole_percentage_rounded_down_and_clamped() {
-		for (progress, label) in [(0.257, "25%"), (0.999, "99%"), (-0.5, "0%"), (1.5, "100%")] {
-			let harness = inspector(Some(progress));
-			assert!(harness.query_by_role_and_label(Role::ProgressIndicator, label).is_some(), "{progress} reads {label}");
-		}
-	}
-
-	#[test]
-	fn the_progress_bar_fills_the_header_from_past_the_name_to_the_stop_button() {
+	fn the_progress_bar_fills_the_header_between_the_name_and_the_stop_button() {
 		let harness = inspector(Some(0.5));
 		let name = harness.get_by_value("Blur").rect();
 		let bar = harness.get_by_role(Role::ProgressIndicator).rect();
-		assert_eq!(bar.min.x, name.max.x + 8.);
-		assert_eq!(bar.max.x, buttons(&harness)[0].min.x);
+		assert_eq!(bar.min.x, name.max.x + 16.);
+		assert_eq!(bar.max.x, buttons(&harness)[0].min.x - 16.);
 	}
 
 	#[test]

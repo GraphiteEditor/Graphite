@@ -104,6 +104,23 @@ pub struct ImageLabel {
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize, WidgetBuilder)]
+pub struct ProgressBar {
+	// Content
+	/// How far along the work is from 0 to 1, or `None` to show that it's going on without saying how far along it is.
+	#[widget_builder(constructor)]
+	pub fraction: Option<f64>,
+
+	// Tooltips
+	#[serde(rename = "tooltipLabel")]
+	pub tooltip_label: String,
+	#[serde(rename = "tooltipDescription")]
+	pub tooltip_description: String,
+	#[serde(rename = "tooltipShortcut")]
+	pub tooltip_shortcut: Option<ActionShortcut>,
+}
+
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[derive(Clone, serde::Serialize, serde::Deserialize, Derivative, Default, WidgetBuilder)]
 #[derivative(Debug, PartialEq)]
 pub struct ShortcutLabel {

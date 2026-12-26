@@ -4,7 +4,7 @@ use crate::theme::{self, *};
 use egui::class::{Classes, HasClasses};
 use egui::text::LayoutJob;
 use egui::widget_style::{StyleArgs, TextVisuals, WidgetState, WidgetStyle};
-use egui::{Align2, Atom, AtomExt, Color32, ContainerAtom, FontId, Frame, Galley, Margin, Rect, Stroke, TextFormat, Ui, Vec2, vec2};
+use egui::{Align2, Atom, AtomExt, Color32, ContainerAtom, FontId, Frame, Galley, Margin, TextFormat, Ui, Vec2, vec2};
 use graphite_editor::messages::frontend::utility_types::RenderStatus;
 use std::sync::Arc;
 
@@ -13,8 +13,6 @@ const RENDER_STATUS_LINE_HEIGHT: f32 = 24.;
 const RENDER_STATUS_PADDING: Vec2 = vec2(20., 14.);
 const RENDER_STATUS_RADIUS: u8 = 4;
 
-const PARTIAL: &str = "partial";
-const FALLBACK: &str = "fallback";
 const ERROR: &str = "error";
 const PANIC: &str = "panic";
 
@@ -25,13 +23,12 @@ pub(crate) struct RenderStatusStyle {
 	pub text: TextVisuals,
 	pub line_height: f32,
 	pub paragraph: Frame,
-	pub outline: Stroke,
 }
 
 impl WidgetStyle for RenderStatusStyle {}
 
 pub(crate) fn render_status_style(args: &StyleArgs<'_>) -> RenderStatusStyle {
-	let (fill, outline) = render_status_colors(|class| args.classes.has_class(class));
+	let fill = render_status_color(|class| args.classes.has_class(class));
 	RenderStatusStyle {
 		backdrop: COLOR_2_MILDBLACK,
 		frame: Frame::new()
@@ -44,28 +41,21 @@ pub(crate) fn render_status_style(args: &StyleArgs<'_>) -> RenderStatusStyle {
 		},
 		line_height: RENDER_STATUS_LINE_HEIGHT,
 		paragraph: Frame::new().inner_margin(Margin::symmetric(0, RENDER_STATUS_FONT_SIZE as i8)),
-		outline: outline.map_or(Stroke::NONE, |color| Stroke::new(1., color)),
 	}
 }
 
-fn render_status_colors(has: impl Fn(&str) -> bool) -> (Option<Color32>, Option<Color32>) {
+fn render_status_color(has: impl Fn(&str) -> bool) -> Option<Color32> {
 	if has(PANIC) {
-		(Some(COLOR_ERROR_RED), Some(COLOR_ERROR_RED))
+		Some(COLOR_ERROR_RED)
 	} else if has(ERROR) {
-		(Some(COLOR_WARNING_YELLOW), Some(COLOR_ERROR_RED))
-	} else if has(FALLBACK) {
-		(None, Some(COLOR_ERROR_RED))
-	} else if has(PARTIAL) {
-		(None, Some(COLOR_WARNING_YELLOW))
+		Some(COLOR_WARNING_YELLOW)
 	} else {
-		(None, None)
+		None
 	}
 }
 
 fn render_status_themed(ui: &Ui, status: RenderStatus) -> RenderStatusStyle {
 	let classes = Classes::default()
-		.with_class_if(PARTIAL, status == RenderStatus::Partial)
-		.with_class_if(FALLBACK, status == RenderStatus::Fallback)
 		.with_class_if(ERROR, status == RenderStatus::Error)
 		.with_class_if(PANIC, status == RenderStatus::Panic);
 	theme::style(ui, &classes, WidgetState::Noninteractive)
@@ -76,7 +66,7 @@ pub(super) fn show_render_status(ui: &mut Ui, cx: &Cx, graph_open: bool) {
 	ui.shrink_clip_rect(viewport);
 	let status = cx.stores.document.render_status;
 	let runs: &[(bool, bool, &str)] = match status {
-		RenderStatus::Rendering | RenderStatus::Partial | RenderStatus::Fallback => return,
+		RenderStatus::Rendering => return,
 		RenderStatus::Error if graph_open => return,
 		RenderStatus::Error => &[
 			(true, false, "The document cannot render in its current state.\n"),
@@ -126,19 +116,11 @@ fn render_status_overlay<'a>(style: &RenderStatusStyle, galley: Arc<Galley>) -> 
 	overlay
 }
 
-pub(super) fn show_render_status_outline(ui: &Ui, cx: &Cx, viewport: Rect) {
-	let outline = render_status_themed(ui, cx.stores.document.render_status).outline;
-	if outline.is_empty() {
-		return;
-	}
-	ui.painter().rect_stroke(viewport, 0, outline, egui::StrokeKind::Inside);
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use crate::stores::Stores;
-	use egui::{UiBuilder, pos2};
+	use egui::{Rect, UiBuilder, pos2};
 
 	#[test]
 	fn the_render_status_overlay_stays_inside_a_viewport_narrower_than_it() {
@@ -166,12 +148,10 @@ mod tests {
 	}
 
 	#[test]
-	fn only_an_error_or_a_panic_has_a_label_and_only_a_partial_render_a_yellow_outline() {
-		let colors = |status: &str| render_status_colors(|class| class == status);
-		assert_eq!(colors(""), (None, None));
-		assert_eq!(colors(PARTIAL), (None, Some(COLOR_WARNING_YELLOW)));
-		assert_eq!(colors(FALLBACK), (None, Some(COLOR_ERROR_RED)));
-		assert_eq!(colors(ERROR), (Some(COLOR_WARNING_YELLOW), Some(COLOR_ERROR_RED)));
-		assert_eq!(colors(PANIC), (Some(COLOR_ERROR_RED), Some(COLOR_ERROR_RED)));
+	fn an_error_has_a_yellow_label_and_a_panic_a_red_one() {
+		let color = |status: &str| render_status_color(|class| class == status);
+		assert_eq!(color(""), None);
+		assert_eq!(color(ERROR), Some(COLOR_WARNING_YELLOW));
+		assert_eq!(color(PANIC), Some(COLOR_ERROR_RED));
 	}
 }

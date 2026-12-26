@@ -41,6 +41,7 @@ import RenderModeOutline from "/../branding/assets/12x12-ui-general/render-mode-
 import RenderModePixels from "/../branding/assets/12x12-ui-general/render-mode-pixels.svg";
 import RenderModeSvg from "/../branding/assets/12x12-ui-general/render-mode-svg.svg";
 import Snapping from "/../branding/assets/12x12-ui-general/snapping.svg";
+import Stopped from "/../branding/assets/12x12-ui-general/stopped.svg";
 import SwapHorizontal from "/../branding/assets/12x12-ui-general/swap-horizontal.svg";
 import SwapVertical from "/../branding/assets/12x12-ui-general/swap-vertical.svg";
 import VerticalEllipsis from "/../branding/assets/12x12-ui-general/vertical-ellipsis.svg";
@@ -94,6 +95,7 @@ const ICON_12X12_UI_GENERAL = {
 	RenderModePixels: { svg: RenderModePixels, size: 12 },
 	RenderModeSvg: { svg: RenderModeSvg, size: 12 },
 	Snapping: { svg: Snapping, size: 12 },
+	Stopped: { svg: Stopped, size: 12 },
 	SwapHorizontal: { svg: SwapHorizontal, size: 12 },
 	SwapVertical: { svg: SwapVertical, size: 12 },
 	VerticalEllipsis: { svg: VerticalEllipsis, size: 12 },
