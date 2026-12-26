@@ -11,14 +11,14 @@ mod value;
 pub(crate) use style::style;
 
 use super::field_input::{self, FieldInputProps};
-use crate::components::editor::{TooltipExt, keep_mounted, take_state};
+use crate::components::editor::{self, TooltipExt, keep_mounted, take_state};
 use crate::components::layout::flex::FlexItem;
 use crate::components::layout::place;
 use crate::stores::tooltip::TooltipContent;
 use crate::utility_functions::decimal::Digit;
 use egui::{Id, Rect, Response, Sense, Ui, Widget, WidgetInfo};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{NumberInput as Props, NumberInputIncrementBehavior, NumberInputMode};
-use state::State;
+use state::{DragPress, State};
 use text::display_text;
 use value::within_limits;
 
@@ -219,6 +219,9 @@ impl Instance<'_> {
 		let arrow_hovered = self.arrow_interactions(ui, rect, id, output.response.contains_pointer());
 		let slider_hovered = self.slider_interactions(ui, rect, id);
 		self.drag_interactions(ui, &output, arrow_hovered.is_some());
+
+		let pointer_locked = self.state.drag_press == DragPress::Dragging;
+		editor::frame(ui.ctx(), |frame| frame.pointer_locked |= pointer_locked);
 
 		ui.painter()
 			.set(output.underlay, self.underlay_shape(ui, rect, output.response.contains_pointer(), arrow_hovered, slider_hovered));

@@ -269,6 +269,40 @@ fn dragging_a_corner_radius_field_sends_that_corners_radius_within_one_transacti
 	);
 }
 
+fn number_commands(harness: &Harness<Row>, value: f64) -> (Message, Message) {
+	let start = EditorCommand::WidgetValueCommit {
+		layout_target: TARGET,
+		widget_id: harness.state().widgets[0].widget_id.0,
+		value: any(json!(value)),
+	};
+	(start.into(), EditorCommand::EndTransaction {}.into())
+}
+
+#[test]
+fn escape_while_dragging_a_number_puts_its_value_back() {
+	let mut harness = row(vec![NumberInput::new(Some(2.)).tooltip_label("Width").widget_instance()]);
+	let field = harness.get_by_role(Role::SpinButton).rect().center();
+	harness.hover_at(field);
+	harness.drag_at(field);
+	harness.run();
+	for step in 1..=2 {
+		harness.hover_at(field + vec2(10. * step as f32, 0.));
+		harness.event(Event::MouseMoved(vec2(10., 0.)));
+		harness.run();
+	}
+	assert!(editor::frame(&harness.ctx, |frame| frame.pointer_locked));
+
+	key(&mut harness, Key::Escape);
+	assert!(!editor::frame(&harness.ctx, |frame| frame.pointer_locked));
+	harness.event(Event::MouseMoved(vec2(10., 0.)));
+	harness.drop_at(field + vec2(20., 0.));
+	harness.run();
+
+	let (start, end) = number_commands(&harness, 2.);
+	let [dragged, restored] = [3., 2.].map(|value| update(&harness, 0, json!(value), true));
+	assert_eq!(harness.state().commands, [EditorCommand::AppWindowPointerLock {}.into(), start, dragged, restored, end]);
+}
+
 #[test]
 fn picking_a_dropdown_entry_by_keyboard_commits_its_index() {
 	let entries = vec![vec![MenuListEntry::new("a").label("Alpha"), MenuListEntry::new("b").label("Beta")]];

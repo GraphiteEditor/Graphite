@@ -2,7 +2,7 @@ use super::state::DragPress;
 use super::{Instance, NumberInputEvent};
 use crate::components::widgets::inputs::field_input::FieldInputOutput;
 use crate::utility_functions::decimal::{DigitPart, compare_decimal, parse_decimal, round_decimal, step_digit};
-use egui::{CursorIcon, Event, Response, Ui, Vec2};
+use egui::{CursorIcon, Event, Key, Response, Ui, Vec2};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::NumberInputMode;
 use std::cmp::Ordering;
 
@@ -176,7 +176,9 @@ impl Instance<'_> {
 				self.state.ignored_first_movement = true;
 			}
 
-			if secondary_down {
+			// Ctrl and Shift change how the drag moves, so they may be held along with Escape
+			let escape = ui.input_mut(|input| input.consume_key(input.modifiers, Key::Escape));
+			if escape || secondary_down {
 				self.end_drag();
 			} else if primary_released || !primary_down {
 				self.drag_pointer_up();

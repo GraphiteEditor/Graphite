@@ -242,6 +242,9 @@ impl InputManager {
 				if repeat && NO_KEY_REPEAT_MODIFIER_KEYS.contains(&name.as_str()) {
 					return;
 				}
+				if down && name == "Escape" && frame.pointer_locked {
+					return;
+				}
 				if !should_redirect_keyboard_event(&name, modifiers, stores, frame) {
 					if down && stores.dialog.visible && name == "Escape" && frame.open_floating_menus <= 1 && !frame.text_field_focused {
 						send(EditorCommand::OnDialogDismiss {});
@@ -559,6 +562,32 @@ mod tests {
 		};
 		assert!(activated(MouseButton::Left));
 		assert!(!activated(MouseButton::Middle));
+	}
+
+	fn press_escape(mut frame: FrameState, dialog_visible: bool) -> Vec<Message> {
+		let mut stores = Stores::default();
+		stores.dialog.visible = dialog_visible;
+		let escape = Translated::Key {
+			name: Some("Escape".into()),
+			down: true,
+			repeat: false,
+			modifiers: ModifierKeys::empty(),
+		};
+		let mut commands = Vec::new();
+		InputManager::default().handle(escape, 0., &stores, &mut frame, &mut commands);
+		commands
+	}
+
+	#[test]
+	fn escape_while_dragging_a_number_reaches_neither_the_editor_nor_a_dialog() {
+		for dialog_visible in [false, true] {
+			assert_eq!(press_escape(FrameState::default(), dialog_visible).len(), 1);
+			let dragging = FrameState {
+				pointer_locked: true,
+				..Default::default()
+			};
+			assert!(press_escape(dragging, dialog_visible).is_empty());
+		}
 	}
 
 	const BUTTON: Rect = Rect::from_min_max(pos2(0., 0.), pos2(32., 32.));
