@@ -1208,3 +1208,24 @@ fn leaving_a_math_expression_keeps_the_edits_that_were_waiting_for_it_to_be_anal
 	let expected = commit_and_update(&harness, 0, json!("acb"), true);
 	assert_eq!(harness.state().commands.last(), Some(&expected));
 }
+
+#[test]
+fn deleting_a_word_selected_in_the_same_frame_deletes_only_that() {
+	let mut harness = row(vec![TextInput::new("1.25 abc").tooltip_label("Name").widget_instance()]);
+	harness.get_by_role(Role::TextInput).click();
+	harness.run();
+	key(&mut harness, Key::End);
+	let press = |key: Key, modifiers: Modifiers| Event::Key {
+		key,
+		pressed: true,
+		modifiers,
+		repeat: false,
+		physical_key: None,
+	};
+	let events = [press(Key::ArrowLeft, Modifiers::CTRL | Modifiers::SHIFT), press(Key::Backspace, Modifiers::CTRL)];
+	harness.input_mut().events.extend(events);
+	harness.step();
+	key(&mut harness, Key::Enter);
+	let expected = commit_and_update(&harness, 0, json!("1.25 "), true);
+	assert_eq!(harness.state().commands, [expected]);
+}

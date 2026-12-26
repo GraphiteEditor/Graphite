@@ -55,8 +55,8 @@ pub(crate) fn pass_decimal_points(ui: &Ui, edit_id: Id, text: &str) {
 	let selection = TextEdit::load_state(ui.ctx(), edit_id).and_then(|edit_state| edit_state.cursor.char_range());
 	let Some(selection) = selection.filter(|_| text.contains('.')) else { return };
 
-	// Unknown once a key that isn't followed here changes it
-	let mut caret = Some(selection.primary.index.0);
+	// The ends of the selection, unknown once a key that isn't followed here changes them
+	let mut selected = Some((selection.secondary.index.0, selection.primary.index.0));
 	ui.input_mut(|input| {
 		for event in std::mem::take(&mut input.events) {
 			let mut presses = 1;
@@ -70,15 +70,14 @@ pub(crate) fn pass_decimal_points(ui: &Ui, edit_id: Id, text: &str) {
 						_ => (false, false),
 					};
 					let by_words = (modifiers.ctrl || modifiers.alt) && !modifiers.mac_cmd && matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::Backspace | Key::Delete);
-					let deletes_selection = deletes && !selection.is_empty();
-
-					let moved = caret.filter(|_| by_words && !deletes_selection).map(|caret| step(text, caret, backward));
-					if let Some((_, steps)) = moved {
+					let moved = selected.filter(|(anchor, caret)| by_words && !(deletes && anchor != caret)).map(|(anchor, caret)| {
+						let (caret, steps) = step(text, caret, backward);
 						presses = steps;
-					}
-					caret = moved.map(|(caret, _)| caret).filter(|_| !deletes);
+						(if modifiers.shift { anchor } else { caret }, caret)
+					});
+					selected = moved.filter(|_| !deletes);
 				}
-				Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_) => caret = None,
+				Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_) => selected = None,
 				_ => {}
 			}
 			input.events.extend(std::iter::repeat_n(event, presses));

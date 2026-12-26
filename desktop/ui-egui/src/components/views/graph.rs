@@ -3,7 +3,7 @@ use crate::components::layout::atoms;
 use crate::components::layout::floating_menu::{FloatingMenu, MenuType};
 use crate::components::layout::place;
 use crate::components::widgets::buttons::text_button::{self, TextButtonShape};
-use crate::components::widgets::inputs::field_input::{self, FieldInputProps, text_editing};
+use crate::components::widgets::inputs::field_input::{self, FieldInputProps, text_editing, words};
 use crate::components::widgets::labels::{icon_label, text_label};
 use crate::stores::tooltip::TooltipContent;
 use crate::theme::{self, *};
@@ -387,6 +387,9 @@ fn show_name_field(ui: &mut Ui, cx: &mut Cx, state: &mut State, id: Id, viewport
 	let mut layouter = name_layouter(&style, scale);
 	let mut edit_ui = ui.new_child(UiBuilder::new().id_salt(id.with("name-input-ui")).max_rect(text_rect));
 	field_input::style_text_edit(&mut edit_ui, edit_id, style.text.color);
+	if focused {
+		words::pass_decimal_points(ui, edit_id, &field.text);
+	}
 	let focused_before = ui.memory(|memory| memory.focused());
 	let mut output = TextEdit::singleline(&mut field.text)
 		.id(edit_id)
@@ -405,6 +408,7 @@ fn show_name_field(ui: &mut Ui, cx: &mut Cx, state: &mut State, id: Id, viewport
 		return end_name_edit(cx, state, (key == Key::Enter).then_some(field.text));
 	}
 	text_editing::ignore_other_buttons(ui, edit_id, focused_before, &mut output);
+	words::select_whole_number(ui, edit_id, &field.text, &mut output);
 	field_input::select_from_padding(ui, &padding, edit_id, &mut output);
 	text_editing::keep_caret_moves_out_of_undo(ui, edit_id, &field.text);
 	field_input::report_selection(ui.ctx(), output.cursor_range, &field.text);
