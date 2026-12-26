@@ -86,7 +86,7 @@ impl Widget for ProgressBar {
 			}
 		};
 		let fill = Rect::from_min_size(track.min + vec2(track.width() * start, 0.), vec2(track.width() * (end - start), track.height()));
-		ui.painter().with_clip_rect(fill).rect_filled(track, style.track_corner_radius, style.fill);
+		ui.painter().with_clip_rect(fill.intersect(ui.clip_rect())).rect_filled(track, style.track_corner_radius, style.fill);
 
 		let response = ui.interact(rect, id, Sense::hover());
 		response.widget_info(|| WidgetInfo {

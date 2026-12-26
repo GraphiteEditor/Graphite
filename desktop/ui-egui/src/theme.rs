@@ -111,6 +111,7 @@ pub(crate) fn register(ctx: &Context) {
 	ctx.add_widget_theme(Css(panel::session_button_style));
 	ctx.add_widget_theme(Css(panel_subdivision::style));
 	ctx.add_widget_theme(Css(document::style));
+	ctx.add_widget_theme(Css(document::loading_overlay_style));
 	ctx.add_widget_theme(Css(document::render_status_style));
 	ctx.add_widget_theme(Css(graph::style));
 	ctx.add_widget_theme(Css(graph::name_input_style));

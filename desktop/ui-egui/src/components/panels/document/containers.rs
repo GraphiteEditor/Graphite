@@ -33,7 +33,7 @@ pub(super) fn horizontal<'a>() -> ContainerAtom<'a> {
 		.wrap_mode(TextWrapMode::Extend)
 }
 
-fn vertical<'a>() -> ContainerAtom<'a> {
+pub(super) fn vertical<'a>() -> ContainerAtom<'a> {
 	horizontal().direction(egui::Direction::TopDown)
 }
 

@@ -328,7 +328,7 @@ impl InputManager {
 	}
 
 	pub(crate) fn update_direct_input(&mut self, frame: &FrameState, commands: &mut Vec<Message>) {
-		let enabled = frame.open_floating_menus == 0 && frame.text_tool_input.is_none();
+		let enabled = frame.open_floating_menus == 0 && frame.text_tool_input.is_none() && !frame.viewport_covered;
 		if self.direct_input != Some(enabled) {
 			self.direct_input = Some(enabled);
 			commands.push(EditorCommand::AppWindowDirectInput { enabled }.into());

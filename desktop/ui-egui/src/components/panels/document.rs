@@ -1,5 +1,6 @@
 mod containers;
 mod control_bar;
+mod loading_overlay;
 mod pickers;
 mod render_status;
 mod style;
@@ -18,6 +19,7 @@ use control_bar::show_control_bar;
 use egui::class::{Classes, HasClasses};
 use egui::widget_style::WidgetState;
 use egui::{Id, Ui, UiBuilder, vec2};
+use loading_overlay::show_loading_overlay;
 use pickers::{show_eyedropper_preview, show_gradient_stop_picker};
 use render_status::show_render_status;
 use style::DocumentStyle;
@@ -25,6 +27,7 @@ use text_input::show_text_input;
 use tool_shelf::{show_tool_shelf, tool_shelf_columns};
 use viewport::{ruler_cursor_position, send_viewport_bounds, show_ruler_corner, show_scrollbar};
 
+pub(crate) use loading_overlay::loading_overlay_style;
 pub(crate) use render_status::render_status_style;
 pub(crate) use style::style;
 
@@ -103,6 +106,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	show_eyedropper_preview(&ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id, &style);
 	show_gradient_stop_picker(&ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id);
 	show_text_input(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id, &style);
+	show_loading_overlay(ui, cx, id, viewport);
 	show_render_status(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx, graph_open);
 	graph::show(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id);
 	remote_cursor::show(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx);

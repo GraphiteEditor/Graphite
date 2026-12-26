@@ -20,6 +20,8 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(crate) struct FrameState {
 	pub viewport: Option<Rect>,
+	/// Whether a loading message hides the document, which then shouldn't be drawn in.
+	pub viewport_covered: bool,
 	pub rulers: Vec<(Rect, RulerPart)>,
 	pub floating_menus: Vec<Rect>,
 	pub floating_menu_tails: Vec<Rect>,
@@ -61,7 +63,7 @@ pub(crate) struct FrameState {
 
 impl FrameState {
 	pub(crate) fn targets_canvas(&self, position: Pos2) -> bool {
-		self.viewport.is_some_and(|viewport| viewport.contains(position)) && !self.in_floating_menu(position)
+		!self.viewport_covered && self.viewport.is_some_and(|viewport| viewport.contains(position)) && !self.in_floating_menu(position)
 	}
 
 	pub(crate) fn ruler_at(&self, position: Pos2) -> Option<RulerPart> {
@@ -328,6 +330,9 @@ mod tests {
 		assert!(frame.targets_canvas(pos2(100., 100.)));
 		assert!(!frame.targets_canvas(pos2(400., 250.)), "under a dialog");
 		assert!(!frame.targets_canvas(pos2(900., 100.)), "beside the viewport");
+
+		let covered = FrameState { viewport_covered: true, ..frame };
+		assert!(!covered.targets_canvas(pos2(100., 100.)), "under a loading message");
 	}
 
 	fn frame_with_rulers() -> FrameState {
