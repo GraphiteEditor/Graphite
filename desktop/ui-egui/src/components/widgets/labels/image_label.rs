@@ -1,4 +1,4 @@
-use crate::components::editor::TooltipExt;
+use crate::components::editor::{TooltipExt, keep_state, take_state};
 use crate::components::layout::flex::FlexItem;
 use crate::stores::tooltip::TooltipContent;
 use crate::theme;
@@ -6,17 +6,16 @@ use crate::utility_functions::colors::paint_transparent_checkered;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use egui::class::Classes;
+use egui::emath::GuiRounding;
 use egui::epaint::RectShape;
 use egui::widget_style::{StyleArgs, WidgetState, WidgetStyle};
 use egui::{Color32, ColorImage, CornerRadius, Id, Rect, Response, Role, Sense, Shape, TextureHandle, TextureOptions, Ui, Vec2, Widget, WidgetInfo, pos2, vec2};
 use graphite_editor::messages::layout::utility_types::widgets::label_widgets::ImageLabel as Props;
 use image::{ColorType, DynamicImage, ImageBuffer, ImageDecoder, ImageReader, ImageResult, Rgba, imageops};
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::io::Cursor;
 
 const CORNER_RADIUS: u8 = 2;
-const UNUSED_TEXTURE_PASSES: u64 = 600;
 const DATA_URL_HEADER_LENGTH: usize = 4096;
 
 #[derive(Clone, Debug)]
@@ -32,11 +31,6 @@ pub(crate) fn style(_args: &StyleArgs<'_>) -> ImageLabelStyle {
 
 fn label_style(ui: &Ui) -> ImageLabelStyle {
 	theme::style(ui, &Classes::default(), WidgetState::Noninteractive)
-}
-
-#[derive(Clone, Default)]
-struct ImageCache {
-	textures: HashMap<Id, (Option<TextureHandle>, u64)>,
 }
 
 fn data_url_base64(url: &str) -> Option<&str> {
@@ -126,37 +120,29 @@ fn decode(bytes: &[u8], largest_side: usize) -> ImageResult<ColorImage> {
 	Ok(if shown_size == size { image } else { scaled_down(&image, shown_size) })
 }
 
-pub(crate) fn texture(ui: &Ui, name: &str, bytes: impl FnOnce() -> Option<Cow<'static, [u8]>>) -> Option<TextureHandle> {
+/// The longer side of the texture to paint an image with. That's the image's own halved to the nearest to the pixels shown, since
+/// the renderer skips pixels when it shrinks a texture to under half its size.
+fn texture_side(natural_size: Vec2, shown_pixels: Vec2, largest_side: usize) -> usize {
+	let reduction = (natural_size / shown_pixels).min_elem();
+	let halvings = reduction.log2().round().max(0.);
+	let side = (natural_size.max_elem() * 0.5_f32.powf(halvings)).round() as usize;
+	side.clamp(1, largest_side.max(1))
+}
+
+/// The texture to paint an image with in the rect, kept while it's drawn at about that size.
+pub(crate) fn texture(ui: &Ui, name: &str, natural_size: Option<(f32, f32)>, rect: Rect, bytes: impl FnOnce() -> Option<Cow<'static, [u8]>>) -> Option<TextureHandle> {
 	let ctx = ui.ctx();
-	let cache_id = Id::unique("image_cache");
-	let key = Id::unique(("image", name));
-	let pass = ctx.cumulative_pass_nr();
+	let pixels_per_point = ctx.pixels_per_point();
+	let shown_pixels = rect.round_to_pixels(pixels_per_point).size() * pixels_per_point;
+	let side = texture_side(natural_size?.into(), shown_pixels, ctx.input(|input| input.max_texture_side));
 
-	let cached = ctx.data_mut(|data| {
-		let cache = data.get_temp_mut_or_default::<ImageCache>(cache_id);
-		cache.textures.get_mut(&key).map(|(texture, used)| {
-			*used = pass;
-			texture.clone()
-		})
+	let id = Id::unique(("image", name, side));
+	let texture: Option<TextureHandle> = take_state(ui, id).unwrap_or_else(|| {
+		let image = decode(&bytes()?, side).inspect_err(|error| tracing::warn!("Failed to decode an image: {error}")).ok()?;
+		let label: String = name.chars().take(64).collect();
+		Some(ctx.load_texture(label, image, TextureOptions::LINEAR))
 	});
-	if let Some(texture) = cached {
-		return texture;
-	}
-
-	let label: String = name.chars().take(64).collect();
-	let largest_side = ctx.input(|input| input.max_texture_side);
-	let texture = bytes().and_then(|bytes| match decode(&bytes, largest_side) {
-		Ok(image) => Some(ctx.load_texture(label, image, TextureOptions::LINEAR)),
-		Err(error) => {
-			tracing::warn!("Failed to decode an image: {error}");
-			None
-		}
-	});
-	ctx.data_mut(|data| {
-		let cache = data.get_temp_mut_or_default::<ImageCache>(cache_id);
-		cache.textures.retain(|_, (_, used)| pass.saturating_sub(*used) < UNUSED_TEXTURE_PASSES);
-		cache.textures.insert(key, (texture.clone(), pass));
-	});
+	keep_state(ui, id, texture.clone());
 	texture
 }
 
@@ -202,7 +188,7 @@ impl Widget for ImageLabel<'_> {
 		let style = label_style(ui);
 		paint_transparent_checkered(ui.painter(), rect, style.corner_radius);
 		let url = label.url.as_str();
-		if let Some(texture) = texture(ui, url, || url_bytes(url).map(Cow::Owned)) {
+		if let Some(texture) = texture(ui, url, url_dimensions(url), rect, || url_bytes(url).map(Cow::Owned)) {
 			paint(ui, &texture, rect, style.corner_radius);
 		}
 
@@ -215,6 +201,8 @@ impl Widget for ImageLabel<'_> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::components::layout::place;
+	use egui_kittest::Harness;
 	use image::{GrayImage, ImageFormat, Luma, RgbaImage};
 
 	fn png(image: impl Into<DynamicImage>) -> Vec<u8> {
@@ -232,6 +220,63 @@ mod tests {
 
 		let gray = png(GrayImage::from_pixel(3, 2, Luma([90])));
 		assert_eq!(decode(&gray, 100).unwrap().pixels, [Color32::from_gray(90); 6]);
+	}
+
+	#[test]
+	fn a_texture_is_halved_to_the_nearest_size_shown() {
+		let side_for = |shown_side: f32| texture_side(vec2(2048., 1024.), vec2(shown_side, shown_side / 2.), 16_384);
+		assert_eq!(side_for(4000.), 2048);
+		assert_eq!(side_for(2048.), 2048);
+		assert_eq!(side_for(370.), 512);
+		assert_eq!(side_for(257.), 256);
+		assert_eq!(side_for(0.), 1);
+
+		assert_eq!(texture_side(vec2(20_000., 500.), vec2(18_000., 450.), 16_384), 16_384, "past the largest side");
+	}
+
+	fn drawn_at<'a>(pixels_per_point: f32) -> Harness<'a> {
+		let image = png(RgbaImage::from_pixel(200, 100, Rgba([255, 0, 0, 255])));
+		let label = Props::new(format!("data:image/png;base64,{}", STANDARD.encode(image)));
+
+		let mut harness = Harness::builder()
+			.with_size(vec2(200., 100.))
+			.with_pixels_per_point(pixels_per_point)
+			.with_accessibility_check(false)
+			.with_context_setup(|ctx| {
+				ctx.set_fonts(theme::font_definitions());
+				theme::register(ctx);
+			})
+			.build_ui(move |ui| {
+				let rect = Rect::from_min_size(pos2(10., 10.), vec2(100., 50.));
+				place(ui, rect, |ui| ui.add(ImageLabel::new(Id::unique("image_label"), &label)));
+			});
+		harness.run();
+		harness
+	}
+
+	fn painted_texture_sizes(harness: &Harness) -> Vec<[usize; 2]> {
+		let textures = harness.ctx.tex_manager();
+		let textures = textures.read();
+		let painted = harness.output().shapes.iter().filter_map(|clipped| match &clipped.shape {
+			Shape::Rect(rect) => textures.meta(rect.fill_texture_id()),
+			_ => None,
+		});
+		painted.filter(|texture| texture.name.starts_with("data:")).map(|texture| texture.size).collect()
+	}
+
+	#[test]
+	fn an_image_is_painted_with_a_texture_of_the_physical_pixels_it_covers() {
+		assert_eq!(painted_texture_sizes(&drawn_at(1.)), [[100, 50]]);
+		assert_eq!(painted_texture_sizes(&drawn_at(2.)), [[200, 100]]);
+	}
+
+	#[test]
+	fn only_the_size_shown_is_uploaded() {
+		let harness = drawn_at(1.);
+		let textures = harness.ctx.tex_manager();
+		let textures = textures.read();
+		let uploaded: Vec<[usize; 2]> = textures.allocated().filter(|(_, texture)| texture.name.starts_with("data:")).map(|(_, texture)| texture.size).collect();
+		assert_eq!(uploaded, [[100, 50]]);
 	}
 
 	#[test]
