@@ -1,3 +1,4 @@
+use crate::consts::MAX_DOCUMENT_NAME_LENGTH_IN_DIALOG;
 use crate::messages::broadcast::event::EventMessage;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::prelude::*;
@@ -50,15 +51,13 @@ impl DialogLayoutHolder for CloseDocumentDialog {
 
 impl LayoutHolder for CloseDocumentDialog {
 	fn layout(&self) -> Layout {
-		let max_length = 60;
 		let max_one_line_length = 40;
 
-		let mut name = self.document_name.clone();
+		let char_count = self.document_name.chars().count();
+		let name: String = self.document_name.chars().take(MAX_DOCUMENT_NAME_LENGTH_IN_DIALOG).collect();
+		let ellipsis = if char_count > MAX_DOCUMENT_NAME_LENGTH_IN_DIALOG { "…" } else { "" };
 
-		name.truncate(max_length);
-		let ellipsis = if self.document_name.len() > max_length { "…" } else { "" };
-
-		let break_lines = if self.document_name.len() > max_one_line_length { '\n' } else { ' ' };
+		let break_lines = if char_count > max_one_line_length { '\n' } else { ' ' };
 
 		Layout(vec![
 			LayoutGroup::row(vec![TextLabel::new("Save document before closing it?").bold(true).widget_instance()]),
