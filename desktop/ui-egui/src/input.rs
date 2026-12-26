@@ -53,19 +53,6 @@ pub(crate) enum Translated {
 	},
 }
 
-impl Translated {
-	pub(crate) fn modifiers(&self) -> Option<ModifierKeys> {
-		match *self {
-			Self::PointerMoved { modifiers, .. }
-			| Self::PointerPressed { modifiers, .. }
-			| Self::PointerReleased { modifiers, .. }
-			| Self::Scrolled { modifiers, .. }
-			| Self::Key { modifiers, .. } => Some(modifiers),
-			Self::PointerLeft => None,
-		}
-	}
-}
-
 impl InputTranslator {
 	pub(crate) fn translate(&mut self, input: InputEvent, scale: f32) -> Option<Translated> {
 		let InputEvent { kind, modifiers } = input;
@@ -106,7 +93,7 @@ impl InputTranslator {
 								pos: at,
 								button,
 								pressed: true,
-								modifiers: new_modifiers,
+								modifiers: egui_button_modifiers(&modifiers),
 							});
 						}
 						Some(Translated::PointerPressed {
@@ -124,7 +111,7 @@ impl InputTranslator {
 								pos: at,
 								button,
 								pressed: false,
-								modifiers: new_modifiers,
+								modifiers: egui_button_modifiers(&modifiers),
 							});
 						}
 						Some(Translated::PointerReleased {
@@ -239,6 +226,14 @@ fn egui_modifiers(modifiers: &Modifiers) -> EguiModifiers {
 		shift: modifiers.shift,
 		mac_cmd: cfg!(target_os = "macos") && modifiers.meta,
 		command: if cfg!(target_os = "macos") { modifiers.meta } else { modifiers.control },
+	}
+}
+
+/// The Windows or Super key is only told along with a button, as Command, because in general egui expects that only on a Mac.
+fn egui_button_modifiers(modifiers: &Modifiers) -> EguiModifiers {
+	EguiModifiers {
+		mac_cmd: modifiers.meta,
+		..egui_modifiers(modifiers)
 	}
 }
 

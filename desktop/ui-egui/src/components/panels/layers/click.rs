@@ -4,7 +4,7 @@ use super::input::drag_toggle_click;
 use super::layout::ListFrame;
 use super::rename::EditingKind;
 use super::target::{ChainRowPart, LayerPart, Target};
-use crate::components::editor::{self, Cx};
+use crate::components::editor::Cx;
 use crate::components::layout::floating_menu;
 use egui::{Modifiers, Pos2};
 use graph_craft::document::NodeId;
@@ -30,12 +30,8 @@ fn select_layer(state: &LayersState, cx: &mut Cx, row: usize, accel: bool, shift
 	});
 }
 
-fn accel_keys(frame: &ListFrame, modifiers: Modifiers) -> (bool, bool) {
-	let opposite_accel = if cfg!(target_os = "macos") {
-		modifiers.ctrl
-	} else {
-		editor::frame(&frame.ctx, |frame| frame.meta_held)
-	};
+fn accel_keys(modifiers: Modifiers) -> (bool, bool) {
+	let opposite_accel = if cfg!(target_os = "macos") { modifiers.ctrl } else { modifiers.mac_cmd };
 	(modifiers.command, opposite_accel)
 }
 
@@ -44,7 +40,7 @@ fn select_layer_with_modifiers(state: &LayersState, cx: &mut Cx, frame: &ListFra
 		return;
 	}
 
-	let (accel, opposite_accel) = accel_keys(frame, modifiers);
+	let (accel, opposite_accel) = accel_keys(modifiers);
 
 	if let Some(clip_row) = state.layer_to_clip(frame, modifiers.alt) {
 		cx.send(EditorCommand::ClipLayer { id: state.layers[clip_row].id.0 });
@@ -53,12 +49,12 @@ fn select_layer_with_modifiers(state: &LayersState, cx: &mut Cx, frame: &ListFra
 	}
 }
 
-fn chain_node_click(state: &LayersState, cx: &mut Cx, frame: &ListFrame, row: usize, node_id: NodeId, modifiers: Modifiers) {
+fn chain_node_click(state: &LayersState, cx: &mut Cx, row: usize, node_id: NodeId, modifiers: Modifiers) {
 	if state.just_finished_drag {
 		return;
 	}
 
-	let (accel, opposite_accel) = accel_keys(frame, modifiers);
+	let (accel, opposite_accel) = accel_keys(modifiers);
 	if opposite_accel || modifiers.alt {
 		return;
 	}
@@ -117,7 +113,7 @@ fn act_on_click(state: &mut LayersState, cx: &mut Cx, frame: &ListFrame, target:
 			match part {
 				LayerPart::ExpandArrow => {
 					if state.layers[row].children_present {
-						let (accel, _) = accel_keys(frame, modifiers);
+						let (accel, _) = accel_keys(modifiers);
 						cx.send(EditorCommand::ToggleLayerExpansion {
 							tree_path: state.layers[row].tree_path.iter().map(|id| id.0).collect(),
 							recursive: modifiers.alt || accel,
@@ -125,7 +121,7 @@ fn act_on_click(state: &mut LayersState, cx: &mut Cx, frame: &ListFrame, target:
 					}
 				}
 				LayerPart::ChainItem(item) => match layout.chain_items.get(item).and_then(|item| item.slot) {
-					Some(ChainSlot::Node { node, .. }) => chain_node_click(state, cx, frame, row, node.id, modifiers),
+					Some(ChainSlot::Node { node, .. }) => chain_node_click(state, cx, row, node.id, modifiers),
 					_ => select_layer_with_modifiers(state, cx, frame, row, modifiers),
 				},
 				LayerPart::ChainButton | LayerPart::LayerIcon if !layout.entry.chain_nodes.is_empty() => cx.send(EditorCommand::ToggleLayerChainExpanded { id: state.layers[row].id.0 }),
@@ -136,7 +132,7 @@ fn act_on_click(state: &mut LayersState, cx: &mut Cx, frame: &ListFrame, target:
 			let Some(node) = frame.row(row).and_then(|layout| layout.entry.chain_nodes.get(node_index)) else {
 				return;
 			};
-			chain_node_click(state, cx, frame, row, node.id, modifiers);
+			chain_node_click(state, cx, row, node.id, modifiers);
 		}
 	}
 }

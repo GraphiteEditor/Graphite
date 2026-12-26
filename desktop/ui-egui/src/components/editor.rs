@@ -58,8 +58,6 @@ pub(crate) struct FrameState {
 	pub section_dragging: bool,
 	pub section_click_suppressed: bool,
 	pub abortable_drag: bool,
-	/// Whether the Windows, Super, or Command key is held, which egui's modifiers only tell on a Mac.
-	pub meta_held: bool,
 	/// Whether a number is being dragged, when Escape only cancels that, as it would release a browser's pointer lock.
 	pub pointer_locked: bool,
 	/// Whether something in use would cancel on Escape, which leaves the dialog around it open.
@@ -116,7 +114,6 @@ impl Plugin for Frames {
 	fn on_begin_pass(&mut self, _: &mut Ui) {
 		self.last = std::mem::take(&mut self.this);
 		self.this.scroll_latch = self.last.scroll_latch.next_pass();
-		self.this.meta_held = self.last.meta_held;
 	}
 }
 

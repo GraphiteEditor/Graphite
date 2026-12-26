@@ -203,7 +203,7 @@ mod tests {
 	use crate::stores::Stores;
 	use crate::theme;
 	use egui::epaint::ClippedShape;
-	use egui::{Event, Id, Key, Modifiers, Pos2, Rangef, Rect, Role, Sense, Shape, UiBuilder, pos2, vec2};
+	use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rangef, Rect, Role, Sense, Shape, UiBuilder, pos2, vec2};
 	use egui_kittest::Harness;
 	use egui_kittest::kittest::Queryable;
 	use graph_craft::document::NodeId;
@@ -394,14 +394,18 @@ mod tests {
 	#[cfg(not(target_os = "macos"))]
 	#[test]
 	fn clicking_a_layer_with_the_windows_key_held_does_nothing() {
-		let mut harness = panel("First");
-		editor::frame(&harness.ctx, |frame| frame.meta_held = true);
-		click(&mut harness, SECOND_NAME);
-		assert_eq!(sent(&harness, select_second()), 0);
-
-		editor::frame(&harness.ctx, |frame| frame.meta_held = false);
-		click(&mut harness, SECOND_NAME);
-		assert_eq!(sent(&harness, select_second()), 1);
+		for (mac_cmd, selections) in [(true, 0), (false, 1)] {
+			let mut harness = panel("First");
+			let button = |pressed| Event::PointerButton {
+				pos: SECOND_NAME,
+				button: PointerButton::Primary,
+				pressed,
+				modifiers: Modifiers { mac_cmd, ..Modifiers::NONE },
+			};
+			harness.input_mut().events.extend([Event::PointerMoved(SECOND_NAME), button(true), button(false)]);
+			harness.step();
+			assert_eq!(sent(&harness, select_second()), selections);
+		}
 	}
 
 	#[test]
