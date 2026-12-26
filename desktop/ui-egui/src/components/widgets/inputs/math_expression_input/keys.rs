@@ -98,7 +98,11 @@ impl Instance<'_> {
 				self.insert(text, true);
 				true
 			}
-			Event::Paste(text) | Event::Ime(egui::ImeEvent::Commit(text)) => {
+			Event::Paste(text) => {
+				self.insert(text, false);
+				true
+			}
+			Event::Ime(egui::ImeEvent::Commit(text)) if !text.is_empty() => {
 				self.insert(text, false);
 				true
 			}
@@ -114,6 +118,7 @@ impl Instance<'_> {
 				self.on_window_focused(*focused);
 				false
 			}
+			// Includes the empty text that ends a composition without typing anything
 			Event::Ime(_) | Event::MiddleClickPaste { .. } => true,
 			_ => false,
 		}
