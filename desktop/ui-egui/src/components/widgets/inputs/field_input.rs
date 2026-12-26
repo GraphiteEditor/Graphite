@@ -110,6 +110,7 @@ pub(crate) struct FieldInputProps<'a> {
 pub(crate) struct FieldInputOutput {
 	pub press: Option<Response>,
 	pub response: Response,
+	pub middle_clicked: bool,
 	pub editing: bool,
 	pub text_changed: Option<String>,
 	pub text_change_canceled: bool,
@@ -306,6 +307,7 @@ impl<'a> FieldInput<'a> {
 			select_all_text(ui, edit_id, &state.text);
 		}
 		let mut press = None;
+		let mut middle_clicked = false;
 		if props.textarea {
 			let margin = if props.fills_panel { PANEL_TEXTAREA_MARGIN - TEXTAREA_MARGIN } else { 0. };
 			show_textarea(ui, id, text_rect.shrink2(vec2(0., margin)), &props, &mut state, &style);
@@ -359,6 +361,7 @@ impl<'a> FieldInput<'a> {
 			}
 			text_editing::keep_caret_moves_out_of_undo(ui, edit_id, &state.text);
 			report_selection(ui.ctx(), edit_output.cursor_range, &state.text);
+			middle_clicked = edit_output.response.response.middle_clicked();
 			name(edit_output.response.response, &props);
 		} else {
 			paint_placeholder(ui, &props, &state, text_rect, clip, &style, props.centered);
@@ -397,6 +400,7 @@ impl<'a> FieldInput<'a> {
 		let output = FieldInputOutput {
 			press,
 			response,
+			middle_clicked,
 			editing: state.editing,
 			text_changed,
 			text_change_canceled,

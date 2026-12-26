@@ -186,6 +186,10 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 			} else if field.text_change_canceled {
 				state.rename = None;
 			}
+			if props.actions.close && field.middle_clicked {
+				output.closed = Some(index);
+				state.rename = None;
+			}
 		} else {
 			let text_box = part(TEXT);
 			if props.actions.rename && response.double_clicked() && response.interact_pointer_pos().is_some_and(|pointer| text_box.contains(pointer)) {
@@ -206,9 +210,12 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 		response.on_hover_tooltip(|| TooltipContent::new(&label.tooltip_label, &label.tooltip_description, &None));
 
 		if let (Some(session), Some(button)) = (label.session, session_dot) {
-			let clicked = place(&mut clipped, button, |ui| ui.add(SessionButton::new(tab_id.with("session"), session))).clicked();
-			if props.actions.session && clicked {
+			let session_response = place(&mut clipped, button, |ui| ui.add(SessionButton::new(tab_id.with("session"), session)));
+			if props.actions.session && session_response.clicked() {
 				output.session_clicked = Some(index);
+			}
+			if props.actions.close && session_response.middle_clicked() {
+				output.closed = Some(index);
 			}
 		}
 	}
@@ -348,6 +355,8 @@ mod tests {
 		begin_rename: Option<usize>,
 		asked: Option<usize>,
 		names: Option<[String; 2]>,
+		session: Option<SessionStatus>,
+		closed: Option<usize>,
 	}
 
 	fn props(context_menu: bool) -> PanelProps {
@@ -389,6 +398,8 @@ mod tests {
 							label.name.clone_from(name);
 						}
 					}
+					props.tab_labels[1].session = bar.session;
+					props.actions.close = true;
 					let styles = Styles::of(ui, &props);
 					let mut output = PanelOutput::default();
 					let mut cx = Cx {
@@ -398,6 +409,7 @@ mod tests {
 					let tab_bar = Rect::from_min_size(Pos2::ZERO, vec2(600., 28.));
 					show_tab_bar(ui, &mut cx, tab_bar.with_max_y(100.), tab_bar, Id::unique("panel"), &props, &styles, &mut output);
 					bar.asked = bar.asked.or(output.context_menu_requested);
+					bar.closed = bar.closed.or(output.closed);
 				},
 				Bar { context_menu, ..Default::default() },
 			)
@@ -487,5 +499,44 @@ mod tests {
 		let field = harness.get_by_role(Role::TextInput).rect();
 		assert!(field.width() > 200., "it fills the room for the name");
 		assert!(field.max.x < 300., "the tabs share the 600px bar evenly");
+	}
+
+	fn closed_by_a_middle_click(harness: &mut Harness<Bar>, position: Pos2) -> Option<usize> {
+		let button = |pressed| Event::PointerButton {
+			pos: position,
+			button: PointerButton::Middle,
+			pressed,
+			modifiers: Modifiers::NONE,
+		};
+		harness.input_mut().events.extend([Event::PointerMoved(position), button(true)]);
+		harness.step();
+		harness.input_mut().events.push(button(false));
+		harness.step();
+		harness.state().closed
+	}
+
+	#[test]
+	fn a_middle_click_on_the_session_dot_closes_its_tab() {
+		let mut harness = bar_harness(false);
+		harness.state_mut().session = Some(SessionStatus::Connected);
+		harness.step();
+
+		let dot = harness.get_by_label("Live session").rect().center();
+		assert_eq!(closed_by_a_middle_click(&mut harness, dot), Some(1));
+	}
+
+	#[test]
+	fn a_middle_click_on_the_rename_field_closes_its_tab_and_ends_the_rename() {
+		let mut harness = bar_harness(false);
+		harness.state_mut().rename = true;
+		harness.state_mut().begin_rename = Some(1);
+		harness.step();
+		harness.state_mut().begin_rename = None;
+		harness.step();
+
+		let field = harness.get_by_role(Role::TextInput).rect().center();
+		assert_eq!(closed_by_a_middle_click(&mut harness, field), Some(1));
+		harness.step();
+		assert!(harness.query_by_role(Role::TextInput).is_none());
 	}
 }
