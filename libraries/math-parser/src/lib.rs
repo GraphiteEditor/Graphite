@@ -37,7 +37,7 @@ mod tests {
 	#[test]
 	fn malformed_juxtaposed_numbers_fail_to_parse() {
 		// Two numbers cannot be glued together by a stray decimal point (they must not parse as implicit multiplication)
-		for input in ["1.5.5", "1..", ".5.5", "1...5"] {
+		for input in ["1.5.5", "1..", ".5.5", "1...5", "[1..]", "[1...5]"] {
 			assert!(evaluate(input).is_err(), "expected `{input}` to be a parse error");
 		}
 	}
@@ -657,7 +657,7 @@ mod tests {
 		};
 
 		assert_eq!(eval("clamp(8)"), Some(4.));
-		assert_eq!(eval("\\clamp(8, 0..5)"), Some(5.));
+		assert_eq!(eval("\\clamp(8, [0..5])"), Some(5.));
 		assert!(ast::Node::try_parse_from_str("clamp(8)").is_err(), "without the host, `clamp` is the builtin");
 	}
 
@@ -1283,7 +1283,7 @@ mod tests {
 		statistics_rms_quaternion: "rms(3j, 4k)" => 12.5_f64.sqrt(),
 		logical_xor_odd_parity: "xor(1, 1, 1)" => 1.,
 		logical_xor_even_parity: "xor(1, 0, 1)" => 0.,
-		mapping_remap: "remap(5, 0..10, 0..100)" => 50.,
+		mapping_remap: "remap(5, [0..10], [0..100])" => 50.,
 
 		// GCD / LCM
 		gcd_simple: "gcd(24, 18)" => 6.,
@@ -1604,7 +1604,7 @@ mod tests {
 		quaternion_floor_componentwise: "floor(1.5i + 2.5j)" => Quaternion::new(0., 1., 2., 0.),
 		quaternion_snap_componentwise: "snap(0.4 + 1.6j - 2.8k, 2)" => Quaternion::new(0., 0., 2., -2.),
 		quaternion_min_componentwise: "min(1 + 5j, 3 + 2j)" => Quaternion::new(1., 0., 2., 0.),
-		quaternion_clamp_componentwise: "clamp(5i - 5j, (-i - j)..(i + j))" => Quaternion::new(0., 1., -1., 0.),
+		quaternion_clamp_componentwise: "clamp(5i - 5j, [-i - j..i + j])" => Quaternion::new(0., 1., -1., 0.),
 		quaternion_lerp: "lerp(2i, 4j, 0.5)" => Quaternion::new(0., 1., 2., 0.),
 		quaternion_mean_pointwise: "mean(2i, 4j)" => Quaternion::new(0., 1., 2., 0.),
 		quaternion_abs_per_part: "abs(-1 - 2i + 3j - 4k)" => Quaternion::new(1., 2., 3., 4.),
@@ -1613,7 +1613,7 @@ mod tests {
 		// A real is a quaternion with zero vector parts, so as a bound it holds a vector's parts to zero
 		quaternion_max_with_zero: "max(2i - 3j, 0)" => Complex::new(0., 2.),
 		quaternion_max_with_real: "max(0.5i + 2j, 1)" => Quaternion::new(1., 0.5, 2., 0.),
-		quaternion_clamp_moves_other_parts_into_the_range: "clamp(3 + 3i, 1..2)" => 2.,
+		quaternion_clamp_moves_other_parts_into_the_range: "clamp(3 + 3i, [1..2])" => 2.,
 
 		// Vector functions: the dot product spans all four parts, the cross product only the vector parts
 		vector_dot: "dot(3i + 4j, i)" => 3.,
@@ -1756,10 +1756,10 @@ mod tests {
 		matrix_power_past_exact_reals: "(-I)^(2^53 + 1) i" => Complex::new(0., -1.),
 
 		// A map keeps the axes it acts on through its linear part and a real scale factor
-		matrix_linear_keeps_axes: "linear((i + j)..(3i + 3j))" => Matrix::range(Quaternion::ZERO, Quaternion::new(0., 2., 2., 0.)),
-		linear_part_of_range_keeps_its_axes: "within(0.5 + i, linear(0..(2i + 2j)))" => 0.,
-		within_scaled_range: "within(1.5, 2 (0..1))" => 1.,
-		scaled_range_keeps_its_axes: "within(1.5 + 0.5i, 2 (0..1))" => 0.,
+		matrix_linear_keeps_axes: "linear([i + j..3i + 3j])" => Matrix::range(Quaternion::ZERO, Quaternion::new(0., 2., 2., 0.)),
+		linear_part_of_range_keeps_its_axes: "within(0.5 + i, linear([0..2i + 2j]))" => 0.,
+		within_scaled_range: "within(1.5, 2 [0..1])" => 1.,
+		scaled_range_keeps_its_axes: "within(1.5 + 0.5i, 2 [0..1])" => 0.,
 		outside_left_multiplication: "within(3, matrix(2))" => 0.,
 
 		// Comparisons are pointwise, a piecewise may take matrix values, and `\I` reaches the identity past any binding
@@ -1771,66 +1771,66 @@ mod tests {
 		matrix_builtin_identity_prefix: "\\I k" => Quaternion::K,
 
 		// A range sends parameter 0 to its first corner and 1 to its second on the parts the corners have, leaving the others untouched
-		range_application: "(0..10) 0.5" => 5.,
-		range_reversed: "(10..0) 0.25" => 7.5,
-		range_reaches_past_products: "(0..2pi) 0.5" => std::f64::consts::PI,
-		range_unit_is_identity: "0..1 == I" => 1.,
-		range_normalization: "(2..4)^-1 (3)" => 0.5,
-		range_leaves_other_parts: "(0..10) (0.5 + 3i)" => Complex::new(5., 3.),
-		box_scales_its_axes: "(0..(3i + 4j)) (0.5i + 0.5j)" => Quaternion::new(0., 1.5, 2., 0.),
-		box_leaves_the_weight: "(0..(3i + 4j)) (1 + 0.5i)" => Complex::new(1., 1.5),
-		box_from_a_corner: "((2i + 2j)..(4i + 6j)) (0.5i + 0.5j)" => Quaternion::new(0., 3., 4., 0.),
-		box_over_every_axis: "(0..(5 + 6i + 7j + 8k)) (1 + i + j + k)" => Quaternion::new(5., 6., 7., 8.),
-		box_parameter_is_per_axis: "(0..(5 + 6i + 7j + 8k)) 1" => 5.,
-		range_composes_with_a_rotation: "(rotation(pi/2) (0..(2i + 2j))) (i + j)" => Quaternion::new(0., -2., 2., 0.),
-		range_shifted_by_a_translation: "((0..(i + j)) + 5i) (i + j)" => Quaternion::new(0., 6., 1., 0.),
+		range_application: "[0..10] 0.5" => 5.,
+		range_reversed: "[10..0] 0.25" => 7.5,
+		range_reaches_past_products: "[0..2pi] 0.5" => std::f64::consts::PI,
+		range_unit_is_identity: "[0..1] == I" => 1.,
+		range_normalization: "[2..4]^-1 (3)" => 0.5,
+		range_leaves_other_parts: "[0..10] (0.5 + 3i)" => Complex::new(5., 3.),
+		box_scales_its_axes: "[0..3i + 4j] (0.5i + 0.5j)" => Quaternion::new(0., 1.5, 2., 0.),
+		box_leaves_the_weight: "[0..3i + 4j] (1 + 0.5i)" => Complex::new(1., 1.5),
+		box_from_a_corner: "[2i + 2j..4i + 6j] (0.5i + 0.5j)" => Quaternion::new(0., 3., 4., 0.),
+		box_over_every_axis: "[0..5 + 6i + 7j + 8k] (1 + i + j + k)" => Quaternion::new(5., 6., 7., 8.),
+		box_parameter_is_per_axis: "[0..5 + 6i + 7j + 8k] 1" => 5.,
+		range_composes_with_a_rotation: "(rotation(pi/2) [0..2i + 2j]) (i + j)" => Quaternion::new(0., -2., 2., 0.),
+		range_shifted_by_a_translation: "([0..i + j] + 5i) (i + j)" => Quaternion::new(0., 6., 1., 0.),
 
 		// Membership, clamping, and remapping read the range's parameter on the axes it spans, boundary included
-		within_range: "within(0.5, 0..1)" => 1.,
-		within_range_boundary: "within(1, 0..1)" => 1.,
-		outside_range: "within(1.5, 0..1)" => 0.,
-		outside_range_off_its_axis: "within(0.5 + 7i, 0..1)" => 0.,
-		within_box: "within(2i + 3j, 0..(4i + 4j))" => 1.,
-		outside_box_on_one_axis: "within(2i + 5j, 0..(4i + 4j))" => 0.,
-		outside_box_off_its_axes: "within(9 + 2i + 3j, 0..(4i + 4j))" => 0.,
-		within_rotated_box: "within(0.1i + 0.5j, rotation(pi/4) (0..(i + j)))" => 1.,
-		outside_rotated_box: "within(0.9i + 0.5j, rotation(pi/4) (0..(i + j)))" => 0.,
+		within_range: "within(0.5, [0..1])" => 1.,
+		within_range_boundary: "within(1, [0..1])" => 1.,
+		outside_range: "within(1.5, [0..1])" => 0.,
+		outside_range_off_its_axis: "within(0.5 + 7i, [0..1])" => 0.,
+		within_box: "within(2i + 3j, [0..4i + 4j])" => 1.,
+		outside_box_on_one_axis: "within(2i + 5j, [0..4i + 4j])" => 0.,
+		outside_box_off_its_axes: "within(9 + 2i + 3j, [0..4i + 4j])" => 0.,
+		within_rotated_box: "within(0.1i + 0.5j, rotation(pi/4) [0..i + j])" => 1.,
+		outside_rotated_box: "within(0.9i + 0.5j, rotation(pi/4) [0..i + j])" => 0.,
 		within_parallelogram: "within(2i + j, [2i, i + j] + i)" => 1.,
 		outside_parallelogram: "within(i + j, [2i, i + j] + i)" => 0.,
-		clamp_to_range: "clamp(1.5, 0..1)" => 1.,
-		clamp_within_range: "clamp(0.25, 0..1)" => 0.25,
-		clamp_moves_other_parts_into_the_range: "clamp(-3 + 7i, 0..1)" => 0.,
-		clamp_to_box: "clamp(2i + 3j, 0..(i + j))" => Quaternion::new(0., 1., 1., 0.),
-		clamp_within_box: "clamp(0.5i, 0..(i + j))" => Complex::new(0., 0.5),
-		clamp_to_rotated_box: "clamp(2i, rotation(pi/2) (0..(i + j)))" => 0.,
-		smoothstep_at_the_start: "smoothstep(0, 0..1)" => 0.,
-		smoothstep_at_a_quarter: "smoothstep(0.25, 0..1)" => 0.15625,
-		smoothstep_midway: "smoothstep(3, 2..4)" => 0.5,
-		smoothstep_at_the_end: "smoothstep(1, 0..1)" => 1.,
-		smoothstep_clamps_past_the_edges: "smoothstep(-7, 0..1) + smoothstep(7, 0..1)" => 1.,
-		smoothstep_reversed_range: "smoothstep(0.25, 1..0)" => 0.84375,
-		smoothstep_antialiased_edge: "smoothstep(0, -1..1)" => 0.5,
-		smoothstep_per_axis: "smoothstep(0.25i + 0.5j, 0..(i + j))" => Quaternion::new(0., 0.15625, 0.5, 0.),
-		smoothstep_drops_the_parts_the_range_lacks: "smoothstep(0.5 + 3i, 0..1)" => 0.5,
-		smoothstep_continuity_zero_is_the_ramp: "smoothstep(0.25, 0..1, 0)" => 0.25,
-		smoothstep_continuity_one_is_the_default: "smoothstep(0.25, 0..1, 1)" => 0.15625,
-		smoothstep_continuity_two_is_the_quintic: "smoothstep(0.25, 0..1, 2)" => 0.103515625,
-		smoothstep_continuity_three_is_the_septic: "smoothstep(0.25, 0..1, 1 + 2)" => 0.070556640625,
-		smoothstep_every_continuity_crosses_the_middle: "smoothstep(0.5, 0..1, 0) + smoothstep(0.5, 0..1, 2) + smoothstep(0.5, 0..1, 3)" => 1.5,
-		remap_between_ranges: "remap(0.25i + 0.5j, 0..(i + j), 0..(2i + 4j))" => Quaternion::new(0., 0.5, 2., 0.),
-		remap_reversing: "remap(2, 0..10, 100..0)" => 80.,
-		remap_extrapolates: "remap(3, 0..2, 0..1)" => 1.5,
-		remap_passes_uncovered_parts: "remap(0.5 + 3i, 0..1, 0..10)" => Complex::new(5., 3.),
-		remap_to_infinity: "remap(0.5, 0..1, inf..inf)" => f64::INFINITY,
-		within_huge_box: "within(5e200 i, 0..(1e201 i + 1e201 j + 1e201 k))" => 1.,
-		within_tiny_box: "within(5e-111 i, 0..(1e-110 i + 1e-110 j + 1e-110 k))" => 1.,
-		remap_from_huge_box: "remap(5e200 i, 0..(1e201 i + 1e201 j + 1e201 k), 0..(i + j + k))" => Complex::new(0., 0.5),
+		clamp_to_range: "clamp(1.5, [0..1])" => 1.,
+		clamp_within_range: "clamp(0.25, [0..1])" => 0.25,
+		clamp_moves_other_parts_into_the_range: "clamp(-3 + 7i, [0..1])" => 0.,
+		clamp_to_box: "clamp(2i + 3j, [0..i + j])" => Quaternion::new(0., 1., 1., 0.),
+		clamp_within_box: "clamp(0.5i, [0..i + j])" => Complex::new(0., 0.5),
+		clamp_to_rotated_box: "clamp(2i, rotation(pi/2) [0..i + j])" => 0.,
+		smoothstep_at_the_start: "smoothstep(0, [0..1])" => 0.,
+		smoothstep_at_a_quarter: "smoothstep(0.25, [0..1])" => 0.15625,
+		smoothstep_midway: "smoothstep(3, [2..4])" => 0.5,
+		smoothstep_at_the_end: "smoothstep(1, [0..1])" => 1.,
+		smoothstep_clamps_past_the_edges: "smoothstep(-7, [0..1]) + smoothstep(7, [0..1])" => 1.,
+		smoothstep_reversed_range: "smoothstep(0.25, [1..0])" => 0.84375,
+		smoothstep_antialiased_edge: "smoothstep(0, [-1..1])" => 0.5,
+		smoothstep_per_axis: "smoothstep(0.25i + 0.5j, [0..i + j])" => Quaternion::new(0., 0.15625, 0.5, 0.),
+		smoothstep_drops_the_parts_the_range_lacks: "smoothstep(0.5 + 3i, [0..1])" => 0.5,
+		smoothstep_continuity_zero_is_the_ramp: "smoothstep(0.25, [0..1], 0)" => 0.25,
+		smoothstep_continuity_one_is_the_default: "smoothstep(0.25, [0..1], 1)" => 0.15625,
+		smoothstep_continuity_two_is_the_quintic: "smoothstep(0.25, [0..1], 2)" => 0.103515625,
+		smoothstep_continuity_three_is_the_septic: "smoothstep(0.25, [0..1], 1 + 2)" => 0.070556640625,
+		smoothstep_every_continuity_crosses_the_middle: "smoothstep(0.5, [0..1], 0) + smoothstep(0.5, [0..1], 2) + smoothstep(0.5, [0..1], 3)" => 1.5,
+		remap_between_ranges: "remap(0.25i + 0.5j, [0..i + j], [0..2i + 4j])" => Quaternion::new(0., 0.5, 2., 0.),
+		remap_reversing: "remap(2, [0..10], [100..0])" => 80.,
+		remap_extrapolates: "remap(3, [0..2], [0..1])" => 1.5,
+		remap_passes_uncovered_parts: "remap(0.5 + 3i, [0..1], [0..10])" => Complex::new(5., 3.),
+		remap_to_infinity: "remap(0.5, [0..1], [inf..inf])" => f64::INFINITY,
+		within_huge_box: "within(5e200 i, [0..1e201 i + 1e201 j + 1e201 k])" => 1.,
+		within_tiny_box: "within(5e-111 i, [0..1e-110 i + 1e-110 j + 1e-110 k])" => 1.,
+		remap_from_huge_box: "remap(5e200 i, [0..1e201 i + 1e201 j + 1e201 k], [0..i + j + k])" => Complex::new(0., 0.5),
 	}
 
 	#[test]
 	fn smoothstep_eases_along_a_rotated_box() {
 		// The parameter is read in the box's own frame, so the ease follows a rotated box's axes and lands on the parameter's
-		let Value::Number(number) = *evaluate("smoothstep(-0.5i + 0.25j, rotation(pi/2) (0..(i + j)))").unwrap().unwrap().as_value().unwrap();
+		let Value::Number(number) = *evaluate("smoothstep(-0.5i + 0.25j, rotation(pi/2) [0..i + j])").unwrap().unwrap().as_value().unwrap();
 		for (part, expected) in number.to_quaternion().parts().into_iter().zip([0., 0.15625, 0.5, 0.]) {
 			assert!((part - expected).abs() < 1e-12, "{part} against {expected}");
 		}
@@ -1838,47 +1838,54 @@ mod tests {
 
 	#[test]
 	fn range_syntax() {
-		// A range's corners are values, a range is a matrix, and a range cannot chain
+		// A range's corners are values, while the range itself is a matrix
 		let message = |input: &str| evaluate(input).unwrap_err().to_string();
-		assert_eq!(message("I..1"), "A matrix stands where a value is needed");
-		assert_eq!(message("sin(0..1)"), "A matrix stands where a value is needed");
-		assert_eq!(message("within(0..1, 0..1)"), "A matrix stands where a value is needed");
+		assert_eq!(message("[I..1]"), "A matrix stands where a value is needed");
+		assert_eq!(message("sin([0..1])"), "A matrix stands where a value is needed");
+		assert_eq!(message("within([0..1], [0..1])"), "A matrix stands where a value is needed");
 		assert_eq!(message("within(1, 2)"), "A value stands where a matrix is needed");
-		assert_eq!(message("0..1 < 2"), "The operator has no meaning for a matrix");
-		assert!(evaluate("0..1..2").is_err());
+		assert_eq!(message("[0..1] < 2"), "The operator has no meaning for a matrix");
+
+		// Each corner is an arithmetic expression, and arithmetic outside the brackets acts on the range as a whole
+		let same = |a: &str, b: &str| assert_eq!(evaluate(a).unwrap().unwrap(), evaluate(b).unwrap().unwrap(), "`{a}` against `{b}`");
+		same("[0..1+i+j+k]", "[0..(1 + i + j + k)]");
+		same("([0..1]+i+j+k) 0.5", "0.5+i+j+k");
+		same("1 + [1..2]", "[2..3]");
+		same("1 + [1..2]", "[1..2] + 1");
+		same("[\n\t0..\n\t10\n] 0.5", "5");
 
 		// A number's decimal point still lexes beside a range, and whitespace around `..` is free
-		assert_eq!(evaluate("(1.5..2.5) 0.5").unwrap().unwrap().as_real(), Some(2.));
-		assert_eq!(evaluate("(1 .. 3) 0.5").unwrap().unwrap().as_real(), Some(2.));
-		assert_eq!(evaluate("(0 .. .5) 1").unwrap().unwrap().as_real(), Some(0.5));
-		assert_eq!(evaluate("(-1..1) 0.75").unwrap().unwrap().as_real(), Some(0.5));
+		assert_eq!(evaluate("[1.5..2.5] 0.5").unwrap().unwrap().as_real(), Some(2.));
+		assert_eq!(evaluate("[1 .. 3] 0.5").unwrap().unwrap().as_real(), Some(2.));
+		assert_eq!(evaluate("[0 .. .5] 1").unwrap().unwrap().as_real(), Some(0.5));
+		assert_eq!(evaluate("[-1..1] 0.75").unwrap().unwrap().as_real(), Some(0.5));
 
 		// A flat range holds only its one value on the flat axis, while remapping from it has no parameter to carry
 		let within = |input: &str| evaluate(input).unwrap().unwrap().as_bool();
-		assert_eq!(within("within(5, 5..5)"), Some(true));
-		assert_eq!(within("within(4, 5..5)"), Some(false));
-		assert_eq!(within("within(0, 0..0)"), Some(true));
-		assert_eq!(evaluate("clamp(1, 3..3)").unwrap().unwrap().as_real(), Some(3.));
-		assert_eq!(evaluate("(5..5) 0.5").unwrap().unwrap().as_real(), Some(5.));
-		assert!(matches!(evaluate("remap(2, 2..2, 0..10)").unwrap(), Err(EvalError::FlatRemapSource)));
-		assert!(matches!(evaluate("remap(0.5i + 0.5k, 0..(i + k), 0..(2i + 2j + 2k))").unwrap(), Err(EvalError::FlatRemapSource)));
+		assert_eq!(within("within(5, [5..5])"), Some(true));
+		assert_eq!(within("within(4, [5..5])"), Some(false));
+		assert_eq!(within("within(0, [0..0])"), Some(true));
+		assert_eq!(evaluate("clamp(1, [3..3])").unwrap().unwrap().as_real(), Some(3.));
+		assert_eq!(evaluate("[5..5] 0.5").unwrap().unwrap().as_real(), Some(5.));
+		assert!(matches!(evaluate("remap(2, [2..2], [0..10])").unwrap(), Err(EvalError::FlatRemapSource)));
+		assert!(matches!(evaluate("remap(0.5i + 0.5k, [0..i + k], [0..2i + 2j + 2k])").unwrap(), Err(EvalError::FlatRemapSource)));
 		assert!(matches!(evaluate("within(1, [i, 2i])").unwrap(), Err(EvalError::SingularRange)));
-		assert!(matches!(evaluate("smoothstep(5, 5..5)").unwrap(), Err(EvalError::FlatSmoothstep)));
-		assert!(matches!(evaluate("smoothstep(0.5, 0..inf)").unwrap(), Err(EvalError::Indeterminate)));
-		assert_eq!(message("smoothstep(1, 0..1, 0..1)"), "A matrix stands where a value is needed");
-		for input in ["smoothstep(0.5, 0..1, 4)", "smoothstep(0.5, 0..1, 1.5)", "smoothstep(0.5, 0..1, -1)"] {
+		assert!(matches!(evaluate("smoothstep(5, [5..5])").unwrap(), Err(EvalError::FlatSmoothstep)));
+		assert!(matches!(evaluate("smoothstep(0.5, [0..inf])").unwrap(), Err(EvalError::Indeterminate)));
+		assert_eq!(message("smoothstep(1, [0..1], [0..1])"), "A matrix stands where a value is needed");
+		for input in ["smoothstep(0.5, [0..1], 4)", "smoothstep(0.5, [0..1], 1.5)", "smoothstep(0.5, [0..1], -1)"] {
 			assert!(matches!(evaluate(input).unwrap(), Err(EvalError::SmoothstepContinuity)), "`{input}`");
 		}
 
 		// Arguments are evaluated in order, so the range's error is raised before the continuity's
-		assert!(matches!(evaluate("smoothstep(1, x..1, y)").unwrap(), Err(EvalError::MissingValue(name)) if name == "x"));
+		assert!(matches!(evaluate("smoothstep(1, [x..1], y)").unwrap(), Err(EvalError::MissingValue(name)) if name == "x"));
 
 		// Matrix builtins check their argument counts as the expression is parsed, blaming the function's name
 		for input in [
 			"within(1)",
-			"clamp(1, 0..1, 0..1)",
-			"remap(1, 0..1)",
-			"smoothstep(1, 0..1, 1, 1)",
+			"clamp(1, [0..1], [0..1])",
+			"remap(1, [0..1])",
+			"smoothstep(1, [0..1], 1, 1)",
 			"rotation()",
 			"rotation(1, k, 2)",
 			"shear(i, j)",
@@ -1890,68 +1897,135 @@ mod tests {
 		}
 
 		// A range literal's corners bound it directly, so they may be infinite, while other regions with infinite entries have no inverse
-		assert_eq!(within("within(5i, 0..(inf i))"), Some(true));
-		assert_eq!(within("within(-5i, 0..(inf i))"), Some(false));
-		assert_eq!(within("within(1e300, 0..inf)"), Some(true));
-		assert_eq!(within("within(-1, 0..inf)"), Some(false));
-		assert_eq!(within("within(inf, 0..inf)"), Some(true));
-		assert_eq!(within("within(-7, -inf..inf)"), Some(true));
-		assert_eq!(evaluate("clamp(-3, 0..inf)").unwrap().unwrap().as_real(), Some(0.));
-		assert_eq!(evaluate("clamp(5, 0..inf)").unwrap().unwrap().as_real(), Some(5.));
-		assert_eq!(evaluate("clamp(5, -inf..0)").unwrap().unwrap().as_real(), Some(0.));
-		assert_eq!(evaluate("clamp(0.3, 0.1..0.2)").unwrap().unwrap().as_real(), Some(0.2));
-		assert!(matches!(evaluate("within(1, 2 (0..inf))").unwrap(), Err(EvalError::Indeterminate)));
-		assert!(matches!(evaluate("remap(1, 0..inf, 0..1)").unwrap(), Err(EvalError::Indeterminate)));
+		assert_eq!(within("within(5i, [0..inf i])"), Some(true));
+		assert_eq!(within("within(-5i, [0..inf i])"), Some(false));
+		assert_eq!(within("within(1e300, [0..inf])"), Some(true));
+		assert_eq!(within("within(-1, [0..inf])"), Some(false));
+		assert_eq!(within("within(inf, [0..inf])"), Some(true));
+		assert_eq!(within("within(-7, [-inf..inf])"), Some(true));
+		assert_eq!(evaluate("clamp(-3, [0..inf])").unwrap().unwrap().as_real(), Some(0.));
+		assert_eq!(evaluate("clamp(5, [0..inf])").unwrap().unwrap().as_real(), Some(5.));
+		assert_eq!(evaluate("clamp(5, [-inf..0])").unwrap().unwrap().as_real(), Some(0.));
+		assert_eq!(evaluate("clamp(0.3, [0.1..0.2])").unwrap().unwrap().as_real(), Some(0.2));
+		assert!(matches!(evaluate("within(1, 2 [0..inf])").unwrap(), Err(EvalError::Indeterminate)));
+		assert!(matches!(evaluate("remap(1, [0..inf], [0..1])").unwrap(), Err(EvalError::Indeterminate)));
 
 		// A box spans its corners' rung, so a part they share is flat and admits only their value there
-		assert_eq!(within("within(0.5i + 0.5k, 0..(i + k))"), Some(true));
-		assert_eq!(within("within(0.5i + 3j + 0.5k, 0..(i + k))"), Some(false));
-		assert_eq!(within("within(0.5i + 2j, (2j)..(i + 2j))"), Some(true));
-		assert_eq!(within("within(0.5i + 3j, (2j)..(i + 2j))"), Some(false));
-		assert_eq!(within("within(0.5 + 0.5k, 0..(1 + i + k))"), Some(true));
-		assert_eq!(within("within(0.5 + 0.5j + 0.5k, 0..(1 + i + k))"), Some(false));
-		assert_eq!(within("within(0.5i + 0.5k, rotation(pi/2) (0..(i + k)))"), Some(false));
-		assert_eq!(within("within(-0.5i + 0.5j + 5k, rotation(pi/2) (0..(i + j)) + 5k)"), Some(true));
-		assert_eq!(within("within(-0.5i + 0.5j + 4k, rotation(pi/2) (0..(i + j)) + 5k)"), Some(false));
-		assert_eq!(evaluate("clamp(0.5i + 3j + 0.5k, 0..(i + k))").unwrap().unwrap(), Object::from(Quaternion::new(0., 0.5, 0., 0.5)));
+		assert_eq!(within("within(0.5i + 0.5k, [0..i + k])"), Some(true));
+		assert_eq!(within("within(0.5i + 3j + 0.5k, [0..i + k])"), Some(false));
+		assert_eq!(within("within(0.5i + 2j, [2j..i + 2j])"), Some(true));
+		assert_eq!(within("within(0.5i + 3j, [2j..i + 2j])"), Some(false));
+		assert_eq!(within("within(0.5 + 0.5k, [0..1 + i + k])"), Some(true));
+		assert_eq!(within("within(0.5 + 0.5j + 0.5k, [0..1 + i + k])"), Some(false));
+		assert_eq!(within("within(0.5i + 0.5k, rotation(pi/2) [0..i + k])"), Some(false));
+		assert_eq!(within("within(-0.5i + 0.5j + 5k, rotation(pi/2) [0..i + j] + 5k)"), Some(true));
+		assert_eq!(within("within(-0.5i + 0.5j + 4k, rotation(pi/2) [0..i + j] + 5k)"), Some(false));
+		assert_eq!(evaluate("clamp(0.5i + 3j + 0.5k, [0..i + k])").unwrap().unwrap(), Object::from(Quaternion::new(0., 0.5, 0., 0.5)));
 		assert_eq!(within("within(1.5i + 2j, scale(3i + 2j))"), Some(true));
 		assert_eq!(within("within(1.5i + 2j + k, scale(3i + 2j))"), Some(false));
 
 		// A box holds only the points between its corners on every part, so a part neither corner has must be 0, and a box whose
 		// height shrinks to nothing holds just the points on its base
-		assert_eq!(within("within(2i, 0..1)"), Some(false));
+		assert_eq!(within("within(2i, [0..1])"), Some(false));
 		assert_eq!(within("within(2i, I)"), Some(false));
 		assert_eq!(within("within(0.5 + 0.5i + 0.5j + 0.5k, I)"), Some(true));
-		assert_eq!(within("within(0.5i, 0..1i)"), Some(true));
-		assert_eq!(within("within(0.5i + 3j, 0..1i)"), Some(false));
-		assert_eq!(within("within(2i, 0..(3i + 0j))"), Some(true));
-		assert_eq!(within("within(2i + 5j, 0..(3i + 0j))"), Some(false));
-		assert_eq!(within("within(2i + 5j, 0..(3i + 1e-300j))"), Some(false));
-		assert_eq!(evaluate("clamp(2i + 5j, 0..3i)").unwrap().unwrap(), Object::from(Complex::new(0., 2.)));
+		assert_eq!(within("within(0.5i, [0..1i])"), Some(true));
+		assert_eq!(within("within(0.5i + 3j, [0..1i])"), Some(false));
+		assert_eq!(within("within(2i, [0..3i + 0j])"), Some(true));
+		assert_eq!(within("within(2i + 5j, [0..3i + 0j])"), Some(false));
+		assert_eq!(within("within(2i + 5j, [0..3i + 1e-300j])"), Some(false));
+		assert_eq!(evaluate("clamp(2i + 5j, [0..3i])").unwrap().unwrap(), Object::from(Complex::new(0., 2.)));
 
 		// A region's parameters are its inner map's, so an outer map or a translation adds no axes to a box
-		assert_eq!(within("within(0.5, I (0..1))"), Some(true));
-		assert_eq!(within("within(2i, I (0..1))"), Some(false));
-		assert_eq!(within("within(0.5i + 0.5j, scale(2) (0..(i + j)))"), Some(true));
-		assert_eq!(within("within(0.5i + 0.5j + 0.5k, scale(2) (0..(i + j)))"), Some(false));
-		assert_eq!(within("within(0.5i + 0.5j + 5k, (0..(i + j)) + 5k)"), Some(true));
-		assert_eq!(within("within(0.5i + 0.5j + 5.5k, (0..(i + j)) + 5k)"), Some(false));
-		assert_eq!(within("within(0.5i - 0.5j + 0.5k, rotation(pi/2, i) (0..(i + j)))"), Some(false));
+		assert_eq!(within("within(0.5, I [0..1])"), Some(true));
+		assert_eq!(within("within(2i, I [0..1])"), Some(false));
+		assert_eq!(within("within(0.5i + 0.5j, scale(2) [0..i + j])"), Some(true));
+		assert_eq!(within("within(0.5i + 0.5j + 0.5k, scale(2) [0..i + j])"), Some(false));
+		assert_eq!(within("within(0.5i + 0.5j + 5k, [0..i + j] + 5k)"), Some(true));
+		assert_eq!(within("within(0.5i + 0.5j + 5.5k, [0..i + j] + 5k)"), Some(false));
+		assert_eq!(within("within(0.5i - 0.5j + 0.5k, rotation(pi/2, i) [0..i + j])"), Some(false));
 		assert_eq!(
-			evaluate("clamp(0.5i + 0.5j + 5k, scale(2) (0..(i + j)))").unwrap().unwrap(),
+			evaluate("clamp(0.5i + 0.5j + 5k, scale(2) [0..i + j])").unwrap().unwrap(),
 			Object::from(Quaternion::new(0., 0.5, 0.5, 0.))
 		);
 
 		// A range reads as a Transform when its corners leave the weight and `z` alone
 		let affine = |input: &str| evaluate(input).unwrap().unwrap().into_matrix().unwrap().as_affine2();
 		assert_eq!(
-			affine("(i + j)..(3i + 4j)"),
+			affine("[i + j..3i + 4j]"),
 			Some(Affine2 {
 				linear: Linear2([[2., 0.], [0., 3.]]),
 				translation: [1., 1.]
 			})
 		);
-		assert_eq!(affine("0..10"), None);
+		assert_eq!(affine("[0..10]"), None);
+	}
+
+	#[test]
+	fn a_range_without_its_square_brackets_is_an_error() {
+		let error = |source: &str| evaluate(source).unwrap_err().to_string();
+
+		// The error points at the range itself, wherever it stands
+		for (input, span) in [
+			("0..1", "0..4"),
+			("(0..1)", "1..5"),
+			("(0..10) t", "1..6"),
+			("clamp(x, 0..1)", "9..13"),
+			("2 + clamp(x, -1 .. 2pi) / 3", "13..22"),
+			("1 + 1..2", "0..8"),
+			("[(0..1)]", "2..6"),
+			("I == 0..1", "5..9"),
+			("0..1 == I", "0..4"),
+			("0..1 == I && x || y", "0..4"),
+			("x || y && 0..1", "10..14"),
+			("{0..1 if x, I otherwise} t", "1..5"),
+			("R t where R = 0..1", "14..18"),
+			("clamp(x,\n\t0..1\n)", "10..14"),
+		] {
+			assert_eq!(error(input), format!("A range is written in square brackets, like `[0..1]`, at {span}"), "`{input}`");
+		}
+		assert_eq!(error("remap(x, 0..10, 0..1)").lines().count(), 2, "each range has its own error");
+
+		// Brackets hold one range or a list, and a range has two ends
+		for (input, span) in [
+			("[0..1, 2]", "0..9"),
+			("x + [0..1; 2]", "4..13"),
+			("[2, 0..1]", "0..9"),
+			("[0..1, 2..3]", "0..12"),
+			("[0..1 == I]", "0..11"),
+		] {
+			let expected = format!("Square brackets hold either a lone range, like `[0..1]`, or a list of values, like `[a, b]`, at {span}");
+			assert_eq!(error(input), expected, "`{input}`");
+		}
+		for (input, span) in [("[a..b..c]", "1..8"), ("0..1..2", "0..7")] {
+			assert_eq!(error(input), format!("A range has only two ends, like `[0..1]`, at {span}"), "`{input}`");
+		}
+		assert_eq!(error("[[0..1]]"), "A matrix stands where a value is needed");
+
+		// A half-open range is refused from its opening bracket to its closing one, or without the one it lacks
+		for (input, span) in [
+			("[0..1)", "0..6"),
+			("(0..1]", "0..6"),
+			("clamp(x, [0..1))", "9..15"),
+			("clamp(x, (0..1])", "9..15"),
+			("clamp(x, [0..1)", "9..15"),
+			("clamp(x, 0..1]", "9..14"),
+		] {
+			let expected = format!("A range always includes both of its ends, so both of its brackets are square, like `[0..1]`, at {span}");
+			assert_eq!(error(input), expected, "`{input}`");
+		}
+		assert!(error("(1]").starts_with("Found `]`") && error("[0..1; 2)").starts_with("Found `)`"));
+
+		// An end that's missing is asked for where it would be
+		assert_eq!(error("[0.."), "Found end of input, expected `-`, `+`, `!`, `¬`, or a value, at 4..4");
+		assert_eq!(error("[0..]"), "Found `]`, expected `-`, `+`, `!`, `¬`, or a value, at 4..5");
+		assert_eq!(error("[..1]"), "Found `..`, expected `-`, `+`, `!`, `¬`, or a value, at 1..3");
+		assert_eq!(error("[0...5]"), "`.5` needs its leading zero after an operand, like `0.5`, at 4..6");
+		assert!(error("[0..1").starts_with("Found end of input"));
+
+		// Nested brackets are read once each, however deeply they nest
+		let nested = format!("{}1{}", "[".repeat(32), ", 2]".repeat(32));
+		assert_eq!(error(&nested), "A matrix stands where a value is needed");
 	}
 
 	#[test]
@@ -1959,24 +2033,24 @@ mod tests {
 		let within = |input: &str| evaluate(input).unwrap().unwrap().as_bool();
 
 		// A point a billionth of the region's scale off an edge or a flat side is within, and one further off is not
-		assert_eq!(within("within(1 + 1e-12, 0..1)"), Some(true));
-		assert_eq!(within("within(-1e-12, 0..1)"), Some(true));
-		assert_eq!(within("within(1 + 1e-7, 0..1)"), Some(false));
-		assert_eq!(within("within(1e4 + 1e-6, 0..1e4)"), Some(true));
-		assert_eq!(within("within(0.5i + 1e-12 j, 0..(i + k))"), Some(true));
-		assert_eq!(within("within(0.5i + 1e-6 j, 0..(i + k))"), Some(false));
+		assert_eq!(within("within(1 + 1e-12, [0..1])"), Some(true));
+		assert_eq!(within("within(-1e-12, [0..1])"), Some(true));
+		assert_eq!(within("within(1 + 1e-7, [0..1])"), Some(false));
+		assert_eq!(within("within(1e4 + 1e-6, [0..1e4])"), Some(true));
+		assert_eq!(within("within(0.5i + 1e-12 j, [0..i + k])"), Some(true));
+		assert_eq!(within("within(0.5i + 1e-6 j, [0..i + k])"), Some(false));
 		assert_eq!(within("within(1.5i + 2j + 1e-12 k, scale(3i + 2j))"), Some(true));
 		assert_eq!(within("within(1.5i + 2j + 1e-6 k, scale(3i + 2j))"), Some(false));
 
 		// So a point computed onto a rotated region's edge, or a rotated point landing beside a flat side, counts
 		assert_eq!(within("within(0.5i + 0.5j, rotation(pi/4))"), Some(true));
-		assert_eq!(within("within(rotate(i, pi), (-i)..0)"), Some(true));
+		assert_eq!(within("within(rotate(i, pi), [-i..0])"), Some(true));
 
 		// The scale is the corners' or the map's magnitude, so a region at the origin with no extent is exact
-		assert_eq!(within("within(1e16 + 1e6, 0..1e16)"), Some(true));
-		assert_eq!(within("within(1e16 + 1e8, 0..1e16)"), Some(false));
-		assert_eq!(within("within(1e-300, 0..0)"), Some(false));
-		assert_eq!(within("within(-1e-20, 0..inf)"), Some(false));
+		assert_eq!(within("within(1e16 + 1e6, [0..1e16])"), Some(true));
+		assert_eq!(within("within(1e16 + 1e8, [0..1e16])"), Some(false));
+		assert_eq!(within("within(1e-300, [0..0])"), Some(false));
+		assert_eq!(within("within(-1e-20, [0..inf])"), Some(false));
 	}
 
 	#[test]
@@ -2142,7 +2216,7 @@ mod tests {
 		// Selection and rounding return the integer itself, and a literal spelled as a real is the same whole number
 		assert_eq!(evaluate_i64("max(2^53 + 1, 2^53)"), Some((1_i64 << 53) + 1));
 		assert_eq!(evaluate_i64("min(2^53 + 1, 2^53 + 2)"), Some((1_i64 << 53) + 1));
-		assert_eq!(evaluate_i64("clamp(2^53 + 1, 0..2^60)"), Some((1_i64 << 53) + 1));
+		assert_eq!(evaluate_i64("clamp(2^53 + 1, [0..2^60])"), Some((1_i64 << 53) + 1));
 		assert_eq!(evaluate_i64("floor(2^53 + 1)"), Some((1_i64 << 53) + 1));
 		assert_eq!(evaluate_i64("snap(2^53 + 1, 1)"), Some((1_i64 << 53) + 1));
 		assert_eq!(evaluate_i64("snap(2^60 + 3, 2)"), Some((1_i64 << 60) + 4));
@@ -2158,11 +2232,11 @@ mod tests {
 		assert!(evaluate("gcd(2^127, 2)").unwrap().is_err());
 
 		// A reversed range clamps to its own ends, and the ends order exactly past the reals' limit
-		assert_eq!(evaluate_i64("clamp(15, 10..0)"), Some(10));
-		assert_eq!(evaluate_i64("clamp(-5, 10..0)"), Some(0));
-		assert_eq!(evaluate_i64("clamp(2^53 + 1, 0..2^53)"), Some(1 << 53));
-		assert_eq!(evaluate_i64("clamp(2^53 + 1, 0..(2^53 + 2))"), Some((1 << 53) + 1));
-		assert_eq!(evaluate_i64("clamp(-2^53 - 1, (-2^53)..0)"), Some(-(1 << 53)));
+		assert_eq!(evaluate_i64("clamp(15, [10..0])"), Some(10));
+		assert_eq!(evaluate_i64("clamp(-5, [10..0])"), Some(0));
+		assert_eq!(evaluate_i64("clamp(2^53 + 1, [0..2^53])"), Some(1 << 53));
+		assert_eq!(evaluate_i64("clamp(2^53 + 1, [0..2^53 + 2])"), Some((1 << 53) + 1));
+		assert_eq!(evaluate_i64("clamp(-2^53 - 1, [-2^53..0])"), Some(-(1 << 53)));
 
 		// A fractional quotient, a power, and a factorial past integer storage continue in the reals
 		assert_eq!(evaluate("7 / 2").unwrap().unwrap().as_real(), Some(3.5));
@@ -2302,8 +2376,8 @@ mod tests {
 			("I - 5i", "[1;i;j;k] + (-5i)"),
 			("I + 5i + 4j", "[1;i;j;k] + (5i+4j)"),
 			("I + i", "[1;i;j;k] + i"),
-			("2..4", "[2;i;j;k] + 2"),
-			("0..(3i + 4j)", "[1;3i;4j;k]"),
+			("[2..4]", "[2;i;j;k] + 2"),
+			("[0..3i + 4j]", "[1;3i;4j;k]"),
 		] {
 			assert_eq!(evaluate(input).unwrap().unwrap().to_string(), expected, "`{input}`");
 		}

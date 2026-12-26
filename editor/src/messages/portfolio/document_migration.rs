@@ -2122,6 +2122,7 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 
 	migrate_assign_colors_nodes(document);
 	migrate_math_f_nodes(document);
+	bracket_math_ranges(document);
 
 	// Last, so the rest of the graph is upgraded enough to compile when each Copy to Points node's content type is resolved
 	migrate_copy_to_points_nodes(document);
@@ -4598,6 +4599,38 @@ fn migrate_math_f(node_id: &NodeId, network_path: &[NodeId], document: &mut Docu
 	Some(())
 }
 
+/// Puts square brackets around the ranges in stored math expressions, from when they were written without them, like `0..1`.
+fn bracket_math_ranges(document: &mut DocumentMessageHandler) {
+	use graphene_std::{math_nodes, text_nodes};
+	use migration_nodes::math_ranges::{bracket_ranges, bracket_ranges_in_rules};
+
+	let mut rewritten = Vec::new();
+	for (node_id, node, network_path) in document.network_interface.document_network().recursive_nodes() {
+		let DocumentNodeImplementation::ProtoNode(identifier) = &node.implementation else { continue };
+		let (indices, rewrite): (&[usize], fn(&str) -> Option<String>) = if [math_nodes::math_function::IDENTIFIER, math_nodes::math_formula::IDENTIFIER].contains(identifier) {
+			(&[1], bracket_ranges)
+		} else if *identifier == text_nodes::l_system::l_system::IDENTIFIER {
+			(&[0, 1], bracket_ranges_in_rules)
+		} else {
+			continue;
+		};
+
+		for &index in indices {
+			if let Some(NodeInput::Value { tagged_value, exposed }) = node.inputs.get(index)
+				&& let TaggedValue::String(expression) = &**tagged_value
+				&& let Some(expression) = rewrite(expression)
+			{
+				let input = NodeInput::value(TaggedValue::String(expression), *exposed);
+				rewritten.push((InputConnector::node_at_index(*node_id, index), input, network_path.clone()));
+			}
+		}
+	}
+
+	for (connector, input, network_path) in rewritten {
+		document.network_interface.set_input(&connector, input, &network_path);
+	}
+}
+
 /// Splits each removed Assign Colors node into the Vary Fill Colors and Vary Stroke Colors nodes its Fill and Stroke toggles call for.
 fn migrate_assign_colors_nodes(document: &mut DocumentMessageHandler) {
 	let assign_colors_nodes: Vec<(NodeId, Vec<NodeId>)> = document
@@ -5738,6 +5771,38 @@ mod tests {
 		assert_eq!(migrated_implementation(vec![items(), expression(" max "), output_type()]), math_aggregate::IDENTIFIER);
 		assert_eq!(migrated_implementation(vec![items(), expression("+")]), math_aggregate::IDENTIFIER);
 		assert_eq!(migrated_implementation(vec![items(), expression("a * b + c"), output_type()]), math_formula::IDENTIFIER);
+	}
+
+	#[test]
+	fn stored_math_ranges_gain_square_brackets() {
+		use crate::messages::portfolio::document::utility_types::network_interface::NodeTemplate;
+
+		let text = |text: &str| NodeInput::value(TaggedValue::String(text.into()), false);
+		let mut document = DocumentMessageHandler::default();
+		let mut insert = |id: u64, identifier: ProtoNodeIdentifier, inputs: Vec<NodeInput>| {
+			let implementation = NodeTemplateImplementation::ProtoNode(identifier);
+			let template = NodeTemplate {
+				implementation,
+				inputs,
+				..Default::default()
+			};
+			document.network_interface.insert_node(NodeId(id), template, &[]);
+		};
+		let number = || NodeInput::value(TaggedValue::Number(0.), false);
+		insert(1, graphene_std::math_nodes::math_function::IDENTIFIER, vec![number(), text("clamp(x, 0..1)"), number()]);
+		insert(
+			2,
+			ProtoNodeIdentifier::new("math_nodes::MathFNode"),
+			vec![NodeInput::value(TaggedValue::None, false), text("(0..10) a"), number()],
+		);
+		insert(3, graphene_std::text_nodes::l_system::l_system::IDENTIFIER, vec![text("A(1)..A(1)"), text("A(x) = A(clamp(x, 0..2))")]);
+		migrate(&mut document);
+
+		let network = document.network_interface.document_network();
+		let stored = |id: u64, index: usize| network.nodes[&NodeId(id)].inputs[index].as_value().cloned();
+		for (id, index, expected) in [(1, 1, "clamp(x, [0..1])"), (2, 1, "[0..10] a"), (3, 0, "A(1)..A(1)"), (3, 1, "A(x) = A(clamp(x, [0..2]))")] {
+			assert_eq!(stored(id, index), Some(TaggedValue::String(expected.into())));
+		}
 	}
 
 	// The old Math node's expression decides its replacement: a static string that never reads `B` becomes "Math Function",

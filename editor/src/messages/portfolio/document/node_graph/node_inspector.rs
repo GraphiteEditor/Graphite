@@ -4309,7 +4309,7 @@ mod tests {
 		assert_eq!(underlined("πx @ 2"), [(3, 4)], "offsets count UTF-16 code units");
 		assert_eq!(underlined("𝑥 @ 2"), [(3, 4)], "a character beyond the Basic Multilingual Plane is two units");
 		assert!(underlined("sin(I)").is_empty(), "a sort error has no place to point at unless it blames a name");
-		assert_eq!(underlined("i - r where r = -63..64"), [(12, 13)]);
+		assert_eq!(underlined("i - r where r = [-63..64]"), [(12, 13)]);
 
 		// Where something is missing at the end, the character before it is underlined, past any whitespace
 		assert_eq!(underlined("(1"), [(1, 2)]);
