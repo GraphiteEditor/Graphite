@@ -1,10 +1,11 @@
 use crate::components::editor::{Cx, TooltipExt};
 use crate::components::layout::flex::{self, FlexItem};
+use crate::components::widgets::inputs::dropdown_input;
 use crate::components::widgets::labels::text_label;
 use crate::components::widgets::widget_layout::{SpanClass, SpanStyle};
 use crate::components::widgets::widget_span;
 use crate::stores::tooltip::TooltipContent;
-use egui::{Id, Rect, Sense, Ui, UiBuilder, pos2, vec2};
+use egui::{Id, Rangef, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use graphite_editor::messages::layout::utility_types::layout_widget::{LayoutTarget, Widget, WidgetInstance};
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::{ColorInput, TextButton};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{DropdownInput, NumberInput, TextInput};
@@ -104,6 +105,12 @@ pub(super) fn show_parameter_row(ui: &mut Ui, cx: &mut Cx, widgets: &[WidgetInst
 	let mut chain_input = None;
 
 	let ui = &mut ui.new_child(UiBuilder::new().id_salt(("row", widgets.first().map(|instance| instance.widget_id))).max_rect(row));
+
+	// Fields too wide for the row are cut off at its sides, with room for the outline around a dropdown that files are dragged over
+	let takes_file_drop = widgets.iter().any(|instance| matches!(&*instance.widget, Widget::DropdownInput(dropdown) if dropdown.takes_file_drop));
+	let overhang = if takes_file_drop { dropdown_input::FILE_DROP_OUTLINE_REACH } else { 0. };
+	ui.shrink_clip_rect(Rect::from_x_y_ranges(row.x_range().expand(overhang), Rangef::EVERYTHING));
+
 	let mut x = left;
 	for ((&index, item), &item_width) in shown.iter().zip(&items).zip(&widths) {
 		x += item.margin_left;
@@ -220,9 +227,8 @@ mod tests {
 		commands: Vec<Message>,
 	}
 
-	fn corner_fields_in_a_row(width: f32) -> [Rect; 4] {
-		let widgets = vec![TextLabel::new("Corners").widget_instance(), CornerRadiusInput::new([1., 2., 3., 4.]).widget_instance()];
-		let harness = Harness::builder()
+	fn parameter_row<'a>(width: f32, widgets: Vec<WidgetInstance>) -> Harness<'a, Row> {
+		Harness::builder()
 			.with_size(vec2(400., 100.))
 			.with_accessibility_check(false)
 			.with_context_setup(|ctx| {
@@ -241,7 +247,12 @@ mod tests {
 					stores: Stores::default(),
 					commands: Vec::new(),
 				},
-			);
+			)
+	}
+
+	fn corner_fields_in_a_row(width: f32) -> [Rect; 4] {
+		let widgets = vec![TextLabel::new("Corners").widget_instance(), CornerRadiusInput::new([1., 2., 3., 4.]).widget_instance()];
+		let harness = parameter_row(width, widgets);
 		["Top Left Radius", "Top Right Radius", "Bottom Right Radius", "Bottom Left Radius"].map(|label| harness.get_by_role_and_label(Role::SpinButton, label).rect())
 	}
 
@@ -258,6 +269,19 @@ mod tests {
 			(top_right.min.x, bottom_right.min.x, bottom_left.min.x),
 			(top_left.max.x + 4., top_right.max.x + 4., bottom_right.max.x + 4.)
 		);
+	}
+
+	#[test]
+	fn fields_too_wide_for_their_row_are_cut_off_at_its_right_side() {
+		let field = |name: &str| NumberInput::new(Some(0.)).tooltip_label(name).widget_instance();
+		let harness = parameter_row(120., vec![TextLabel::new("Size").widget_instance(), field("Width"), field("Height")]);
+
+		assert!(harness.get_by_role_and_label(Role::SpinButton, "Height").rect().max.x > 120.);
+		let fields = harness.output().shapes.iter().filter_map(|ClippedShape { shape, clip_rect }| match shape {
+			Shape::Rect(shape) if shape.fill == theme::COLOR_1_NEARBLACK => Some(shape.rect.intersect(*clip_rect)),
+			_ => None,
+		});
+		assert_eq!(fields.map(|field| field.max.x).reduce(f32::max), Some(120.));
 	}
 
 	#[test]

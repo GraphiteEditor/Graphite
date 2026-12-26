@@ -28,6 +28,7 @@ const ICON_MARGIN_X: f32 = 8.;
 const ARROW_ICON: &str = "DropdownArrow";
 const ARROW_MARGIN_LEFT: f32 = 4.;
 const ARROW_MARGIN_RIGHT: f32 = 2.;
+pub(crate) const FILE_DROP_OUTLINE_REACH: f32 = 4.;
 
 const DISABLED: &str = "disabled";
 const OPEN: &str = "open";
@@ -66,7 +67,7 @@ pub(crate) fn style(args: &StyleArgs<'_>) -> DropdownInputStyle {
 		arrow_gap: ARROW_MARGIN_LEFT,
 		file_drop_outline: Stroke::new(1., COLOR_E_NEARWHITE),
 		file_drop_outline_radius: 4.,
-		file_drop_outline_reach: 4.,
+		file_drop_outline_reach: FILE_DROP_OUTLINE_REACH,
 	}
 }
 
