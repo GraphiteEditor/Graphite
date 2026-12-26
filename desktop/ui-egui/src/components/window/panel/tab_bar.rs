@@ -94,8 +94,8 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 			panel_id: props.panel_id,
 			body: panel,
 			tab_bar: props.actions.cross_panel_drop.then(|| (group, tabs.clone())),
-			panel_types: props.panel_types.clone(),
-			active_index: props.tab_active_index,
+			active: props.panel_types.get(props.tab_active_index).copied(),
+			tab_types: if props.actions.cross_panel_drop { props.panel_types.clone() } else { Vec::new() },
 		})
 	});
 

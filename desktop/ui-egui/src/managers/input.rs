@@ -567,8 +567,8 @@ mod tests {
 					panel_id: 0,
 					body,
 					tab_bar: None,
-					panel_types: vec![PanelType::Layers],
-					active_index: 0,
+					active: Some(PanelType::Layers),
+					tab_types: Vec::new(),
 				}],
 				middle_press_targets: vec![Rect::from_min_size(Pos2::ZERO, vec2(24., 24.))],
 				..Default::default()
@@ -726,8 +726,8 @@ mod tests {
 						Rect::from_min_size(pos2(0., 0.), vec2(200., 28.)),
 						vec![Rect::from_min_size(pos2(0., 0.), vec2(60., 28.)), Rect::from_min_size(pos2(61., 0.), vec2(60., 28.))],
 					)),
-					panel_types: vec![PanelType::Layers, PanelType::History],
-					active_index: 0,
+					active: Some(PanelType::Layers),
+					tab_types: vec![PanelType::Layers, PanelType::History],
 				}],
 				..Default::default()
 			};

@@ -13,8 +13,9 @@ pub(crate) struct PanelBounds {
 	pub panel_id: u64,
 	pub body: Rect,
 	pub tab_bar: Option<(Rect, Vec<Rect>)>,
-	pub panel_types: Vec<PanelType>,
-	pub active_index: usize,
+	pub active: Option<PanelType>,
+	/// The panel of each tab in the tab bar, if that's given.
+	pub tab_types: Vec<PanelType>,
 }
 
 impl PanelBounds {
@@ -26,7 +27,7 @@ impl PanelBounds {
 			.filter(|(tab_bar, _)| button == MouseButton::Left && tab_bar.contains(position))
 			.and_then(|(_, tabs)| tabs.iter().position(|tab| tab.contains(position)));
 
-		self.panel_types.get(pressed_tab.unwrap_or(self.active_index)).copied()
+		pressed_tab.and_then(|tab| self.tab_types.get(tab).copied()).or(self.active)
 	}
 }
 
