@@ -472,6 +472,9 @@ pub(crate) fn scrolled_by_keys(ui: &Ui, id: Id) -> Option<Vec2> {
 			offset.is_none()
 		})
 	});
+	if scrolled.is_some() {
+		scroll_latch::stop_coasting(ui, id);
+	}
 	scrolled
 }
 
@@ -609,7 +612,7 @@ fn range_to_reveal(range: Rangef, view: Rangef) -> Rangef {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use egui::{Context, PointerButton, RawInput, UiBuilder};
+	use egui::{Context, MouseWheelSource, MouseWheelUnit, PointerButton, RawInput, TouchPhase, UiBuilder};
 
 	const AREA: Rect = Rect::from_min_max(pos2(20., 20.), pos2(140., 320.));
 	const CONTENT: f32 = 656.;
@@ -872,6 +875,27 @@ mod tests {
 		assert_eq!(press_key(Key::ArrowUp, Modifiers::SHIFT), 262. - LINE, "extending the selection");
 		assert_eq!(press_key(Key::End, Modifiers::NONE), CONTENT - AREA.height());
 		assert_eq!(press_key(Key::Space, Modifiers::SHIFT), CONTENT - AREA.height() - 262.);
+		assert_eq!(press_key(Key::Home, Modifiers::NONE), 0.);
+
+		editor::frame(&ctx, |frame| frame.scroll_latch.scrolled(false, false));
+		scroll_latch::claim(&ctx, Id::unique("area"));
+		editor::frame(&ctx, |frame| frame.scroll_latch.scrolled(true, false));
+		let coasting_up = Event::MouseWheel {
+			unit: MouseWheelUnit::Point,
+			delta: vec2(0., 50.),
+			phase: TouchPhase::Move,
+			modifiers: Modifiers::NONE,
+			source: MouseWheelSource::Unknown,
+		};
+		let end = Event::Key {
+			key: Key::End,
+			physical_key: None,
+			pressed: true,
+			repeat: false,
+			modifiers: Modifiers::NONE,
+		};
+		assert_eq!(pass(vec![coasting_up.clone(), end]), CONTENT - AREA.height(), "during a coasting scroll");
+		assert_eq!(pass(vec![coasting_up]), CONTENT - AREA.height(), "which it ends");
 		assert_eq!(press_key(Key::Home, Modifiers::NONE), 0.);
 
 		click(pos2(400., 400.));

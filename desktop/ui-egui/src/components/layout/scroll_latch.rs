@@ -47,6 +47,12 @@ impl ScrollLatch {
 		self.target.filter(|_| self.coasting).map(|target| target == Target::Area(area))
 	}
 
+	fn stop_coasting(&mut self, area: Id) {
+		if self.locked_to(area) == Some(true) {
+			self.target = Some(Target::Nowhere);
+		}
+	}
+
 	fn claim(&mut self, area: Id) {
 		self.target = Some(Target::Area(area));
 		self.claimed_this_pass = true;
@@ -56,6 +62,11 @@ impl ScrollLatch {
 /// Whether the scroll is locked to the area or to something else, or `None` if it's free to go to what's under the pointer.
 pub(crate) fn locked_to(ctx: &Context, area: Id) -> Option<bool> {
 	editor::frame(ctx, |frame| frame.scroll_latch.locked_to(area))
+}
+
+/// Drops what's left of a coasting scroll in the area, for something else that moves it.
+pub(crate) fn stop_coasting(ctx: &Context, area: Id) {
+	editor::frame(ctx, |frame| frame.scroll_latch.stop_coasting(area));
 }
 
 /// Notes that the area took the scroll, unless one nested in it already has.
