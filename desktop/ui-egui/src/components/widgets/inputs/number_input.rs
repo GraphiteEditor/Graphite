@@ -16,7 +16,7 @@ use crate::components::layout::flex::FlexItem;
 use crate::components::layout::place;
 use crate::stores::tooltip::TooltipContent;
 use crate::utility_functions::decimal::Digit;
-use egui::{Id, Rect, Response, Sense, Ui, Widget, WidgetInfo};
+use egui::{Event, Id, Key, Rect, Response, Sense, Ui, Widget, WidgetInfo};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{NumberInput as Props, NumberInputIncrementBehavior, NumberInputMode};
 use state::{DragPress, RangeSliderClickDragState, State};
 use text::display_text;
@@ -121,6 +121,15 @@ impl Widget for NumberInput<'_> {
 	fn ui(self, ui: &mut Ui) -> Response {
 		self.show(ui).response
 	}
+}
+
+/// Consumes a press of Escape along with any modifiers, which may be held to change how a number is dragged.
+fn consume_escape(ui: &Ui) -> bool {
+	ui.input_mut(|input| {
+		let count = input.events.len();
+		input.events.retain(|event| !matches!(event, Event::Key { key: Key::Escape, pressed: true, .. }));
+		input.events.len() < count
+	})
 }
 
 struct Instance<'a> {

@@ -318,23 +318,50 @@ fn escape_while_dragging_a_number_puts_its_value_back() {
 	assert_eq!(harness.state().commands, [EditorCommand::AppWindowPointerLock {}.into(), start, dragged, restored, end]);
 }
 
-#[test]
-fn a_slider_drag_or_held_arrow_claims_escape_until_canceled() {
-	let slider = NumberInput::new(Some(0.2)).mode_range();
-	let arrows = NumberInput::new(Some(2.));
-	for input in [slider, arrows] {
-		let mut harness = row(vec![input.tooltip_label("Width").widget_instance()]);
-		let claimed = |harness: &Harness<Row>| editor::frame(&harness.ctx, |frame| frame.escape_cancels_press);
-		let right_edge = harness.get_by_role(Role::SpinButton).rect().right_center() - vec2(5., 0.);
-		harness.hover_at(right_edge);
-		harness.run();
-		harness.drag_at(right_edge);
+/// Presses near the right edge of a number input, moves the pointer left, and presses Escape before letting go.
+fn cancel_a_press(input: NumberInput, moved: f32, modifiers: Modifiers) -> Harness<'static, Row> {
+	let mut harness = row(vec![input.tooltip_label("Width").widget_instance()]);
+	let claimed = |harness: &Harness<Row>| editor::frame(&harness.ctx, |frame| frame.escape_cancels_press);
+	let right_edge = harness.get_by_role(Role::SpinButton).rect().right_center() - vec2(5., 0.);
+	harness.hover_at(right_edge);
+	harness.run();
+	harness.drag_at(right_edge);
+	harness.step();
+	if moved > 0. {
+		harness.hover_at(right_edge - vec2(moved, 0.));
 		harness.step();
-		assert!(claimed(&harness));
+	}
+	assert!(claimed(&harness));
 
-		harness.key_down(Key::Escape);
-		harness.step();
-		assert!(!claimed(&harness));
+	harness.key_down_modifiers(modifiers, Key::Escape);
+	harness.step();
+	assert!(!claimed(&harness));
+	harness.drop_at(right_edge - vec2(moved, 0.));
+	harness.run();
+	harness
+}
+
+#[test]
+fn escape_puts_the_value_back_while_sliding_a_number_even_with_ctrl_held() {
+	for modifiers in [Modifiers::NONE, Modifiers::CTRL] {
+		let harness = cancel_a_press(NumberInput::new(Some(0.2)).mode_range(), 20., modifiers);
+		let (start, end) = number_commands(&harness, 0.2);
+		let restored = update(&harness, 0, json!(0.2), true);
+		let commands = &harness.state().commands;
+		assert_eq!(commands.len(), 4, "{commands:?}");
+		assert_eq!(commands[0], start);
+		assert_ne!(commands[1], restored, "the slid value");
+		assert_eq!(commands[2..], [restored, end]);
+	}
+}
+
+#[test]
+fn escape_puts_the_value_back_while_holding_an_arrow_even_with_ctrl_held() {
+	for modifiers in [Modifiers::NONE, Modifiers::CTRL] {
+		let harness = cancel_a_press(NumberInput::new(Some(2.)), 0., modifiers);
+		let (start, end) = number_commands(&harness, 2.);
+		let [increased, restored] = [3., 2.].map(|value| update(&harness, 0, json!(value), true));
+		assert_eq!(harness.state().commands, [start, increased, restored, end]);
 	}
 }
 
