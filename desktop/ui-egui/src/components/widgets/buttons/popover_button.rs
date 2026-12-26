@@ -120,11 +120,11 @@ impl<'a> PopoverButton<'a> {
 		let (_, room) = ui.allocate_space(natural);
 		let button = ui.layout().align_size_within_rect(natural, room);
 		let open_id = id.with("open");
-		let mut open = take_state(ui, open_id).unwrap_or_default();
+		let has_popover = !props.popover_layout.0.is_empty();
+		let mut open = take_state(ui, open_id).unwrap_or_default() && has_popover;
 
 		let response = show_button(ui, id, button, props, &direction, open || context_menu_shown);
 		let opens = (floating_menu::spawner(ui, id, button) || response.clicked()) && !props.disabled;
-		let has_popover = !props.popover_layout.0.is_empty();
 		if opens && has_popover {
 			open = true;
 		}

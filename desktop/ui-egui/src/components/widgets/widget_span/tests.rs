@@ -653,6 +653,25 @@ fn a_popover_button_without_a_popover_asks_the_editor_with_a_null_update() {
 }
 
 #[test]
+fn a_popover_closes_once_its_layout_is_empty() {
+	let popover_button = |popover_layout: Layout| PopoverButton::new().tooltip_label("Options").popover_layout(popover_layout).widget_instance();
+	let shown = |harness: &Harness<Row>| editor::frame(&harness.ctx, |frame| !frame.floating_menus.is_empty());
+
+	let mut harness = row(vec![popover_button(Layout(vec![LayoutGroup::row(vec![menu_button(3)])]))]);
+	harness.get_by_label("Options").click();
+	harness.run();
+	assert!(shown(&harness));
+
+	let filled = std::mem::replace(&mut harness.state_mut().widgets[0].widget, popover_button(Layout::default()).widget);
+	harness.run();
+	assert!(!shown(&harness));
+
+	harness.state_mut().widgets[0].widget = filled;
+	harness.run();
+	assert!(!shown(&harness), "it takes another click to open again");
+}
+
+#[test]
 fn an_anchored_popover_button_is_drawn_open() {
 	let drawn_open = |harness: &Harness<Row>| {
 		harness
