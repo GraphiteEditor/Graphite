@@ -42,6 +42,9 @@ pub(crate) fn build_bin(package: &str, bin: Option<&str>, features: Option<&str>
 	if cfg!(not(feature = "cef")) {
 		args.extend(["--no-default-features", "--features", "ui_egui"]);
 	}
+	if cfg!(feature = "hide_experimental") {
+		args.extend(["--features", "hide_experimental"]);
+	}
 	run_command("cargo", &args)?;
 	let profile_path = profile_path();
 	let mut bin_path = if let Some(bin) = bin { profile_path.join(bin) } else { profile_path.join(APP_BIN) };

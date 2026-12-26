@@ -16,6 +16,7 @@ workspace = true
 
 [features]
 cef = ["dep:cef-dll-sys"]
+hide_experimental = []
 
 [dependencies]
 cef-dll-sys = { workspace = true, optional = true }

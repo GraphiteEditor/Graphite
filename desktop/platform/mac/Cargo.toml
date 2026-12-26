@@ -19,6 +19,7 @@ default = ["graphite-desktop?/default"]
 main = ["dep:graphite-desktop"]
 helper = ["dep:graphite-desktop-ui-cef"]
 ui_egui = ["graphite-desktop?/ui_egui"]
+hide_experimental = ["graphite-desktop?/hide_experimental"]
 
 [[bin]]
 name = "graphite"

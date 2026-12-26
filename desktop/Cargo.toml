@@ -25,6 +25,7 @@ ui_egui = ["dep:graphite-desktop-ui-egui"]
 recommended = ["accelerated_paint"]
 embedded_resources = ["graphite-desktop-ui-cef?/embedded_resources"]
 accelerated_paint = ["graphite-desktop-ui-cef?/accelerated_paint"]
+hide_experimental = ["graphite-desktop-wrapper/hide_experimental"]
 
 [dependencies]
 # Local dependencies

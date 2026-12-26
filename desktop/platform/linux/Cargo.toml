@@ -17,6 +17,7 @@ workspace = true
 [features]
 default = ["graphite-desktop/default"]
 ui_egui = ["graphite-desktop/ui_egui"]
+hide_experimental = ["graphite-desktop/hide_experimental"]
 
 [[bin]]
 name = "graphite"

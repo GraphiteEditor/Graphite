@@ -15,6 +15,7 @@ default = ["web"]
 web = ["editor", "editor?/wasm"]
 editor = ["dep:editor", "dep:graphene-std", "dep:graph-craft", "dep:spin", "dep:wgpu"]
 native = []
+hide_experimental = ["editor?/hide_experimental"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
