@@ -14,12 +14,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["graphite-desktop/default"]
+ui_egui = ["graphite-desktop/ui_egui"]
+
 [[bin]]
 name = "graphite"
 path = "src/main.rs"
 
 [dependencies]
-graphite-desktop = { path = "../.." }
+graphite-desktop = { path = "../..", default-features = false }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winres = "0.1"

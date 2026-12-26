@@ -65,6 +65,24 @@ in
       };
       graphite-cef = lib.call ./pkgs/graphite-cef.nix;
 
+      graphite-ui-egui = (lib.call ./pkgs/graphite-ui-egui.nix) { };
+      graphite-dev-ui-egui = (lib.call ./pkgs/graphite-ui-egui.nix) { dev = true; };
+      graphite-ui-egui-assets = lib.call ./pkgs/graphite-ui-egui-assets.nix;
+      graphite-bundle-ui-egui = (lib.call ./pkgs/graphite-bundle.nix) {
+        graphite = graphite-ui-egui;
+        cef = null;
+      };
+      graphite-bundle-dev-ui-egui = (lib.call ./pkgs/graphite-bundle.nix) {
+        graphite = graphite-dev-ui-egui;
+        cef = null;
+      };
+      graphite-flatpak-manifest-ui-egui = (lib.call ./pkgs/graphite-flatpak-manifest.nix) {
+        graphite-bundle = graphite-bundle-ui-egui;
+      };
+      graphite-flatpak-manifest-dev-ui-egui = (lib.call ./pkgs/graphite-flatpak-manifest.nix) {
+        graphite-bundle = graphite-bundle-dev-ui-egui;
+      };
+
       # TODO: graphene-cli = lib.call ./pkgs/graphene-cli.nix;
     }
   );

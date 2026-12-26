@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 use winit::data_transfer::{DataTransferId, DataTransferSend, DataTransferSendBuilder, SendData, TypeHint, TypedData};
-use winit::error::TransferError;
+use winit::error::FetchError;
 use winit::event_loop::{ActiveEventLoop, AsyncRequestSerial};
 
 use crate::wrapper::messages::{DataTransfer, DataTransferItem, DataType, IngestAction, RawData};
@@ -66,7 +66,7 @@ struct TransferRead {
 }
 
 impl TransferReads {
-	pub(crate) fn start(&mut self, event_loop: &dyn ActiveEventLoop, id: DataTransferId, action: IngestAction) -> Result<(), TransferError> {
+	pub(crate) fn start(&mut self, event_loop: &dyn ActiveEventLoop, id: DataTransferId, action: IngestAction) -> Result<(), FetchError> {
 		let mut hints = Vec::new();
 		for hint in event_loop.data_transfer(id)?.available_types().iter().filter_map(|transfer_type| transfer_type.hint()) {
 			if (hint == TypeHint::UriList || data_type(hint).is_some()) && !hints.contains(&hint) {

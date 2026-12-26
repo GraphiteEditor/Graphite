@@ -184,6 +184,7 @@ fn create_browser(delegate: BrowserDelegate, frames: FrameStreamer, view_info_se
 
 	let window_info = WindowInfo {
 		windowless_rendering_enabled: 1,
+		external_begin_frame_enabled: 1,
 		#[cfg(feature = "accelerated_paint")]
 		shared_texture_enabled: accelerated_paint as i32,
 		..Default::default()
@@ -254,6 +255,10 @@ pub(crate) enum InitError {
 pub(crate) struct CefContextHandle;
 
 impl CefContextHandle {
+	pub(crate) fn begin_frame(&self) {
+		with_context(|context| context.begin_frame());
+	}
+
 	pub(crate) fn process_input(&self, event: InputEvent) {
 		with_context(move |context| input::process(&mut context.input, &context.browser, &event));
 	}
@@ -280,6 +285,12 @@ struct BrowserContext {
 }
 
 impl BrowserContext {
+	fn begin_frame(&self) {
+		if let Some(host) = self.browser.host() {
+			host.send_external_begin_frame();
+		}
+	}
+
 	fn update_view_info(&self, update: ViewInfoUpdate) {
 		let _ = self.view_info_sender.send(update);
 	}

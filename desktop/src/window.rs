@@ -17,6 +17,9 @@ pub(crate) trait NativeWindow {
 	fn can_render(&self) -> bool {
 		true
 	}
+	fn paces_redraws(&self) -> bool {
+		false
+	}
 	fn update_menu(&self, _entries: Vec<MenuItem>) {}
 	fn hide(&self) {}
 	fn hide_others(&self) {}
@@ -89,6 +92,10 @@ impl Window {
 
 	pub(crate) fn can_render(&self) -> bool {
 		self.native_handle.can_render()
+	}
+
+	pub(crate) fn paces_redraws(&self) -> bool {
+		self.native_handle.paces_redraws()
 	}
 
 	pub(crate) fn surface_size(&self) -> winit::dpi::PhysicalSize<u32> {

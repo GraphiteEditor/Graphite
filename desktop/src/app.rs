@@ -6,18 +6,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use winit::application::ApplicationHandler;
 use winit::data_transfer::TypeHint;
 use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, MouseButton, StartCause, WindowEvent};
-use winit::event_loop::run_on_demand::EventLoopExtRunOnDemand;
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DndAction, EventLoop};
 use winit::window::WindowId;
 
 use crate::data_transfer::{self, TransferReads};
 use crate::dirs;
 use crate::event::{AppEvent, AppEventScheduler};
+use crate::frame_clock::{FrameClock, FrameTick};
 use crate::input::InputState;
 use crate::persist;
 use crate::preferences::{self, Acceleration};
@@ -27,6 +27,9 @@ use crate::ui::{InputEvent, Ui, UiBackend, UiCommand};
 use crate::window::Window;
 use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, FrontendMessage, IngestAction};
 use crate::wrapper::{DesktopWrapper, FolderStore, MmapResourceStorage, WgpuContext, WgpuExecutor, WgpuFeatures};
+
+mod frame_pacer;
+use frame_pacer::FramePacer;
 
 pub(crate) struct App {
 	render_state: Option<RenderState>,
@@ -43,6 +46,8 @@ pub(crate) struct App {
 	app_event_scheduler: AppEventScheduler,
 	desktop_wrapper: DesktopWrapper,
 	runtime_command_sender: Sender<RuntimeCommand>,
+	frame_clock: FrameClock,
+	frame_pacer: FramePacer,
 	ui: Ui,
 	ui_initialized: Option<Instant>,
 	ui_frame_received: bool,
@@ -108,43 +113,31 @@ impl App {
 			.name("graphite-node-runtime".to_string())
 			.stack_size(64 * 1024 * 1024) // 64 MB
 			.spawn(move || {
-				let mut update = false;
-				let mut frame_in_flight = false;
 				loop {
-					if update {
+					let first = start_render_receiver.recv_timeout(Duration::from_millis(100)).ok();
+					let timed_out = first.is_none();
+					let mut updated = false;
+					for command in first.into_iter().chain(start_render_receiver.try_iter()) {
+						match command {
+							RuntimeCommand::Update => updated = true,
+							RuntimeCommand::Run => {}
+							RuntimeCommand::Exit => return,
+						}
+					}
+
+					if updated || timed_out {
 						node_runtime.update();
 					}
 					let texture = async_runtime.block_on(node_runtime.run());
-					frame_in_flight |= texture.is_some();
-					rendering_app_event_scheduler.schedule(AppEvent::ViewportTexture(texture));
-
-					update = false;
-					let mut run = false;
-					while !run {
-						let first = start_render_receiver.recv_timeout(Duration::from_millis(100)).unwrap_or(RuntimeCommand::Update);
-						for command in std::iter::once(first).chain(start_render_receiver.try_iter()) {
-							match command {
-								RuntimeCommand::Update => {
-									frame_in_flight = false;
-									update = true;
-									run = true;
-								}
-								RuntimeCommand::RequestQueued if !frame_in_flight => {
-									update = true;
-									run = true;
-								}
-								RuntimeCommand::RequestQueued => {}
-								RuntimeCommand::Run => run = true,
-								RuntimeCommand::Exit => return,
-							}
-						}
-					}
+					rendering_app_event_scheduler.schedule(AppEvent::ViewportTexture { texture, updated });
 				}
 			});
 
 		if let Err(e) = node_runtime_thread {
 			tracing::error!("Failed to spawn node runtime thread: {e}");
 		}
+
+		let frame_clock = FrameClock::new(app_event_scheduler.clone());
 
 		Self {
 			render_state: None,
@@ -163,6 +156,8 @@ impl App {
 			ui,
 			ui_frame_received: false,
 			runtime_command_sender,
+			frame_clock,
+			frame_pacer: FramePacer::default(),
 			ui_initialized: None,
 			ui_startup_buffer: Vec::new(),
 			preferences,
@@ -173,7 +168,7 @@ impl App {
 	}
 
 	pub(crate) fn run(mut self, mut event_loop: EventLoop) -> ExitReason {
-		event_loop.run_app_on_demand(&mut self).unwrap();
+		event_loop.run_on_demand_ext().unwrap().run_app_on_demand(&mut self).unwrap();
 		self.exit_reason
 	}
 
@@ -251,6 +246,33 @@ impl App {
 
 		self.window_size = size;
 		self.window_scale = scale;
+	}
+
+	fn begin_frame(&mut self, tick: FrameTick) {
+		if let Some(window) = &self.window {
+			if !window.can_render() {
+				return;
+			}
+			self.frame_clock.follow(window.current_monitor());
+		}
+		self.frame_pacer.begin_frame(tick);
+
+		if self.ui_initialized.is_some() {
+			let timestamp = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+			self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::AnimationFrame { timestamp });
+		}
+		self.ui.send(UiCommand::BeginFrame);
+
+		if !self.ui_frame_received
+			&& self.preferences.acceleration != Acceleration::Disabled
+			&& let Some(initialized) = self.ui_initialized
+			&& initialized.elapsed() > Duration::from_secs(3)
+		{
+			tracing::error!("UI acceleration not working, disabling it.");
+			let mut preferences = preferences::read();
+			preferences.disable_ui_acceleration = true;
+			self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::LoadPreferences { preferences });
+		}
 	}
 
 	fn handle_desktop_frontend_message(&mut self, message: DesktopFrontendMessage, responses: &mut Vec<DesktopWrapperMessage>) {
@@ -335,7 +357,7 @@ impl App {
 				self.input_state.set_direct_input(enabled);
 			}
 			DesktopFrontendMessage::WakeNodeRuntime => {
-				let _ = self.runtime_command_sender.send(RuntimeCommand::RequestQueued);
+				self.frame_pacer.request_runtime_update();
 			}
 			DesktopFrontendMessage::PersistenceWriteState { state } => {
 				persist::write_state(state);
@@ -353,6 +375,7 @@ impl App {
 					&& let Some(render_state) = &mut self.render_state
 				{
 					render_state.set_present_mode(self.preferences.present_mode);
+					self.frame_pacer.set_present_mode(render_state.surface_configuration().present_mode);
 				}
 
 				if old_preferences.ui_scale != self.preferences.ui_scale {
@@ -484,21 +507,22 @@ impl App {
 				}
 			}
 			AppEvent::DesktopWrapperMessage(message) => self.dispatch_desktop_wrapper_message(message),
-			AppEvent::ViewportTexture(texture) => {
+			AppEvent::ViewportTexture { texture, updated } => {
+				self.frame_pacer.runtime_answered(updated, texture.is_some());
 				if let Some(texture) = texture
 					&& let Some(render_state) = self.render_state.as_mut()
-					&& let Some(window) = self.window.as_ref()
 				{
 					render_state.bind_viewport_texture(texture);
-					window.request_redraw();
+				}
+			}
+			AppEvent::BeginFrame => {
+				if let Some(tick) = self.frame_clock.take_tick() {
+					self.begin_frame(tick);
 				}
 			}
 			AppEvent::UiUpdate(texture) => {
 				if let Some(render_state) = self.render_state.as_mut() {
 					render_state.bind_ui_texture(texture);
-				}
-				if let Some(window) = &self.window {
-					window.request_redraw();
 				}
 				if !self.ui_frame_received {
 					self.ui_frame_received = true;
@@ -510,14 +534,15 @@ impl App {
 					}
 				}
 			}
-			AppEvent::ClipboardRead => {
-				let read = event_loop
-					.clipboard()
-					.and_then(|id| id.map_or(Ok(()), |id| self.transfer_reads.start(event_loop, id, IngestAction::Paste)));
-				if let Err(e) = read {
-					tracing::error!("Failed to read from clipboard: {e}");
+			AppEvent::ClipboardRead => match event_loop.clipboard() {
+				Ok(Some(id)) => {
+					if let Err(e) = self.transfer_reads.start(event_loop, id, IngestAction::Paste) {
+						tracing::error!("Failed to read from clipboard: {e}");
+					}
 				}
-			}
+				Ok(None) => {}
+				Err(e) => tracing::error!("Failed to read from clipboard: {e}"),
+			},
 			AppEvent::ClipboardWrite(content) => {
 				if let Err(e) = event_loop.set_clipboard(data_transfer::send(content)) {
 					tracing::error!("Failed to write to clipboard: {e}");
@@ -575,12 +600,14 @@ impl App {
 impl ApplicationHandler for App {
 	fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
 		let window = Window::new(event_loop, self.app_event_scheduler.clone());
+		self.frame_pacer.set_redraws_paced(window.paces_redraws());
 		self.window = Some(window);
 
 		let mut render_state = RenderState::new(self.window.as_ref().unwrap(), self.wgpu_executor.clone());
 		if self.preferences.present_mode.is_some() {
 			render_state.set_present_mode(self.preferences.present_mode);
 		}
+		self.frame_pacer.set_present_mode(render_state.surface_configuration().present_mode);
 		self.render_state = Some(render_state);
 
 		if let Some(window) = &self.window.as_ref() {
@@ -634,6 +661,7 @@ impl ApplicationHandler for App {
 				let Some(render_state) = &mut self.render_state else { return };
 				if let Some(window) = &self.window {
 					if !window.can_render() {
+						self.frame_pacer.draw_skipped();
 						return;
 					}
 
@@ -647,18 +675,7 @@ impl ApplicationHandler for App {
 						}
 						Err(other) => tracing::error!("Render error: {:?}", other),
 					}
-					let _ = self.runtime_command_sender.send(RuntimeCommand::Update);
-				}
-
-				if !self.ui_frame_received
-					&& self.preferences.acceleration != Acceleration::Disabled
-					&& let Some(initialized) = self.ui_initialized
-					&& initialized.elapsed() > Duration::from_secs(3)
-				{
-					tracing::error!("UI acceleration not working, disabling it.");
-					let mut preferences = preferences::read();
-					preferences.disable_ui_acceleration = true;
-					self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::LoadPreferences { preferences });
+					self.frame_pacer.drawn();
 				}
 			}
 			WindowEvent::DragEntered { id, .. } => {
@@ -712,22 +729,22 @@ impl ApplicationHandler for App {
 		}
 	}
 
-	fn new_events(&mut self, _event_loop: &dyn ActiveEventLoop, cause: winit::event::StartCause) {
-		if let StartCause::ResumeTimeReached { .. } = cause
+	fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+		let damaged = self.render_state.as_ref().is_some_and(RenderState::surface_outdated) && self.window.as_ref().is_some_and(Window::can_render);
+		if self.frame_pacer.draw_due(Instant::now(), damaged)
 			&& let Some(window) = &self.window
 		{
 			window.request_redraw();
 		}
-	}
-
-	fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
-		event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(10)));
+		if self.frame_pacer.runtime_update_due() {
+			let _ = self.runtime_command_sender.send(RuntimeCommand::Update);
+		}
+		event_loop.set_control_flow(self.frame_pacer.deadline().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
 	}
 }
 
 enum RuntimeCommand {
 	Update,
-	RequestQueued,
 	Run,
 	Exit,
 }
