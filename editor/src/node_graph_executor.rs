@@ -32,6 +32,7 @@ use std::sync::mpsc::{Receiver, Sender};
 #[cfg(test)]
 mod recompile_tests;
 mod runtime;
+pub use graph_executor::stopped_while_running;
 pub use runtime::*;
 
 #[derive(Debug, Clone)]
