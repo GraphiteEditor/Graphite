@@ -131,6 +131,17 @@ impl Instance<'_> {
 			ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
 		}
 
+		// Without a value there's nothing to drag, so a press goes straight to typing one
+		if hovering_press_area && !self.present() {
+			if !increment_mode {
+				ui.ctx().set_cursor_icon(CursorIcon::Text);
+			}
+			if primary_pressed {
+				self.state.focus_requested = true;
+				ui.ctx().request_repaint();
+			}
+		}
+
 		let mut just_pressed = false;
 		if primary_pressed && hovering_press_area && increment_mode && self.present() && !self.props.disabled && !self.state.editing && self.state.drag_press == DragPress::None {
 			self.state.drag_press = DragPress::Waiting;

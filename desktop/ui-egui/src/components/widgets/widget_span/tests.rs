@@ -210,6 +210,21 @@ fn a_number_typed_over_a_focused_number_input_is_sent_as_text_to_evaluate() {
 }
 
 #[test]
+fn a_number_input_without_a_value_is_clicked_to_type_one() {
+	for input in [NumberInput::new(None), NumberInput::new(None).mode_range()] {
+		let mut harness = row(vec![input.tooltip_label("Opacity").widget_instance()]);
+		harness.ctx.options_mut(|options| options.input_options.surrender_focus_on = egui::SurrenderFocusOn::Presses);
+		harness.get_by_role(Role::SpinButton).click();
+		harness.run();
+		harness.get_by_role(Role::TextInput).type_text("50");
+		harness.key_press(Key::Enter);
+		harness.run();
+		let expected = update(&harness, 0, json!("50"), true);
+		assert_eq!(harness.state().commands, [expected]);
+	}
+}
+
+#[test]
 fn text_typed_into_a_corner_radius_field_is_sent_as_that_corners_radius_text() {
 	let mut harness = row(vec![CornerRadiusInput::new([1., 2., 3., 4.]).widget_instance()]);
 	harness.get_by_label("Bottom Right Radius").click();
