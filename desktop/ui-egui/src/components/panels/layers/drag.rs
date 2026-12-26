@@ -200,16 +200,13 @@ pub(super) fn incoming_drag_move(state: &mut LayersState, frame: &ListFrame, dra
 	}
 
 	let pointer = drag.filter(|drag| drag.has_files && state.draggable()).map(|drag| drag.position);
-	let over_list_area = pointer.map(|pointer| (pointer, frame.target_at(pointer))).filter(|(_, target)| *target != Target::Outside);
-	let Some((pointer, target)) = over_list_area else {
+	let over_list = pointer.filter(|pointer| !matches!(frame.target_at(*pointer), Target::Outside | Target::ListArea | Target::Scrollbar));
+	let Some(pointer) = over_list else {
 		if state.drag_in_panel {
 			abort_drag(state);
 		}
 		return None;
 	};
-	if matches!(target, Target::ListArea | Target::Scrollbar) {
-		return None;
-	}
 
 	// Only moves update the auto-scroller, so it can rest while the pointer is still and away from the edges
 	if state.last_drag_pointer != Some(pointer) {

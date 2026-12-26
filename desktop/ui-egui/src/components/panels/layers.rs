@@ -163,7 +163,8 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	if let Some((row, kind)) = state.pending_edit.take() {
 		start_editing(&mut state, &styles, id, list_area, row, kind);
 	}
-	let scrolled_by_auto_scroller = update_scroll(ui, id, &mut state, style, &input, list_area);
+	let previous_scroll_top = state.scroll_top;
+	update_scroll(ui, id, &mut state, style, &input, list_area);
 	if state.scroll_top.round_to_pixels(pixels_per_point) != shown_scroll_top {
 		state.hover_paused_by_scroll = true;
 	}
@@ -181,10 +182,13 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 			frame.drag_toggle_targets.extend(drag_toggle_targets);
 		});
 
-		process_events(&mut state, cx, &frame, &input);
-		if scrolled_by_auto_scroller && let Some(pointer) = state.last_drag_pointer {
+		// Scrolling puts other rows under a still pointer, which a release has to go by
+		if state.scroll_top != previous_scroll_top
+			&& let Some(pointer) = state.last_drag_pointer
+		{
 			dragging_pointer_move(&mut state, cx, &frame, pointer);
 		}
+		process_events(&mut state, cx, &frame, &input);
 		if !input.primary_down {
 			abort_drags(&mut state);
 			if !(state.middle_drag_toggling() && input.middle_down && input.focused) {
@@ -373,6 +377,23 @@ mod tests {
 		assert_eq!(panel.drag_files(500., 42.), (None, false), "left");
 		assert!(panel.drag_files(100., 42.).1);
 		assert_eq!(panel.drag(None), (None, false), "dropped");
+	}
+
+	#[test]
+	fn the_marker_goes_away_beside_the_list_where_files_cant_be_dropped() {
+		let mut panel = Panel::new();
+		assert!(panel.drag_files(100., 42.).1);
+		assert_eq!(panel.drag_files(100., 1.), (None, false), "the padding above the list");
+	}
+
+	#[test]
+	fn files_held_near_the_bottom_of_a_list_too_short_to_scroll_stop_asking_for_repaints() {
+		let mut panel = Panel::new();
+		for _ in 0..60 {
+			panel.drag_files(100., 390.);
+		}
+		assert!(!panel.ctx.has_requested_repaint());
+		assert!(panel.drag_files(100., 390.).1, "still about to be dropped there");
 	}
 
 	#[test]

@@ -79,7 +79,7 @@ pub(super) fn scrollbar_id(id: Id) -> Id {
 	id.with("scrollbar")
 }
 
-pub(super) fn update_scroll(ui: &Ui, id: Id, state: &mut LayersState, style: &LayersStyle, input: &FrameInput, list_area: Rect) -> bool {
+pub(super) fn update_scroll(ui: &Ui, id: Id, state: &mut LayersState, style: &LayersStyle, input: &FrameInput, list_area: Rect) {
 	let unobstructed = |position: Pos2| ui.ctx().layer_id_at(position) == Some(ui.layer_id());
 
 	let hovered = input.pointer.is_some_and(|pointer| unobstructed(pointer) && contains(list_area, pointer));
@@ -90,14 +90,15 @@ pub(super) fn update_scroll(ui: &Ui, id: Id, state: &mut LayersState, style: &La
 	}
 
 	state.scroll_top = state.scroll_top.clamp(0., max_scroll_top(state, style, list_area));
-	let mut scrolled_by_auto_scroller = false;
 	if state.auto_scroller.running() {
-		let before = state.scroll_top;
-		state.scroll_top = (before + state.auto_scroller.frame(input.time)).clamp(0., max_scroll_top(state, style, list_area));
-		scrolled_by_auto_scroller = state.scroll_top != before;
-	}
+		let requested = state.scroll_top + state.auto_scroller.frame(input.time);
+		state.scroll_top = requested.clamp(0., max_scroll_top(state, style, list_area));
 
-	scrolled_by_auto_scroller
+		// With nothing left to scroll, it rests until the pointer moves again
+		if state.scroll_top != requested {
+			state.auto_scroller.stop();
+		}
+	}
 }
 
 pub(super) fn update_rendered_rows(state: &mut LayersState, cx: &mut Cx, style: &LayersStyle, list_area: Rect) {
