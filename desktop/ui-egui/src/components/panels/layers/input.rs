@@ -109,7 +109,11 @@ pub(super) fn process_events(state: &mut LayersState, cx: &mut Cx, frame: &ListF
 			Event::Key { key: Key::Escape, pressed: true, .. } => {
 				abort_active_drags(state);
 			}
-			Event::WindowFocused(false) => abort_gestures(state, cx),
+			Event::WindowFocused(false) => {
+				abort_gestures(state, cx);
+				// Letting go afterward isn't a click
+				state.press_target = Target::Outside;
+			}
 			_ => {}
 		}
 	}

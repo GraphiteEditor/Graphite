@@ -449,6 +449,7 @@ mod tests {
 			insert_index: Some(1),
 		};
 		assert!(!commands.contains(&moved.into()), "{commands:?}");
+		assert!(!commands.contains(&EditorCommand::DeselectAllLayers {}.into()), "{commands:?}");
 	}
 
 	#[test]
