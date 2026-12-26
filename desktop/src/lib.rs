@@ -80,16 +80,17 @@ pub fn start() -> ExitCode {
 	// Must be called before event loop initialization or native window integrations will break
 	App::init();
 
-	let Some(wgpu_context) = futures::executor::block_on(gpu_context::create_wgpu_context()) else {
-		drop(lock);
-		return startup_failed("Graphite requires a graphics processor to render, and none is available. Try updating the graphics driver and rebooting this machine.");
-	};
-
 	let event_loop = EventLoop::new().unwrap();
 	let (app_event_sender, app_event_receiver) = std::sync::mpsc::channel();
 	let app_event_scheduler = event_loop.create_app_event_scheduler(app_event_sender);
 
+	// Other instances can send their files from here on, so this comes before the GPU context, which can take seconds
 	let socket_handle = socket::start(app_event_scheduler.clone());
+
+	let Some(wgpu_context) = futures::executor::block_on(gpu_context::create_wgpu_context()) else {
+		drop((socket_handle, lock));
+		return startup_failed("Graphite requires a graphics processor to render, and none is available. Try updating the graphics driver and rebooting this machine.");
+	};
 
 	let prefs = preferences::DesktopPreferences::from(&preferences::read());
 
