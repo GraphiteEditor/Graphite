@@ -33,6 +33,8 @@ pub(crate) struct InputState {
 	modifiers: ModifiersState,
 	pointer_position: PhysicalPosition<f64>,
 	pointer_state: PointerState,
+	/// Whether a pen's eraser end is touching.
+	pen_erases: bool,
 	/// Whether a pen has reported any pressure, so it's known to be able to.
 	pen_has_pressure: bool,
 	click_tracker: ClickTracker,
@@ -55,6 +57,7 @@ impl InputState {
 			modifiers: ModifiersState::default(),
 			pointer_position: PhysicalPosition::default(),
 			pointer_state: PointerState::Hover { route: Route::Ui },
+			pen_erases: false,
 			pen_has_pressure: false,
 			click_tracker: ClickTracker::default(),
 			shake_tracker: ShakeTracker::default(),
@@ -180,7 +183,15 @@ impl InputState {
 				self.pointer_position = *position;
 
 				let pen = match button {
-					ButtonSource::TabletTool { kind, data, .. } => Some(self.pen_state(kind, data)),
+					ButtonSource::TabletTool { kind, data, .. } => {
+						// The release still counts as the end that touched
+						if state.is_pressed() {
+							self.pen_erases = is_eraser(button);
+						}
+						let pen = self.pen_state(kind, data);
+						self.pen_erases &= state.is_pressed();
+						Some(pen)
+					}
 					_ => None,
 				};
 				let mouse_button = if is_eraser(button) { None } else { button.clone().mouse_button() };
@@ -428,7 +439,7 @@ impl InputState {
 			tilt: data.clone().tilt().map(|tilt| (f64::from(tilt.x), f64::from(tilt.y))),
 			twist: data.twist.map(f64::from),
 			tangential_pressure: data.tangential_force.map(f64::from),
-			eraser: matches!(kind, TabletToolKind::Eraser),
+			eraser: self.pen_erases || matches!(kind, TabletToolKind::Eraser),
 		}
 	}
 
@@ -744,8 +755,22 @@ mod tests {
 			button: TabletToolButton::Other(4),
 			data: TabletToolData::default(),
 		};
-		let received = process(&mut over_the_canvas(), button(500., 200., ElementState::Pressed, eraser));
-		assert!(received.editor.is_empty(), "{:?}", received.editor);
+		let erases = |received: &Received| match received.ui[..] {
+			[
+				InputEvent {
+					kind: InputEventKind::Pointer { pen: Some(pen), .. },
+					..
+				},
+			] => pen.eraser,
+			_ => panic!("{:?}", received.ui),
+		};
+		let mut state = over_the_canvas();
+		for change in [ElementState::Pressed, ElementState::Released] {
+			let received = process(&mut state, button(500., 200., change, eraser.clone()));
+			assert!(received.editor.is_empty(), "{:?}", received.editor);
+			assert!(erases(&received));
+		}
+		assert!(!state.pen_erases);
 	}
 
 	#[test]
