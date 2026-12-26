@@ -429,10 +429,13 @@ impl MessageHandler<GraphOperationMessage, GraphOperationMessageContext<'_>> for
 					return;
 				}
 
+				responses.add(DocumentMessage::AddTransaction);
+				responses.add(GraphOperationMessage::RemoveArtboardsNoTransaction);
+			}
+			GraphOperationMessage::RemoveArtboardsNoTransaction => {
 				// Each artboard becomes one plain layer in its place, so the root stack keeps this many layers
 				let root_layer_count = LayerNodeIdentifier::ROOT_PARENT.children(network_interface.document_metadata()).count();
 
-				responses.add(DocumentMessage::AddTransaction);
 				responses.add(NodeGraphMessage::DeleteNodes {
 					node_ids: network_interface.all_artboards().iter().map(|layer_node| layer_node.to_node()).collect(),
 					delete_children: false,
