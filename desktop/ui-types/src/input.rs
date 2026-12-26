@@ -29,6 +29,14 @@ impl InputEvent {
 		})
 	}
 
+	/// A key that was already held when the window gained focus, which isn't a press.
+	pub fn held_key(event: &KeyEvent) -> InputEventBuilder {
+		InputEventBuilder::new(InputEventKind::HeldKey {
+			key: event.logical_key.clone(),
+			physical_key: event.physical_key,
+		})
+	}
+
 	/// Text being composed with an input method, as Chinese, Japanese, and Korean are typed.
 	pub fn ime(event: &Ime) -> InputEventBuilder {
 		InputEventBuilder::new(InputEventKind::Ime(event.clone()))
@@ -245,6 +253,10 @@ pub enum InputEventKind {
 		location: KeyLocation,
 		text: Option<SmolStr>,
 		action: KeyAction,
+	},
+	HeldKey {
+		key: Key,
+		physical_key: PhysicalKey,
 	},
 	Ime(Ime),
 	WindowFocused(bool),

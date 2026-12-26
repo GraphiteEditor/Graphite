@@ -77,8 +77,10 @@ impl InputTranslator {
 		let keys = modifier_keys(&modifiers);
 		let new_modifiers = egui_modifiers(&modifiers);
 
-		// Windows doesn't always report the release of both keys of a pair
-		self.held_modifier_keys.retain(|(_, modifier)| keys.contains(*modifier));
+		// Windows doesn't always report the release of both keys of a pair. Keys held as the window gains focus come ahead of their modifiers.
+		if !matches!(kind, InputEventKind::HeldKey { .. }) {
+			self.held_modifier_keys.retain(|(_, modifier)| keys.contains(*modifier));
+		}
 
 		if new_modifiers != self.modifiers {
 			self.modifiers = new_modifiers;
@@ -235,8 +237,8 @@ impl InputTranslator {
 
 				let modifier = modifier_of_key(&key);
 				self.held_modifier_keys.retain(|(held, _)| *held != physical_key);
-				if down && !modifier.is_empty() {
-					self.held_modifier_keys.push((physical_key, modifier));
+				if down {
+					self.hold_modifier_key(physical_key, modifier);
 				}
 				let twin_held = self.held_modifier_keys.iter().any(|(_, held)| *held == modifier);
 
@@ -249,6 +251,10 @@ impl InputTranslator {
 					repeat,
 					modifiers: if down || twin_held { keys | modifier } else { keys - modifier },
 				})
+			}
+			InputEventKind::HeldKey { key, physical_key } => {
+				self.hold_modifier_key(physical_key, modifier_of_key(&key));
+				None
 			}
 			InputEventKind::Ime(event) => {
 				self.events.extend(ime_event(event).map(Event::Ime));
@@ -273,6 +279,13 @@ impl InputTranslator {
 				};
 				None
 			}
+		}
+	}
+
+	fn hold_modifier_key(&mut self, physical_key: PhysicalKey, modifier: ModifierKeys) {
+		let held = (physical_key, modifier);
+		if !modifier.is_empty() && !self.held_modifier_keys.contains(&held) {
+			self.held_modifier_keys.push(held);
 		}
 	}
 
@@ -425,6 +438,21 @@ mod tests {
 		let mut translator = InputTranslator::default();
 		assert_eq!(shift(&mut translator, KeyCode::ShiftLeft, KeyAction::Press, true), ModifierKeys::SHIFT);
 		assert_eq!(shift(&mut translator, KeyCode::ShiftRight, KeyAction::Press, true), ModifierKeys::SHIFT);
+		assert_eq!(shift(&mut translator, KeyCode::ShiftLeft, KeyAction::Release, true), ModifierKeys::SHIFT);
+		assert_eq!(shift(&mut translator, KeyCode::ShiftRight, KeyAction::Release, true), ModifierKeys::empty());
+	}
+
+	#[test]
+	fn keys_held_as_the_window_gains_focus_count_toward_the_last_of_the_two() {
+		let mut translator = InputTranslator::default();
+		for code in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
+			let kind = InputEventKind::HeldKey {
+				key: Key::Named(NamedKey::Shift),
+				physical_key: PhysicalKey::Code(code),
+			};
+			let modifiers = Modifiers::default();
+			assert!(translator.translate(InputEvent { kind, modifiers }, 1.).is_none());
+		}
 		assert_eq!(shift(&mut translator, KeyCode::ShiftLeft, KeyAction::Release, true), ModifierKeys::SHIFT);
 		assert_eq!(shift(&mut translator, KeyCode::ShiftRight, KeyAction::Release, true), ModifierKeys::empty());
 	}

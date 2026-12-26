@@ -85,8 +85,8 @@ pub(crate) fn process(state: &mut InputState, browser: &Browser, event: &InputEv
 				}
 			}
 		}
-		// Input methods, the window's focus, and drops aren't passed on to the browser
-		InputEventKind::Ime(_) | InputEventKind::WindowFocused(_) | InputEventKind::Drag(_) => {}
+		// Held keys, input methods, the window's focus, and drops aren't passed on to the browser
+		InputEventKind::HeldKey { .. } | InputEventKind::Ime(_) | InputEventKind::WindowFocused(_) | InputEventKind::Drag(_) => {}
 		InputEventKind::Key {
 			key,
 			key_without_modifiers,

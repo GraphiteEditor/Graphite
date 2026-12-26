@@ -378,10 +378,10 @@ impl InputState {
 			WindowEvent::Focused(focused) => ui_callback(InputEvent::window_focused(*focused).modifiers(self.modifiers).build()),
 			// Winit makes up a press of each key that's already held when the window gains focus, like the Enter that closed a file dialog
 			WindowEvent::KeyboardInput {
-				event: KeyEvent { state: ElementState::Pressed, .. },
+				event: event @ KeyEvent { state: ElementState::Pressed, .. },
 				is_synthetic: true,
 				..
-			} => {}
+			} => ui_callback(InputEvent::held_key(event).modifiers(self.modifiers).build()),
 			WindowEvent::KeyboardInput { event, .. } => ui_callback(InputEvent::key(event).modifiers(self.modifiers).build()),
 			_ => {}
 		}
@@ -903,7 +903,10 @@ mod tests {
 			},
 			is_synthetic,
 		};
-		let passed_on = |state, is_synthetic| !process(&mut over_the_canvas(), escape(state, is_synthetic)).ui.is_empty();
+		let passed_on = |state, is_synthetic| {
+			let received = process(&mut over_the_canvas(), escape(state, is_synthetic));
+			received.ui.iter().any(|input| matches!(input.kind, InputEventKind::Key { .. }))
+		};
 		assert!(!passed_on(ElementState::Pressed, true));
 		assert!(passed_on(ElementState::Released, true));
 		assert!(passed_on(ElementState::Pressed, false));
