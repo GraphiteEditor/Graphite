@@ -1028,3 +1028,24 @@ fn undo_in_a_text_field_does_not_bring_back_the_text_of_the_layer_edited_before(
 	harness.run();
 	assert!(harness.state().commands.is_empty(), "{:?}", harness.state().commands);
 }
+
+#[test]
+fn undo_in_a_text_field_passes_over_caret_moves() {
+	let mut harness = row(vec![TextInput::new("Lake").tooltip_label("Name").widget_instance()]);
+	harness.get_by_role(Role::TextInput).click();
+	harness.run();
+	harness.get_by_role(Role::TextInput).type_text("River");
+	harness.run();
+
+	// Each step becomes one to undo after resting for a second
+	harness.run_steps(6);
+	for caret_key in [Key::Home, Key::ArrowRight, Key::End] {
+		harness.key_press(caret_key);
+		harness.run_steps(6);
+	}
+
+	undo(&mut harness);
+	harness.key_press(Key::Enter);
+	harness.run();
+	assert!(harness.state().commands.is_empty(), "back to the text before typing: {:?}", harness.state().commands);
+}

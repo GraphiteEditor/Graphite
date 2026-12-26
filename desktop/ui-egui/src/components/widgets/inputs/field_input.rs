@@ -341,6 +341,7 @@ impl<'a> FieldInput<'a> {
 			if let Some(padding) = padding {
 				select_from_padding(ui, &padding, edit_id, &mut edit_output);
 			}
+			text_editing::keep_caret_moves_out_of_undo(ui, edit_id, &state.text);
 			report_selection(ui.ctx(), edit_output.cursor_range, &state.text);
 			name(edit_output.response.response, &props);
 		} else {
@@ -504,6 +505,7 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 			.layouter(&mut layouter)
 			.event_filter(FIELD_EVENT_FILTER)
 			.show(ui);
+		text_editing::keep_caret_moves_out_of_undo(ui, edit_id, &state.text);
 		report_selection(ui.ctx(), edit_output.cursor_range, &state.text);
 		// Text that can't be edited has nothing to undo, and it can be long enough for copies of it to add up
 		if props.disabled {

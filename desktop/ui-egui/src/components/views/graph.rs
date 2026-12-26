@@ -368,6 +368,7 @@ fn show_name_field(ui: &mut Ui, cx: &mut Cx, state: &mut State, id: Id, viewport
 		.event_filter(field_input::FIELD_EVENT_FILTER)
 		.return_key(None)
 		.show(&mut edit_ui);
+	text_editing::keep_caret_moves_out_of_undo(ui, edit_id, &field.text);
 	field_input::report_selection(ui.ctx(), output.cursor_range, &field.text);
 	if output.response.changed() {
 		ui.ctx().request_discard("The name field is as wide as its text");
