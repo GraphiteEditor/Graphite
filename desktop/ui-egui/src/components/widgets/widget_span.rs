@@ -309,6 +309,7 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 	match &*instance.widget {
 		Widget::CheckboxInput(props) => {
 			if place(ui, rect, |ui| ui.add(inputs::checkbox_input::CheckboxInput::new(id, props))).changed() {
+				focus_if_in_dialog(ui, target, id);
 				widget.commit_and_update(cx, json!(props.mixed || !props.checked), true);
 			}
 		}
@@ -463,6 +464,7 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 			});
 			let dragged_out = props.drags_out && !props.disabled && drag_out::offer(ui, &output.response, || widget.commit_and_update_command(json!([]), true));
 			if output.response.clicked() && props.menu_list_children.is_empty() && !dragged_out {
+				focus_if_in_dialog(ui, target, id);
 				widget.commit_and_update(cx, json!([]), true);
 			}
 			if let Some(path) = output.selected_entry_value_path {
@@ -489,6 +491,13 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 				ui.add(text_label::TextLabel::new(id, props).ellipsis(matches!(style.class, SpanClass::Ellipsis | SpanClass::StatusBarInfo)))
 			});
 		}
+	}
+}
+
+/// Gives what was clicked in a dialog the focus, as browsers do, so the keyboard can press it again. Elsewhere, keys go to the editor.
+fn focus_if_in_dialog(ui: &Ui, target: LayoutTarget, id: Id) {
+	if matches!(target, LayoutTarget::DialogColumn1 | LayoutTarget::DialogColumn2 | LayoutTarget::DialogButtons) {
+		ui.memory_mut(|memory| memory.request_focus(id));
 	}
 }
 

@@ -7,7 +7,7 @@ use crate::theme::{self, *};
 use egui::class::{Classes, HasClasses};
 use egui::emath::GuiRounding;
 use egui::widget_style::{AtomLayoutStyle, StyleArgs, TextVisuals, WidgetState, WidgetStyle};
-use egui::{Align2, Atom, Color32, ContainerAtom, Frame, Id, IdSalt, Rect, Response, Role, Sense, TextWrapMode, Ui, Vec2, Widget, WidgetInfo, vec2};
+use egui::{Align2, Atom, Color32, ContainerAtom, Frame, Id, IdSalt, Key, PointerButton, Rect, Response, Role, Sense, TextWrapMode, Ui, Vec2, Widget, WidgetInfo, vec2};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{CheckboxId, CheckboxInput as Props};
 
 const CHECKBOX_SIZE: f32 = 16.;
@@ -144,7 +144,10 @@ impl Widget for CheckboxInput<'_> {
 			icon_label::paint(ui, display_icon(props), icon, style.layout.text_style.color, props.disabled);
 		}
 
-		if !props.disabled && (response.clicked() || label.clicked) {
+		// Browsers press a focused button with Space or Enter, but a checkbox with only Space
+		let entered = response.has_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+		let clicked = response.clicked_by(PointerButton::Primary) || (response.clicked() && !entered);
+		if !props.disabled && (clicked || label.clicked) {
 			response.mark_changed();
 		}
 		response.widget_info(|| WidgetInfo::selected(Role::CheckBox, !props.disabled, props.checked, &props.tooltip_label));

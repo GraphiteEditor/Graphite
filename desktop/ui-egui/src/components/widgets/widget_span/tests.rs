@@ -11,7 +11,7 @@ use graphite_editor::messages::layout::utility_types::layout_widget::{DiffUpdate
 use graphite_editor::messages::layout::utility_types::menu_search::MenuSearchResult;
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::{BreadcrumbTrailButtons, IconButton, PopoverButton, RibbonButton, RibbonPanel, TextButton};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{
-	CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextAreaInput, TextInput,
+	CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextInput,
 };
 use graphite_editor::messages::layout::utility_types::widgets::label_widgets::TextLabel;
 use graphite_editor::messages::prelude::Message;
@@ -26,6 +26,10 @@ struct Row {
 }
 
 fn row<'a>(widgets: Vec<WidgetInstance>) -> Harness<'a, Row> {
+	row_in(TARGET, widgets)
+}
+
+fn row_in<'a>(target: LayoutTarget, widgets: Vec<WidgetInstance>) -> Harness<'a, Row> {
 	Harness::builder()
 		.with_size(vec2(600., 300.))
 		.with_context_setup(|ctx| {
@@ -33,12 +37,12 @@ fn row<'a>(widgets: Vec<WidgetInstance>) -> Harness<'a, Row> {
 			theme::register(ctx);
 		})
 		.build_ui_state(
-			|ui, row: &mut Row| {
+			move |ui, row: &mut Row| {
 				let mut cx = Cx {
 					stores: &mut row.stores,
 					commands: &mut row.commands,
 				};
-				show(ui, &mut cx, &row.widgets, Direction::Row, TARGET, SpanStyle::default());
+				show(ui, &mut cx, &row.widgets, Direction::Row, target, SpanStyle::default());
 			},
 			Row {
 				stores: Stores::default(),
@@ -923,4 +927,26 @@ fn the_status_bar_cuts_off_only_a_name_wider_than_its_limit() {
 		assert_eq!(elided, [cut_off], "{name}");
 		assert_eq!(width == 160., cut_off, "{name} is {width} wide");
 	}
+}
+
+#[test]
+fn keys_press_again_what_was_clicked_in_a_dialog() {
+	let presses = |target, widget: WidgetInstance, label: &str, pressed: Key| {
+		let mut harness = row_in(target, vec![widget]);
+		harness.get_by_label(label).click();
+		harness.run();
+		let clicked = harness.state().commands.len();
+		assert_eq!(clicked, 1);
+
+		key(&mut harness, pressed);
+		harness.state().commands.len() - clicked
+	};
+	let button = || TextButton::new("Apply").widget_instance();
+	let checkbox = || CheckboxInput::new(false).tooltip_label("Snap").widget_instance();
+
+	assert_eq!(presses(LayoutTarget::DialogButtons, button(), "Apply", Key::Space), 1);
+	assert_eq!(presses(LayoutTarget::DialogButtons, button(), "Apply", Key::Enter), 1);
+	assert_eq!(presses(LayoutTarget::DialogColumn1, checkbox(), "Snap", Key::Space), 1);
+	assert_eq!(presses(LayoutTarget::DialogColumn1, checkbox(), "Snap", Key::Enter), 0, "browsers toggle a checkbox with only Space");
+	assert_eq!(presses(TARGET, button(), "Apply", Key::Space), 0, "outside of a dialog");
 }
