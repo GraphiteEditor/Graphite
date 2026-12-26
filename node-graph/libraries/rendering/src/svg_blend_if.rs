@@ -6,7 +6,7 @@ use crate::renderer::{RenderParams, SvgRender};
 use core_types::uuid::generate_uuid;
 use glam::DVec2;
 use graphic_types::BlendIfChannel;
-use graphic_types::blend_if::{BlendRange, ChannelRanges, GRAY_PERCENTAGES};
+use graphic_types::blend_if::{ChannelRanges, GRAY_PERCENTAGES};
 use graphic_types::effects::spans_along_axes;
 use std::fmt::Write;
 
@@ -48,38 +48,8 @@ pub(crate) fn weight(push: &mut impl FnMut(&str, &str, &str) -> String, image: &
 }
 
 /// The `markup` of a mask's copy of what lies beneath, with the markers around each stand-in for an image the GPU renders renamed, so only the original takes the image.
-pub(crate) fn with_deferred_images_marked_for_covers(markup: &str, key: &str) -> String {
-	let markup = markup.replace(DEFERRED_IMAGE_CLOSING, DEFERRED_COVER_CLOSING);
-	let mut parts = markup.split(DEFERRED_IMAGE_OPENING);
-	let mut marked = parts.next().unwrap_or_default().to_string();
-	for part in parts {
-		// Each opening marker's ID is followed by the end of the comment, before which the key goes
-		match part.split_once("-->") {
-			Some((id, rest)) => write!(marked, "{DEFERRED_COVER_OPENING}{id}-{}-->{rest}", key.trim_start_matches('#')).unwrap(),
-			None => write!(marked, "{DEFERRED_IMAGE_OPENING}{part}").unwrap(),
-		}
-	}
-	marked
-}
-
-/// A color the `underlying` ranges, which multiply, show most strongly (in full if any color is shown in full), as a hex color.
-/// Each channel shows its levels in full in one span, and the gray rises with each channel, so the colors from every channel's lowest such level to every one's highest pass through each gray between them.
-fn key_color(underlying: &[ChannelRanges]) -> String {
-	// The span of levels each channel shows most strongly, by itself
-	let span = |range: fn(&ChannelRanges) -> &BlendRange| {
-		let shown = |level: usize| underlying.iter().map(|ranges| range(ranges).weight(level as f64 / 255.)).product::<f64>();
-		let most = (0..256).map(shown).fold(0., f64::max);
-		let levels: Vec<usize> = (0..256).filter(|&level| shown(level) >= most).collect();
-		[levels.first().copied().unwrap_or(0), levels.last().copied().unwrap_or(255)].map(|level| level as f64)
-	};
-	let spans = [span(|ranges| &ranges.red), span(|ranges| &ranges.green), span(|ranges| &ranges.blue)];
-
-	// O(256 × ranges): the colors along the way from the lowest ends to the highest, which the gray's ranges show most strongly somewhere
-	let weight = |color: [f64; 3]| underlying.iter().map(|ranges| ranges.weight(color)).product::<f64>();
-	let color_at = |step: usize| spans.map(|[low, high]| (low + (high - low) * step as f64 / 255.).round() / 255.);
-	let best = (0..256).map(color_at).fold(color_at(0), |best, color| if weight(color) > weight(best) { color } else { best });
-	let [red, green, blue] = best.map(|channel| (channel * 255.).round() as u8);
-	format!("#{red:02x}{green:02x}{blue:02x}")
+pub(crate) fn with_deferred_images_marked_for_covers(markup: &str) -> String {
+	markup.replace(DEFERRED_IMAGE_OPENING, DEFERRED_COVER_OPENING).replace(DEFERRED_IMAGE_CLOSING, DEFERRED_COVER_CLOSING)
 }
 
 /// A weight for a table, with no more digits than it needs.
@@ -131,7 +101,7 @@ pub(crate) fn underlying_mask(render: &mut SvgRender, underlying: &[ChannelRange
 
 	let copy = match copy.image {
 		true => copy.markup,
-		false => with_deferred_images_marked_for_covers(&copy.markup, &key_color(underlying)),
+		false => with_deferred_images_marked_for_covers(&copy.markup),
 	};
 
 	let (filter_id, mask_id) = (format!("blend-if-{}", generate_uuid()), format!("blend-if-mask-{}", generate_uuid()));
@@ -142,21 +112,4 @@ pub(crate) fn underlying_mask(render: &mut SvgRender, underlying: &[ChannelRange
 	.unwrap();
 
 	Some(format!("url(#{mask_id})"))
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn keys_are_colors_the_ranges_show_in_full_where_no_gray_is() {
-		// Red from 60% up and blue up to 40%, which no gray passes both of
-		let mut ranges = ChannelRanges::default();
-		(ranges.red.falloff_start, ranges.red.range_start) = (60., 60.);
-		(ranges.blue.range_end, ranges.blue.falloff_end) = (40., 40.);
-
-		let key = key_color(&[ranges]);
-		let channel = |index: usize| u8::from_str_radix(&key[1 + 2 * index..3 + 2 * index], 16).unwrap() as f64 / 255.;
-		assert_eq!(ranges.weight([channel(0), channel(1), channel(2)]), 1., "{key}");
-	}
 }

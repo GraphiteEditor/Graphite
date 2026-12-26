@@ -978,7 +978,7 @@ pub enum RenderOutputType {
 	Buffer { data: Vec<u8>, width: u32, height: u32 },
 	Svg {
 		svg: String,
-		/// The images the SVG draws to canvases, by the canvas ID their placeholders name.
+		/// The images the SVG references rather than embeds, by the ID each `href` names.
 		image_data: Vec<(u64, CanvasImage)>,
 	},
 	/// A PDF document's file contents.

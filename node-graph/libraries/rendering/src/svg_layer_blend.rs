@@ -213,11 +213,7 @@ fn blend_groups(render: &mut SvgRender, blend: &SvgLayerBlend, opacity: f32) -> 
 
 	// Copies of the layer reference it, and masks read what lies beneath from an image or a copy
 	let layer = format!(r##"<use href="#{layer_id}" />"##);
-	let beneath_in_mask = if copy.image {
-		copy.markup.clone()
-	} else {
-		with_deferred_images_marked_for_covers(&copy.markup, "#000000")
-	};
+	let beneath_in_mask = if copy.image { copy.markup.clone() } else { with_deferred_images_marked_for_covers(&copy.markup) };
 	let opaque = defs.recolor(Recolor::IDENTITY);
 	let drawn = |filter: &str, blend_mode: BlendMode, markup: &str| format!(r#"<g filter="{filter}" style="{}">{markup}</g>"#, blend_mode.render().trim());
 
