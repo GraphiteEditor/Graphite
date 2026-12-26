@@ -178,21 +178,27 @@ pub(crate) fn family(bold: bool, italic: bool) -> FontFamily {
 	}
 }
 
+macro_rules! font {
+	($path:literal) => {
+		include_bytes!(concat!("../assets/", $path))
+	};
+}
+
+/// The font of plain text, for a family to fall back on.
+pub(crate) fn regular_font() -> epaint::text::FontInsert {
+	let data = epaint::text::FontData::from_static(font!("TTF/SourceSansPro-Regular.ttf"));
+	epaint::text::FontInsert::new(REGULAR, data, Vec::new())
+}
+
 pub(crate) fn font_definitions() -> epaint::text::FontDefinitions {
 	use crate::utility_functions::woff;
 	use epaint::text::{FontData, FontDefinitions};
 	use std::sync::Arc;
 
-	macro_rules! font {
-		($path:literal) => {
-			include_bytes!(concat!("../assets/", $path))
-		};
-	}
-
 	let math = woff::decode(font!("files/stix-two-math-latin-400-normal.woff")).expect("the STIX Two Math package holds a WOFF font");
 	let mut definitions = FontDefinitions::empty();
 	for (name, data) in [
-		(REGULAR, FontData::from_static(font!("TTF/SourceSansPro-Regular.ttf"))),
+		(REGULAR, regular_font().data),
 		(FAMILY_ITALIC, FontData::from_static(font!("TTF/SourceSansPro-It.ttf"))),
 		(FAMILY_BOLD, FontData::from_static(font!("TTF/SourceSansPro-Bold.ttf"))),
 		(FAMILY_BOLD_ITALIC, FontData::from_static(font!("TTF/SourceSansPro-BoldIt.ttf"))),

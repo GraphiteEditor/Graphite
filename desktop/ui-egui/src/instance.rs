@@ -1,6 +1,7 @@
 use crate::components::editor::{self, Editor};
 use crate::components::floating_menus::context_menu;
 use crate::input::InputTranslator;
+use crate::managers::font_previews;
 use crate::managers::input::{InputManager, capture_press};
 use crate::renderer::Renderer;
 use crate::{UiCommand, UiEvent, theme};
@@ -22,6 +23,7 @@ fn context() -> Context {
 	let ctx = Context::default();
 	ctx.set_fonts(theme::font_definitions());
 	theme::register(&ctx);
+	font_previews::install(&ctx);
 	ctx.all_styles_mut(|style| {
 		style.spacing.item_spacing = egui::Vec2::ZERO;
 		style.interaction.interact_radius = 0.;

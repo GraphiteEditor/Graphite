@@ -43,7 +43,9 @@ pub(crate) struct MenuListStyle {
 	pub breadcrumb: TextVisuals,
 	pub breadcrumb_margin: Margin,
 	pub label_margin: Margin,
-	pub search_match: FontId,
+	pub search_match: TextVisuals,
+	/// Whether matched letters are thickened, for lack of a bold weight to show them in.
+	pub synthesize_bold: bool,
 	pub keyword_match: FontId,
 	pub shortcut_margin: Margin,
 	pub annotation_margin: Margin,
@@ -90,11 +92,15 @@ pub(crate) fn style(args: &StyleArgs<'_>) -> MenuListStyle {
 			..Margin::ZERO
 		},
 		label_margin: Margin::symmetric(ENTRY_LABEL_MARGIN as i8, 0),
-		search_match: if has(MONOSPACE) {
-			text_label::MONOSPACE_FONT
-		} else {
-			FontId::new(FONT_SIZE, family(true, false))
+		search_match: TextVisuals {
+			font_id: if has(MONOSPACE) {
+				text_label::MONOSPACE_FONT
+			} else {
+				FontId::new(FONT_SIZE, family(true, false))
+			},
+			color: label_color,
 		},
+		synthesize_bold: false,
 		keyword_match: FontId::new(FONT_SIZE, family(true, false)),
 		shortcut_margin: Margin {
 			left: SHORTCUT_MARGIN_LEFT as i8,
