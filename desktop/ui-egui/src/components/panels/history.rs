@@ -21,7 +21,7 @@ use egui::widget_style::WidgetState;
 use egui::{Align2, Atom, AtomExt, AtomKind, ContainerAtom, Frame, Id, IdSalt, IntoSizedResult, Rect, ScrollArea, SizedAtomKind, TextWrapMode, Ui, UiBuilder, Vec2, pos2, vec2};
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::TextButton;
 use graphite_editor::messages::layout::utility_types::widgets::label_widgets::TextLabel;
-use graphite_editor::messages::portfolio::history::utility_types::HistoryPanelState;
+use graphite_editor::messages::portfolio::history::utility_types::{HistoryPanelState, HistoryProgressRow};
 use graphite_wasm_wrapper::EditorCommand;
 use rows::{show_delta_row, show_progress_row};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -62,6 +62,8 @@ struct State {
 	next_tick: f64,
 	pointer_inside: bool,
 	retirement_due: bool,
+	/// The pending steps last asked to enter history.
+	retirement_asked: Vec<HistoryProgressRow>,
 	renaming: Option<OpenField>,
 	tagging: Option<OpenField>,
 	/// The button pressed last, which keeps its row's buttons shown until the next press.
@@ -101,6 +103,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 		next_tick: time + CLOCK_INTERVAL,
 		pointer_inside: false,
 		retirement_due: false,
+		retirement_asked: Vec::new(),
 		renaming: None,
 		tagging: None,
 		focused_button: None,
@@ -124,9 +127,16 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	if inside != state.pointer_inside {
 		state.pointer_inside = inside;
 		state.retirement_due = inside;
+		state.retirement_asked.clear();
 	}
-	if state.retirement_due && pending_head {
+
+	// The editor ignores this partway through an edit, so it's asked again when the pending steps change, until there are none
+	if !pending_head && !state.retirement_asked.is_empty() {
 		state.retirement_due = false;
+		state.retirement_asked.clear();
+	}
+	if state.retirement_due && pending_head && state.retirement_asked != history.progress {
+		state.retirement_asked.clone_from(&history.progress);
 		cx.send(EditorCommand::RetirePendingHistory {});
 	}
 
@@ -258,7 +268,7 @@ mod tests {
 	use egui::{CursorIcon, Pos2};
 	use egui_kittest::Harness;
 	use egui_kittest::kittest::Queryable;
-	use graphite_editor::messages::portfolio::history::utility_types::{HistoryProgressRow, HistoryRow};
+	use graphite_editor::messages::portfolio::history::utility_types::HistoryRow;
 	use graphite_editor::messages::prelude::Message;
 
 	const PANEL: Rect = Rect::from_min_max(pos2(100., 0.), pos2(400., 200.));
@@ -292,9 +302,9 @@ mod tests {
 			)
 	}
 
-	fn pending_step() -> HistoryProgressRow {
+	fn pending_step(label: &str) -> HistoryProgressRow {
 		HistoryProgressRow {
-			label: "Move Layer".to_string(),
+			label: label.to_string(),
 			author: String::new(),
 			anonymous: false,
 			mine: true,
@@ -376,13 +386,35 @@ mod tests {
 	}
 
 	#[test]
+	fn pending_steps_are_asked_to_enter_history_again_only_when_they_change_until_they_have() {
+		let retired = Message::from(EditorCommand::RetirePendingHistory {});
+		let mut harness = history();
+		let mut asked_with = |progress: Vec<HistoryProgressRow>| {
+			harness.state_mut().commands.clear();
+			harness.state_mut().stores.history.state.progress = progress;
+			harness.hover_at(PANEL.center());
+			harness.step();
+			harness.step();
+			harness.state().commands.clone()
+		};
+
+		let earlier = pending_step("Move Layer");
+		assert_eq!(asked_with(vec![earlier.clone()]), [retired.clone()], "entered");
+		assert!(asked_with(vec![earlier.clone()]).is_empty(), "ignored since an edit is underway");
+		assert_eq!(asked_with(vec![pending_step("Draw Spline"), earlier]), [retired], "the edit ended");
+
+		assert!(asked_with(Vec::new()).is_empty(), "entered history");
+		assert!(asked_with(vec![pending_step("Nudge Layer")]).is_empty(), "made while the pointer was already inside");
+	}
+
+	#[test]
 	fn a_step_made_by_a_drag_released_over_the_panel_enters_history_once_it_is_listed() {
 		let mut harness = history();
 		harness.hover_at(CANVAS);
 		harness.drag_at(CANVAS);
 		harness.hover_at(PANEL.center());
 		harness.step();
-		harness.state_mut().stores.history.state.progress = vec![pending_step()];
+		harness.state_mut().stores.history.state.progress = vec![pending_step("Move Layer")];
 		harness.step();
 		assert!(harness.state().commands.is_empty(), "mid-drag");
 
@@ -396,7 +428,7 @@ mod tests {
 		harness.step();
 		assert!(harness.state().commands.is_empty(), "nothing is listed yet");
 
-		harness.state_mut().stores.history.state.progress = vec![pending_step()];
+		harness.state_mut().stores.history.state.progress = vec![pending_step("Move Layer")];
 		harness.step();
 		harness.step();
 		assert_eq!(harness.state().commands, [Message::from(EditorCommand::RetirePendingHistory {})]);
