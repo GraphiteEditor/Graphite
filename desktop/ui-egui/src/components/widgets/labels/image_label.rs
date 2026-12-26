@@ -10,6 +10,7 @@ use egui::epaint::RectShape;
 use egui::widget_style::{StyleArgs, WidgetState, WidgetStyle};
 use egui::{Color32, ColorImage, CornerRadius, Id, Rect, Response, Role, Sense, Shape, TextureHandle, TextureOptions, Ui, Vec2, Widget, WidgetInfo, pos2, vec2};
 use graphite_editor::messages::layout::utility_types::widgets::label_widgets::ImageLabel as Props;
+use image::{ColorType, DynamicImage, ImageBuffer, ImageDecoder, ImageReader, ImageResult, Rgba, imageops};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -49,7 +50,7 @@ fn url_bytes(url: &str) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn dimensions(bytes: &[u8]) -> Option<(f32, f32)> {
-	let (width, height) = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
+	let (width, height) = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
 	Some((width as f32, height as f32))
 }
 
@@ -78,6 +79,53 @@ pub(crate) fn displayed_size(natural: Option<(f32, f32)>, width: &Option<String>
 	}
 }
 
+/// The size scaled down, keeping its proportions, until its longer side fits within the largest side.
+fn size_within([width, height]: [usize; 2], largest_side: usize) -> [usize; 2] {
+	let longer_side = width.max(height);
+	if longer_side <= largest_side {
+		return [width, height];
+	}
+
+	[width, height].map(|side| (side * largest_side / longer_side).max(1))
+}
+
+fn scaled_down(image: &ColorImage, [width, height]: [usize; 2]) -> ColorImage {
+	let source = ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(image.width() as u32, image.height() as u32, bytemuck::cast_slice(&image.pixels));
+	let Some(source) = source else { return ColorImage::filled([width, height], Color32::TRANSPARENT) };
+
+	ColorImage::from_rgba_premultiplied([width, height], &imageops::thumbnail(&source, width as u32, height as u32))
+}
+
+/// Decodes an image and scales it down to within the largest side.
+fn decode(bytes: &[u8], largest_side: usize) -> ImageResult<ColorImage> {
+	let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+
+	// The images shown are Graphite's own, which may be larger than the default limit allows
+	reader.no_limits();
+
+	let decoder = reader.into_decoder()?;
+	let (width, height) = decoder.dimensions();
+	let size = [width as usize, height as usize];
+
+	let pixels = if decoder.color_type() == ColorType::Rgba8 {
+		// Decoded and premultiplied in place to hold only one copy of a large image
+		let mut pixels = vec![Color32::TRANSPARENT; size[0] * size[1]];
+		decoder.read_image(bytemuck::cast_slice_mut(&mut pixels))?;
+		for pixel in &mut pixels {
+			let [r, g, b, a] = pixel.to_array();
+			*pixel = Color32::from_rgba_unmultiplied(r, g, b, a);
+		}
+		pixels
+	} else {
+		let image = DynamicImage::from_decoder(decoder)?.into_rgba8();
+		image.pixels().map(|&Rgba([r, g, b, a])| Color32::from_rgba_unmultiplied(r, g, b, a)).collect()
+	};
+	let image = ColorImage::new(size, pixels);
+
+	let shown_size = size_within(size, largest_side);
+	Ok(if shown_size == size { image } else { scaled_down(&image, shown_size) })
+}
+
 pub(crate) fn texture(ui: &Ui, name: &str, bytes: impl FnOnce() -> Option<Cow<'static, [u8]>>) -> Option<TextureHandle> {
 	let ctx = ui.ctx();
 	let cache_id = Id::unique("image_cache");
@@ -96,12 +144,9 @@ pub(crate) fn texture(ui: &Ui, name: &str, bytes: impl FnOnce() -> Option<Cow<'s
 	}
 
 	let label: String = name.chars().take(64).collect();
-	let texture = bytes().and_then(|bytes| match image::load_from_memory(&bytes) {
-		Ok(image) => {
-			let image = image.to_rgba8();
-			let size = [image.width() as usize, image.height() as usize];
-			Some(ctx.load_texture(label, ColorImage::from_rgba_unmultiplied(size, image.as_raw()), TextureOptions::LINEAR))
-		}
+	let largest_side = ctx.input(|input| input.max_texture_side);
+	let texture = bytes().and_then(|bytes| match decode(&bytes, largest_side) {
+		Ok(image) => Some(ctx.load_texture(label, image, TextureOptions::LINEAR)),
 		Err(error) => {
 			tracing::warn!("Failed to decode an image: {error}");
 			None
@@ -158,5 +203,41 @@ impl Widget for ImageLabel<'_> {
 		let response = ui.interact(rect, id, Sense::hover());
 		response.widget_info(|| WidgetInfo::labeled(Role::Image, true, &label.tooltip_label));
 		response.on_hover_tooltip(|| TooltipContent::new(&label.tooltip_label, &label.tooltip_description, &label.tooltip_shortcut))
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use image::{GrayImage, ImageFormat, Luma, RgbaImage};
+
+	fn png(image: impl Into<DynamicImage>) -> Vec<u8> {
+		let mut bytes = Cursor::new(Vec::new());
+		image.into().write_to(&mut bytes, ImageFormat::Png).unwrap();
+		bytes.into_inner()
+	}
+
+	#[test]
+	fn an_image_is_decoded_premultiplied_whether_or_not_it_has_color_and_alpha() {
+		let translucent = png(RgbaImage::from_pixel(3, 2, Rgba([255, 0, 0, 128])));
+		let image = decode(&translucent, 100).unwrap();
+		assert_eq!(image.size, [3, 2]);
+		assert!(image.pixels.iter().all(|&pixel| pixel == Color32::from_rgba_unmultiplied(255, 0, 0, 128)));
+
+		let gray = png(GrayImage::from_pixel(3, 2, Luma([90])));
+		assert_eq!(decode(&gray, 100).unwrap().pixels, [Color32::from_gray(90); 6]);
+	}
+
+	#[test]
+	fn an_image_with_a_side_past_the_largest_is_scaled_down_in_proportion() {
+		assert_eq!(size_within([100, 40], 100), [100, 40]);
+		assert_eq!(size_within([20_000, 500], 16_384), [16_384, 409]);
+		assert_eq!(size_within([500, 20_000], 16_384), [409, 16_384]);
+		assert_eq!(size_within([20_000, 1], 16_384), [16_384, 1]);
+
+		let halves = RgbaImage::from_fn(40, 20, |x, _| if x < 20 { Rgba([255, 0, 0, 255]) } else { Rgba([0, 0, 255, 255]) });
+		let image = decode(&png(halves), 10).unwrap();
+		assert_eq!(image.size, [10, 5]);
+		assert_eq!((image.pixels[0], image.pixels[9]), (Color32::RED, Color32::BLUE));
 	}
 }
