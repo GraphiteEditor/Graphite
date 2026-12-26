@@ -436,9 +436,12 @@ fn put_caret_at_end(ui: &Ui, edit_id: Id, text: &str) {
 fn select_from_padding(ui: &Ui, padding: &Response, edit_id: Id, output: &mut TextEditOutput) {
 	let Some(pointer) = padding.interact_pointer_pos() else { return };
 
+	let selected_before = output.state.cursor.char_range();
 	let cursor = output.galley.cursor_from_pos(pointer - output.galley_pos);
 	if output.state.cursor.pointer_interaction(ui, padding, cursor, &output.galley, padding.dragged()) {
 		TextEdit::store_state(ui.ctx(), edit_id, output.state.clone());
+	}
+	if output.state.cursor.char_range() != selected_before {
 		ui.ctx().request_repaint();
 	}
 }
