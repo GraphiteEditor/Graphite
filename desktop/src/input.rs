@@ -139,19 +139,7 @@ impl InputState {
 					PointerSource::TabletTool { kind, data } => Some(pen_state(kind, data)),
 					_ => None,
 				};
-				let route = match self.pointer_state {
-					PointerState::Hover { .. } => {
-						let next = self.route(*position);
-						self.pointer_state = PointerState::Hover { route: next };
-						next
-					}
-					PointerState::Stroke { route, .. } => route,
-					PointerState::Locked { keys, route: resume, .. } => match keys.is_empty() {
-						true => Route::Ui,
-						false => resume,
-					},
-				};
-				match route {
+				match self.route_of_move(*position) {
 					Route::Ui => ui_callback(InputEvent::pointer().position(*position).moved().pen(pen).modifiers(self.modifiers).build()),
 					Route::Editor => {
 						if !self.pointer_locked() {
@@ -172,7 +160,13 @@ impl InputState {
 			}
 			WindowEvent::PointerEntered { position, .. } => {
 				self.pointer_position = *position;
-				ui_callback(InputEvent::pointer().position(*position).entered().modifiers(self.modifiers).build())
+
+				// Pens and fingers enter as they press, which the editor is told of directly, so what the UI makes of the entering would arrive after the press
+				let entered = InputEvent::pointer().position(*position).entered().modifiers(self.modifiers);
+				match self.route_of_move(*position) {
+					Route::Ui => ui_callback(entered.build()),
+					Route::Editor => ui_callback(entered.observe_only().build()),
+				}
 			}
 			WindowEvent::PointerLeft { position: Some(position), .. } => {
 				self.pointer_position = *position;
@@ -406,6 +400,22 @@ impl InputState {
 		if self.ui_captures(position) { Route::Ui } else { Route::Editor }
 	}
 
+	/// Where a move to this position goes, which hovering then goes on with.
+	fn route_of_move(&mut self, position: PhysicalPosition<f64>) -> Route {
+		match self.pointer_state {
+			PointerState::Hover { .. } => {
+				let route = self.route(position);
+				self.pointer_state = PointerState::Hover { route };
+				route
+			}
+			PointerState::Stroke { route, .. } => route,
+			PointerState::Locked { keys, route: resume, .. } => match keys.is_empty() {
+				true => Route::Ui,
+				false => resume,
+			},
+		}
+	}
+
 	fn pointer_keys(&self) -> MouseKeys {
 		match self.pointer_state {
 			PointerState::Hover { .. } => MouseKeys::empty(),
@@ -627,7 +637,7 @@ mod tests {
 	use super::*;
 	use graphite_desktop_ui_types::{InputEventKind, PointerAction};
 	use winit::dpi::PhysicalSize;
-	use winit::event::{Force, TabletToolButton};
+	use winit::event::{FingerId, Force, PointerKind, TabletToolButton};
 
 	#[derive(Default)]
 	struct Received {
@@ -736,6 +746,19 @@ mod tests {
 			"{:?}",
 			received.ui
 		);
+	}
+
+	#[test]
+	fn a_finger_touching_the_canvas_enters_it_without_the_ui_moving_the_editors_pointer() {
+		let entered = |x: f64, y: f64| WindowEvent::PointerEntered {
+			device_id: None,
+			position: PhysicalPosition::new(x, y),
+			primary: true,
+			kind: PointerKind::Touch(FingerId::from_raw(1)),
+		};
+		let observe_only = |received: Received| received.ui.iter().map(|input| input.modifiers.num_lock).collect::<Vec<_>>();
+		assert_eq!(observe_only(process(&mut over_the_canvas(), entered(500., 200.))), [true]);
+		assert_eq!(observe_only(process(&mut over_the_canvas(), entered(500., 50.))), [false], "above the canvas");
 	}
 
 	#[test]
