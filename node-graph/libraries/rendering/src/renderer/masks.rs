@@ -175,7 +175,6 @@ pub(super) fn write_endless_content_mask(render: &mut SvgRender, effects: &Effec
 	// The mask graphics' markup lies in the document, where the maps and images of their own effects reach it
 	let live_params = RenderParams {
 		inherited_appearance: None,
-		embeds_images: true,
 		..render_params.clone()
 	};
 	let mut rows = Vec::new();

@@ -11,10 +11,14 @@ use graphic_types::vector_types::vector::style::{StrokeCap, StrokeJoin};
 use graphic_types::vector_types::{Gradient, GradientForm, GradientSpace, GradientSpread};
 use graphic_types::{Appearance, Cover, Coverage, EffectOperation, Effects, Graphic, Vector};
 use kurbo::{BezPath, Point, Shape};
-use svg_convert::{Error, Options, convert};
+use svg_convert::{Error, Options, Resolvers, convert};
 
 fn converted(content: &str) -> Result<List<Graphic>, Error> {
-	convert(&format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">{content}</svg>"#), &Options::default())
+	convert(
+		&format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">{content}</svg>"#),
+		&Options::default(),
+		&Resolvers::default(),
+	)
 }
 
 fn appearance_of(content: &List<Graphic>) -> Option<&Appearance> {
@@ -66,11 +70,15 @@ fn a_group_item_carries_its_blend_mode_unless_it_is_plus_lighter() -> Result<(),
 
 #[test]
 fn text_becomes_a_group_of_glyph_outlines_when_its_font_is_given() -> Result<(), Error> {
-	let mut options = Options::default();
-	options.fontdb_mut().load_font_data(include_bytes!("../../../nodes/text/src/source-sans-pro-regular.ttf").to_vec());
+	let font = usvg::FontdbResolver::new(|| {
+		let mut database = usvg::fontdb::Database::new();
+		database.load_font_data(include_bytes!("../../../nodes/text/src/source-sans-pro-regular.ttf").to_vec());
+		database
+	});
 	let content = convert(
 		r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><text x="2" y="15" font-family="Source Sans Pro" font-size="12">Hi</text></svg>"#,
-		&options,
+		&Options::default(),
+		&Resolvers { font: &font, ..Resolvers::default() },
 	)?;
 
 	assert!(matches!(content.element(0), Some(Graphic::GraphicList(glyphs)) if matches!(glyphs.element(0), Some(Graphic::VectorList(_)))));
@@ -409,5 +417,5 @@ fn a_pattern_needing_too_many_tiles_leaves_the_fill_unpainted() -> Result<(), Er
 
 #[test]
 fn malformed_input_is_an_error() {
-	assert!(convert("<svg", &Options::default()).is_err());
+	assert!(convert("<svg", &Options::default(), &Resolvers::default()).is_err());
 }

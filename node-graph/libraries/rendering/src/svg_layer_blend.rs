@@ -12,7 +12,7 @@
 
 use crate::renderer::{RenderParams, SvgRender, SvgSegment};
 use crate::svg_backdrop::BackdropCopy;
-use crate::svg_blend_if::with_unreadable_covered;
+use crate::svg_blend_if::with_deferred_images_marked_for_covers;
 use core_types::blending::{BlendMode, layer_fill_shown};
 use core_types::uuid::generate_uuid;
 use glam::DVec2;
@@ -34,7 +34,7 @@ impl SvgLayerBlend {
 	pub(crate) fn new(render: &mut SvgRender, render_params: &RenderParams, blend_mode: BlendMode, region: [DVec2; 2], fill: f64) -> Self {
 		Self {
 			blend_mode,
-			copy: render.backdrop_copy(render_params, region, 0., true),
+			copy: render.backdrop_copy(render_params, region, 0.),
 			region,
 			fill,
 		}
@@ -211,9 +211,13 @@ fn blend_groups(render: &mut SvgRender, blend: &SvgLayerBlend, opacity: f32) -> 
 		recolors: Vec::new(),
 	};
 
-	// Copies of the layer reference it, and masks read what lies beneath from an image or a copy covering what they can't draw
+	// Copies of the layer reference it, and masks read what lies beneath from an image or a copy
 	let layer = format!(r##"<use href="#{layer_id}" />"##);
-	let beneath_in_mask = if copy.image { copy.markup.clone() } else { with_unreadable_covered(&copy.markup, "#000000") };
+	let beneath_in_mask = if copy.image {
+		copy.markup.clone()
+	} else {
+		with_deferred_images_marked_for_covers(&copy.markup, "#000000")
+	};
 	let opaque = defs.recolor(Recolor::IDENTITY);
 	let drawn = |filter: &str, blend_mode: BlendMode, markup: &str| format!(r#"<g filter="{filter}" style="{}">{markup}</g>"#, blend_mode.render().trim());
 
