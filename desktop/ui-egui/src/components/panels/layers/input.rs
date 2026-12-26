@@ -213,6 +213,8 @@ mod tests {
 	use graphite_wasm_wrapper::EditorCommand;
 
 	const PANEL: Rect = Rect::from_min_max(Pos2::ZERO, pos2(300., 400.));
+	const FIRST_EYE: Pos2 = pos2(16., 20.);
+	const SECOND_EYE: Pos2 = pos2(16., 53.);
 	const FIRST_ARROW: Pos2 = pos2(36., 20.);
 	const FIRST_NAME: Pos2 = pos2(100., 20.);
 	const SECOND_NAME: Pos2 = pos2(100., 53.);
@@ -400,6 +402,18 @@ mod tests {
 		editor::frame(&harness.ctx, |frame| frame.meta_held = false);
 		click(&mut harness, SECOND_NAME);
 		assert_eq!(sent(&harness, select_second()), 1);
+	}
+
+	#[test]
+	fn the_same_button_of_two_layers_has_tooltips_told_apart() {
+		let mut harness = panel("First");
+		let [first, second] = [FIRST_EYE, SECOND_EYE].map(|eye| {
+			harness.hover_at(eye);
+			harness.step();
+			editor::frame(&harness.ctx, |frame| frame.tooltip.clone()).expect("the eye has a tooltip")
+		});
+		assert_eq!(first.label, second.label);
+		assert_ne!(first, second);
 	}
 
 	fn takes_keys(harness: &Harness<Panel>) -> bool {

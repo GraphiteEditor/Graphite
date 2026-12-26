@@ -79,7 +79,7 @@ impl Instance<'_> {
 				label: tooltip.label.clone(),
 				description: marked_description(tooltip, group.argument),
 				code: signature_code(tooltip, group.argument),
-				shortcut: None,
+				..Default::default()
 			};
 			Some((documented_start, closer, content))
 		});

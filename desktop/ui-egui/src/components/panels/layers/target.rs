@@ -8,7 +8,7 @@ use egui::{Pos2, Rect};
 use graph_craft::document::NodeId;
 use graphite_editor::messages::context_menu::ContextMenuArea;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum LayerPart {
 	Row,
 	Visibility,
@@ -21,7 +21,7 @@ pub(super) enum LayerPart {
 	LayerIcon,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ChainRowPart {
 	Row,
 	Visibility,
@@ -29,7 +29,7 @@ pub(super) enum ChainRowPart {
 	Icon,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) enum Target {
 	#[default]
 	Outside,
