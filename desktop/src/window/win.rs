@@ -1,6 +1,7 @@
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 use windows::core::HSTRING;
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
@@ -26,6 +27,10 @@ impl super::NativeWindow for NativeWindowImpl {
 			let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok();
 			SetCurrentProcessExplicitAppUserModelID(&app_id).ok();
 		}
+	}
+
+	fn allow_focus_by_other_instances() {
+		let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
 	}
 
 	fn configure(attributes: WindowAttributes, _event_loop: &dyn ActiveEventLoop) -> WindowAttributes {

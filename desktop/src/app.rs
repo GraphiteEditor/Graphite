@@ -624,6 +624,11 @@ impl App {
 				tracing::error!("UI process crashed, exiting.");
 				self.exit(Some(ExitReason::Shutdown));
 			}
+			AppEvent::Focus => {
+				if let Some(window) = &self.window {
+					window.focus();
+				}
+			}
 			AppEvent::OpenFiles(paths) => {
 				// Accumulate launch documents until OpenLaunchDocuments message is received
 				if let Some(launch_documents) = &mut self.launch_documents {

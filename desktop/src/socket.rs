@@ -15,11 +15,15 @@ const CONNECT_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 // TODO: At that point this should just wrap the action, meaning all actions bindable by the user can also be accessed via the socket.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) enum Message {
+	Focus,
 	OpenFiles(Vec<std::path::PathBuf>),
 }
 
 fn handle_message(message: Message, app_event_scheduler: &AppEventScheduler) {
+	app_event_scheduler.schedule(AppEvent::Focus);
+
 	match message {
+		Message::Focus => {}
 		Message::OpenFiles(paths) => {
 			app_event_scheduler.schedule(AppEvent::OpenFiles(paths));
 		}
