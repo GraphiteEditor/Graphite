@@ -122,9 +122,10 @@ impl InputManager {
 				}
 				let in_floating_menu = frame.in_floating_menu(position);
 				let toggles_visibility = button == MouseButton::Middle && frame.middle_press_targets.iter().any(|target| target.contains(position));
+				let pressed_panel = frame.panels.iter().find(|panel| panel.body.contains(position));
 				if !in_floating_menu
 					&& !toggles_visibility
-					&& let Some(panel) = frame.panels.iter().find(|panel| panel.body.contains(position)).and_then(|panel| panel.active)
+					&& let Some(panel) = pressed_panel.and_then(|panel| panel.active_after_press(position, button))
 				{
 					send(EditorCommand::SetActivePanel { panel: format!("{panel:?}") });
 				}
@@ -563,7 +564,8 @@ mod tests {
 					panel_id: 0,
 					body,
 					tab_bar: None,
-					active: Some(PanelType::Layers),
+					panel_types: vec![PanelType::Layers],
+					active_index: 0,
 				}],
 				middle_press_targets: vec![Rect::from_min_size(Pos2::ZERO, vec2(24., 24.))],
 				..Default::default()
@@ -708,6 +710,42 @@ mod tests {
 		assert_eq!(sent("Insert", shift, true), [ClipboardMessage::PasteText.into()]);
 		assert!(sent("Insert", ModifierKeys::empty(), true).is_empty());
 		assert!(!sent("Insert", shift, false).contains(&ClipboardMessage::PasteText.into()));
+	}
+
+	#[test]
+	fn a_press_makes_active_the_panel_that_the_pressed_tab_brings_to_the_front() {
+		let activated_by = |position: Pos2, button: MouseButton| {
+			let mut frame = FrameState {
+				panels: vec![PanelBounds {
+					panel_id: 1,
+					body: Rect::from_min_size(pos2(0., 0.), vec2(200., 300.)),
+					tab_bar: Some((
+						Rect::from_min_size(pos2(0., 0.), vec2(200., 28.)),
+						vec![Rect::from_min_size(pos2(0., 0.), vec2(60., 28.)), Rect::from_min_size(pos2(61., 0.), vec2(60., 28.))],
+					)),
+					panel_types: vec![PanelType::Layers, PanelType::History],
+					active_index: 0,
+				}],
+				..Default::default()
+			};
+			let mut commands = Vec::new();
+			let pressed = Translated::PointerPressed {
+				position,
+				button,
+				buttons: mouse_key(button),
+				modifiers: ModifierKeys::empty(),
+				observe_only: false,
+			};
+			InputManager::default().handle(pressed, 0., &Stores::default(), &mut frame, &mut commands);
+			commands
+		};
+		let active = |panel: &str| -> Vec<Message> { vec![EditorCommand::SetActivePanel { panel: panel.to_string() }.into()] };
+
+		assert_eq!(activated_by(pos2(90., 14.), MouseButton::Left), active("History"), "on the other tab");
+		assert_eq!(activated_by(pos2(30., 14.), MouseButton::Left), active("Layers"), "on the front tab");
+		assert_eq!(activated_by(pos2(90., 14.), MouseButton::Right), active("Layers"), "a right press leaves the front tab in place");
+		assert_eq!(activated_by(pos2(160., 14.), MouseButton::Left), active("Layers"), "beside the tabs");
+		assert_eq!(activated_by(pos2(90., 100.), MouseButton::Left), active("Layers"), "in the panel");
 	}
 
 	const BUTTON: Rect = Rect::from_min_max(pos2(0., 0.), pos2(32., 32.));

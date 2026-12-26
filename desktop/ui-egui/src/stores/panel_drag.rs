@@ -1,4 +1,5 @@
-use egui::Rect;
+use egui::{Pos2, Rect};
+use graphite_desktop_ui_types::MouseButton;
 use graphite_editor::messages::portfolio::utility_types::{DockingSplitDirection, PanelType};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -12,7 +13,21 @@ pub(crate) struct PanelBounds {
 	pub panel_id: u64,
 	pub body: Rect,
 	pub tab_bar: Option<(Rect, Vec<Rect>)>,
-	pub active: Option<PanelType>,
+	pub panel_types: Vec<PanelType>,
+	pub active_index: usize,
+}
+
+impl PanelBounds {
+	/// The panel in front once a press is handled, since a left press on a tab brings its panel to the front.
+	pub(crate) fn active_after_press(&self, position: Pos2, button: MouseButton) -> Option<PanelType> {
+		let pressed_tab = self
+			.tab_bar
+			.as_ref()
+			.filter(|(tab_bar, _)| button == MouseButton::Left && tab_bar.contains(position))
+			.and_then(|(_, tabs)| tabs.iter().position(|tab| tab.contains(position)));
+
+		self.panel_types.get(pressed_tab.unwrap_or(self.active_index)).copied()
+	}
 }
 
 #[derive(Clone, Debug)]
