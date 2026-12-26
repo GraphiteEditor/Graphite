@@ -1,11 +1,15 @@
+use glam::DVec2;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use winit::dpi::PhysicalPosition;
-use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, TabletToolData, TabletToolKind, WindowEvent};
+use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, ScrollSource, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
 use winit::keyboard::ModifiersState;
 
-use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, SCROLL_SPEED_X, SCROLL_SPEED_Y};
+use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED};
 use crate::wrapper::messages::{EditorPointerState, InputMessage, ModifierKeys, MouseKeys, ScrollDelta};
+
+mod momentum;
+use momentum::Momentum;
 
 // Marks input event as observe-only, meaning it should not result in any input messages being send by the frontend.
 // And should instead be ignored by frontend input processing and only be used to update the UI state (hover, cursor).
@@ -28,6 +32,12 @@ pub(crate) struct InputState {
 	pointer_state: PointerState,
 	click_tracker: ClickTracker,
 	shake_tracker: ShakeTracker,
+	pinch_tracker: PinchTracker,
+	momentum: Momentum,
+	/// Where the latest scroll went, which its momentum keeps going to.
+	scroll_route: Route,
+	/// Where the latest pinch went and where the pointer was when the fingers lifted, which its momentum keeps zooming toward.
+	pinch_lifted: Option<(Route, PhysicalPosition<f64>)>,
 }
 
 impl InputState {
@@ -41,6 +51,10 @@ impl InputState {
 			pointer_state: PointerState::Hover { route: Route::Ui },
 			click_tracker: ClickTracker::default(),
 			shake_tracker: ShakeTracker::default(),
+			pinch_tracker: PinchTracker::default(),
+			momentum: Momentum::default(),
+			scroll_route: Route::Ui,
+			pinch_lifted: None,
 		}
 	}
 
@@ -106,6 +120,8 @@ impl InputState {
 	}
 
 	pub(crate) fn process(&mut self, event: &WindowEvent, mut editor_callback: impl FnMut(InputMessage), mut ui_callback: impl FnMut(InputEvent)) {
+		self.track_momentum(event);
+
 		match event {
 			WindowEvent::PointerMoved { position, source, .. } => {
 				self.pointer_position = *position;
@@ -233,11 +249,15 @@ impl InputState {
 					ElementState::Released => editor_callback(InputMessage::PointerUp { editor_mouse_state, modifier_keys }),
 				}
 			}
-			WindowEvent::MouseWheel { delta, .. } => {
-				if self.pointer_locked() || self.ui_captures(self.pointer_position) {
+			WindowEvent::MouseWheel { delta, source, .. } => {
+				let coasting = *source == ScrollSource::Momentum;
+				if !coasting {
+					self.scroll_route = if self.pointer_locked() { Route::Ui } else { self.route(self.pointer_position) };
+				}
+				if self.scroll_route == Route::Ui {
 					let input = match delta {
 						MouseScrollDelta::LineDelta(x, y) => InputEvent::pointer().scrolled_lines(f64::from(*x), f64::from(*y)),
-						MouseScrollDelta::PixelDelta(position) => InputEvent::pointer().scrolled_pixels(position.x, position.y),
+						MouseScrollDelta::PixelDelta(position) => InputEvent::pointer().scrolled_pixels(position.x, position.y, coasting),
 						_ => return,
 					};
 					ui_callback(input.modifiers(self.modifiers).build());
@@ -246,27 +266,49 @@ impl InputState {
 
 				let (x, y) = match delta {
 					MouseScrollDelta::LineDelta(x, y) => (f64::from(*x) * SCROLL_LINE_WIDTH, f64::from(*y) * SCROLL_LINE_HEIGHT),
-					MouseScrollDelta::PixelDelta(position) => (position.x, position.y),
+					MouseScrollDelta::PixelDelta(position) => {
+						let scale = self.viewport_info.as_ref().map_or(1., |viewport| viewport.scale);
+						(position.x / scale * TOUCHPAD_SCROLL_SPEED, position.y / scale * TOUCHPAD_SCROLL_SPEED)
+					}
 					_ => return,
 				};
 
-				let scroll_delta = ScrollDelta::new(-x * SCROLL_SPEED_X, -y * SCROLL_SPEED_Y, 0.);
+				let scroll_delta = ScrollDelta::new(-x, -y, 0.);
 
 				editor_callback(InputMessage::WheelScroll {
 					editor_mouse_state: EditorPointerState { scroll_delta, ..self.pointer_state() },
 					modifier_keys: self.modifier_keys(),
 				});
 			}
-			WindowEvent::PinchGesture { delta, .. } => {
-				if self.pointer_locked() || self.ui_captures(self.pointer_position) || !delta.is_normal() {
-					ui_callback(InputEvent::pointer().zoomed(*delta).modifiers(self.modifiers).build());
+			WindowEvent::PinchGesture { delta, phase, .. } => {
+				let delta = self.pinch_tracker.zoom(*delta, *phase);
+				if *phase == TouchPhase::Started {
+					self.pinch_lifted = None;
+				}
+				let under_pointer = if self.pointer_locked() { Route::Ui } else { self.route(self.pointer_position) };
+				let (route, position) = self.pinch_lifted.unwrap_or((under_pointer, self.pointer_position));
+				let coasting = self.pinch_lifted.is_some();
+				if *phase == TouchPhase::Ended {
+					self.pinch_lifted = Some((route, position));
+				}
+
+				if route == Route::Ui || !delta.is_normal() {
+					// The interface has nothing that zooms with momentum
+					if !coasting {
+						ui_callback(InputEvent::pointer().zoomed(delta).modifiers(self.modifiers).build());
+					}
 					return;
 				}
 
 				// TODO: This is a temporary solution to handle pinch gestures, we should handle pinch gestures editor-side instead.
 				let scroll_delta = ScrollDelta::new(0., -delta * PINCH_ZOOM_SPEED, 0.);
+				let editor_mouse_state = EditorPointerState {
+					editor_position: (position.x / self.scale(), position.y / self.scale()).into(),
+					scroll_delta,
+					..self.pointer_state()
+				};
 				editor_callback(InputMessage::WheelScroll {
-					editor_mouse_state: EditorPointerState { scroll_delta, ..self.pointer_state() },
+					editor_mouse_state,
 					modifier_keys: self.modifier_keys() | ModifierKeys::CONTROL,
 				});
 			}
@@ -280,6 +322,56 @@ impl InputState {
 
 	fn scale(&self) -> f64 {
 		self.viewport_info.as_ref().map_or(1., |info| info.scale)
+	}
+
+	/// Follows touchpad scrolls so they can coast once the fingers lift, and stops them when the user does something else.
+	fn track_momentum(&mut self, event: &WindowEvent) {
+		// The other platforms send the scrolls of their own momentum
+		if !cfg!(target_os = "linux") {
+			return;
+		}
+
+		match event {
+			WindowEvent::MouseWheel { source: ScrollSource::Momentum, .. } => {}
+			WindowEvent::MouseWheel {
+				delta: MouseScrollDelta::PixelDelta(delta),
+				phase,
+				source,
+				..
+			} if *phase == TouchPhase::Ended || *source == ScrollSource::Finger => {
+				let distance = DVec2::new(delta.x, delta.y) / self.pixels_per_scroll();
+				if distance != DVec2::ZERO {
+					self.momentum.fingers_moved(distance, Instant::now());
+				}
+				if *phase == TouchPhase::Ended {
+					self.momentum.fingers_lifted(Instant::now());
+				}
+			}
+			WindowEvent::MouseWheel { .. }
+			| WindowEvent::PinchGesture { .. }
+			| WindowEvent::HoldGesture { phase: TouchPhase::Started, .. }
+			| WindowEvent::PointerButton { state: ElementState::Pressed, .. }
+			| WindowEvent::ModifiersChanged(_)
+			| WindowEvent::Focused(false) => self.momentum.stop(),
+			_ => {}
+		}
+	}
+
+	/// The scroll since the last frame from a touchpad scroll that's coasting.
+	pub(crate) fn momentum_event(&mut self) -> Option<WindowEvent> {
+		let distance = self.momentum.advance(Instant::now())? * self.pixels_per_scroll();
+		Some(WindowEvent::MouseWheel {
+			device_id: None,
+			delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(distance.x, distance.y)),
+			phase: TouchPhase::Moved,
+			source: ScrollSource::Momentum,
+		})
+	}
+
+	/// The physical pixels in winit's scroll events that make up a logical pixel of scrolling.
+	fn pixels_per_scroll(&self) -> f64 {
+		let scale = self.viewport_info.as_ref().map_or(1., |viewport| viewport.scale);
+		scale / TOUCHPAD_SCROLL_SPEED
 	}
 
 	fn ui_captures(&self, position: PhysicalPosition<f64>) -> bool {
@@ -338,6 +430,30 @@ enum PointerState {
 enum Route {
 	Ui,
 	Editor,
+}
+
+/// Turns winit's pinch deltas into changes in the natural logarithm of the scale, which add up over a gesture.
+struct PinchTracker {
+	scale: f64,
+}
+
+impl Default for PinchTracker {
+	fn default() -> Self {
+		Self { scale: 1. }
+	}
+}
+
+impl PinchTracker {
+	fn zoom(&mut self, delta: f64, phase: TouchPhase) -> f64 {
+		// On Linux, the deltas are differences in the scale since the gesture began. Elsewhere, each is relative to the scale just before it.
+		if !cfg!(target_os = "linux") || phase == TouchPhase::Started {
+			self.scale = 1.;
+		}
+
+		let previous = self.scale;
+		self.scale += delta;
+		if self.scale > 0. { (self.scale / previous).ln() } else { 0. }
+	}
 }
 
 struct ViewportInfo {

@@ -1,4 +1,5 @@
 use super::{Menu, RESULT_VALUE_SEPARATOR, has_children, parents_value_path, resolve_path};
+use crate::components::layout::scroll_latch;
 use crate::stores::dropdown_menus;
 use egui::{Context, Event, Pos2, Rect, Vec2, pos2};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::MenuListEntry;
@@ -77,12 +78,16 @@ impl<'a> Menu<'a> {
 			self.hover_at_pointer(self.target_at(position), position, position);
 		}
 
-		let (delta, pointer) = ctx.input(|input| (input.smooth_scroll_delta.y, input.pointer.latest_pos()));
-		if delta != 0.
-			&& let Some(pointer) = pointer
-			&& let Some(index) = self.target_at(pointer).level
-		{
-			self.state.pointer_trail = vec![pointer];
+		let pointer = ctx.input(|input| input.pointer.latest_pos());
+		let hovered = pointer.and_then(|pointer| self.target_at(pointer).level);
+		let scrolled = (0..self.state.levels.len()).find_map(|index| {
+			// Opening another submenu in the same place shouldn't let it take over the scroll
+			let area = self.id.with(("menu-list-scroll", parents_value_path(&self.state.levels, index)));
+			let delta = scroll_latch::scroll_delta(ctx, area, hovered == Some(index)).y;
+			(delta != 0.).then_some((index, delta))
+		});
+		if let Some((index, delta)) = scrolled {
+			self.state.pointer_trail = pointer.into_iter().collect();
 			ctx.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
 
 			let level = self.level(index);

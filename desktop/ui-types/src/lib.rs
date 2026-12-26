@@ -1,7 +1,7 @@
 mod consts;
 mod input;
 
-pub use consts::{MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, SCROLL_SPEED_X, SCROLL_SPEED_Y};
+pub use consts::{MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED};
 pub use input::{InputEvent, InputEventBuilder, InputEventKind, KeyAction, Modifiers, MouseButton, PointerAction, PointerInputEventBuilder, PointerPosition, UnknownPosition};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
