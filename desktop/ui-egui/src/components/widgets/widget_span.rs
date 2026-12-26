@@ -487,9 +487,11 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 			}
 		}
 		Widget::TextLabel(props) => {
-			place(ui, rect, |ui| {
-				ui.add(text_label::TextLabel::new(id, props).ellipsis(matches!(style.class, SpanClass::Ellipsis | SpanClass::StatusBarInfo)))
-			});
+			// The paragraphs of a dialog can be copied
+			let selectable = props.multiline && matches!(target, LayoutTarget::DialogColumn1 | LayoutTarget::DialogColumn2);
+			let ellipsis = matches!(style.class, SpanClass::Ellipsis | SpanClass::StatusBarInfo);
+			let label = text_label::TextLabel::new(id, props).ellipsis(ellipsis).also_selectable(selectable);
+			place(ui, rect, |ui| ui.add(label));
 		}
 	}
 }

@@ -135,21 +135,41 @@ pub(crate) struct TextLabel<'a> {
 	id: Id,
 	props: &'a Props,
 	ellipsis: bool,
+	selectable: bool,
 }
 
 impl<'a> TextLabel<'a> {
 	pub(crate) fn new(id: Id, props: &'a Props) -> Self {
-		Self { id, props, ellipsis: false }
+		let selectable = props.selectable;
+		Self {
+			id,
+			props,
+			ellipsis: false,
+			selectable,
+		}
 	}
 
 	pub(crate) fn ellipsis(self, ellipsis: bool) -> Self {
 		Self { ellipsis, ..self }
 	}
+
+	/// Lets its text be selected even where the label itself doesn't ask for it.
+	pub(crate) fn also_selectable(self, selectable: bool) -> Self {
+		Self {
+			selectable: self.selectable || selectable,
+			..self
+		}
+	}
 }
 
 impl Widget for TextLabel<'_> {
 	fn ui(self, ui: &mut Ui) -> Response {
-		let Self { id, props: label, ellipsis } = self;
+		let Self {
+			id,
+			props: label,
+			ellipsis,
+			selectable,
+		} = self;
 		let (_, rect) = ui.allocate_space(ui.available_size());
 		let rect = widget_span::narrow_rect(rect, label.narrow && !label.multiline);
 		let width = if label.multiline {
@@ -173,8 +193,8 @@ impl Widget for TextLabel<'_> {
 		};
 
 		let color = style.text.color;
-		let response = ui.interact(rect, id, if label.selectable { Sense::click_and_drag() } else { Sense::hover() });
-		if label.selectable {
+		let response = ui.interact(rect, id, if selectable { Sense::click_and_drag() } else { Sense::hover() });
+		if selectable {
 			let mut clipped = ui.new_child(UiBuilder::new().max_rect(rect));
 			clipped.shrink_clip_rect(rect);
 			let selection = &mut clipped.visuals_mut().selection;

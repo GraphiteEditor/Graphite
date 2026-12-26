@@ -11,7 +11,7 @@ use graphite_editor::messages::layout::utility_types::layout_widget::{DiffUpdate
 use graphite_editor::messages::layout::utility_types::menu_search::MenuSearchResult;
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::{BreadcrumbTrailButtons, IconButton, PopoverButton, RibbonButton, RibbonPanel, TextButton};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{
-	CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextInput,
+	CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextAreaInput, TextInput,
 };
 use graphite_editor::messages::layout::utility_types::widgets::label_widgets::TextLabel;
 use graphite_editor::messages::prelude::Message;
@@ -949,4 +949,54 @@ fn keys_press_again_what_was_clicked_in_a_dialog() {
 	assert_eq!(presses(LayoutTarget::DialogColumn1, checkbox(), "Snap", Key::Space), 1);
 	assert_eq!(presses(LayoutTarget::DialogColumn1, checkbox(), "Snap", Key::Enter), 0, "browsers toggle a checkbox with only Space");
 	assert_eq!(presses(TARGET, button(), "Apply", Key::Space), 0, "outside of a dialog");
+}
+
+fn copy_after_dragging_over(harness: &mut Harness<Row>, rect: Rect, width: f32) -> Option<String> {
+	harness.hover_at(rect.left_top() + vec2(1., 1.));
+	harness.drag_at(rect.left_top() + vec2(1., 1.));
+	harness.hover_at(rect.left_bottom() + vec2(width, -1.));
+	harness.drop_at(rect.left_bottom() + vec2(width, -1.));
+	harness.run();
+
+	harness.event(Event::Copy);
+	harness.step();
+	harness.output().platform_output.commands.iter().find_map(|command| match command {
+		egui::OutputCommand::CopyText(text) => Some(text.clone()),
+		_ => None,
+	})
+}
+
+#[test]
+fn only_the_paragraphs_of_a_dialog_can_be_selected() {
+	let copied = |target, multiline| {
+		let mut harness = row_in(target, vec![TextLabel::new("Commit abc123").multiline(multiline).widget_instance()]);
+		harness.run();
+		let rect = harness.get_by_role(Role::Label).rect();
+		copy_after_dragging_over(&mut harness, rect, 40.)
+	};
+
+	let part = copied(LayoutTarget::DialogColumn1, true).expect("a paragraph is selectable");
+	assert!(
+		"Commit abc123".starts_with(&part) && !part.is_empty() && part.len() < "Commit abc123".len(),
+		"only what was dragged over: {part}"
+	);
+	assert_eq!(copied(LayoutTarget::DialogColumn1, false), None);
+	assert_eq!(copied(TARGET, true), None);
+}
+
+#[test]
+fn a_disabled_text_area_can_be_selected_but_not_edited() {
+	let mut harness = row(vec![TextAreaInput::new("Raw text".to_string()).disabled(true).widget_instance()]);
+	harness.run();
+	let rect = harness.get_by_role(Role::MultilineTextInput).rect();
+	assert_eq!(copy_after_dragging_over(&mut harness, rect, rect.width() - 1.).as_deref(), Some("Raw text"));
+
+	harness.event(Event::Text("typed".into()));
+	harness.event(Event::Cut);
+	harness.run();
+	assert_eq!(harness.get_by_role(Role::MultilineTextInput).value().as_deref(), Some("Raw text"));
+
+	key(&mut harness, Key::Escape);
+	assert!(!editor::frame(&harness.ctx, |frame| frame.text_field_focused));
+	assert!(harness.state().commands.is_empty(), "nothing was edited");
 }

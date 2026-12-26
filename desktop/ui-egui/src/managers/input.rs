@@ -365,11 +365,13 @@ fn mouse_held(position: Pos2, buttons: MouseKeys, modifiers: ModifierKeys) -> Me
 }
 
 fn should_redirect_keyboard_event(name: &str, modifiers: ModifierKeys, stores: &Stores, frame: &FrameState) -> bool {
-	if stores.dialog.visible {
-		return false;
-	}
-
 	let accel = modifiers.contains(if cfg!(target_os = "macos") { ModifierKeys::META_OR_COMMAND } else { ModifierKeys::CONTROL });
+
+	// The clipboard is only reachable through the editor, so a dialog's text is copied and pasted by way of it
+	if stores.dialog.visible {
+		let other_modifiers = modifiers.intersects(ModifierKeys::SHIFT | ModifierKeys::ALT);
+		return accel && !other_modifiers && (matches!(name, "KeyX" | "KeyC") || (name == "KeyV" && frame.text_field_focused));
+	}
 
 	if accel && matches!(name, "KeyX" | "KeyC" | "KeyV") {
 		return true;
@@ -598,6 +600,31 @@ mod tests {
 		};
 		assert!(press_escape(pressing(), true).is_empty());
 		assert_eq!(press_escape(pressing(), false).len(), 1, "the editor still hears of it without a dialog");
+	}
+
+	const ACCEL: ModifierKeys = if cfg!(target_os = "macos") { ModifierKeys::META_OR_COMMAND } else { ModifierKeys::CONTROL };
+
+	fn keys_reaching_the_editor_from_a_dialog(modifiers: ModifierKeys, text_field_focused: bool) -> Vec<&'static str> {
+		let mut stores = Stores::default();
+		stores.dialog.visible = true;
+		let frame = FrameState {
+			text_field_focused,
+			..Default::default()
+		};
+
+		let keys = ["KeyA", "KeyC", "KeyV", "KeyX", "KeyZ", "Delete", "Enter"];
+		keys.into_iter().filter(|key| should_redirect_keyboard_event(key, modifiers, &stores, &frame)).collect()
+	}
+
+	#[test]
+	fn a_dialog_only_passes_on_the_clipboard_shortcuts() {
+		assert_eq!(keys_reaching_the_editor_from_a_dialog(ACCEL, true), ["KeyC", "KeyV", "KeyX"]);
+		assert_eq!(keys_reaching_the_editor_from_a_dialog(ACCEL, false), ["KeyC", "KeyX"], "there is no text field to paste into");
+		assert!(keys_reaching_the_editor_from_a_dialog(ModifierKeys::empty(), true).is_empty());
+		assert!(
+			keys_reaching_the_editor_from_a_dialog(ACCEL | ModifierKeys::SHIFT, true).is_empty(),
+			"other shortcuts that use the same keys"
+		);
 	}
 
 	const BUTTON: Rect = Rect::from_min_max(pos2(0., 0.), pos2(32., 32.));

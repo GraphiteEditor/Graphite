@@ -210,11 +210,18 @@ fn unmount_expired(ui: &Ui, cx: &mut Cx) {
 	}
 }
 
+/// A copy or cut waiting for egui to give the selected text of a label.
+pub(crate) struct SelectionRead {
+	pub cut: bool,
+	/// Whether the selected layers are meant if it turns out that no text is.
+	pub or_layers: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Editor {
 	pub stores: Stores,
 	pub commands: Vec<Message>,
-	pub selection_read: Option<bool>,
+	pub selection_read: Option<SelectionRead>,
 }
 
 impl Editor {
