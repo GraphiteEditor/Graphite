@@ -35,6 +35,7 @@ chrono = { workspace = true }
 epaint = { version = "0.37", default-features = false, features = ["bytemuck"] }
 egui = { version = "0.37", default-features = false, features = ["experimental"] }
 egui-wgpu = { version = "0.37", default-features = false }
+egui_system_font_provider = { version = "0.37", default-features = false }
 resvg = { workspace = true }
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 image = { workspace = true }

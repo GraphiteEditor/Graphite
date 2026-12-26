@@ -6,8 +6,10 @@ use crate::managers::input::{InputManager, capture_press};
 use crate::renderer::Renderer;
 use crate::{UiCommand, UiEvent, theme};
 use egui::{Context, Rect, pos2, vec2};
+use egui_system_font_provider::SystemFontProvider;
 use graphite_desktop_ui_types::MULTICLICK_TIMEOUT;
 use graphite_wasm_wrapper::EditorCommand;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -22,6 +24,8 @@ pub(crate) enum Command {
 fn context() -> Context {
 	let ctx = Context::default();
 	ctx.set_fonts(theme::font_definitions());
+	// Characters our own fonts lack, such as Chinese, Arabic, and emoji, are drawn with an installed font that has them
+	ctx.add_font_provider(Arc::new(SystemFontProvider::new()));
 	theme::register(&ctx);
 	font_previews::install(&ctx);
 	ctx.all_styles_mut(|style| {
