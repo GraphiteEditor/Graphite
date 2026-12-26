@@ -20,12 +20,22 @@ pub(crate) fn place_caret_at_end(ui: &Ui, edit_id: Id, text: &str) {
 
 /// Folds a caret move into the undo step before it, so undoing only steps through changes to the text.
 pub(crate) fn keep_caret_moves_out_of_undo(ui: &Ui, edit_id: Id, text: &str) {
-	let (any_events, time) = ui.input(|input| (!input.events.is_empty(), input.time));
-	if !any_events {
+	if !ui.memory(|memory| memory.has_focus(edit_id)) {
 		return;
 	}
 	let Some(mut edit_state) = TextEdit::load_state(ui.ctx(), edit_id) else { return };
 	let Some(range) = edit_state.cursor.char_range() else { return };
+
+	// The undo steps are copied to be looked through, so that's only done for a caret that moved
+	let caret_id = edit_id.with("latest_caret");
+	let latest_range = ui.data_mut(|data| {
+		let latest = data.get_temp::<CCursorRange>(caret_id);
+		data.insert_temp(caret_id, range);
+		latest
+	});
+	if latest_range == Some(range) {
+		return;
+	}
 
 	let present = (range, text.to_string());
 	let mut undoer = edit_state.undoer();
@@ -37,7 +47,7 @@ pub(crate) fn keep_caret_moves_out_of_undo(ui: &Ui, edit_id: Id, text: &str) {
 	if undoer.undo(&latest).is_none() {
 		undoer = Default::default();
 	}
-	undoer.feed_state(time, &present);
+	undoer.feed_state(ui.input(|input| input.time), &present);
 	undoer.add_undo(&present);
 	edit_state.set_undoer(undoer);
 }
