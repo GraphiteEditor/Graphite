@@ -1,4 +1,4 @@
-use super::{context_hash, evaluated_output};
+use super::{NodePanicked, context_hash, evaluate_node};
 use crate::messages::portfolio::document::data_panel::shareable_inspect_output;
 use glam::DVec2;
 use graph_craft::document::NodeId;
@@ -142,9 +142,11 @@ fn evaluate_value(last_evaluation: &mut Option<Evaluation>, executor: &dyn Graph
 		return evaluation.value.clone();
 	}
 
-	let output = evaluated_output(executor.evaluate(graph, source, &context)?)?;
-	// Output that can't be shared is remembered too, so it isn't evaluated again for nothing
-	let value = shareable_inspect_output(output);
+	// Output that can't be shared and panics are remembered too, so the node isn't evaluated again for nothing
+	let value = match evaluate_node(executor, graph, source, &context) {
+		Ok(output) => shareable_inspect_output(output?),
+		Err(NodePanicked) => None,
+	};
 	*last_evaluation = Some(Evaluation {
 		source,
 		context_hash,

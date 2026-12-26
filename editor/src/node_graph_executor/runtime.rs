@@ -10,7 +10,7 @@ use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::CompileError;
 use graph_craft::proto::GraphErrors;
 use graph_craft::runtime_delta::RuntimeDelta;
-use graph_executor::{DocumentOverlay, GraphExecutor, GraphHandle, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor, Wrapping};
+use graph_executor::{DocumentOverlay, GraphExecutor, GraphHandle, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor, NodeKey, Wrapping};
 use graph_ui::scene::{GraphUiScene, GraphUiSceneDelta};
 use graphene_hash::CacheHash;
 use graphene_std::application_io::{ApplicationIo, Texture};
@@ -32,6 +32,8 @@ use wgpu_executor::{VelloCanvas, VelloSceneBuilder};
 #[cfg(test)]
 mod layer_path_tests;
 mod observer;
+#[cfg(test)]
+mod panic_tests;
 mod thumbnails;
 
 /// Persistent data between graph executions. It's updated via message passing from the editor thread with [`GraphRuntimeRequest`]`.
@@ -282,9 +284,12 @@ impl NodeRuntime {
 				} => {
 					let export = self.executor.register_graph(Wrapping::Render);
 					let host = self.host_values(ResourceTable::from(&resources));
-					let compiled = self.executor.compile_document(&export, network, &overlay, &host).is_ok();
+					let compiled = compile_catching_panics(|| self.executor.compile_document(&export, network, &overlay, &host));
+					if let Err(CompileError::Message(message)) = &compiled {
+						log::error!("Failed to compile the export: {message}");
+					}
 					self.async_runtime().update_sources(&self.executor.sources());
-					if compiled {
+					if compiled.is_ok() {
 						self.exports.push((id, render_config, export));
 						self.dirty.store(true, Ordering::Release);
 					} else {
@@ -470,7 +475,7 @@ impl NodeRuntime {
 		if self.graph_ui_network_hash != Some(hash) {
 			let host = self.host_values(ResourceTable::default());
 			self.graph_ui_network_hash = Some(hash);
-			if let Err(error) = self.executor.compile(&self.graph_ui, graph_ui_network, &host) {
+			if let Err(error) = compile_catching_panics(|| self.executor.compile(&self.graph_ui, graph_ui_network, &host)) {
 				log::error!("Failed to compile the node graph: {error}");
 				self.graph_ui_texture = None;
 				return;
@@ -479,7 +484,7 @@ impl NodeRuntime {
 		}
 
 		let context = graph_ui::render_config(&config, request.render_config.clone()).into_context();
-		self.graph_ui_texture = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.execute(&self.graph_ui, context))) {
+		self.graph_ui_texture = match catch_panic(|| self.executor.execute(&self.graph_ui, context)) {
 			Ok(Ok(Poll::Final(TaggedValue::RenderOutput(RenderOutput {
 				data: RenderOutputType::Texture(frame),
 				..
@@ -494,8 +499,7 @@ impl NodeRuntime {
 				None
 			}
 			Err(payload) => {
-				let message = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str));
-				log::error!("Panicked while drawing the node graph: {}", message.unwrap_or("no message"));
+				log::error!("Panicked while drawing the node graph: {}", panic_message(payload.as_ref()));
 				None
 			}
 		};
@@ -590,7 +594,7 @@ impl NodeRuntime {
 
 	fn execute(&mut self, output: &GraphHandle, render_config: RenderConfig) -> ExecutionResult {
 		let context = render_config.into_context_with_generations(self.async_runtime().snapshot());
-		match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.execute(output, context))) {
+		match catch_panic(|| self.executor.execute(output, context)) {
 			Ok(Ok(Poll::Pending)) => ExecutionResult::Pending,
 			Ok(Ok(Poll::Partial(value))) => ExecutionResult::Partial(value),
 			Ok(Ok(Poll::Final(value))) => ExecutionResult::Value(value),
@@ -679,7 +683,7 @@ impl NodeRuntime {
 	}
 
 	#[cfg(test)]
-	pub(super) fn compiled_keys(&self, graph: &GraphHandle, network: &NodeNetwork) -> HashMap<Vec<NodeId>, graph_executor::NodeKey> {
+	pub(super) fn compiled_keys(&self, graph: &GraphHandle, network: &NodeNetwork) -> HashMap<Vec<NodeId>, NodeKey> {
 		network
 			.recursive_nodes()
 			.map(|(&id, _, mut path)| {
@@ -701,13 +705,13 @@ impl NodeRuntime {
 	fn update_network(&mut self, source: GraphSource, overlay: &DocumentOverlay) -> Result<(), String> {
 		let host = self.host_values(ResourceTable::from(&self.resources));
 		let compiled = match source {
-			GraphSource::Network(network) => self.executor.compile_document(&self.viewport, network, overlay, &host),
+			GraphSource::Network(network) => compile_catching_panics(|| self.executor.compile_document(&self.viewport, network, overlay, &host)),
 			GraphSource::Deltas(deltas) => {
 				#[cfg(test)]
 				{
 					self.delta_updates += 1;
 				}
-				self.executor.apply_deltas(&self.viewport, &deltas, overlay, &host)
+				compile_catching_panics(|| self.executor.apply_deltas(&self.viewport, &deltas, overlay, &host))
 			}
 		};
 		self.async_runtime().update_sources(&self.executor.sources());
@@ -754,6 +758,36 @@ impl ExecutionResult {
 		};
 		let TaggedValue::RenderOutput(output) = value else { return None };
 		Some(output)
+	}
+}
+
+/// Calls into the graph, giving back the payload of a panic instead of ending the runtime's thread. Panics can't be caught in Wasm, where they abort.
+fn catch_panic<T>(run: impl FnOnce() -> T) -> std::thread::Result<T> {
+	std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+}
+
+pub(super) fn panic_message(payload: &(dyn Any + Send)) -> &str {
+	payload
+		.downcast_ref::<&str>()
+		.copied()
+		.or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+		.unwrap_or("no message")
+}
+
+fn compile_catching_panics(compile: impl FnOnce() -> Result<GraphErrors, CompileError>) -> Result<GraphErrors, CompileError> {
+	catch_panic(compile).unwrap_or_else(|payload| Err(CompileError::Message(format!("Panicked while compiling: {}", panic_message(payload.as_ref())))))
+}
+
+struct NodePanicked;
+
+/// Evaluates one node apart from a run of the whole graph. After a panic this shouldn't be tried again with the same node and context, which would only panic again.
+fn evaluate_node(executor: &dyn GraphExecutor, graph: &GraphHandle, node: NodeKey, context: &Context<'static>) -> Result<Option<graphene_std::registry::Any>, NodePanicked> {
+	match catch_panic(|| executor.evaluate(graph, node, context)) {
+		Ok(poll) => Ok(poll.and_then(evaluated_output)),
+		Err(payload) => {
+			log::error!("Panicked while evaluating a node: {}", panic_message(payload.as_ref()));
+			Err(NodePanicked)
+		}
 	}
 }
 
@@ -819,7 +853,6 @@ mod tests {
 	use crate::test_utils::EditorTestUtils;
 	use glam::{DVec2, UVec2};
 	use graph_craft::document::DocumentNode;
-	use graph_executor::NodeKey;
 	use graphene_std::SourceId;
 	use graphene_std::runtime::Runtime;
 	use graphene_std::vector::style::RenderMode;

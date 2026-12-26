@@ -735,10 +735,7 @@ impl NodeGraphExecutor {
 							}
 							Err(Some(message))
 						}
-						ExecutionResult::Panic(payload) => {
-							let message = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str));
-							Err(Some(format!("Panicked: {}", message.unwrap_or("no message"))))
-						}
+						ExecutionResult::Panic(payload) => Err(Some(format!("Panicked: {}", runtime::panic_message(payload.as_ref())))),
 						// The compile response already reported why
 						ExecutionResult::Uncompiled => Err(None),
 					};
@@ -1167,10 +1164,7 @@ impl NodeGraphExecutor {
 				};
 			}
 			(ExecutionResult::Error(errors), _) => Some(errors.to_string()),
-			(ExecutionResult::Panic(payload), _) => {
-				let message = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str));
-				Some(format!("Panicked: {}", message.unwrap_or("no message")))
-			}
+			(ExecutionResult::Panic(payload), _) => Some(format!("Panicked: {}", runtime::panic_message(payload.as_ref()))),
 			(ExecutionResult::Pending | ExecutionResult::Partial(_) | ExecutionResult::Uncompiled, _) => None,
 		};
 		if let Some(message) = &failure {
