@@ -223,7 +223,14 @@ fn show_gutter(
 	let Some(state) = overrides else { return };
 	let Some(drag) = &mut state.drag else { return };
 
-	if let Some(pointer) = response.interact_pointer_pos().map(pointer_along)
+	// The pointer may have moved on in the same frame as the release that ends the drag
+	let released_at = ui.input(|input| {
+		input.events.iter().find_map(|event| match event {
+			egui::Event::PointerButton { pos, pressed: false, .. } => Some(*pos),
+			_ => None,
+		})
+	});
+	if let Some(pointer) = released_at.or(response.interact_pointer_pos()).map(pointer_along)
 		&& (drag.moved || pointer != drag.start_pointer)
 	{
 		drag.moved = true;
@@ -771,6 +778,26 @@ mod tests {
 		press_or_release(&mut harness, position, true);
 		press_or_release(&mut harness, position, false);
 		harness.step();
+		assert_eq!(panels(&harness), before);
+		assert!(harness.state().commands.is_empty());
+	}
+
+	#[test]
+	fn moving_on_after_releasing_the_gap_between_panels_leaves_their_sizes() {
+		let mut harness = split_window();
+		let (position, before) = (gap(&harness), panels(&harness));
+
+		press_or_release(&mut harness, position, true);
+		harness.input_mut().events.extend([
+			Event::PointerButton {
+				pos: position,
+				button: PointerButton::Primary,
+				pressed: false,
+				modifiers: Modifiers::NONE,
+			},
+			Event::PointerMoved(position + vec2(50., 0.)),
+		]);
+		harness.run_steps(2);
 		assert_eq!(panels(&harness), before);
 		assert!(harness.state().commands.is_empty());
 	}
