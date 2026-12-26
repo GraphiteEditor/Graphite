@@ -158,6 +158,9 @@ mod tests {
 			let mut store = TooltipStore::default();
 			store.handle(&moved(10., MouseKeys::empty()), 0.);
 			store.update(element(1), 0.);
+			store.update(element(1), SHOW_TOOLTIP_DELAY);
+			assert!(store.visible_at.is_some());
+
 			store.handle(
 				&Translated::Scrolled {
 					position: pos2(10., 10.),
@@ -167,11 +170,13 @@ mod tests {
 					buttons: MouseKeys::empty(),
 					modifiers: ModifierKeys::empty(),
 				},
-				0.,
+				1.,
 			);
-			assert_eq!(store.update(element(row), 0.), None, "the pointer hasn't moved");
-			store.handle(&moved(11., MouseKeys::empty()), 0.);
-			store.update(element(row), 0.).is_some()
+			assert_eq!(store.update(element(row), 1.), None, "the pointer hasn't moved");
+			store.handle(&moved(11., MouseKeys::empty()), 1.);
+			store.update(element(row), 1.);
+			store.update(element(row), 1. + SHOW_TOOLTIP_DELAY);
+			store.visible_at.is_some()
 		};
 		assert!(shows_after_scrolling_to(2));
 		assert!(!shows_after_scrolling_to(1));

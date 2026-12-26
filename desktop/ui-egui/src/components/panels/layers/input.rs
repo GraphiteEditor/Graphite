@@ -383,8 +383,10 @@ mod tests {
 		let mut harness = panel("First");
 		begin_rename(&mut harness);
 
-		let text = harness.get_by_role(Role::TextInput).rect();
-		click(&mut harness, text.right_center() + vec2(8., 0.));
+		let beside = harness.get_by_role(Role::TextInput).rect().right_center() + vec2(8., 0.);
+		harness.hover_at(beside);
+		harness.drag_at(beside);
+		harness.step();
 		harness.step();
 		assert!(harness.query_by_role(Role::TextInput).is_none());
 	}
