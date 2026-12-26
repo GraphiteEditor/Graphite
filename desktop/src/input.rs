@@ -284,6 +284,7 @@ impl InputState {
 
 				let scroll_delta = ScrollDelta::new(-x, -y, 0.);
 
+				ui_callback(InputEvent::pointer().scrolled_canvas().modifiers(self.modifiers).build());
 				editor_callback(InputMessage::WheelScroll {
 					editor_mouse_state: EditorPointerState { scroll_delta, ..self.pointer_state() },
 					modifier_keys: self.modifier_keys(),
@@ -316,6 +317,7 @@ impl InputState {
 					scroll_delta,
 					..self.pointer_state()
 				};
+				ui_callback(InputEvent::pointer().scrolled_canvas().modifiers(self.modifiers).build());
 				editor_callback(InputMessage::WheelScroll {
 					editor_mouse_state,
 					modifier_keys: self.modifier_keys() | ModifierKeys::CONTROL,
@@ -599,6 +601,7 @@ impl ShakeTracker {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use graphite_desktop_ui_types::{InputEventKind, PointerAction};
 	use winit::dpi::PhysicalSize;
 
 	#[derive(Default)]
@@ -642,6 +645,35 @@ mod tests {
 		let received = process(&mut behind_a_dialog, back());
 		assert!(received.editor.is_empty(), "{:?}", received.editor);
 		assert_eq!(received.ui.len(), 1);
+	}
+
+	#[test]
+	fn the_ui_only_learns_that_the_canvas_was_scrolled() {
+		let mut state = over_the_canvas();
+		let moved = WindowEvent::PointerMoved {
+			device_id: None,
+			position: PhysicalPosition::new(500., 200.),
+			primary: true,
+			source: PointerSource::Mouse,
+		};
+		process(&mut state, moved);
+		let scrolled = WindowEvent::MouseWheel {
+			device_id: None,
+			delta: MouseScrollDelta::LineDelta(0., 1.),
+			phase: TouchPhase::Moved,
+			source: ScrollSource::Wheel,
+		};
+		let received = process(&mut state, scrolled);
+		assert!(matches!(received.editor[..], [InputMessage::WheelScroll { .. }]));
+		let action = |input: &InputEvent| match input.kind {
+			InputEventKind::Pointer { action, .. } => Some(action),
+			_ => None,
+		};
+		assert!(
+			matches!(received.ui.iter().map(action).collect::<Vec<_>>()[..], [Some(PointerAction::ScrollCanvas)]),
+			"{:?}",
+			received.ui
+		);
 	}
 
 	#[test]

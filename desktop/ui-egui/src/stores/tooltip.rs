@@ -61,7 +61,7 @@ impl TooltipStore {
 	pub(crate) fn handle(&mut self, event: &Translated, time: f64) {
 		match event {
 			Translated::PointerMoved { position, buttons, .. } => self.pointer_moved(*position, !buttons.is_empty(), time),
-			Translated::PointerPressed { .. } | Translated::PointerLeft | Translated::Key { down: true, .. } | Translated::Scrolled { .. } => self.close(),
+			Translated::PointerPressed { .. } | Translated::PointerLeft | Translated::Key { down: true, .. } | Translated::Scrolled { .. } | Translated::CanvasScrolled => self.close(),
 			Translated::PointerReleased { .. } | Translated::Key { down: false, .. } => {}
 		}
 	}
@@ -180,6 +180,24 @@ mod tests {
 		};
 		assert!(shows_after_scrolling_to(2));
 		assert!(!shows_after_scrolling_to(1));
+	}
+
+	#[test]
+
+	fn scrolling_the_canvas_hides_the_tooltip_until_the_pointer_moves() {
+		let mut store = TooltipStore::default();
+		let element = |label: &str| Some(TooltipContent::new(label, "", &None));
+		store.handle(&moved(10., MouseKeys::empty()), 0.);
+		store.update(element("Node"), 0.);
+		store.update(element("Node"), SHOW_TOOLTIP_DELAY);
+		assert!(store.visible_at.is_some());
+
+		store.handle(&Translated::CanvasScrolled, 1.);
+		assert_eq!(store.visible_at, None);
+		store.retarget(1.);
+		assert_eq!(store.update(element("Other node"), 1.), None, "scrolled under the pointer");
+		store.handle(&moved(11., MouseKeys::empty()), 2.);
+		assert!(store.update(element("Other node"), 2.).is_some());
 	}
 
 	#[test]

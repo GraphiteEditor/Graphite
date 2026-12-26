@@ -220,7 +220,7 @@ impl InputManager {
 					});
 				}
 			}
-			Translated::PointerLeft => {}
+			Translated::PointerLeft | Translated::CanvasScrolled => {}
 			Translated::Scrolled {
 				position,
 				x,

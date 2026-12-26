@@ -79,6 +79,7 @@ impl ContextMenuStore {
 			| Translated::PointerReleased { .. }
 			| Translated::PointerLeft
 			| Translated::Scrolled { .. }
+			| Translated::CanvasScrolled
 			| Translated::Key { .. } => {}
 		}
 		false

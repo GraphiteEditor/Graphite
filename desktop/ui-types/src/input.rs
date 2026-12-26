@@ -108,6 +108,11 @@ impl<P: PointerPosition> PointerInputEventBuilder<P> {
 		self.finish(PointerAction::ScrollPixels { x, y, coasting })
 	}
 
+	/// A scroll or pinch that went to the canvas.
+	pub fn scrolled_canvas(self) -> InputEventBuilder {
+		self.finish(PointerAction::ScrollCanvas)
+	}
+
 	pub fn zoomed(self, delta: f64) -> InputEventBuilder {
 		self.finish(PointerAction::Zoom(delta))
 	}
@@ -249,6 +254,8 @@ pub enum PointerAction {
 		coasting: bool,
 	},
 	Zoom(f64),
+	/// The editor has been told of the scroll or pinch already, so this is only for what the UI hides during one.
+	ScrollCanvas,
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
