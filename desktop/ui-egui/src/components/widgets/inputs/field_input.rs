@@ -521,6 +521,7 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 			.event_filter(FIELD_EVENT_FILTER)
 			.show(ui);
 		text_editing::ignore_other_buttons(ui, edit_id, focused_before, &mut edit_output);
+		text_editing::scroll_to_dragged_caret(ui, &edit_output);
 		text_editing::keep_caret_moves_out_of_undo(ui, edit_id, &state.text);
 		report_selection(ui.ctx(), edit_output.cursor_range, &state.text);
 		// Text that can't be edited has nothing to undo, and it can be long enough for copies of it to add up

@@ -78,3 +78,16 @@ pub(crate) fn ignore_other_buttons(ui: &Ui, edit_id: Id, focused_before: Option<
 		ui.ctx().request_discard("The left button alone changes what's selected");
 	}
 }
+
+/// Scrolls a text area to the caret while a selection is dragged past its top or bottom edge, for as long as the pointer stays there.
+pub(crate) fn scroll_to_dragged_caret(ui: &Ui, output: &TextEditOutput) {
+	let dragged = output.response.response.dragged() && ui.input(|input| input.pointer.primary_down());
+	let Some(range) = output.state.cursor.char_range().filter(|_| dragged) else { return };
+
+	let caret = output.galley.pos_from_cursor(range.primary).translate(output.galley_pos.to_vec2());
+	let visible = ui.clip_rect().y_range();
+	if caret.min.y < visible.min || caret.max.y > visible.max {
+		ui.scroll_to_rect(caret, None);
+		ui.ctx().request_repaint();
+	}
+}

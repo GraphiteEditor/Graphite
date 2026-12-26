@@ -1108,3 +1108,17 @@ fn a_multi_line_text_field_focused_after_it_was_given_other_text_has_the_caret_a
 	harness.run();
 	assert_eq!(append(&mut harness, "s"), commit_and_update(&harness, 0, json!("Hills"), false));
 }
+
+#[test]
+fn dragging_a_selection_below_a_multi_line_text_field_scrolls_it() {
+	let lines = (1..=20).map(|line| line.to_string()).collect::<Vec<_>>().join("\n");
+	let mut harness = row(vec![TextAreaInput::new(lines).tooltip_label("Text").widget_instance()]);
+	let top = |harness: &Harness<Row>| harness.get_by_role(Role::MultilineTextInput).rect().top();
+	let unscrolled = top(&harness);
+	let start = harness.get_by_role(Role::MultilineTextInput).rect().left_top() + vec2(8., 8.);
+	harness.hover_at(start);
+	harness.drag_at(start);
+	harness.hover_at(start + vec2(0., 150.));
+	harness.run_steps(20);
+	assert!(top(&harness) < unscrolled, "{} from {unscrolled}", top(&harness));
+}
