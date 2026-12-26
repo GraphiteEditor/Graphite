@@ -2,6 +2,7 @@ use crate::consts::EYEDROPPER_PREVIEW_AREA_RESOLUTION;
 use crate::messages::frontend::utility_types::EyedropperPreviewImage;
 use crate::messages::tool::tool_messages::eyedropper_tool::PrimarySecondary;
 use glam::{IVec2, UVec2};
+use graphene_std::application_io::Texture;
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
 
@@ -14,11 +15,18 @@ pub struct ArtworkSample {
 	pub set_color_choice: Option<PrimarySecondary>,
 }
 
+/// A sample waiting to be read back from the artwork that was displayed when it was requested, which is `None` where nothing was.
+#[derive(Clone, Debug)]
+pub(super) struct QueuedSample {
+	pub sample: ArtworkSample,
+	pub artwork: Option<Texture>,
+}
+
 /// Decides which sample of the viewport artwork to read back next, with only one readback in flight at a time.
 #[derive(Debug, Default)]
 pub(super) struct ArtworkSampler {
 	/// Every sample waiting to set a color, and at most one preview, which a later request replaces.
-	queued: VecDeque<ArtworkSample>,
+	queued: VecDeque<QueuedSample>,
 	/// The pixel being previewed, sampled again whenever the artwork changes beneath it.
 	previewed_pixel: Option<UVec2>,
 	/// Upgradable for as long as a readback is in flight.
@@ -26,9 +34,9 @@ pub(super) struct ArtworkSampler {
 }
 
 impl ArtworkSampler {
-	pub fn request(&mut self, sample: ArtworkSample) {
+	pub fn request(&mut self, sample: ArtworkSample, artwork: Option<Texture>) {
 		self.drop_queued_preview();
-		self.queued.push_back(sample);
+		self.queued.push_back(QueuedSample { sample, artwork });
 
 		if sample.set_color_choice.is_none() {
 			self.previewed_pixel = Some(sample.pixel);
@@ -40,14 +48,14 @@ impl ArtworkSampler {
 		self.previewed_pixel = None;
 	}
 
-	pub fn artwork_changed(&mut self) {
+	pub fn artwork_changed(&mut self, artwork: Option<Texture>) {
 		if let Some(pixel) = self.previewed_pixel {
-			self.request(ArtworkSample { pixel, set_color_choice: None });
+			self.request(ArtworkSample { pixel, set_color_choice: None }, artwork);
 		}
 	}
 
 	/// The next sample to read back, if none is in flight, which it is until the token given with it drops.
-	pub fn start_next(&mut self) -> Option<(ArtworkSample, Arc<()>)> {
+	pub fn start_next(&mut self) -> Option<(QueuedSample, Arc<()>)> {
 		if self.in_flight.strong_count() > 0 {
 			return None;
 		}
@@ -65,7 +73,7 @@ impl ArtworkSampler {
 	}
 
 	fn drop_queued_preview(&mut self) {
-		self.queued.retain(|queued| queued.set_color_choice.is_some());
+		self.queued.retain(|queued| queued.sample.set_color_choice.is_some());
 	}
 }
 
@@ -133,18 +141,18 @@ mod tests {
 
 	/// The samples read back one after another until none is queued.
 	fn drain(sampler: &mut ArtworkSampler) -> Vec<ArtworkSample> {
-		std::iter::from_fn(|| sampler.start_next().map(|(sample, _)| sample)).collect()
+		std::iter::from_fn(|| sampler.start_next().map(|(queued, _)| queued.sample)).collect()
 	}
 
 	#[test]
 	fn previews_requested_during_a_readback_coalesce_into_the_latest() {
 		let mut sampler = ArtworkSampler::default();
-		sampler.request(preview_of(1));
+		sampler.request(preview_of(1), None);
 		let (first, in_flight) = sampler.start_next().unwrap();
-		assert_eq!(first, preview_of(1));
+		assert_eq!(first.sample, preview_of(1));
 
 		for x in 2..10 {
-			sampler.request(preview_of(x));
+			sampler.request(preview_of(x), None);
 			assert!(sampler.start_next().is_none(), "only one readback is in flight at a time");
 		}
 
@@ -157,11 +165,11 @@ mod tests {
 		let picks = [pick_of(2, PrimarySecondary::Primary), pick_of(4, PrimarySecondary::Secondary)];
 
 		let mut sampler = ArtworkSampler::default();
-		sampler.request(preview_of(1));
-		sampler.request(picks[0]);
+		sampler.request(preview_of(1), None);
+		sampler.request(picks[0], None);
 		sampler.stop_previewing();
-		sampler.request(preview_of(3));
-		sampler.request(picks[1]);
+		sampler.request(preview_of(3), None);
+		sampler.request(picks[1], None);
 		sampler.stop_previewing();
 
 		assert_eq!(drain(&mut sampler), picks);
@@ -170,17 +178,17 @@ mod tests {
 	#[test]
 	fn changed_artwork_is_sampled_again_only_while_previewing() {
 		let mut sampler = ArtworkSampler::default();
-		sampler.artwork_changed();
+		sampler.artwork_changed(None);
 		assert_eq!(drain(&mut sampler), []);
 
-		sampler.request(preview_of(1));
-		sampler.request(preview_of(2));
+		sampler.request(preview_of(1), None);
+		sampler.request(preview_of(2), None);
 		drain(&mut sampler);
-		sampler.artwork_changed();
+		sampler.artwork_changed(None);
 		assert_eq!(drain(&mut sampler), [preview_of(2)]);
 
 		sampler.stop_previewing();
-		sampler.artwork_changed();
+		sampler.artwork_changed(None);
 		assert_eq!(drain(&mut sampler), []);
 	}
 

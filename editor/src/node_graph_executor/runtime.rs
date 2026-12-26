@@ -3,7 +3,7 @@ use crate::messages::frontend::utility_types::{ExportBounds, FileType};
 use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, RenderedLayers};
 use crate::task::{Spawn, Spawner, Task};
 pub use artwork_sampler::ArtworkSample;
-use artwork_sampler::{ArtworkSampler, SampledRegion, transparent_preview};
+use artwork_sampler::{ArtworkSampler, QueuedSample, SampledRegion, transparent_preview};
 use graph_craft::application_io::resource::ResourceRegistry;
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
@@ -327,7 +327,7 @@ impl NodeRuntime {
 					self.overlays = Some(context);
 					self.overlays_stale = true;
 				}
-				GraphRuntimeRequest::SampleArtwork(Some(sample)) => self.artwork_sampler.request(sample),
+				GraphRuntimeRequest::SampleArtwork(Some(sample)) => self.artwork_sampler.request(sample, self.viewport_artwork.clone()),
 				GraphRuntimeRequest::SampleArtwork(None) => self.artwork_sampler.stop_previewing(),
 				GraphRuntimeRequest::Cancel(node_path) => {
 					let mut canceled = false;
@@ -445,7 +445,7 @@ impl NodeRuntime {
 			};
 			if content.is_some() {
 				self.viewport_artwork = content;
-				self.artwork_sampler.artwork_changed();
+				self.artwork_sampler.artwork_changed(self.viewport_artwork.clone());
 				let path_contents = path_contents(&observations);
 				self.rendered_layers = RenderedLayers::new(metadata, &path_contents, self.executor.document(&self.viewport));
 			}
@@ -590,12 +590,14 @@ impl NodeRuntime {
 	/// Starts reading back the next queued sample of the viewport's artwork, unless one is still in flight.
 	fn sample_artwork(&mut self) {
 		let Some(task_executor) = &self.task_executor else { return };
-		let Some((sample, in_flight)) = self.artwork_sampler.start_next() else { return };
+		let Some((QueuedSample { sample, artwork }, in_flight)) = self.artwork_sampler.start_next() else {
+			return;
+		};
 
 		let executor = self.editor_api.application_io.as_ref().and_then(|application_io| application_io.gpu_executor());
-		let download = self.viewport_artwork.as_ref().zip(executor).and_then(|(artwork, executor)| {
+		let download = artwork.zip(executor).and_then(|(artwork, executor)| {
 			let region = SampledRegion::around(sample.pixel, UVec2::new(artwork.width(), artwork.height()))?;
-			Some((region, executor.download_region(artwork.clone(), region.origin, region.size)))
+			Some((region, executor.download_region(artwork, region.origin, region.size)))
 		});
 
 		let sender = self.sender.clone();

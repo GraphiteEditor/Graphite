@@ -433,12 +433,14 @@ impl ToolMessageHandler {
 					ToolMessage::UpdateCursor | ToolMessage::UpdateHints => self.tool_state.tool_data.active_tool_type,
 					tool_message => tool_message_to_tool_type(tool_message),
 				};
+				// A released sample sets its color even if another tool became active before it was read back
+				let released_sample = matches!(&tool_message, ToolMessage::Eyedropper(EyedropperToolMessage::PreviewImage { set_color_choice: Some(_), .. }));
 				let tool_data = &mut self.tool_state.tool_data;
 
 				if let Some(tool) = tool_data.tools.get_mut(&tool_type) {
 					let graph_view_overlay_open = document.graph_view_overlay_open();
 
-					if tool_type == tool_data.active_tool_type {
+					if tool_type == tool_data.active_tool_type || released_sample {
 						let mut data = ToolActionMessageContext {
 							document,
 							document_id,

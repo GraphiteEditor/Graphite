@@ -547,6 +547,41 @@ mod test_eyedropper {
 	}
 
 	#[tokio::test]
+	async fn a_release_waiting_on_a_readback_samples_the_artwork_it_was_over() {
+		let (mut editor, spawner) = eyedropper_over_rectangle(1., RenderMode::Normal).await;
+
+		press(&mut editor, 80., 80., ModifierKeys::empty());
+		editor.runtime.update();
+		editor.runtime.run().await;
+		release(&mut editor, 40., 40., ModifierKeys::empty());
+		editor.runtime.update();
+
+		// The rectangle leaves the released position before the first readback finishes
+		editor.dispatch(NavigationMessage::CanvasPan { delta: DVec2::splat(50.) });
+		let samples = render_viewport(&mut editor, &spawner).await;
+
+		let [(image, Some(PrimarySecondary::Primary))] = &samples[..] else {
+			panic!("expected only the pick, got {}", samples.len())
+		};
+		assert_eq!(center(image), BLUE);
+	}
+
+	#[tokio::test]
+	async fn a_release_sets_its_color_after_switching_tools() {
+		let (mut editor, spawner) = eyedropper_over_rectangle(1., RenderMode::Normal).await;
+
+		press(&mut editor, 40., 40., ModifierKeys::empty());
+		release(&mut editor, 40., 40., ModifierKeys::empty());
+		editor.dispatch(ToolMessage::ActivateToolSelect);
+
+		let samples = finish_sampling(&mut editor, &spawner).await;
+		let [(image, Some(PrimarySecondary::Primary))] = &samples[..] else {
+			panic!("expected only the pick, got {}", samples.len())
+		};
+		assert_eq!(center(image), BLUE);
+	}
+
+	#[tokio::test]
 	async fn artwork_changing_under_a_held_pointer_is_sampled_again() {
 		let (mut editor, spawner) = eyedropper_over_rectangle(1., RenderMode::Normal).await;
 
