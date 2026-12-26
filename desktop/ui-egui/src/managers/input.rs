@@ -121,6 +121,7 @@ impl InputManager {
 					frame.other_button_press = Some(position);
 				}
 				if frame.kept_presses.iter().any(|kept| kept.contains(position)) {
+					self.latest_press = None;
 					return;
 				}
 				let in_floating_menu = frame.in_floating_menu(position);
@@ -561,6 +562,24 @@ mod tests {
 		for (position, part) in [(pos2(8., 8.), RulerPart::Corner), (pos2(100., 8.), RulerPart::Top), (pos2(8., 100.), RulerPart::Left)] {
 			assert_eq!(press(position, MouseButton::Left), [EditorCommand::PressRuler { part }.into(), mouse_down(position)]);
 		}
+	}
+
+	#[test]
+	fn a_double_click_on_an_area_that_keeps_its_presses_does_not_reach_the_editor() {
+		let mut frame = frame_with_rulers();
+		frame.kept_presses = vec![Rect::from_min_size(pos2(300., 25.), vec2(200., 30.))];
+		let mut pointer = Pointer::on(frame);
+		assert!(pointer.press(400., 40.).is_empty());
+
+		let released = pointer.send(Translated::PointerReleased {
+			position: pos2(400., 40.),
+			button: MouseButton::Left,
+			buttons: MouseKeys::empty(),
+			count: 2,
+			modifiers: ModifierKeys::empty(),
+			observe_only: false,
+		});
+		assert_eq!(released.len(), 1, "only the release: {released:?}");
 	}
 
 	#[test]
