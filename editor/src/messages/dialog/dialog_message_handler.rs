@@ -1,5 +1,5 @@
 use super::simple_dialogs::{self, AboutGraphiteDialog, DemoArtworkDialog, LicensesDialog};
-use crate::application::GRAPHITE_GIT_COMMIT_DATE;
+use crate::application::{Environment, GRAPHITE_GIT_COMMIT_DATE};
 use crate::messages::dialog::simple_dialogs::{ConfirmRestartDialog, LicensesThirdPartyDialog, UpdateAvailableDialog};
 use crate::messages::frontend::utility_types::ExportBounds;
 use crate::messages::layout::utility_types::widget_prelude::*;
@@ -7,6 +7,7 @@ use crate::messages::prelude::*;
 
 #[derive(ExtractField)]
 pub struct DialogMessageContext<'a> {
+	pub environment: Environment,
 	pub portfolio: &'a PortfolioMessageHandler,
 	pub preferences: &'a PreferencesMessageHandler,
 }
@@ -24,7 +25,7 @@ pub struct DialogMessageHandler {
 #[message_handler_data]
 impl MessageHandler<DialogMessage, DialogMessageContext<'_>> for DialogMessageHandler {
 	fn process_message(&mut self, message: DialogMessage, responses: &mut VecDeque<Message>, context: DialogMessageContext) {
-		let DialogMessageContext { portfolio, preferences } = context;
+		let DialogMessageContext { environment, portfolio, preferences } = context;
 
 		match message {
 			DialogMessage::ExportDialog(message) => self.export_dialog.process_message(message, responses, ExportDialogMessageContext { portfolio }),
@@ -161,7 +162,10 @@ impl MessageHandler<DialogMessage, DialogMessageContext<'_>> for DialogMessageHa
 			}
 			DialogMessage::RequestUpdateAvailableDialog { joining } => {
 				self.on_dismiss = Some(DialogMessage::Close.into());
-				let dialog = UpdateAvailableDialog { joining };
+				let dialog = UpdateAvailableDialog {
+					joining,
+					desktop: environment.is_desktop(),
+				};
 				dialog.send_dialog_to_frontend(responses);
 			}
 		}

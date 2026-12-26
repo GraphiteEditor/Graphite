@@ -241,6 +241,7 @@ impl Dispatcher {
 				}
 				Message::Dialog(message) => {
 					let context = DialogMessageContext {
+						environment: self.environment,
 						portfolio: &self.message_handlers.portfolio_message_handler,
 						preferences: &self.message_handlers.preferences_message_handler,
 					};
