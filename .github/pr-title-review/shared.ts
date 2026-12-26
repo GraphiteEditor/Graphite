@@ -1,22 +1,16 @@
 // Shared by the PR title review's three steps: `gather.ts` and `report.ts`, which use the GitHub token,
 // and `review.ts`, which holds the review service's API key without a GitHub token
 
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
-
-// Titles become commit subjects, which longer ones overflow in most history views. GitHub's appended PR number isn't counted.
-export const MAX_TITLE_LENGTH = 72;
-// Suggestions may be as long as the current title up to this, so fixing an error doesn't require shortening a long title
-const MAX_SUGGESTION_LENGTH = 100;
-
-export function suggestionLengthLimit(title: string): number {
-	return Math.min(Math.max(title.length, MAX_TITLE_LENGTH), MAX_SUGGESTION_LENGTH);
-}
 
 // Problems the review may find in a title, each shown in the comment exactly as written here, since it can't add wording of its own.
 // Errors break hard rules and fail the check when a suggested title fixes them, while warnings never fail it.
 export const ISSUES = {
 	typo: { severity: "error", description: "A word is misspelled." },
+	grammar: { severity: "error", description: "The title has a grammatical mistake." },
+	oxford_comma: { severity: "error", description: 'A list of three or more is missing the comma before its "and" or "or".' },
 	british_spelling: { severity: "error", description: 'A word uses British spelling rather than American, like "behaviour" for "behavior".' },
 	missing_hyphen: { severity: "error", description: 'A compound modifier is missing its hyphen, like "delta based" for "delta-based".' },
 	capitalization: {
@@ -40,21 +34,13 @@ export const ISSUES = {
 		severity: "warning",
 		description: "The title describes how the change is implemented. It should say what the change gives users, or developers for an internal change.",
 	},
-	fix_without_fix_verb: {
-		severity: "warning",
-		description: 'This is a bug fix, so the title should usually begin with "Fix", followed by the broken behavior or by what was broken and how it now behaves.',
-	},
 	verb_is_user_action: { severity: "warning", description: 'The opening verb names something a user does (like "Drag"), so the title reads as an instruction to the user.' },
-	too_long: {
-		severity: "warning",
-		description: `The title is longer than ${MAX_TITLE_LENGTH} characters, so it gets cut off in the commit history. Details can go in the PR description.`,
-	},
 	missing_desktop_prefix: { severity: "warning", description: 'Most of this PR\'s changes are in the desktop app, so the title should begin with "Desktop:".' },
 } as const satisfies Record<string, { severity: "error" | "warning"; description: string }>;
 export type IssueCode = keyof typeof ISSUES;
 
 // Issues found by the review's own checks rather than the model
-export const CHECKED_ISSUES: readonly IssueCode[] = ["too_long", "missing_desktop_prefix"];
+export const CHECKED_ISSUES: readonly IssueCode[] = ["missing_desktop_prefix"];
 
 // One problem the review found, optionally pointing at the part of the title it's about and how a suggested title corrects it
 export type Issue = { code: IssueCode; excerpt?: string; correction?: string };
@@ -87,6 +73,8 @@ export type PullRequestEvent = {
 	action: string;
 	// The fields that an "edited" action changed
 	changes?: { title?: { from: string } };
+	// The commit a "synchronize" action's push replaced as the PR's latest
+	before?: string;
 	// Whoever opened, retitled, or pushed to the PR
 	sender: { login: string };
 	pull_request: {
@@ -95,7 +83,7 @@ export type PullRequestEvent = {
 		user: { login: string };
 		author_association: string;
 		changed_files: number;
-		head: { ref: string };
+		head: { ref: string; sha: string };
 		base: { repo: { default_branch: string } };
 	};
 };
@@ -186,15 +174,13 @@ export function sanitizeIssues(issues: unknown, title: string, suggestions: stri
 	return [...sanitized.values()].filter((issue) => issue.excerpt || !issuesWithExcerpts.some(({ code }) => code === issue.code));
 }
 
-// Keeps up to three suggested titles that each read as one plain headline within the length limit for the current title, without links or mentions
+// Keeps up to three suggested titles that each read as one plain headline, without links or mentions
 export function sanitizeSuggestions(suggestions: unknown, currentTitle?: string): string[] {
 	if (!Array.isArray(suggestions)) return [];
 
-	const lengthLimit = currentTitle === undefined ? MAX_SUGGESTION_LENGTH : suggestionLengthLimit(currentTitle);
 	const cleaned = suggestions
 		.filter((suggestion): suggestion is string => typeof suggestion === "string")
 		.map(cleanText)
-		.filter((suggestion) => suggestion.length >= 10 && suggestion.length <= lengthLimit)
 		.filter((suggestion) => /^[\p{Lu}'"]/u.test(suggestion) && !/[.!?]\s+\p{Lu}/u.test(suggestion) && !/:\/\/|www\.|@/i.test(suggestion))
 		.filter((suggestion) => !/^[^\s:]+: /.test(suggestion) || ALLOWED_PREFIX.test(suggestion))
 		.filter((suggestion) => suggestion !== currentTitle?.trim());
@@ -232,6 +218,35 @@ export function parseDecision(value: unknown, title: string): Decision | undefin
 		suggestions: sanitizedSuggestions,
 		retryAfter: typeof retryAfter === "number" && Number.isFinite(retryAfter) ? retryAfter : 0,
 	};
+}
+
+// The check that PRs show. It's a commit status rather than the workflow run's own result,
+// since GitHub emails whoever triggered a failed run, which would repeat on every push to a PR whose title needs revising.
+export const STATUS_CONTEXT = "PR title";
+export type StatusState = "pending" | "success" | "failure" | "error";
+type CommitStatus = { state: StatusState; context: string; target_url: string | null; creator: { login: string } | null };
+
+// Statuses with a review key hold a lasting verdict, which later commits carry over while the key stays the same
+export async function postStatus(repository: string, commit: string, state: StatusState, description: string, key?: string) {
+	const run = `${requireEnvironment("GITHUB_SERVER_URL")}/${repository}/actions/runs/${requireEnvironment("GITHUB_RUN_ID")}`;
+	await github("POST", `/repos/${repository}/statuses/${commit}`, { state, context: STATUS_CONTEXT, description, target_url: key ? `${run}#${key}` : run });
+}
+
+// This workflow's statuses on a commit, newest first, without any that someone else posted under the same name
+export async function listStatuses(repository: string, commit: string): Promise<{ state: StatusState; key: string | undefined }[]> {
+	const statuses = await github<CommitStatus[]>("GET", `/repos/${repository}/commits/${commit}/statuses?per_page=100`);
+	return statuses
+		.filter(({ context, creator }) => context === STATUS_CONTEXT && creator?.login === "github-actions[bot]")
+		.map(({ state, target_url }) => ({ state, key: target_url?.split("#")[1] }));
+}
+
+// Identifies a PR's title along with the rules it was reviewed under, so a verdict lapses when either changes
+export function reviewKey(pullRequestNumber: number, title: string): string {
+	return crypto.createHash("sha256").update(JSON.stringify([pullRequestNumber, title, readGuidelines(), ISSUES])).digest("hex").slice(0, 16);
+}
+
+export function readGuidelines(): string {
+	return fs.readFileSync(path.join(import.meta.dirname, "guidelines.md"), "utf8").trim();
 }
 
 // This workflow's comments on a PR, oldest first

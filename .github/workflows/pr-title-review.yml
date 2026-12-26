@@ -1,6 +1,6 @@
 name: "PR Title Review"
 
-# The review reads this name back from earlier runs to carry over verdicts and count reviews
+# The review reads this name back from earlier runs to count reviews
 run-name: "#${{ github.event.pull_request.number }}: ${{ github.event.pull_request.title }}"
 
 on:
@@ -14,8 +14,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  title:
-    name: PR title
+  # This job passes whatever the verdict, which it posts as the "PR title" commit status instead (see `STATUS_CONTEXT` in `shared.ts`)
+  review:
+    name: Review PR title
     if: github.repository == 'GraphiteEditor/Graphite' && github.event.pull_request.state == 'open'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -24,6 +25,8 @@ jobs:
       contents: read
       # Read the PR's changed files, and post or delete this workflow's comments
       pull-requests: write
+      # Post the verdict on the PR's latest commit
+      statuses: write
       # Read this workflow's earlier runs
       actions: read
 
@@ -52,24 +55,9 @@ jobs:
           PR_TITLE_REVIEW_MODEL: ${{ vars.PR_TITLE_REVIEW_MODEL }}
         run: node .github/pr-title-review/review.ts
 
+      # Also runs when cancelled or timed out, so the status isn't left pending
       - name: 💬 Report the verdict
-        id: report
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node .github/pr-title-review/report.ts
-
-      # Later runs carry this failure over while the title is unchanged, finding this step by its name (see `VERDICT_STEP_NAME` in `gather.ts`)
-      - name: ❌ Fail for the title's verdict
-        if: ${{ !cancelled() && steps.report.outputs.result == 'verdict' }}
-        run: exit 1
-
-      # A run whose title changed mid-run passes and leaves the check to the newer run, which skips it by this name (see `SUPERSEDED_STEP_NAME` in `gather.ts`)
-      - name: ⏭️ Pass for a newer run's review
-        if: ${{ !cancelled() && steps.report.outputs.result == 'superseded' }}
-        run: echo "A newer run reviews the changed title"
-
-      # Later runs review the title again after this failure, as they do when a step above fails unexpectedly
-      - name: 🔁 Fail without a verdict
-        if: ${{ !cancelled() && steps.report.outputs.result != 'verdict' && steps.report.outputs.result != 'approved' && steps.report.outputs.result != 'superseded' }}
-        run: exit 1
