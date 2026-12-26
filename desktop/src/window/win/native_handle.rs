@@ -194,6 +194,10 @@ impl NativeWindowHandle {
 		let _ = unsafe { DwmSetWindowAttribute(self.main, DWMWA_CLOAK, &cloaked as *const _ as *const _, size_of::<BOOL>() as u32) };
 	}
 
+	pub(super) fn window(&self) -> HWND {
+		self.main
+	}
+
 	pub(super) fn touchpad_events(&self) -> Vec<WindowEvent> {
 		self.touchpad.as_ref().map(Touchpad::frame_events).unwrap_or_default()
 	}

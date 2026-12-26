@@ -8,10 +8,11 @@ use winit::window::{Window, WindowAttributes};
 
 use crate::consts::APP_ID;
 use crate::event::AppEventScheduler;
-use crate::window::WindowPlacement;
+use crate::window::{PassedPosition, WindowPlacement};
 
 pub(super) struct NativeWindowImpl {
 	native_handle: native_handle::NativeWindowHandle,
+	mouse_history: mouse_history::MouseHistory,
 }
 
 impl super::NativeWindow for NativeWindowImpl {
@@ -35,7 +36,10 @@ impl super::NativeWindow for NativeWindowImpl {
 
 	fn new(window: &dyn Window, _app_event_scheduler: AppEventScheduler) -> Self {
 		let native_handle = native_handle::NativeWindowHandle::new(window);
-		NativeWindowImpl { native_handle }
+		NativeWindowImpl {
+			native_handle,
+			mouse_history: Default::default(),
+		}
 	}
 
 	fn can_render(&self) -> bool {
@@ -63,6 +67,10 @@ impl super::NativeWindow for NativeWindowImpl {
 	fn touchpad_events(&self) -> Vec<WindowEvent> {
 		self.native_handle.touchpad_events()
 	}
+
+	fn passed_positions(&self, event: &WindowEvent, button_held: bool) -> Vec<PassedPosition> {
+		self.mouse_history.passed_positions(self.native_handle.window(), event, button_held)
+	}
 }
 
 impl Drop for NativeWindowImpl {
@@ -71,5 +79,6 @@ impl Drop for NativeWindowImpl {
 	}
 }
 
+mod mouse_history;
 mod native_handle;
 mod touchpad;

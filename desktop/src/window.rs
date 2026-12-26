@@ -6,11 +6,20 @@ use crate::wrapper::{WgpuInstance, WgpuSurface};
 use rfd::AsyncFileDialog;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use winit::cursor::{CustomCursor, CustomCursorSource};
+use winit::dpi::PhysicalPosition;
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::monitor::{Fullscreen, MonitorHandle};
 use winit::window::{Window as WinitWindow, WindowAttributes};
+
+/// Somewhere the pointer was between two of its events.
+pub(crate) struct PassedPosition {
+	pub(crate) position: PhysicalPosition<f64>,
+	/// How long before the latter event the pointer was there.
+	pub(crate) age: Duration,
+}
 
 pub(crate) trait NativeWindow {
 	fn init() {}
@@ -32,6 +41,10 @@ pub(crate) trait NativeWindow {
 	/// How the window is placed, where the system keeps track of that itself.
 	fn placement(&self) -> Option<WindowPlacement> {
 		None
+	}
+	/// The positions the mouse passed since the event before this one, if the system merged the moves there into it. Has to be told of every event as it arrives.
+	fn passed_positions(&self, _event: &WindowEvent, _button_held: bool) -> Vec<PassedPosition> {
+		Vec::new()
 	}
 	fn update_menu(&self, _entries: Vec<MenuItem>) {}
 	fn hide(&self) {}
@@ -276,6 +289,10 @@ impl Window {
 
 	pub(crate) fn touchpad_events(&self) -> Vec<WindowEvent> {
 		self.native_handle.touchpad_events()
+	}
+
+	pub(crate) fn passed_positions(&self, event: &WindowEvent, button_held: bool) -> Vec<PassedPosition> {
+		self.native_handle.passed_positions(event, button_held)
 	}
 
 	/// A file dialog that stays in front of the window and blocks it, except on macOS, where that would attach the dialog to the window as a sheet.

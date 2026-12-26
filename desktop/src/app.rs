@@ -269,8 +269,12 @@ impl App {
 
 	fn process_input(&mut self, event: &WindowEvent) {
 		let ui_told_of_press = Cell::new(false);
+		let button_held = self.input_state.dragging_on_canvas();
+		let passed_positions = self.window.as_ref().map(|window| window.passed_positions(event, button_held)).unwrap_or_default();
+
 		self.input_state.process(
 			event,
+			&passed_positions,
 			|message| {
 				if let Some(message) = self.press_hold.pass(message, ui_told_of_press.get()) {
 					self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(DesktopWrapperMessage::Input(message)));
