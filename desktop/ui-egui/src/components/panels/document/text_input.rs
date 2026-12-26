@@ -93,12 +93,16 @@ impl LaidOutText {
 		vec2(width, height)
 	}
 
-	/// Whether the line that a caret or a part of the selection is on is within the maximum height, past which lines aren't drawn.
-	fn shows_line_of(&self, bounds: &BoundingBox) -> bool {
+	/// Whether a line is within the maximum height, past which lines aren't drawn.
+	fn shows_line(&self, index: usize) -> bool {
 		let Some(max_height) = self.typesetting.max_height else { return true };
-		let middle = ((bounds.y0 + bounds.y1) / 2.) as f32;
-		let line = self.layout.lines().find(|line| middle < line.metrics().block_max_coord);
-		line.is_none_or(|line| f64::from(line.metrics().baseline) <= max_height)
+		self.layout.get(index).is_none_or(|line| f64::from(line.metrics().baseline) <= max_height)
+	}
+
+	fn shows_caret(&self, caret: &BoundingBox) -> bool {
+		let middle = ((caret.y0 + caret.y1) / 2.) as f32;
+		let line = self.layout.lines().position(|line| middle < line.metrics().block_max_coord);
+		line.is_none_or(|index| self.shows_line(index))
 	}
 }
 
@@ -128,21 +132,38 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 	let color = Color32::from_hex(&textbox.color).unwrap_or(Color32::BLACK);
 
 	let selection_before = state.selection;
-	let laid_out = lay_out(&mut state, textbox);
+	let mut laid_out = lay_out(&mut state, textbox);
 	state.selection = synced_selection(ui, edit_id, &laid_out, state.selection);
 
-	let mut movements = CaretMovements::default();
-	if ui.memory(|memory| memory.has_focus(edit_id)) {
+	let focused = ui.memory(|memory| memory.has_focus(edit_id));
+	if focused {
 		field_input::consume_tab(ui);
-		movements = CaretMovements::take(ui);
 	}
-	move_caret(ui, edit_id, &laid_out, &mut state.selection, &movements.before_edits);
+	let events = ui.input(|input| input.events.clone());
+	let is_mac = ui.ctx().os() == OperatingSystem::Mac;
+	let steps = keyboard_steps(if focused { &events } else { &[] }, is_mac);
 
-	let changed = edit_text(ui, id, edit_id, &mut state.text);
+	let mut changed = false;
+	for step in steps {
+		match step {
+			KeyboardStep::Edit(edits) => {
+				// A press elsewhere in the same frame takes the focus each time the widget is shown
+				if focused && !ui.memory(|memory| memory.has_focus(edit_id)) {
+					ui.memory_mut(|memory| memory.request_focus(edit_id));
+				}
+				ui.input_mut(|input| input.events = edits);
+				changed |= edit_text(ui, id, edit_id, &mut state.text);
 
-	let laid_out = lay_out(&mut state, textbox);
-	state.selection = synced_selection(ui, edit_id, &laid_out, state.selection);
-	move_caret(ui, edit_id, &laid_out, &mut state.selection, &movements.after_edits);
+				laid_out = lay_out(&mut state, textbox);
+				state.selection = synced_selection(ui, edit_id, &laid_out, state.selection);
+			}
+			KeyboardStep::Move(key, modifiers) => {
+				state.selection = moved_selection(&laid_out.layout, state.selection, key, modifiers);
+				store_selection(ui, edit_id, &laid_out.text, &state.selection);
+			}
+		}
+	}
+	ui.input_mut(|input| input.events = events);
 
 	let size = laid_out.size();
 	let input = TextToolInput {
@@ -162,8 +183,8 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 		let painter = ui.painter().with_clip_rect(viewport);
 
 		if has_focus && !state.selection.is_collapsed() {
-			let selected = state.selection.geometry(&laid_out.layout).into_iter().map(|(bounds, _)| bounds);
-			let selected = selected.filter(|bounds| laid_out.shows_line_of(bounds));
+			let selected = state.selection.geometry(&laid_out.layout).into_iter();
+			let selected = selected.filter(|(_, line)| laid_out.shows_line(*line)).map(|(bounds, _)| bounds);
 			painter.add(Shape::mesh(transformed_boxes(selected, to_screen, style.text_selection)));
 		}
 
@@ -171,10 +192,13 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 			painter.image(texture.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
 		}
 
-		let caret = state.selection.focus().geometry(&laid_out.layout, 0.);
-		if has_focus && laid_out.shows_line_of(&caret) && caret_blinks_on(ui, state.caret_shown_at) {
+		if has_focus && state.selection.is_collapsed() {
+			let caret = state.selection.focus().geometry(&laid_out.layout, 0.);
 			let ends = [caret.y0, caret.y1].map(|y| transform_point(to_screen, Point::new(caret.x0, y)));
-			painter.line_segment(ends, Stroke::new(style.text_caret_width, color));
+			let in_view = viewport.intersects(Rect::from_two_pos(ends[0], ends[1]).expand(style.text_caret_width));
+			if in_view && laid_out.shows_caret(&caret) && caret_blinks_on(ui, state.caret_shown_at) {
+				painter.line_segment(ends, Stroke::new(style.text_caret_width, color));
+			}
 		}
 	}
 
@@ -270,39 +294,34 @@ fn store_selection(ui: &Ui, edit_id: Id, text: &str, selection: &Selection) {
 	edit_state.store(ui.ctx(), edit_id);
 }
 
-/// The presses of keys that move the caret, before and after the first press that edits the text in the same frame.
-#[derive(Default)]
-struct CaretMovements {
-	before_edits: Vec<(Key, Modifiers)>,
-	after_edits: Vec<(Key, Modifiers)>,
+/// What the keyboard did in a frame.
+enum KeyboardStep {
+	/// Events for egui's widget to edit the text by.
+	Edit(Vec<Event>),
+	Move(Key, Modifiers),
 }
 
-impl CaretMovements {
-	fn take(ui: &Ui) -> Self {
-		let mut movements = Self::default();
-		let mut edited = false;
-		let is_mac = ui.ctx().os() == OperatingSystem::Mac;
+/// Splits the events of a frame into steps, in order. The first is always an edit, even an empty one, so egui's widget is shown in every frame.
+fn keyboard_steps(events: &[Event], is_mac: bool) -> Vec<KeyboardStep> {
+	let mut steps = vec![KeyboardStep::Edit(Vec::new())];
+	for event in events {
+		if let Event::Key { key, pressed: true, modifiers, .. } = event
+			&& let Some((key, modifiers)) = caret_movement(*key, *modifiers, is_mac)
+		{
+			steps.push(KeyboardStep::Move(key, modifiers));
+			continue;
+		}
+		if !matches!(event, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Copy | Event::Ime(_)) {
+			continue;
+		}
 
-		ui.input_mut(|input| {
-			input.events.retain(|event| match event {
-				Event::Key { key, pressed: true, modifiers, .. } => {
-					let Some(movement) = caret_movement(*key, *modifiers, is_mac) else {
-						edited = true;
-						return true;
-					};
-					let presses = if edited { &mut movements.after_edits } else { &mut movements.before_edits };
-					presses.push(movement);
-					false
-				}
-				Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_) => {
-					edited = true;
-					true
-				}
-				_ => true,
-			});
-		});
-		movements
+		if let Some(KeyboardStep::Edit(edits)) = steps.last_mut() {
+			edits.push(event.clone());
+		} else {
+			steps.push(KeyboardStep::Edit(vec![event.clone()]));
+		}
 	}
+	steps
 }
 
 /// The movement that a key makes, where macOS has its own for letters pressed with Control.
@@ -318,17 +337,6 @@ fn caret_movement(key: Key, modifiers: Modifiers, is_mac: bool) -> Option<(Key, 
 		Key::E => Some((Key::End, Modifiers::NONE)),
 		_ => None,
 	}
-}
-
-fn move_caret(ui: &Ui, edit_id: Id, laid_out: &LaidOutText, selection: &mut Selection, movements: &[(Key, Modifiers)]) {
-	if movements.is_empty() {
-		return;
-	}
-
-	*selection = movements
-		.iter()
-		.fold(*selection, |selection, (key, modifiers)| moved_selection(&laid_out.layout, selection, *key, *modifiers));
-	store_selection(ui, edit_id, &laid_out.text, selection);
 }
 
 fn moved_selection(layout: &Layout<()>, selection: Selection, key: Key, modifiers: Modifiers) -> Selection {
@@ -371,49 +379,52 @@ fn screen_bounds(to_screen: Affine, size: Vec2) -> Rect {
 /// Places the caret and selects text where the pointer is once mapped back through the text's transform. Returns whether the text was pressed.
 fn select_with_pointer(ui: &Ui, id: Id, edit_id: Id, input: &TextToolInput, bounds: Rect, laid_out: &LaidOutText, state: &mut TextInputState) -> bool {
 	let response = ui.interact(bounds, id.with("pointer"), Sense::CLICK | Sense::DRAG);
-	let (pressed, press_origin, pointer) = ui.input(|input| (input.pointer.any_pressed(), input.pointer.press_origin(), input.pointer.interact_pos()));
-
-	// The bounds of a rotated box cover more than the box
-	let position = press_origin.or(pointer);
-	if pressed {
-		state.selecting = response.hovered() && position.is_some_and(|position| input.contains(position));
-	}
-	let selecting = state.selecting && response.is_pointer_button_down_on();
-	if selecting || (response.hovered() && pointer.is_some_and(|position| input.contains(position))) {
-		ui.ctx().set_cursor_icon(CursorIcon::Text);
-	}
-
+	let (press, release, pointer, is_down, shift) = ui.input(|input| {
+		let button = |is_press: bool| {
+			input.events.iter().rev().find_map(|event| match *event {
+				Event::PointerButton { pos, pressed, .. } if pressed == is_press => Some(pos),
+				_ => None,
+			})
+		};
+		(button(true), button(false), input.pointer.interact_pos(), input.pointer.any_down(), input.modifiers.shift)
+	});
 	let layout = &laid_out.layout;
-	let pressed_text = pressed && state.selecting;
-	if pressed_text && let Some(position) = position {
-		let count = count_press(ui, state, position);
-		let Pos2 { x, y } = input.position_within(position);
 
-		state.selection = if ui.input(|input| input.modifiers.shift) {
-			state.selection.shift_click_extension(layout, x, y)
-		} else {
-			match count {
-				1 => Selection::from_point(layout, x, y),
-				2 => Selection::word_from_point(layout, x, y),
-				_ => Selection::hard_line_from_point(layout, x, y),
-			}
+	if let Some(press) = press {
+		state.selecting = input.contains(press) && editor::last_frame(ui.ctx(), |last| last.targets_canvas(press));
+	}
+	let pressed_text = press.filter(|_| state.selecting);
+	if let Some(press) = pressed_text {
+		let count = count_press(ui, state, press);
+		let Pos2 { x, y } = input.position_within(press);
+
+		state.selection = match count {
+			_ if shift => state.selection.shift_click_extension(layout, x, y),
+			1 => Selection::from_point(layout, x, y),
+			2 => Selection::word_from_point(layout, x, y),
+			_ => Selection::hard_line_from_point(layout, x, y),
 		};
 		ui.memory_mut(|memory| memory.request_focus(edit_id));
 	}
 
-	let moved = press_origin != pointer || !pressed;
-	if selecting
-		&& moved
-		&& let Some(position) = pointer
-	{
+	// The drag may have moved on and ended since the last frame
+	let dragged_to = if is_down { pointer } else { release };
+	let dragged_to = dragged_to.filter(|position| state.selecting && Some(*position) != press);
+	if let Some(position) = dragged_to {
 		let Pos2 { x, y } = input.position_within(position);
 		state.selection = state.selection.extend_to_point(layout, x, y);
 	}
 
-	if pressed_text || selecting {
+	if pressed_text.is_some() || dragged_to.is_some() {
 		store_selection(ui, edit_id, &laid_out.text, &state.selection);
 	}
-	pressed_text
+	state.selecting &= is_down;
+
+	// The bounds of a rotated box cover more than the box
+	if state.selecting || (response.hovered() && pointer.is_some_and(|position| input.contains(position))) {
+		ui.ctx().set_cursor_icon(CursorIcon::Text);
+	}
+	pressed_text.is_some()
 }
 
 /// How many presses in a row this one makes, which egui only tells on release.
@@ -519,6 +530,25 @@ mod tests {
 		Cursor::from_byte_index(&laid_out.layout, index, Affinity::Upstream).geometry(&laid_out.layout, 0.).x0
 	}
 
+	fn key(key: Key) -> Event {
+		Event::Key {
+			key,
+			physical_key: None,
+			pressed: true,
+			repeat: false,
+			modifiers: Modifiers::NONE,
+		}
+	}
+
+	fn button(position: Pos2, pressed: bool) -> Event {
+		Event::PointerButton {
+			pos: position,
+			button: PointerButton::Primary,
+			pressed,
+			modifiers: Modifiers::NONE,
+		}
+	}
+
 	struct Editing {
 		ctx: Context,
 		stores: Stores,
@@ -541,43 +571,28 @@ mod tests {
 			editing
 		}
 
-		fn pass(&mut self, events: Vec<Event>) {
+		/// Returns whether the font atlas was updated.
+		fn pass(&mut self, events: Vec<Event>) -> bool {
 			let input = egui::RawInput { events, ..Default::default() };
 			let mut output = self.ctx.run_ui(input, |ui| {
 				let mut cx = Cx {
 					stores: &mut self.stores,
 					commands: &mut self.commands,
 				};
+				editor::frame(ui.ctx(), |frame| frame.viewport = Some(VIEWPORT));
 				let style: DocumentStyle = theme::style(ui, &Classes::default(), WidgetState::Noninteractive);
 				show_text_input(&mut ui.new_child(UiBuilder::new().max_rect(VIEWPORT)), &mut cx, Id::unique("document"), &style);
 			});
+			let updates_atlas = output.textures_delta.set.iter().any(|(id, _)| *id == egui::TextureId::default());
 			output.textures_delta.clear();
+			updates_atlas
 		}
 
-		fn key(&mut self, key: Key) {
-			self.pass(vec![Event::Key {
-				key,
-				physical_key: None,
-				pressed: true,
-				repeat: false,
-				modifiers: Modifiers::NONE,
-			}]);
-		}
-
-		fn button(&mut self, position: Pos2, pressed: bool) {
-			self.pass(vec![Event::PointerButton {
-				pos: position,
-				button: PointerButton::Primary,
-				pressed,
-				modifiers: Modifiers::NONE,
-			}]);
-		}
-
+		/// Drags without a frame between the last movement and the release.
 		fn drag(&mut self, from: Pos2, to: Pos2) {
 			self.pass(vec![Event::PointerMoved(from)]);
-			self.button(from, true);
-			self.pass(vec![Event::PointerMoved(to)]);
-			self.button(to, false);
+			self.pass(vec![button(from, true)]);
+			self.pass(vec![Event::PointerMoved(to), button(to, false)]);
 		}
 
 		/// Where the caret and the other end of the selection are, counted in characters.
@@ -624,33 +639,45 @@ mod tests {
 		let mut editing = Editing::new(textbox("Lake\nHut", [1., 0., 0., 1., 100., 100.]));
 		assert_eq!(editing.selection(), Some((8, 0)), "all of the text starts out selected");
 
-		editing.key(Key::ArrowLeft);
+		editing.pass(vec![key(Key::ArrowLeft)]);
 		assert_eq!(editing.selection(), Some((0, 0)));
-		editing.key(Key::ArrowDown);
+		editing.pass(vec![key(Key::ArrowDown)]);
 		assert_eq!(editing.selection(), Some((5, 5)));
-		editing.key(Key::End);
+		editing.pass(vec![key(Key::End)]);
 		editing.pass(vec![Event::Text("s".into())]);
 		assert_eq!(editing.selection(), Some((9, 9)));
 		assert!(editing.commands.contains(&EditorCommand::UpdateBounds { new_text: "Lake\nHuts".into() }.into()));
 	}
 
 	#[test]
+	fn keys_in_the_same_frame_are_applied_in_their_order() {
+		let typed = |text: &str| Event::Text(text.into());
+		let mut editing = Editing::new(textbox("", [1., 0., 0., 1., 100., 100.]));
+		editing.pass(vec![typed("a"), key(Key::ArrowLeft), typed("b"), key(Key::End), typed("c")]);
+		assert!(editing.commands.contains(&EditorCommand::UpdateBounds { new_text: "bac".into() }.into()));
+		assert_eq!(editing.selection(), Some((3, 3)));
+	}
+
+	#[test]
 	fn arrow_keys_follow_the_direction_of_right_to_left_text() {
 		let mut editing = Editing::new(textbox("\u{5d0}\u{5d1}\u{5d2}", [1., 0., 0., 1., 100., 100.]));
-		editing.key(Key::ArrowRight);
+		editing.pass(vec![key(Key::ArrowRight)]);
 		assert_eq!(editing.selection(), Some((0, 0)), "the text starts at its right");
-		editing.key(Key::ArrowLeft);
+		editing.pass(vec![key(Key::ArrowLeft)]);
 		assert_eq!(editing.selection(), Some((1, 1)));
 	}
 
 	#[test]
 	fn dragging_along_flipped_or_rotated_text_selects_from_its_start_to_its_end() {
 		let mut editing = Editing::new(textbox("Lake", [-4., 0., 0., 4., 500., 100.]));
+		editing.pass(vec![key(Key::End)]);
+		assert_eq!(editing.selection(), Some((4, 4)));
 		let start = VIEWPORT.min + vec2(499., 148.);
 		editing.drag(start, start - vec2(editing.width() - 2., 0.));
 		assert_eq!(editing.selection(), Some((4, 0)), "flipped");
 
 		let mut editing = Editing::new(textbox("Lake", [0., 4., -4., 0., 500., 100.]));
+		editing.pass(vec![key(Key::End)]);
 		let start = VIEWPORT.min + vec2(452., 101.);
 		editing.drag(start, start + vec2(0., editing.width() - 2.));
 		assert_eq!(editing.selection(), Some((4, 0)), "turned clockwise");
@@ -661,10 +688,10 @@ mod tests {
 		let mut editing = Editing::new(textbox("Lake Hut", [4., 0., 0., 4., 100., 100.]));
 		let start = VIEWPORT.min + vec2(105., 148.);
 		editing.pass(vec![Event::PointerMoved(start)]);
-		editing.button(start, true);
-		editing.button(start, false);
+		editing.pass(vec![button(start, true)]);
+		editing.pass(vec![button(start, false)]);
 		assert_eq!(editing.selection(), Some((0, 0)));
-		editing.button(start, true);
+		editing.pass(vec![button(start, true)]);
 		assert_eq!(editing.selection(), Some((4, 0)));
 	}
 
@@ -683,16 +710,12 @@ mod tests {
 
 	#[test]
 	fn zooming_in_adds_nothing_to_the_font_atlas() {
-		let atlas_size = |editing: &Editing| editing.ctx.fonts_mut(|fonts| fonts.font_image_size());
 		let mut editing = Editing::new(textbox("Lake", [1., 0., 0., 1., 100., 100.]));
-		let before = atlas_size(&editing);
-
 		for zoom in [10., 1000., 1e5] {
 			if let Some(textbox) = &mut editing.stores.document.editable_textbox {
 				textbox.transform = [zoom, 0., 0., zoom, -zoom, -zoom];
 			}
-			editing.pass(Vec::new());
-			assert_eq!(atlas_size(&editing), before, "zoomed to {zoom}");
+			assert!(!editing.pass(Vec::new()), "zoomed to {zoom}");
 		}
 	}
 }

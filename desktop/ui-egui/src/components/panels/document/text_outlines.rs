@@ -1,9 +1,10 @@
 use egui::{Color32, ColorImage};
 use graphene_std::text::{TypesettingConfig, for_each_styled_glyph_run};
-use kurbo::{Affine, BezPath, PathEl, Point, Rect};
+use kurbo::{Affine, BezPath, CubicBez, ParamCurve, PathEl, Point, QuadBez, Rect};
 use parley::Layout;
 use resvg::tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
+use skrifa::outline::pen::PathStyle;
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
@@ -55,7 +56,8 @@ pub(super) fn glyph_outlines(layout: &Layout<()>, text: &str, typesetting: Types
 
 			let Some(glyph_outline) = glyphs.get(GlyphId::from(glyph.id)) else { continue };
 			let mut outline = OutlinePath::default();
-			let settings = DrawSettings::unhinted(Size::new(run.font_size()), LocationRef::new(&coordinates));
+			// This path style is the one scaled in floating point, where the fixed point of the default overflows at huge font sizes
+			let settings = DrawSettings::unhinted(Size::new(run.font_size()), LocationRef::new(&coordinates)).with_path_style(PathStyle::HarfBuzz);
 			if glyph_outline.draw(settings, &mut outline).is_err() {
 				continue;
 			}
@@ -89,6 +91,35 @@ fn clip_to_half_plane(polygon: &[Point], [a, b, c]: [f64; 3]) -> Vec<Point> {
 	clipped
 }
 
+/// The outline with curves beyond the region as straight lines, which changes nothing within it but spares flattening them at a scale that may be huge.
+fn without_curves_beyond(region: Rect, outline: &BezPath) -> BezPath {
+	let mut path = BezPath::new();
+	let mut current = Point::ZERO;
+	for &element in outline.elements() {
+		match element {
+			PathEl::QuadTo(control, end) => push_curve(&mut path, QuadBez::new(current, control, end).raise(), region),
+			PathEl::CurveTo(control1, control2, end) => push_curve(&mut path, CubicBez::new(current, control1, control2, end), region),
+			_ => path.push(element),
+		}
+		current = element.end_point().unwrap_or(current);
+	}
+	path
+}
+
+/// Halves a curve much larger than the region until each part is either beyond it or not much larger. A part beyond it can become a line since both stay within the bounds of its control points.
+fn push_curve(path: &mut BezPath, curve: CubicBez, region: Rect) {
+	let bounds = Rect::from_points(curve.p0, curve.p1).union(Rect::from_points(curve.p2, curve.p3));
+	if !bounds.overlaps(region) {
+		path.line_to(curve.p3);
+	} else if bounds.width().max(bounds.height()) > 4. * region.width().max(region.height()) {
+		let (start, end) = curve.subdivide();
+		push_curve(path, start, region);
+		push_curve(path, end, region);
+	} else {
+		path.curve_to(curve.p1, curve.p2, curve.p3);
+	}
+}
+
 /// Fills the part of the outlines within the viewport, a rectangle of whole pixels.
 /// The image, returned with the pixels it covers, is no larger than the viewport however far the outlines are scaled up.
 pub(super) fn rasterize_outlines(outlines: &[BezPath], to_pixels: Affine, viewport: Rect, color: Color32) -> Option<(Rect, ColorImage)> {
@@ -109,7 +140,7 @@ pub(super) fn rasterize_outlines(outlines: &[BezPath], to_pixels: Affine, viewpo
 	let mut path = PathBuilder::new();
 	for (outline, _) in visible {
 		let mut polygons: Vec<Vec<Point>> = Vec::new();
-		kurbo::flatten(to_pixels * outline, FLATTENING_TOLERANCE, |element| match element {
+		kurbo::flatten(without_curves_beyond(covered, &(to_pixels * outline)), FLATTENING_TOLERANCE, |element| match element {
 			PathEl::MoveTo(point) => polygons.push(vec![point]),
 			PathEl::LineTo(point) => {
 				if let Some(polygon) = polygons.last_mut() {
@@ -196,6 +227,28 @@ mod tests {
 		assert_eq!(covered, VIEWPORT);
 		assert_eq!(image.size, [200, 100]);
 		assert!(image.pixels.iter().all(|pixel| pixel.a() == 255));
+	}
+
+	#[test]
+	fn curves_beyond_the_region_become_few_elements() {
+		let circle = Affine::scale(1e12) * kurbo::Circle::new((1., 0.), 1.).to_path(1e-3);
+		let path = without_curves_beyond(VIEWPORT, &circle);
+		assert!(path.elements().len() < 300, "{} elements", path.elements().len());
+
+		let within = kurbo::Circle::new((100., 50.), 40.).to_path(1e-3);
+		assert_eq!(without_curves_beyond(VIEWPORT, &within), within);
+	}
+
+	#[test]
+	fn letters_keep_their_shape_at_a_huge_font_size() {
+		let typesetting = TypesettingConfig {
+			font_size: 1_024_000.,
+			..Default::default()
+		};
+		let layout = TextContext::with_thread_local(|context| context.layout_text("I", &FALLBACK_FONT_RESOURCE, typesetting)).expect("the font is readable");
+		let height = glyph_outlines(&layout, "I", typesetting)[0].bounding_box().height();
+		let expected = letters("I", TypesettingConfig::default())[0].height() * 10_240.;
+		assert!((height / expected - 1.).abs() < 0.01, "{height} tall, not {expected}");
 	}
 
 	#[test]

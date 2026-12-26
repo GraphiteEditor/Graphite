@@ -143,7 +143,7 @@ impl InputManager {
 					send(EditorCommand::OnDialogDismiss {});
 				}
 
-				let in_text_input = frame.text_tool_input.as_ref().is_some_and(|input| input.contains(position));
+				let in_text_input = frame.targets_canvas(position) && frame.text_tool_input.as_ref().is_some_and(|input| input.contains(position));
 				if !in_text_input {
 					if let Some(input) = &frame.text_tool_input {
 						send(EditorCommand::OnChangeText {
