@@ -9,6 +9,8 @@
 //! - The helper window is a invisible window that never activates, so it doesn't steal focus from the main window.
 //! - The main window needs to update the helper window's position and size whenever it moves or resizes.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
@@ -16,6 +18,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON, MK_XBUTTON1, MK_XBUTTON2};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -26,6 +29,7 @@ use winit::window::Window;
 use super::touchpad::Touchpad;
 use crate::window::WindowPlacement;
 use crate::window::placement::Bounds;
+use crate::wrapper::messages::MouseKeys;
 
 #[derive(Default)]
 struct NativeWindowState {
@@ -40,6 +44,7 @@ pub(super) struct NativeWindowHandle {
 	prev_window_message_handler: isize,
 	state: Arc<Mutex<NativeWindowState>>,
 	touchpad: Option<Touchpad>,
+	held_mouse_buttons: Rc<Cell<MouseKeys>>,
 }
 impl NativeWindowHandle {
 	pub(super) fn new(window: &dyn Window) -> NativeWindowHandle {
@@ -93,6 +98,7 @@ impl NativeWindowHandle {
 			prev_window_message_handler,
 			state: Arc::new(Mutex::new(NativeWindowState::default())),
 			touchpad,
+			held_mouse_buttons: Default::default(),
 		};
 		registry::insert(&native_handle);
 
@@ -196,6 +202,11 @@ impl NativeWindowHandle {
 
 	pub(super) fn window(&self) -> HWND {
 		self.main
+	}
+
+	/// The mouse buttons held during the latest move of the mouse.
+	pub(super) fn held_mouse_buttons(&self) -> MouseKeys {
+		self.held_mouse_buttons.get()
 	}
 
 	pub(super) fn touchpad_events(&self) -> Vec<WindowEvent> {
@@ -313,6 +324,18 @@ unsafe extern "system" fn main_window_handle_message(hwnd: HWND, msg: u32, wpara
 				}
 			}
 			unsafe { position_helper(hwnd, handle.helper) };
+		}
+
+		WM_MOUSEMOVE => {
+			let buttons = [
+				(MK_LBUTTON, MouseKeys::LEFT),
+				(MK_RBUTTON, MouseKeys::RIGHT),
+				(MK_MBUTTON, MouseKeys::MIDDLE),
+				(MK_XBUTTON1, MouseKeys::BACK),
+				(MK_XBUTTON2, MouseKeys::FORWARD),
+			];
+			let held = buttons.into_iter().filter(|(flag, _)| wparam.0 as u32 & flag.0 != 0).map(|(_, button)| button);
+			handle.held_mouse_buttons.set(held.collect());
 		}
 
 		DM_POINTERHITTEST => {

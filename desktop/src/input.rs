@@ -14,6 +14,14 @@ mod press_hold;
 use momentum::Momentum;
 pub(crate) use press_hold::PressHold;
 
+const MOUSE_BUTTONS: [(MouseButton, MouseKeys); 5] = [
+	(MouseButton::Left, MouseKeys::LEFT),
+	(MouseButton::Right, MouseKeys::RIGHT),
+	(MouseButton::Middle, MouseKeys::MIDDLE),
+	(MouseButton::Back, MouseKeys::BACK),
+	(MouseButton::Forward, MouseKeys::FORWARD),
+];
+
 // Marks input event as observe-only, meaning it should not result in any input messages being send by the frontend.
 // And should instead be ignored by frontend input processing and only be used to update the UI state (hover, cursor).
 // TODO(Timon): Remove and find a less hacky solution
@@ -34,6 +42,8 @@ pub(crate) struct InputState {
 	modifiers: ModifiersState,
 	pointer_position: PhysicalPosition<f64>,
 	pointer_state: PointerState,
+	/// The buttons held that a mouse pressed, rather than a pen or finger.
+	mouse_keys: MouseKeys,
 	/// Whether a pen's eraser end is touching.
 	pen_erases: bool,
 	/// Whether a pen has reported any pressure, so it's known to be able to.
@@ -60,6 +70,7 @@ impl InputState {
 			modifiers: ModifiersState::default(),
 			pointer_position: PhysicalPosition::default(),
 			pointer_state: PointerState::Hover { route: Route::Ui },
+			mouse_keys: MouseKeys::empty(),
 			pen_erases: false,
 			pen_has_pressure: false,
 			latest_pointer_time: None,
@@ -121,6 +132,7 @@ impl InputState {
 	pub(crate) fn finish_window_drag(&mut self, position: PhysicalPosition<f64>, button: &ButtonSource, mut ui_callback: impl FnMut(InputEvent)) {
 		self.pointer_position = position;
 		self.pointer_state = PointerState::Hover { route: Route::Ui };
+		self.mouse_keys = MouseKeys::empty();
 		self.click_tracker = ClickTracker::default();
 
 		// Releasing far from the press, where there's nothing to hover, rules out a click
@@ -136,6 +148,12 @@ impl InputState {
 
 	pub(crate) fn modifiers(&self) -> ModifiersState {
 		self.modifiers
+	}
+
+	/// The buttons that a mouse pressed but that aren't held anymore, given those that are.
+	pub(crate) fn buttons_let_go(&self, held: MouseKeys) -> Vec<MouseButton> {
+		let let_go = self.mouse_keys - held;
+		MOUSE_BUTTONS.iter().filter(|(_, keys)| let_go.contains(*keys)).map(|(button, _)| *button).collect()
 	}
 
 	/// Whether a pointer button that was pressed on the canvas is held.
@@ -205,14 +223,10 @@ impl InputState {
 					_ => None,
 				};
 				let mouse_button = if is_eraser(button) { None } else { button.clone().mouse_button() };
-				let keys = match mouse_button {
-					Some(MouseButton::Left) => MouseKeys::LEFT,
-					Some(MouseButton::Right) => MouseKeys::RIGHT,
-					Some(MouseButton::Middle) => MouseKeys::MIDDLE,
-					Some(MouseButton::Back) => MouseKeys::BACK,
-					Some(MouseButton::Forward) => MouseKeys::FORWARD,
-					_ => MouseKeys::NONE,
-				};
+				let keys = MOUSE_BUTTONS.iter().find(|(button, _)| Some(*button) == mouse_button).map_or(MouseKeys::NONE, |(_, keys)| *keys);
+				if matches!(button, ButtonSource::Mouse(_)) {
+					self.mouse_keys.set(keys, state.is_pressed());
+				}
 
 				let count = mouse_button.map_or(1, |button| self.click_tracker.input(*position, button, *state));
 				let input = InputEvent::pointer().position(*position);
@@ -827,6 +841,24 @@ mod tests {
 			assert!(erases(&received));
 		}
 		assert!(!state.pen_erases);
+	}
+
+	#[test]
+	fn only_buttons_that_a_mouse_pressed_are_found_to_be_let_go() {
+		let mut state = over_the_canvas();
+		process(&mut state, button(500., 200., ElementState::Pressed, ButtonSource::Mouse(MouseButton::Left)));
+		process(&mut state, button(500., 200., ElementState::Pressed, ButtonSource::Mouse(MouseButton::Right)));
+		assert_eq!(state.buttons_let_go(MouseKeys::LEFT), [MouseButton::Right]);
+		process(&mut state, button(500., 200., ElementState::Released, ButtonSource::Mouse(MouseButton::Right)));
+		assert_eq!(state.buttons_let_go(MouseKeys::empty()), [MouseButton::Left]);
+
+		let mut state = over_the_canvas();
+		let finger = ButtonSource::Touch {
+			finger_id: FingerId::from_raw(1),
+			force: None,
+		};
+		process(&mut state, button(500., 200., ElementState::Pressed, finger));
+		assert!(state.buttons_let_go(MouseKeys::empty()).is_empty());
 	}
 
 	#[test]

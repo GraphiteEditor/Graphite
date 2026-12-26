@@ -9,6 +9,7 @@ use winit::window::{Window, WindowAttributes};
 use crate::consts::APP_ID;
 use crate::event::AppEventScheduler;
 use crate::window::{PassedPosition, WindowPlacement};
+use crate::wrapper::messages::MouseKeys;
 
 pub(super) struct NativeWindowImpl {
 	native_handle: native_handle::NativeWindowHandle,
@@ -66,6 +67,10 @@ impl super::NativeWindow for NativeWindowImpl {
 
 	fn touchpad_events(&self) -> Vec<WindowEvent> {
 		self.native_handle.touchpad_events()
+	}
+
+	fn held_mouse_buttons(&self) -> Option<MouseKeys> {
+		Some(self.native_handle.held_mouse_buttons())
 	}
 
 	fn passed_positions(&self, event: &WindowEvent, button_held: bool) -> Vec<PassedPosition> {

@@ -1,7 +1,7 @@
 use crate::consts::APP_NAME;
 use crate::event::AppEventScheduler;
 use crate::ui::Cursor;
-use crate::wrapper::messages::MenuItem;
+use crate::wrapper::messages::{MenuItem, MouseKeys};
 use crate::wrapper::{WgpuInstance, WgpuSurface};
 use rfd::AsyncFileDialog;
 use std::collections::HashMap;
@@ -45,6 +45,10 @@ pub(crate) trait NativeWindow {
 	/// The positions the mouse passed since the event before this one, if the system merged the moves there into it. Has to be told of every event as it arrives.
 	fn passed_positions(&self, _event: &WindowEvent, _button_held: bool) -> Vec<PassedPosition> {
 		Vec::new()
+	}
+	/// The mouse buttons held during the latest move of the mouse, where the system doesn't always report their release.
+	fn held_mouse_buttons(&self) -> Option<MouseKeys> {
+		None
 	}
 	fn update_menu(&self, _entries: Vec<MenuItem>) {}
 	fn hide(&self) {}
@@ -301,6 +305,10 @@ impl Window {
 		let dialog = AsyncFileDialog::new();
 		let dialog = if cfg!(target_os = "macos") { dialog } else { dialog.set_parent(&*self.winit_window) };
 		(dialog, self.winit_window.clone())
+	}
+
+	pub(crate) fn held_mouse_buttons(&self) -> Option<MouseKeys> {
+		self.native_handle.held_mouse_buttons()
 	}
 
 	pub(crate) fn update_menu(&self, entries: Vec<MenuItem>) {
