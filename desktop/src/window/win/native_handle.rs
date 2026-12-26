@@ -422,15 +422,19 @@ unsafe fn position_helper(main: HWND, helper: HWND) {
 	let mut r = RECT::default();
 	let _ = unsafe { GetWindowRect(main, &mut r) };
 
-	let x = r.left - RESIZE_BAND_THICKNESS;
-	let y = r.top - RESIZE_BAND_THICKNESS;
-	let w = (r.right - r.left) + RESIZE_BAND_THICKNESS * 2;
-	let h = (r.bottom - r.top) + RESIZE_BAND_THICKNESS * 2;
+	// A maximized or fullscreen window has no edges to drag, and without a band the helper's region is empty and takes no input
+	let resizable = !unsafe { IsZoomed(main) }.as_bool() && !is_effectively_fullscreen(r);
+	let band = if resizable { RESIZE_BAND_THICKNESS } else { 0 };
+
+	let x = r.left - band;
+	let y = r.top - band;
+	let w = (r.right - r.left) + band * 2;
+	let h = (r.bottom - r.top) + band * 2;
 
 	let _ = unsafe { SetWindowPos(helper, Some(main), x, y, w, h, SWP_NOACTIVATE | SWP_NOSENDCHANGING) };
 
 	let outer = unsafe { CreateRectRgn(0, 0, w, h) };
-	let inner = unsafe { CreateRectRgn(RESIZE_BAND_THICKNESS, RESIZE_BAND_THICKNESS, w - RESIZE_BAND_THICKNESS, h - RESIZE_BAND_THICKNESS) };
+	let inner = unsafe { CreateRectRgn(band, band, w - band, h - band) };
 	let _ = unsafe { CombineRgn(Some(outer), Some(outer), Some(inner), RGN_DIFF) };
 	let _ = unsafe { DeleteObject(inner.into()) };
 	if unsafe { SetWindowRgn(helper, Some(outer), false) } == 0 {
