@@ -564,7 +564,8 @@ fn paint_resize_grip(ui: &Ui, rect: Rect, (light, dark): (Color32, Color32)) {
 #[derive(Clone, Copy)]
 struct ResizedTextarea {
 	height: f32,
-	height_at_press: Option<f32>,
+	/// Where the grip was pressed, and the height then, while it's held.
+	press: Option<(Pos2, f32)>,
 }
 
 fn resized_textarea_id(id: Id) -> Id {
@@ -579,29 +580,33 @@ fn drag_resize_grip(ui: &Ui, id: Id, rect: Rect, editing: bool) {
 	let grip = Rect::from_min_max(corner - Vec2::splat(RESIZE_GRIP_SIZE), corner);
 	let response = ui.interact(grip, id.with("resize_grip"), Sense::click_and_drag());
 
-	let pressed = response.is_pointer_button_down_on() && ui.input(|input| input.pointer.primary_down());
+	let (is_down, press_origin, pointer) = ui.input(|input| (input.pointer.primary_down(), input.pointer.press_origin(), input.pointer.interact_pos()));
+	let pressed = is_down && response.is_pointer_button_down_on();
 	if response.hovered() || pressed {
 		ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
 	}
 
-	let pointer = ui.input(|input| input.pointer.press_origin().zip(input.pointer.interact_pos()));
-	if pressed && let Some((press, pointer)) = pointer {
-		let height_at_press = resized.and_then(|resized| resized.height_at_press).unwrap_or(rect.height());
-		let height = (height_at_press + pointer.y - press.y).max(textarea_natural_size(ui).y);
+	// The press lasts into the frame that has its release, as the grip may have moved since the last one
+	let begun = press_origin.filter(|_| pressed).map(|position| (position, rect.height()));
+	let press = resized.and_then(|resized| resized.press).or(begun);
+	if let Some((position, height_at_press)) = press
+		&& let Some(pointer) = pointer
+	{
+		let height = (height_at_press + pointer.y - position.y).max(textarea_natural_size(ui).y);
 		if height != resized.map_or(rect.height(), |resized| resized.height) {
 			ui.ctx().request_discard("A resized text area is as tall as it was dragged");
 		}
-		resized = Some(ResizedTextarea {
-			height,
-			height_at_press: Some(height_at_press),
-		});
+		resized = Some(ResizedTextarea { height, press });
+	}
+	if let Some(resized) = &mut resized
+		&& !is_down
+	{
+		resized.press = None;
+	}
 
-		// Pressing the grip isn't pressing outside the text, so it doesn't end the editing
-		if editing {
-			ui.memory_mut(|memory| memory.request_focus(text_edit_id(id)));
-		}
-	} else if let Some(resized) = &mut resized {
-		resized.height_at_press = None;
+	// Pressing the grip isn't pressing outside the text, so it doesn't end the editing
+	if pressed && editing {
+		ui.memory_mut(|memory| memory.request_focus(text_edit_id(id)));
 	}
 
 	if let Some(resized) = resized {
