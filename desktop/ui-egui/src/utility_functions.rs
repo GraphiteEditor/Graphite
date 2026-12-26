@@ -3,6 +3,7 @@ pub(crate) mod colors;
 pub(crate) mod context_menu_areas;
 pub(crate) mod decimal;
 pub(crate) mod drag_out;
+pub(crate) mod first_press;
 pub(crate) mod keyboard_entry;
 pub(crate) mod markdown;
 pub(crate) mod math_expression;

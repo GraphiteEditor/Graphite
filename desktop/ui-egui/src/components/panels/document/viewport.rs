@@ -3,6 +3,7 @@ use crate::components::layout::place;
 use crate::components::widgets::inputs::ruler_input::Direction;
 use crate::components::widgets::inputs::scrollbar_input;
 use crate::stores::tooltip::TooltipContent;
+use crate::utility_functions::first_press;
 use egui::{Event, Id, Rect, Sense, Ui, Vec2};
 use graphite_editor::messages::portfolio::document::rulers::RulerPart;
 use graphite_wasm_wrapper::EditorCommand;
@@ -19,7 +20,7 @@ pub(super) fn ruler_cursor_position(ui: &Ui, id: Id, viewport: Rect, graph_open:
 		})
 	});
 	if let Some(position) = last_move {
-		let pressed_at = ui.input(|input| input.pointer.press_origin());
+		let pressed_at = first_press::origin(ui.ctx());
 		cursor = position
 			.filter(|position| {
 				editor::last_frame(ui.ctx(), |last| match pressed_at {
@@ -41,7 +42,7 @@ pub(super) fn ruler_cursor_position(ui: &Ui, id: Id, viewport: Rect, graph_open:
 pub(super) fn show_ruler_corner(ui: &Ui, cx: &mut Cx, id: Id, corner: Rect) {
 	let id = id.with("ruler-corner");
 	let response = ui.interact(corner, id, Sense::hover());
-	let pressed_at = ui.input(|input| input.pointer.press_origin());
+	let pressed_at = first_press::origin(ui.ctx());
 	let pointer = ui.input(|input| input.pointer.latest_pos());
 	let hovered = response.contains_pointer() && pointer.is_some_and(|pointer| editor::covers(corner, pointer)) && pressed_at.is_none_or(|pressed_at| editor::covers(corner, pressed_at));
 	if hovered != take_state::<bool>(ui, id).unwrap_or(false) {

@@ -324,6 +324,16 @@ mod tests {
 		};
 		let dragged_off_the_canvas = vec![Event::PointerMoved(in_the_viewport), left_button(in_the_viewport, true), Event::PointerMoved(on_the_left_ruler)];
 		assert_eq!(indicators(&mut panel, dragged_off_the_canvas), 2);
+
+		let right_button = |pressed: bool| Event::PointerButton {
+			pos: on_the_left_ruler,
+			button: PointerButton::Secondary,
+			pressed,
+			modifiers: Modifiers::NONE,
+		};
+		assert_eq!(indicators(&mut panel, vec![right_button(true), right_button(false)]), 2, "another button clicked meanwhile");
+		let moved_along_the_ruler = vec![Event::PointerMoved(on_the_left_ruler + vec2(0., 1.))];
+		assert_eq!(indicators(&mut panel, moved_along_the_ruler), 2);
 		assert_eq!(indicators(&mut panel, vec![left_button(on_the_left_ruler, false)]), 0, "released off the canvas");
 	}
 
