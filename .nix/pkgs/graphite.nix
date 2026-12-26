@@ -38,7 +38,8 @@ let
         cargoLockList = [
           "${info.src}/Cargo.lock"
         ];
-        # FastNoise Lite's WGSL port sits outside its crate folder, so place it beside Cargo.toml like its publish workflow does
+
+        # TODO(Timon): Remove once fastnoise-lite is no longer pulled in via git
         overrideVendorGitCheckout =
           packages: checkout:
           if lib.any (package: package.name == "fastnoise-lite") packages then
@@ -74,8 +75,8 @@ let
           cargo check --locked -p third-party-licenses --features desktop
           cargo build --locked -p third-party-licenses --features desktop
 
-          cargo check --profile ${profile} --locked -p graphite-desktop-bundle
-          cargo build --profile ${profile} --locked -p graphite-desktop-bundle
+          cargo check --profile ${profile} --locked -p graphite-desktop-bundle --features cef
+          cargo build --profile ${profile} --locked -p graphite-desktop-bundle --features cef
         '';
     }
   );
@@ -131,7 +132,7 @@ deps.crane.lib.buildPackage (
         ""
     );
 
-    buildPhaseCargoCommand = "cargo run build desktop${if dev then " debug" else ""}";
+    buildPhaseCargoCommand = "cargo run build desktop-cef${if dev then " debug" else ""}";
 
     doNotPostBuildInstallCargoBinaries = true;
 

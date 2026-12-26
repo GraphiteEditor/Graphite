@@ -168,7 +168,6 @@ pub fn vite() -> Expression {
 pub fn watch(release: bool) -> Result<(), Error> {
 	use crate::cmd::prelude::*;
 
-	setup()?;
 	build_wasm(release, false)?;
 
 	let vite = vite().env("FORCE_COLOR", "1").env("CARGO_TERM_COLOR", "always");

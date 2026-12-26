@@ -26,6 +26,9 @@ on:
       debug:
         description: "Debug build"
         type: boolean
+      cef:
+        description: "Desktop with the CEF frontend"
+        type: boolean
   workflow_call:
     inputs:
       web:
@@ -39,6 +42,8 @@ on:
       flatpak:
         type: boolean
       debug:
+        type: boolean
+      cef:
         type: boolean
       checkout_repo:
         type: string
@@ -403,7 +408,7 @@ jobs:
         shell: bash
         env:
           CARGO_TERM_COLOR: always
-        run: cargo run build desktop${{ inputs.debug && ' debug' || '' }}
+        run: cargo run build desktop-${{ inputs.cef && 'cef' || 'egui' }}${{ inputs.debug && ' debug' || '' }}
 
       - name: 💾 Save Cargo cache
         # Only master pushes save, since `!build` runs build unmerged PR code yet would save into master's cache scope
@@ -497,11 +502,6 @@ jobs:
           certificate-profile-name: Graphite
           files: |
             ${{ github.workspace }}\target\artifacts\Graphite\Graphite.exe
-            ${{ github.workspace }}\target\artifacts\Graphite\libcef.dll
-            ${{ github.workspace }}\target\artifacts\Graphite\chrome_elf.dll
-            ${{ github.workspace }}\target\artifacts\Graphite\vulkan-1.dll
-            ${{ github.workspace }}\target\artifacts\Graphite\dxcompiler.dll
-            ${{ github.workspace }}\target\artifacts\Graphite\vk_swiftshader.dll
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
@@ -665,7 +665,7 @@ jobs:
       - name: 🏗 Build Mac bundle
         env:
           CARGO_TERM_COLOR: always
-        run: cargo run build desktop${{ inputs.debug && ' debug' || '' }}
+        run: cargo run build desktop-${{ inputs.cef && 'cef' || 'egui' }}${{ inputs.debug && ' debug' || '' }}
 
       - name: 💾 Save Cargo cache
         # Only master pushes save, since `!build` runs build unmerged PR code yet would save into master's cache scope
@@ -759,11 +759,6 @@ jobs:
           APP_PATH="target/artifacts/Graphite.app"
           ZIP_PATH=".sign/Graphite.zip"
 
-          codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$CERTIFICATE" "$APP_PATH/Contents/Frameworks/Graphite Helper.app"
-          codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$CERTIFICATE" "$APP_PATH/Contents/Frameworks/Graphite Helper (GPU).app"
-          codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$CERTIFICATE" "$APP_PATH/Contents/Frameworks/Graphite Helper (Renderer).app"
-          find "$APP_PATH/Contents/Frameworks/Chromium Embedded Framework.framework/Libraries" -name "*.dylib" -exec codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$CERTIFICATE" {} \;
-          codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$CERTIFICATE" "$APP_PATH/Contents/Frameworks/Chromium Embedded Framework.framework"
           codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$CERTIFICATE" "$APP_PATH" --deep
 
           codesign --verify --deep --strict --verbose=4 "$APP_PATH"
@@ -814,7 +809,7 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
 
       - name: 📦 Build Nix package
-        run: nix build .#graphite${{ inputs.debug && '-dev' || '' }} --no-link --print-out-paths --print-build-logs
+        run: nix build .#graphite${{ inputs.debug && '-dev' || '' }}${{ !inputs.cef && '-ui-egui' || '' }} --no-link --print-out-paths --print-build-logs
 
       - name: 📤 Push to Nix cache
         # Only master pushes write to the Nix caches, since `!build` runs build unmerged PR code and would otherwise be handed the cache tokens
@@ -824,7 +819,7 @@ jobs:
           NIX_CACHE_NAME: graphite
         run: |
           nix run nixpkgs#cachix -- authtoken $NIX_CACHE_AUTH_TOKEN
-          nix build .#graphite --no-link --print-out-paths | nix run nixpkgs#cachix -- push $NIX_CACHE_NAME
+          nix build .#graphite${{ !inputs.cef && '-ui-egui' || '' }} --no-link --print-out-paths | nix run nixpkgs#cachix -- push $NIX_CACHE_NAME
 
       - name: 📤 Push Dependencies to dev Nix cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
@@ -833,10 +828,10 @@ jobs:
           NIX_CACHE_NAME: graphite-dev
         run: |
           nix run nixpkgs#cachix -- authtoken $NIX_CACHE_AUTH_TOKEN
-          nix build .#graphite.deps --no-link --print-out-paths | nix run nixpkgs#cachix -- push $NIX_CACHE_NAME
+          nix build .#graphite${{ !inputs.cef && '-ui-egui' || '' }}.deps --no-link --print-out-paths | nix run nixpkgs#cachix -- push $NIX_CACHE_NAME
 
       - name: 🏗 Build Linux bundle
-        run: nix build .#graphite-bundle${{ inputs.debug && '-dev' || '' }}.tar.xz && cp ./result ./graphite-linux-bundle.tar.xz
+        run: nix build .#graphite-bundle${{ inputs.debug && '-dev' || '' }}${{ !inputs.cef && '-ui-egui' || '' }}.tar.xz && cp ./result ./graphite-linux-bundle.tar.xz
 
       - name: 📦 Upload Linux bundle
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -876,7 +871,7 @@ jobs:
       - name: 🏗 Build Flatpak
         if: github.event_name == 'push' || inputs.flatpak
         run: |
-          nix build .#graphite-flatpak-manifest${{ inputs.debug && '-dev' || '' }}
+          nix build .#graphite-flatpak-manifest${{ inputs.debug && '-dev' || '' }}${{ !inputs.cef && '-ui-egui' || '' }}
 
           rm -rf .flatpak
           mkdir -p .flatpak

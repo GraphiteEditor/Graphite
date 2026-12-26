@@ -1,0 +1,45 @@
+[package]
+name = "graphite-desktop-ui-egui"
+description = "Renders the Graphite editor frontend UI with egui into wgpu textures"
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+readme.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+graphite-desktop-ui-types = { path = "../ui-types" }
+graphite-editor = { workspace = true }
+graphite-wasm-wrapper = { path = "../../frontend/wrapper", default-features = false, features = ["editor"] }
+graph-craft = { workspace = true }
+graph-ui-icons = { workspace = true }
+graphene-std = { workspace = true }
+wgpu-sync = { workspace = true }
+
+wgpu = { workspace = true }
+winit = { workspace = true, features = ["serde"] }
+tracing = { workspace = true }
+bytemuck = { workspace = true }
+kurbo = { workspace = true }
+usvg = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+epaint = { version = "0.37", default-features = false, features = ["bytemuck"] }
+egui = { version = "0.37", default-features = false, features = ["experimental"] }
+egui-wgpu = { version = "0.37", default-features = false }
+resvg = { version = "0.49", default-features = false }
+taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
+image = { workspace = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+base64 = { workspace = true }
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", default-features = false }

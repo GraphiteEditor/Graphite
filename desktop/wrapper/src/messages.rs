@@ -71,6 +71,7 @@ pub enum DesktopFrontendMessage {
 pub enum DesktopWrapperMessage {
 	FromUi(Box<EditorMessage>),
 	Wake,
+	AnimationFrame { timestamp: u64 },
 	Input(InputMessage),
 	Ingest { content: DataTransfer, action: IngestAction },
 	SaveFileDialogResult { path: PathBuf, context: SaveFileDialogContext },

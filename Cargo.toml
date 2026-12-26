@@ -5,6 +5,7 @@ members = [
 	"desktop/ui-types",
 	"desktop/ui-cef",
 	"desktop/ui-cef/embedded-resources",
+	"desktop/ui-egui",
 	"desktop/bundle",
 	"desktop/platform/linux",
 	"desktop/platform/mac",
@@ -228,7 +229,7 @@ web-sys = { version = "=0.3.106", features = [
 	"BroadcastChannel",
 	"MessageEvent",
 ] }
-winit = "0.31.0-beta.4"
+winit = "0.31.0-beta.5"
 keyboard-types = "0.8"
 url = "2.5"
 tokio = { version = "1.29", features = ["fs", "macros", "io-std", "rt", "rt-multi-thread"] }
