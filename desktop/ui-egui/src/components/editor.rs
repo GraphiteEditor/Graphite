@@ -63,7 +63,7 @@ pub(crate) struct FrameState {
 
 impl FrameState {
 	pub(crate) fn targets_canvas(&self, position: Pos2) -> bool {
-		!self.viewport_covered && self.viewport.is_some_and(|viewport| viewport.contains(position)) && !self.in_floating_menu(position)
+		!self.viewport_covered && self.viewport.is_some_and(|viewport| covers(viewport, position)) && !self.in_floating_menu(position)
 	}
 
 	pub(crate) fn ruler_at(&self, position: Pos2) -> Option<RulerPart> {
@@ -71,9 +71,13 @@ impl FrameState {
 		ruler.map(|(_, part)| *part).filter(|_| !self.in_floating_menu(position))
 	}
 
-	pub(crate) fn shows_canvas_cursor(&self, position: Pos2, pressed_at: Option<Pos2>) -> bool {
-		let canvas_or_ruler = |position| self.targets_canvas(position) || self.ruler_at(position).is_some();
-		self.targets_canvas(position) || (self.ruler_at(position).is_some() && pressed_at.is_some_and(canvas_or_ruler))
+	/// A drag begun on the canvas or a ruler keeps the canvas cursor wherever it's taken.
+	pub(crate) fn shows_canvas_cursor(&self, position: Pos2, dragged_from_canvas: bool) -> bool {
+		self.targets_canvas(position) || dragged_from_canvas
+	}
+
+	fn begins_canvas_drag(&self, pressed_at: Pos2) -> bool {
+		self.targets_canvas(pressed_at) || self.ruler_at(pressed_at).is_some()
 	}
 
 	pub(crate) fn in_floating_menu(&self, position: Pos2) -> bool {
@@ -93,6 +97,8 @@ pub(crate) fn covers(rect: Rect, position: Pos2) -> bool {
 struct Frames {
 	this: FrameState,
 	last: FrameState,
+	/// Where the held press began, and whether that was on the canvas or a ruler.
+	press: Option<(Pos2, bool)>,
 }
 
 impl Plugin for Frames {
@@ -112,6 +118,19 @@ pub(crate) fn frame<R>(ctx: &Context, read: impl FnOnce(&mut FrameState) -> R) -
 
 pub(crate) fn last_frame<R>(ctx: &Context, read: impl FnOnce(&FrameState) -> R) -> R {
 	read(&ctx.plugin_or_default::<Frames>().lock().last)
+}
+
+/// Whether the held press began on the canvas or a ruler, as they were laid out then, since dragging a panel's edge can move the canvas under where it began.
+pub(crate) fn dragged_from_canvas(ctx: &Context) -> bool {
+	let pressed_at = ctx.input(|input| input.pointer.press_origin());
+	let frames = ctx.plugin_or_default::<Frames>();
+	let frames = &mut *frames.lock();
+
+	frames.press = pressed_at.map(|pressed_at| match frames.press {
+		Some(press) if press.0 == pressed_at => press,
+		_ => (pressed_at, frames.last.begins_canvas_drag(pressed_at)),
+	});
+	frames.press.is_some_and(|(_, on_canvas)| on_canvas)
 }
 
 pub(crate) fn offer_tooltip(ctx: &Context, tooltip: TooltipContent) {
@@ -373,11 +392,16 @@ mod tests {
 	fn the_rulers_show_the_canvas_cursor_only_while_a_press_on_the_canvas_or_a_ruler_is_dragged_over_them() {
 		let frame = frame_with_rulers();
 		let over_the_top_ruler = pos2(100., 8.);
-		assert!(!frame.shows_canvas_cursor(over_the_top_ruler, None), "hovered");
-		assert!(frame.shows_canvas_cursor(over_the_top_ruler, Some(pos2(100., 100.))), "pressed in the viewport");
-		assert!(frame.shows_canvas_cursor(over_the_top_ruler, Some(pos2(8., 8.))), "pressed on the corner");
-		assert!(!frame.shows_canvas_cursor(over_the_top_ruler, Some(pos2(900., 300.))), "pressed beside the viewport");
-		assert!(frame.shows_canvas_cursor(pos2(100., 100.), None), "over the viewport");
+		let shows = |position: Pos2, pressed_at: Pos2| frame.shows_canvas_cursor(position, frame.begins_canvas_drag(pressed_at));
+		assert!(!frame.shows_canvas_cursor(over_the_top_ruler, false), "hovered");
+		assert!(shows(over_the_top_ruler, pos2(100., 100.)), "pressed in the viewport");
+		assert!(shows(over_the_top_ruler, pos2(8., 8.)), "pressed on the corner");
+		assert!(!shows(over_the_top_ruler, pos2(900., 300.)), "pressed beside the viewport");
+		assert!(frame.shows_canvas_cursor(pos2(100., 100.), false), "over the viewport");
+
+		let beside_the_viewport = pos2(900., 300.);
+		assert!(shows(beside_the_viewport, pos2(100., 100.)), "dragged out of the viewport");
+		assert!(shows(beside_the_viewport, pos2(8., 8.)), "dragged off a ruler");
 	}
 
 	#[test]

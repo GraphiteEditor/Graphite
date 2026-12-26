@@ -64,11 +64,14 @@ const CLIP: Drawing = Drawing {
 };
 
 pub(crate) fn cursor_for(ctx: &Context, egui_cursor: EguiCursor, editor: &Editor) -> Cursor {
-	let pressed_at = ctx.input(|input| input.pointer.press_origin());
-	let over_canvas = ctx
-		.pointer_hover_pos()
-		.is_some_and(|pointer| editor::frame(ctx, |frame| frame.shows_canvas_cursor(pointer, pressed_at)));
-	if egui_cursor == EguiCursor::Default && !editor.stores.document.graph_view_overlay_open && over_canvas {
+	let dragged_from_canvas = editor::dragged_from_canvas(ctx);
+	let pointer = ctx.pointer_hover_pos();
+	let (over_canvas, dragged_off_canvas) = editor::frame(ctx, |frame| {
+		let over_canvas = pointer.is_some_and(|pointer| frame.shows_canvas_cursor(pointer, dragged_from_canvas));
+		(over_canvas, over_canvas && pointer.is_some_and(|pointer| !frame.targets_canvas(pointer)))
+	});
+	// What a drag off the canvas passes over isn't what it would act on, so the cursor of that doesn't show
+	if (egui_cursor == EguiCursor::Default || dragged_off_canvas) && !editor.stores.document.graph_view_overlay_open && over_canvas {
 		let icon = match editor.stores.document.canvas_cursor {
 			MouseCursorIcon::None => return Cursor::None,
 			MouseCursorIcon::Rotate => return drawn(ctx, &ROTATE),
@@ -163,6 +166,31 @@ mod tests {
 		};
 		assert_eq!(pass(vec![middle(true), Event::PointerMoved(over_the_top_ruler)]), drawn_on_windows(&ctx, &GRABBING));
 		assert_eq!(pass(vec![middle(false), Event::PointerMoved(over_the_top_ruler)]), CursorIcon::Default.into(), "released");
+	}
+
+	#[test]
+	fn dragging_a_panels_edge_to_widen_the_canvas_keeps_the_resize_cursor() {
+		let ctx = Context::default();
+		let mut editor = Editor::default();
+		editor.stores.document.canvas_cursor = MouseCursorIcon::Crosshair;
+		let pass = |events: Vec<Event>, canvas_width: f32| {
+			let input = egui::RawInput { events, ..Default::default() };
+			let mut output = ctx.run_ui(input, |ui| {
+				editor::frame(ui.ctx(), |frame| frame.viewport = Some(Rect::from_min_size(pos2(0., 0.), vec2(canvas_width, 600.))));
+			});
+			output.textures_delta.clear();
+			cursor_for(&ctx, EguiCursor::ResizeHorizontal, &editor)
+		};
+		let edge = pos2(802., 300.);
+		let press = Event::PointerButton {
+			pos: edge,
+			button: PointerButton::Primary,
+			pressed: true,
+			modifiers: Modifiers::NONE,
+		};
+		assert_eq!(pass(vec![Event::PointerMoved(edge)], 800.), CursorIcon::EwResize.into());
+		assert_eq!(pass(vec![press], 800.), CursorIcon::EwResize.into());
+		assert_eq!(pass(vec![Event::PointerMoved(pos2(850., 300.))], 848.), CursorIcon::EwResize.into());
 	}
 
 	#[test]
