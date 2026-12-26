@@ -770,14 +770,16 @@ impl ApplicationHandler for App {
 		}
 
 		// Handle pointer lock release
-		if let WindowEvent::PointerButton {
-			state: ElementState::Released,
-			button,
-			..
-		} = &event
-			&& button.clone().mouse_button() == Some(MouseButton::Left)
-			&& let Some(pointer_lock_position) = self.input_state.unlock_pointer()
-		{
+		let ends_pointer_lock = match &event {
+			WindowEvent::PointerButton {
+				state: ElementState::Released,
+				button,
+				..
+			} => button.clone().mouse_button() == Some(MouseButton::Left),
+			WindowEvent::Focused(focused) => !focused,
+			_ => false,
+		};
+		if ends_pointer_lock && let Some(pointer_lock_position) = self.input_state.unlock_pointer() {
 			if let Some(window) = &self.window {
 				window.end_pointer_lock();
 			}
