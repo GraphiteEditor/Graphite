@@ -194,3 +194,151 @@ fn pointer_up(state: &mut LayersState, cx: &mut Cx, frame: &ListFrame, position:
 
 	state.just_finished_drag = false;
 }
+
+#[cfg(test)]
+mod tests {
+	use super::super::show;
+	use crate::components::editor::Cx;
+	use crate::components::layout::floating_menu::{FloatingMenu, MenuType};
+	use crate::stores::Stores;
+	use crate::theme;
+	use egui::{Id, Pos2, Rect, Role, Sense, UiBuilder, pos2, vec2};
+	use egui_kittest::Harness;
+	use egui_kittest::kittest::Queryable;
+	use graph_craft::document::NodeId;
+	use graphite_editor::messages::layout::utility_types::widgets::button_widgets::MenuDirection;
+	use graphite_editor::messages::portfolio::document::utility_types::nodes::{LayerPanelEntry, LayerStructureEntry};
+	use graphite_editor::messages::prelude::Message;
+	use graphite_wasm_wrapper::EditorCommand;
+
+	const PANEL: Rect = Rect::from_min_max(Pos2::ZERO, pos2(300., 400.));
+	const FIRST_ARROW: Pos2 = pos2(36., 20.);
+	const FIRST_NAME: Pos2 = pos2(100., 20.);
+	const SECOND_NAME: Pos2 = pos2(100., 53.);
+	const BELOW_THE_LAYERS: Pos2 = pos2(100., 300.);
+
+	#[derive(Default)]
+	struct Panel {
+		stores: Stores,
+		commands: Vec<Message>,
+		menu_open: bool,
+	}
+
+	fn listing(id: u64, children_present: bool) -> LayerStructureEntry {
+		LayerStructureEntry {
+			layer_id: NodeId(id),
+			children: Vec::new(),
+			children_present,
+			descendant_selected: false,
+			selected: id == 1,
+			visible: true,
+			unlocked: true,
+			chain_rows: 0,
+		}
+	}
+
+	fn entry(id: u64, name: &str) -> LayerPanelEntry {
+		LayerPanelEntry {
+			id: NodeId(id),
+			implementation_name: String::new(),
+			icon_name: String::new(),
+			chain_nodes: Vec::new(),
+			chain_expanded: false,
+			tool_target_description: None,
+			edit_in_progress: false,
+			tool_target_insertion: None,
+			alias: name.to_string(),
+			in_selected_network: true,
+			children_allowed: false,
+			visible: true,
+			unlocked: true,
+			selected: id == 1,
+			descendant_of_selected: false,
+			clipped: false,
+			clippable: false,
+		}
+	}
+
+	/// Lists a collapsed group, which is selected, with a layer beneath it.
+	fn panel<'a>(first_name: &str) -> Harness<'a, Panel> {
+		let mut panel = Panel::default();
+		panel.stores.portfolio.layer_structure = vec![listing(1, true), listing(2, false)];
+		panel.stores.portfolio.layer_cache = [entry(1, first_name), entry(2, "Second")].into_iter().map(|entry| (entry.id, entry)).collect();
+
+		let mut harness = Harness::builder()
+			.with_size(vec2(600., 400.))
+			.with_step_dt(1. / 60.)
+			.with_accessibility_check(false)
+			.with_context_setup(|ctx| {
+				ctx.set_fonts(theme::font_definitions());
+				theme::register(ctx);
+			})
+			.build_ui_state(
+				|ui, panel: &mut Panel| {
+					let mut cx = Cx {
+						stores: &mut panel.stores,
+						commands: &mut panel.commands,
+					};
+					show(&mut ui.new_child(UiBuilder::new().max_rect(PANEL)), &mut cx, Id::unique("layers"));
+
+					let spawner = Rect::from_min_size(pos2(400., 100.), vec2(80., 24.));
+					FloatingMenu::new(Id::unique("menu"), spawner, MenuType::Dropdown, MenuDirection::Bottom)
+						.stray_closes(false)
+						.show(ui, &mut panel.menu_open, |ui| {
+							ui.allocate_exact_size(vec2(100., 50.), Sense::hover());
+						});
+				},
+				panel,
+			);
+		harness.run();
+		harness
+	}
+
+	fn click(harness: &mut Harness<Panel>, position: Pos2) {
+		harness.hover_at(position);
+		harness.drag_at(position);
+		harness.drop_at(position);
+		harness.step();
+	}
+
+	fn sent(harness: &Harness<Panel>, command: EditorCommand) -> usize {
+		let message = Message::from(command);
+		harness.state().commands.iter().filter(|sent| **sent == message).count()
+	}
+
+	fn select_second() -> EditorCommand {
+		EditorCommand::SelectLayer { id: 2, ctrl: false, shift: false }
+	}
+
+	#[test]
+	fn a_click_that_closes_a_menu_does_nothing_else_in_the_list() {
+		let expand_first = || EditorCommand::ToggleLayerExpansion { tree_path: vec![1], recursive: false };
+		let deselect = || EditorCommand::DeselectAllLayers {};
+		let cases: [(Pos2, fn() -> EditorCommand); 3] = [(SECOND_NAME, select_second), (FIRST_ARROW, expand_first), (BELOW_THE_LAYERS, deselect)];
+
+		for (position, command) in cases {
+			let mut harness = panel("First");
+			harness.state_mut().menu_open = true;
+			harness.run();
+
+			click(&mut harness, position);
+			assert!(!harness.state().menu_open);
+			assert_eq!(sent(&harness, command()), 0, "at {position:?}");
+
+			click(&mut harness, position);
+			assert_eq!(sent(&harness, command()), 1, "at {position:?}, with the menu closed");
+		}
+	}
+
+	#[test]
+	fn double_clicking_a_name_renames_it_though_the_first_click_closed_a_menu() {
+		let mut harness = panel("First");
+		harness.state_mut().menu_open = true;
+		harness.run();
+
+		click(&mut harness, FIRST_NAME);
+		click(&mut harness, FIRST_NAME);
+		harness.step();
+		assert!(harness.query_by_role(Role::TextInput).is_some());
+	}
+}

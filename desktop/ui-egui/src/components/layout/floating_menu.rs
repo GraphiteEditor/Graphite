@@ -615,6 +615,11 @@ pub(crate) fn cancel_click(ctx: &Context) {
 	}
 }
 
+/// Whether the click that a release would now make was canceled, for what works out its clicks without egui.
+pub(crate) fn click_canceled(ctx: &Context) -> bool {
+	ctx.plugin_or_default::<RestoreClicks>().lock().0.is_some()
+}
+
 fn paint_tail(painter: &Painter, tip: Pos2, tail: &TailStyle) {
 	let triangle = |tip: Pos2, color: Color32| Shape::convex_polygon(tail_points(tip, tail).to_vec(), color, Stroke::NONE);
 	painter.add(triangle(tip, tail.border));
