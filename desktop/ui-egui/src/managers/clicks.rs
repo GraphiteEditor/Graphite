@@ -1,6 +1,11 @@
 use crate::components::layout::floating_menu::{self, RestoreClicks};
-use egui::{Context, Event, Id, InputOptions, Plugin, PointerButton, PointerState, Pos2, RawInput, Ui, WidgetRect};
-use graphite_desktop_ui_types::{MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT};
+use egui::{Context, Event, Id, InputOptions, Plugin, PointerState, Pos2, RawInput, Ui, WidgetRect};
+use graphite_desktop_ui_types::MULTICLICK_TIMEOUT;
+use std::collections::VecDeque;
+
+/// The longest between the clicks of a double-click, which egui takes from their releases.
+/// The host takes it from the presses, so this allows for the second being held.
+const LONGEST_BETWEEN_CLICKS: f64 = 2. * MULTICLICK_TIMEOUT.as_secs_f64();
 
 /// Makes clicks follow the browser's rules where egui's own differ.
 #[derive(Default)]
@@ -11,28 +16,17 @@ pub(crate) struct ClickRules {
 	pressed_on: Option<WidgetRect>,
 	/// Whether the held button was pressed on what senses drags.
 	may_drag: bool,
-	latest_press: Option<Press>,
-}
-
-#[derive(Clone, Copy)]
-struct Press {
-	button: PointerButton,
-	position: Pos2,
-	/// Whether it repeats the press before it, as the later ones of a double-click do.
-	repeats: bool,
+	/// The host's click count for each press and release yet to reach the interface, which egui's events have no place for.
+	counts: VecDeque<u32>,
 }
 
 impl ClickRules {
-	fn repeats(&self, ctx: &Context, button: PointerButton, position: Pos2) -> bool {
-		self.latest_press.is_some_and(|press| press.button == button && within_travel(ctx, press.position, position))
-	}
-
-	/// Whether the event is a press that repeats no other, soon enough after a click that egui may count both.
+	/// Whether the event is a press that begins a new count soon enough after a click that egui may count both.
 	fn starts_count_over(&self, ctx: &Context, event: &Event, since_last_pass: f64) -> bool {
-		let &Event::PointerButton { pos, button, pressed: true, .. } = event else { return false };
+		let begins_count = matches!(event, Event::PointerButton { pressed: true, .. }) && self.counts.front().is_none_or(|count| *count == 1);
+		let clicked_recently = |pointer: &PointerState| since_last_pass + f64::from(pointer.time_since_last_click()) < LONGEST_BETWEEN_CLICKS;
 
-		let clicked_recently = |pointer: &PointerState| since_last_pass + f64::from(pointer.time_since_last_click()) < MULTICLICK_TIMEOUT.as_secs_f64();
-		!self.repeats(ctx, button, pos) && ctx.input(|input| !input.pointer.any_down() && clicked_recently(&input.pointer))
+		begins_count && ctx.input(|input| !input.pointer.any_down() && clicked_recently(&input.pointer))
 	}
 
 	/// Whether the event releases a button away from where it was pressed, before the drag has begun.
@@ -41,29 +35,6 @@ impl ClickRules {
 
 		self.may_drag && ctx.viewport(|viewport| viewport.interact_widgets.dragged.is_none() && viewport.input.pointer.press_origin().is_some_and(|origin| origin != pos))
 	}
-
-	fn press(&mut self, ctx: &Context, button: PointerButton, position: Pos2) -> bool {
-		let repeats = self.repeats(ctx, button, position);
-		self.latest_press = Some(Press { button, position, repeats });
-		repeats
-	}
-
-	/// Returns whether the press that this ends repeated another and stayed in place.
-	fn release(&mut self, ctx: &Context, button: PointerButton, position: Pos2) -> bool {
-		let Some(press) = self.latest_press.filter(|press| press.button == button) else { return false };
-
-		if !within_travel(ctx, press.position, position) {
-			self.latest_press = None;
-			return false;
-		}
-		press.repeats
-	}
-}
-
-/// Whether two positions are close enough for a double-click, in the physical pixels that the desktop host's `ClickTracker` measures.
-fn within_travel(ctx: &Context, from: Pos2, to: Pos2) -> bool {
-	let travel = (to - from).abs().max_elem() * ctx.pixels_per_point();
-	travel.round() <= MULTICLICK_ALLOWED_TRAVEL as f32
 }
 
 impl Plugin for ClickRules {
@@ -95,15 +66,13 @@ impl Plugin for ClickRules {
 			ctx.request_repaint();
 		}
 
-		if let Some(event) = input.events.last()
-			&& let &Event::PointerButton { pos, button, pressed, .. } = event
-		{
+		if let Some(event) = input.events.last().filter(|event| is_button(event)) {
 			if self.starts_count_over(ctx, event, since_last_pass) {
 				ctx.input_mut(|input| input.pointer = PointerState::default());
 			}
 
-			let repeats = if pressed { self.press(ctx, button, pos) } else { self.release(ctx, button, pos) };
-			let max_double_click_delay = if repeats { MULTICLICK_TIMEOUT.as_secs_f64() } else { 0. };
+			let repeats = self.counts.pop_front().is_some_and(|count| count > 1);
+			let max_double_click_delay = if repeats { LONGEST_BETWEEN_CLICKS } else { 0. };
 			ctx.options_mut(|options| options.input_options.max_double_click_delay = max_double_click_delay);
 		}
 
@@ -140,6 +109,11 @@ fn is_button(event: &Event) -> bool {
 	matches!(event, Event::PointerButton { .. })
 }
 
+/// Adds the host's click counts of the presses and releases about to be given to egui.
+pub(crate) fn add_counts(ctx: &Context, counts: impl IntoIterator<Item = u32>) {
+	ctx.plugin_or_default::<ClickRules>().lock().counts.extend(counts);
+}
+
 /// Whether the interface has yet to respond to a press or release, counting those among the events it hasn't been given.
 pub(crate) fn any_waiting(ctx: &Context, events: &[Event]) -> bool {
 	events.iter().any(is_button) || ctx.plugin_or_default::<ClickRules>().lock().held.iter().any(is_button)
@@ -155,7 +129,7 @@ mod tests {
 	use super::*;
 	use crate::components::layout::floating_menu::{FloatingMenu, MenuType};
 	use crate::theme;
-	use egui::{Modifiers, Rect, Sense, Vec2, pos2, vec2};
+	use egui::{Modifiers, PointerButton, Rect, Sense, pos2, vec2};
 	use egui_kittest::Harness;
 	use graphite_editor::messages::layout::utility_types::widgets::button_widgets::MenuDirection;
 
@@ -166,8 +140,10 @@ mod tests {
 	struct Shown {
 		menu_open: bool,
 		clicks: usize,
+		clicked_at: Option<Pos2>,
 		double_clicks: usize,
 		pointer_double_clicks: usize,
+		buttons: Vec<(PointerButton, bool)>,
 		handle_clicks: usize,
 		handle_drags: usize,
 	}
@@ -175,8 +151,15 @@ mod tests {
 	fn show(ui: &mut Ui, shown: &mut Shown) {
 		let button = ui.interact(BUTTON, Id::unique("button"), Sense::click());
 		shown.clicks += usize::from(button.clicked());
+		shown.clicked_at = button.interact_pointer_pos().filter(|_| button.clicked()).or(shown.clicked_at);
 		shown.double_clicks += usize::from(button.double_clicked());
 		shown.pointer_double_clicks += usize::from(ui.input(|input| input.pointer.button_double_clicked(PointerButton::Primary)));
+		ui.input(|input| {
+			shown.buttons.extend(input.events.iter().filter_map(|event| match event {
+				Event::PointerButton { button, pressed, .. } => Some((*button, *pressed)),
+				_ => None,
+			}));
+		});
 
 		let handle = ui.interact(HANDLE, Id::unique("handle"), Sense::click_and_drag());
 		shown.handle_clicks += usize::from(handle.clicked());
@@ -211,14 +194,25 @@ mod tests {
 		}
 	}
 
-	/// Sends events that all arrive in the same frame.
-	fn send(harness: &mut Harness<Shown>, events: impl IntoIterator<Item = Event>) {
+	/// Sends events that all arrive in the same frame, with the host's click count for the presses and releases among them.
+	fn send_counted(harness: &mut Harness<Shown>, count: u32, events: impl IntoIterator<Item = Event>) {
+		let events: Vec<Event> = events.into_iter().collect();
+		add_counts(&harness.ctx, events.iter().filter(|event| is_button(event)).map(|_| count));
 		harness.input_mut().events.extend(events);
 		harness.run_steps(4);
 	}
 
+	fn send(harness: &mut Harness<Shown>, events: impl IntoIterator<Item = Event>) {
+		send_counted(harness, 1, events);
+	}
+
+	fn tap_counted(harness: &mut Harness<Shown>, count: u32, button: PointerButton, position: Pos2) {
+		let events = [Event::PointerMoved(position), button_event(button, position, true), button_event(button, position, false)];
+		send_counted(harness, count, events);
+	}
+
 	fn tap(harness: &mut Harness<Shown>, button: PointerButton, position: Pos2) {
-		send(harness, [Event::PointerMoved(position), button_event(button, position, true), button_event(button, position, false)]);
+		tap_counted(harness, 1, button, position);
 	}
 
 	fn slide(harness: &mut Harness<Shown>, from: Pos2, to: Pos2) {
@@ -269,7 +263,7 @@ mod tests {
 		let taps = [pos2(30., 35.), pos2(60., 35.)].map(|position| [true, false].map(|pressed| button_event(PointerButton::Primary, position, pressed)));
 		floating_menu::cancel_upcoming_click(&harness.ctx, PointerButton::Primary, pos2(60., 35.));
 		send(&mut harness, taps.into_iter().flatten());
-		assert_eq!(harness.state().clicks, 1);
+		assert_eq!((harness.state().clicks, harness.state().clicked_at), (1, Some(pos2(30., 35.))));
 
 		tap(&mut harness, PointerButton::Primary, pos2(60., 35.));
 		assert_eq!(harness.state().clicks, 2, "the next tap clicks again");
@@ -332,7 +326,7 @@ mod tests {
 			tap(&mut harness, PointerButton::Primary, BUTTON.center());
 			assert_eq!((harness.state().clicks, harness.state().double_clicks), (1, 0), "after {other:?}");
 
-			tap(&mut harness, PointerButton::Primary, BUTTON.center());
+			tap_counted(&mut harness, 2, PointerButton::Primary, BUTTON.center());
 			assert_eq!((harness.state().clicks, harness.state().double_clicks), (2, 1), "the second click with the same button");
 		}
 	}
@@ -355,24 +349,18 @@ mod tests {
 			(PointerButton::Primary, false),
 		];
 		send(&mut harness, events.map(|(button, pressed)| button_event(button, BUTTON.center(), pressed)));
-		assert!(!harness.ctx.input(|input| input.pointer.any_down()), "all four events arrived");
+		assert_eq!(harness.state().buttons, events, "all four events arrived");
 		assert_eq!(harness.state().pointer_double_clicks, 0);
 	}
 
 	#[test]
-	fn a_double_click_allows_as_much_travel_along_each_axis_as_the_desktop_host() {
-		let double_clicks = |pixels_per_point: f32, travel: Vec2| {
-			let mut harness = harness(Shown::default());
-			harness.set_pixels_per_point(pixels_per_point);
-			harness.run_steps(2);
-			tap(&mut harness, PointerButton::Primary, pos2(30., 35.));
-			tap(&mut harness, PointerButton::Primary, pos2(30., 35.) + travel);
-			harness.state().double_clicks
-		};
-		assert_eq!(double_clicks(1., vec2(4., 4.)), 1);
-		assert_eq!(double_clicks(1., vec2(5., 0.)), 0);
-		assert_eq!(double_clicks(2., vec2(2., 2.)), 1, "in physical pixels");
-		assert_eq!(double_clicks(2., vec2(3., 0.)), 0, "in physical pixels");
+	fn a_double_click_still_counts_when_its_second_press_is_held() {
+		let mut harness = harness(Shown::default());
+		tap(&mut harness, PointerButton::Primary, BUTTON.center());
+		send_counted(&mut harness, 2, [button_event(PointerButton::Primary, BUTTON.center(), true)]);
+		harness.run_steps(36);
+		send_counted(&mut harness, 2, [button_event(PointerButton::Primary, BUTTON.center(), false)]);
+		assert_eq!((harness.state().clicks, harness.state().double_clicks), (2, 1));
 	}
 
 	#[test]

@@ -176,6 +176,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 		let mut focus_report = None;
 		if (frame_begun && ui_repaint || waiting_press.is_some()) && size.0 > 0 && size.1 > 0 {
 			ui_repaint = false;
+			clicks::add_counts(&ctx, input.click_counts.drain(..));
 			let raw_input = egui::RawInput {
 				screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(size.0 as f32, size.1 as f32) / scale)),
 				time: Some(start.elapsed().as_secs_f64()),
