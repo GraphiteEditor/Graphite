@@ -126,6 +126,9 @@ fn pointer_down(state: &mut LayersState, frame: &ListFrame, position: Pos2) {
 	let target = frame.target_at(position);
 	state.press_target = target;
 
+	// A press elsewhere, even outside the panel, starts the count of a double-click's clicks over
+	state.last_click = state.last_click.filter(|last| last.is_near(position));
+
 	if state.editing.as_ref().is_some_and(|editing| editing.started && !contains(editing.rect, position)) {
 		state.blur_requested = true;
 	}
