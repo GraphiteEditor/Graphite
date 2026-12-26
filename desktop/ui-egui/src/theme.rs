@@ -210,7 +210,8 @@ pub(crate) fn font_definitions() -> epaint::text::FontDefinitions {
 	}
 
 	let families: [(FontFamily, &[&str]); 6] = [
-		(FontFamily::Proportional, &[REGULAR, CODE]),
+		// The math font has symbols the others lack, such as the History panel's "↳"
+		(FontFamily::Proportional, &[REGULAR, CODE, FAMILY_MATH]),
 		(FontFamily::Monospace, &[CODE]),
 		(FontFamily::Name(FAMILY_BOLD.into()), &[FAMILY_BOLD, REGULAR]),
 		(FontFamily::Name(FAMILY_ITALIC.into()), &[FAMILY_ITALIC, REGULAR]),
@@ -225,7 +226,17 @@ pub(crate) fn font_definitions() -> epaint::text::FontDefinitions {
 
 #[cfg(test)]
 mod tests {
-	use super::ease;
+	use super::*;
+	use egui::epaint::text::{Fonts, TextOptions};
+
+	#[test]
+	fn the_interfaces_own_symbols_have_glyphs() {
+		let mut fonts = Fonts::new(TextOptions::default(), font_definitions());
+		let mut fonts = fonts.with_pixels_per_point(1.);
+		for symbol in ['↳', '×', '…', '→', '∞', '°'] {
+			assert!(fonts.has_glyph(&egui::FontId::proportional(14.), symbol), "{symbol}");
+		}
+	}
 
 	#[test]
 	fn ease_is_the_css_curve() {
