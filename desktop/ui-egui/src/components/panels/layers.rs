@@ -24,7 +24,7 @@ use chain_drag::{ChainDragState, ChainDrop};
 use click::LastClick;
 use drag::{DraggingData, InternalDragState, abort_drags, dragging_pointer_move};
 use egui::emath::GuiRounding;
-use egui::{CursorIcon, Id, Key, Pos2, Rect, Ui, pos2};
+use egui::{CursorIcon, Event, Id, Key, Pos2, Rect, Ui, pos2};
 use graph_craft::document::NodeId;
 use graphite_wasm_wrapper::EditorCommand;
 use hover::{clipping_hover, offer_tooltip, update_hover};
@@ -77,6 +77,8 @@ struct LayersState {
 
 	editing: Option<Editing>,
 	pending_edit: Option<(usize, EditingKind)>,
+	/// What was typed ahead of the rename field it's meant for.
+	held_keys: Vec<Event>,
 	editing_sessions: u64,
 	blur_requested: bool,
 	alias_updates: Vec<(NodeId, String)>,
@@ -142,6 +144,14 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	let control_bar = body.with_max_y(body.min.y + control_bar_height);
 	let bottom_bar = body.with_min_y(body.max.y - bottom_bar_height);
 	let list_area = Rect::from_min_max(control_bar.left_bottom(), pos2(body.max.x, bottom_bar.min.y + style.bar_border.width));
+
+	let mut held_keys = std::mem::take(&mut state.held_keys);
+	if !held_keys.is_empty() {
+		ui.ctx().input_mut(|input| {
+			held_keys.append(&mut input.events);
+			input.events = held_keys;
+		});
+	}
 
 	let input = FrameInput::read(ui);
 

@@ -7,7 +7,7 @@ use crate::components::layout::place;
 use crate::components::widgets::inputs::field_input::{self, FieldInputProps};
 use crate::components::widgets::labels::text_label;
 use crate::theme::with_alpha;
-use egui::{Align2, Event, Id, Key, Modifiers, Rect, Ui, pos2, vec2};
+use egui::{Align2, Event, Id, InputState, Key, Rect, Ui, pos2, vec2};
 use graph_craft::document::NodeId;
 use graphite_wasm_wrapper::EditorCommand;
 
@@ -60,17 +60,33 @@ pub(super) fn handle_layer_panel_key_down(ui: &Ui, state: &mut LayersState) {
 	}
 }
 
-fn take_key(ui: &Ui, key: Key) -> Option<Modifiers> {
-	ui.ctx().input_mut(|input| {
-		let position = input
-			.events
-			.iter()
-			.position(|event| matches!(event, Event::Key { key: pressed_key, pressed: true, .. } if *pressed_key == key))?;
-		match input.events.remove(position) {
-			Event::Key { modifiers, .. } => Some(modifiers),
-			_ => None,
-		}
-	})
+fn is_typing(event: &Event) -> bool {
+	matches!(event, Event::Key { .. } | Event::Text(_) | Event::Ime(_) | Event::Cut | Event::Copy | Event::Paste(_))
+}
+
+fn take_typing(input: &mut InputState, from: usize) -> Vec<Event> {
+	input.events.extract_if(from.., |event| is_typing(event)).collect()
+}
+
+/// Takes the first press of a key that moves to another layer's name, giving its place among the events and by how many layers it moves.
+fn take_navigation_key(input: &mut InputState) -> Option<(usize, isize)> {
+	let offset = |event: &Event| match event {
+		Event::Key {
+			key: Key::Tab,
+			pressed: true,
+			modifiers,
+			..
+		} => Some(if modifiers.shift { -1 } else { 1 }),
+		Event::Key { key: Key::ArrowUp, pressed: true, .. } => Some(-1),
+		Event::Key {
+			key: Key::ArrowDown, pressed: true, ..
+		} => Some(1),
+		_ => None,
+	};
+
+	let found = input.events.iter().enumerate().find_map(|(position, event)| Some((position, offset(event)?)))?;
+	input.events.remove(found.0);
+	Some(found)
 }
 
 pub(super) fn show_name_input(ui: &mut Ui, cx: &mut Cx, state: &mut LayersState, style: &LayerRowStyle, name: Rect, value: &str, placeholder: &str) {
@@ -94,24 +110,28 @@ pub(super) fn show_name_input(ui: &mut Ui, cx: &mut Cx, state: &mut LayersState,
 	let rect = Rect::from_min_size(name.min - vec2(padding, 0.), vec2(width, name.height()));
 	editing.rect = rect;
 
-	let direction: Option<isize> = if !navigable {
-		None
-	} else if let Some(modifiers) = take_key(ui, Key::Tab) {
-		Some(if modifiers.shift { -1 } else { 1 })
-	} else if take_key(ui, Key::ArrowUp).is_some() {
-		Some(-1)
-	} else {
-		take_key(ui, Key::ArrowDown).map(|_| 1)
-	};
-	let navigate_to = direction.and_then(|direction| row.checked_add_signed(direction)).filter(|target| *target < state.layers.len());
-
-	if direction.is_some() && navigate_to.is_none() {
-		cx.send(EditorCommand::SetLayerName { id: id.0, name: editing.text.clone() });
-		state.alias_updates.push((id, editing.text.clone()));
+	// What's typed ahead of the key that moves on goes in this field, and what follows it is kept for the next
+	let layer_count = state.layers.len();
+	let mut navigate_to = None;
+	let mut moved_past_the_ends = false;
+	let mut later_keys = Vec::new();
+	if navigable {
+		ui.ctx().input_mut(|input| {
+			while navigate_to.is_none()
+				&& let Some((position, offset)) = take_navigation_key(input)
+			{
+				navigate_to = row.checked_add_signed(offset).filter(|target| *target < layer_count);
+				if navigate_to.is_some() {
+					later_keys = take_typing(input, position);
+				} else {
+					moved_past_the_ends = true;
+				}
+			}
+		});
 	}
 
 	let (escape, enter) = ui.input(|input| (input.key_pressed(Key::Escape), input.key_pressed(Key::Enter)));
-	let unfocus = std::mem::take(&mut state.blur_requested) || escape || navigate_to.is_some();
+	let unfocus = std::mem::take(&mut state.blur_requested) || escape;
 	let output = place(ui, rect, |ui| {
 		field_input::FieldInput::new(
 			editing.input_id,
@@ -148,9 +168,11 @@ pub(super) fn show_name_input(ui: &mut Ui, cx: &mut Cx, state: &mut LayersState,
 		state.editing = None;
 		return;
 	}
-	// Moving on in the frame the field opens leaves it no chance to be focused and then report losing the focus
-	let moved_on_at_once = starting && navigate_to.is_some();
-	let Some(text) = output.text_changed.or_else(|| moved_on_at_once.then(|| editing.text.clone())) else {
+	if moved_past_the_ends && navigate_to.is_none() {
+		cx.send(EditorCommand::SetLayerName { id: id.0, name: editing.text.clone() });
+		state.alias_updates.push((id, editing.text.clone()));
+	}
+	let Some(text) = output.text_changed.or_else(|| navigate_to.map(|_| output.text)) else {
 		return;
 	};
 
@@ -162,7 +184,8 @@ pub(super) fn show_name_input(ui: &mut Ui, cx: &mut Cx, state: &mut LayersState,
 			state.alias_updates.push((id, text));
 		}
 	}
-	if let Some(target) = navigate_to {
+	if let Some(target) = navigate_to.filter(|_| !enter) {
 		state.pending_edit = Some((target, EditingKind::Layer));
+		state.held_keys = later_keys;
 	}
 }

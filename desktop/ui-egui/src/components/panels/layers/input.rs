@@ -203,7 +203,7 @@ mod tests {
 	use crate::stores::Stores;
 	use crate::theme;
 	use egui::epaint::ClippedShape;
-	use egui::{Event, Id, Key, Pos2, Rangef, Rect, Role, Sense, Shape, UiBuilder, pos2, vec2};
+	use egui::{Event, Id, Key, Modifiers, Pos2, Rangef, Rect, Role, Sense, Shape, UiBuilder, pos2, vec2};
 	use egui_kittest::Harness;
 	use egui_kittest::kittest::Queryable;
 	use graph_craft::document::NodeId;
@@ -433,6 +433,34 @@ mod tests {
 			assert!(takes_keys(&harness), "in the frame after {key:?}");
 			assert_eq!(harness.get_by_role(Role::TextInput).value().as_deref(), Some(name));
 		}
+	}
+
+	fn key_down(key: Key) -> Event {
+		Event::Key {
+			key,
+			physical_key: None,
+			pressed: true,
+			repeat: false,
+			modifiers: Modifiers::NONE,
+		}
+	}
+
+	fn typed(text: &str) -> Event {
+		Event::Text(text.into())
+	}
+
+	#[test]
+	fn what_is_typed_in_the_frame_of_moving_to_the_next_layer_goes_in_the_name_it_was_typed_for() {
+		let mut harness = panel("First");
+		begin_rename(&mut harness);
+
+		harness.input_mut().events.extend([typed("New"), key_down(Key::ArrowDown), typed("Other")]);
+		harness.step();
+		let renamed = EditorCommand::SetLayerName { id: 1, name: "New".into() };
+		assert_eq!(sent(&harness, renamed), 1);
+
+		harness.step();
+		assert_eq!(harness.get_by_role(Role::TextInput).value().as_deref(), Some("Other"));
 	}
 
 	#[test]
