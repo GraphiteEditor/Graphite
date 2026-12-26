@@ -25,5 +25,6 @@ pub enum NavigationMessage {
 	EndCanvasPTZWithClick { commit_key: Key },
 	FitViewportToBounds { bounds: [DVec2; 2], prevent_zoom_past_100: bool },
 	FitViewportToSelection,
+	PanViewportToRevealSelection,
 	PointerMove { snap: Key },
 }

@@ -1067,8 +1067,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				if insertions.is_empty() {
 					let pasted = copies.iter().chain(&dot_copies).map(|copy| copy.source).collect::<HashSet<_>>();
 					let nodes = copies.into_iter().chain(dot_copies).map(|copy| (copy.source, copy.into_loose_template(&pasted))).collect();
-					responses.add(NodeGraphMessage::InsertNodes { nodes });
-					responses.add(DocumentMessage::ShowSelectionInGraph);
+					self.insert_pasted_nodes(nodes, responses);
 					return;
 				}
 
@@ -1096,8 +1095,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					return;
 				}
 
-				responses.add(NodeGraphMessage::InsertNodes { nodes });
-				responses.add(DocumentMessage::ShowSelectionInGraph);
+				self.insert_pasted_nodes(nodes, responses);
 			}
 			DocumentMessage::MoveSelectedLayersToGroup { parent } => {
 				// Group all shallowest unique selected layers in order
@@ -4756,6 +4754,22 @@ impl DocumentMessageHandler {
 		self.graph_view_overlay_open
 	}
 
+	/// Inserts pasted nodes into the active network. With the graph already open, zoom stays put and the view pans to the new nodes if they sit outside it.
+	fn insert_pasted_nodes(&self, nodes: Vec<(NodeId, NodeTemplate)>, responses: &mut VecDeque<Message>) {
+		if nodes.is_empty() {
+			return;
+		}
+
+		responses.add(NodeGraphMessage::InsertNodes { nodes });
+		if self.graph_view_overlay_open {
+			responses.add(NodeGraphMessage::RunDocumentGraph);
+			responses.add(NodeGraphMessage::SendGraph);
+			responses.add(NavigationMessage::PanViewportToRevealSelection);
+		} else {
+			responses.add(DocumentMessage::ShowSelectionInGraph);
+		}
+	}
+
 	pub fn garbage_collect_resources(&mut self) {
 		let used_resources = self.used_resources();
 		self.resources.collect_garbage(&used_resources);
@@ -5887,5 +5901,129 @@ mod document_message_handler_tests {
 		document.pending_remote.rebuilt = true;
 		document.apply_remote_changes(&mut VecDeque::new());
 		assert!(document.pending_remote.rebuilt, "the changes should be kept when the interface could not be rebuilt");
+	}
+
+	#[tokio::test]
+	async fn pasting_loose_nodes_in_open_graph_preserves_zoom_and_pan() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.set_viewport_size(DVec2::ZERO, DVec2::new(800., 600.)).await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+
+		editor.handle_message(DocumentMessage::GraphViewOverlay { open: true }).await;
+
+		let ellipse = editor
+			.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::vector::generator_nodes::ellipse::IDENTIFIER))
+			.await;
+		let fill = editor
+			.active_document()
+			.network_interface
+			.document_network()
+			.nodes
+			.iter()
+			.find_map(|(id, node)| (node.implementation == graph_craft::document::DocumentNodeImplementation::ProtoNode(graphene_std::vector::fill::IDENTIFIER)).then_some(*id))
+			.expect("the drawn rectangle should include a Fill node");
+
+		let graph_ptz = |editor: &EditorTestUtils| {
+			editor
+				.active_document()
+				.network_interface
+				.network_metadata(&[])
+				.expect("root network metadata")
+				.persistent_metadata
+				.navigation_metadata
+				.node_graph_ptz
+		};
+
+		// Set a non-default zoom and pan in the open node graph
+		editor.handle_message(NavigationMessage::CanvasZoomSet { zoom_factor: 0.4 }).await;
+		editor.handle_message(NavigationMessage::CanvasPan { delta: DVec2::new(120., -80.) }).await;
+		let expected_ptz = graph_ptz(&editor);
+		assert!((expected_ptz.zoom() - 0.4).abs() < 1e-6);
+
+		// Copy a loose node, clear selection, and paste while the graph stays open
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![ellipse] }).await;
+		let loose_clipboard = editor.copy_to_clipboard(NodeGraphMessage::Copy).await.expect("copying a node writes to clipboard");
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: Vec::new() }).await;
+		editor.paste_from_clipboard(loose_clipboard.clone()).await;
+
+		let after_loose_paste = graph_ptz(&editor);
+		assert!((after_loose_paste.zoom() - expected_ptz.zoom()).abs() < 1e-6, "pasting a loose node should keep graph zoom");
+		assert!((after_loose_paste.pan - expected_ptz.pan).length() < 1e-6, "pasting a loose node should keep graph pan");
+
+		// Copy a chain node, clear selection, and paste loosely while the graph stays open
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![fill] }).await;
+		let chain_clipboard = editor.copy_to_clipboard(NodeGraphMessage::Copy).await.expect("copying a chain node writes to clipboard");
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: Vec::new() }).await;
+		editor.paste_from_clipboard(chain_clipboard).await;
+
+		let after_chain_paste = graph_ptz(&editor);
+		assert!((after_chain_paste.zoom() - expected_ptz.zoom()).abs() < 1e-6, "pasting a chain node loosely should keep graph zoom");
+		assert!((after_chain_paste.pan - expected_ptz.pan).length() < 1e-6, "pasting a chain node loosely should keep graph pan");
+
+		// Pasting loose nodes while the graph is closed still opens the graph at 100% zoom
+		let count_before_closed_paste = editor.active_document().network_interface.document_network().nodes.len();
+		editor.handle_message(DocumentMessage::GraphViewOverlay { open: false }).await;
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		editor.paste_from_clipboard(loose_clipboard).await;
+
+		assert!(editor.active_document().graph_view_overlay_open());
+		assert_eq!(editor.active_document().network_interface.document_network().nodes.len(), count_before_closed_paste + 1);
+		assert!((graph_ptz(&editor).zoom() - 1.).abs() < 1e-6);
+	}
+
+	#[tokio::test]
+	async fn pasting_loose_nodes_outside_the_open_graph_view_pans_to_show_them() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.set_viewport_size(DVec2::ZERO, DVec2::new(800., 600.)).await;
+		editor.handle_message(DocumentMessage::GraphViewOverlay { open: true }).await;
+
+		let ellipse = editor
+			.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::vector::generator_nodes::ellipse::IDENTIFIER))
+			.await;
+
+		let graph_ptz = |editor: &EditorTestUtils| {
+			editor
+				.active_document()
+				.network_interface
+				.network_metadata(&[])
+				.expect("root network metadata")
+				.persistent_metadata
+				.navigation_metadata
+				.node_graph_ptz
+		};
+		let selection_bounds = |editor: &EditorTestUtils| {
+			editor
+				.active_document()
+				.network_interface
+				.selected_nodes_bounding_box_viewport(&[])
+				.expect("the selection should have a bounding box")
+		};
+		let off_screen = |[min, max]: [DVec2; 2]| max.x < 0. || min.x > 800. || max.y < 0. || min.y > 600.;
+		let on_screen = |[min, max]: [DVec2; 2]| min.x >= 0. && min.y >= 0. && max.x <= 800. && max.y <= 600.;
+
+		editor.handle_message(NavigationMessage::CanvasZoomSet { zoom_factor: 0.4 }).await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![ellipse] }).await;
+		let clipboard = editor.copy_to_clipboard(NodeGraphMessage::Copy).await.expect("copying a node writes to clipboard");
+
+		// Pan far enough that the original, and therefore the paste, sits outside the view
+		editor.handle_message(NavigationMessage::CanvasPan { delta: DVec2::new(2500., 1800.) }).await;
+		assert!(off_screen(selection_bounds(&editor)), "the copied node should be off-screen after panning");
+		let pan_before_paste = graph_ptz(&editor).pan;
+
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: Vec::new() }).await;
+		editor.paste_from_clipboard(clipboard).await;
+
+		let after_paste = graph_ptz(&editor);
+		let pasted_bounds = selection_bounds(&editor);
+		let pasted_center = (pasted_bounds[0] + pasted_bounds[1]) * 0.5;
+		assert!((after_paste.zoom() - 0.4).abs() < 1e-6, "pasting off-screen should keep graph zoom");
+		assert!((after_paste.pan - pan_before_paste).length() > 1., "the view should pan to the pasted node");
+		assert!(on_screen(pasted_bounds), "the pasted node should land in view, got {pasted_bounds:?}");
+		assert!(
+			(pasted_center - DVec2::new(400., 300.)).length() < 40.,
+			"the pasted node should be centered in the view, got {pasted_center:?}"
+		);
 	}
 }
