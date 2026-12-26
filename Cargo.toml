@@ -297,7 +297,7 @@ tinyvec = { version = "1", features = ["std"] }
 criterion = { version = "0.8", features = ["html_reports"] }
 gungraun = { version = "0.20" }
 ndarray = "0.17"
-ollev = "0.2.0"
+ollev = "0.3.1"
 dirs = "7.0"
 cef = "156"
 cef-dll-sys = "156"
@@ -326,6 +326,7 @@ core-types= { opt-level = 1 }
 interpreted-executor = { opt-level = 1 } # This is a mitigation for https://github.com/rustwasm/wasm-pack/issues/981 which is needed because the node_registry function is too large
 graphite-proc-macros = { opt-level = 1 }
 image = { opt-level = 2 }
+ollev = { opt-level = 3 } # The tracer is heavy number crunching that compiles quickly, about a quarter faster than at opt-level 1
 rustc-hash = { opt-level = 3 }
 serde_derive = { opt-level = 1 }
 syn = { opt-level = 1 }
