@@ -20,6 +20,8 @@ pub(crate) struct InputTranslator {
 	modifiers: EguiModifiers,
 	pointer: Option<Pos2>,
 	buttons: MouseKeys,
+	/// The modifier keys held down, with each of a left and right pair on its own.
+	held_modifier_keys: Vec<(PhysicalKey, ModifierKeys)>,
 }
 
 pub(crate) enum Translated {
@@ -70,6 +72,10 @@ impl InputTranslator {
 		let observe_only = modifiers.num_lock;
 		let keys = modifier_keys(&modifiers);
 		let new_modifiers = egui_modifiers(&modifiers);
+
+		// Windows doesn't always report the release of both keys of a pair
+		self.held_modifier_keys.retain(|(_, modifier)| keys.contains(*modifier));
+
 		if new_modifiers != self.modifiers {
 			self.modifiers = new_modifiers;
 			self.events.push(Event::ModifiersChanged(new_modifiers));
@@ -208,6 +214,14 @@ impl InputTranslator {
 				{
 					self.events.push(Event::Text(text.to_string()));
 				}
+
+				let modifier = modifier_of_key(&key);
+				self.held_modifier_keys.retain(|(held, _)| *held != physical_key);
+				if down && !modifier.is_empty() {
+					self.held_modifier_keys.push((physical_key, modifier));
+				}
+				let twin_held = self.held_modifier_keys.iter().any(|(_, held)| *held == modifier);
+
 				Some(Translated::Key {
 					name: match physical_key {
 						PhysicalKey::Code(code) => Some(localized_scan_code(code, &key)),
@@ -215,7 +229,7 @@ impl InputTranslator {
 					},
 					down,
 					repeat,
-					modifiers: if down { keys | modifier_of_key(&key) } else { keys - modifier_of_key(&key) },
+					modifiers: if down || twin_held { keys | modifier } else { keys - modifier },
 				})
 			}
 			InputEventKind::WindowFocused(focused) => {
@@ -346,6 +360,42 @@ fn egui_key(key: &Key) -> Option<EguiKey> {
 mod tests {
 	use super::*;
 	use winit::keyboard::{KeyCode, KeyLocation};
+
+	fn shift(translator: &mut InputTranslator, code: KeyCode, action: KeyAction, reported: bool) -> ModifierKeys {
+		let kind = InputEventKind::Key {
+			key: Key::Named(NamedKey::Shift),
+			key_without_modifiers: Key::Named(NamedKey::Shift),
+			physical_key: PhysicalKey::Code(code),
+			location: KeyLocation::Standard,
+			text: None,
+			action,
+		};
+		let modifiers = Modifiers {
+			shift: reported,
+			..Default::default()
+		};
+		match translator.translate(InputEvent { kind, modifiers }, 1.) {
+			Some(Translated::Key { modifiers, .. }) => modifiers,
+			_ => panic!("a key event is translated to one"),
+		}
+	}
+
+	#[test]
+	fn a_modifier_is_released_with_the_last_of_its_two_keys() {
+		let mut translator = InputTranslator::default();
+		assert_eq!(shift(&mut translator, KeyCode::ShiftLeft, KeyAction::Press, true), ModifierKeys::SHIFT);
+		assert_eq!(shift(&mut translator, KeyCode::ShiftRight, KeyAction::Press, true), ModifierKeys::SHIFT);
+		assert_eq!(shift(&mut translator, KeyCode::ShiftLeft, KeyAction::Release, true), ModifierKeys::SHIFT);
+		assert_eq!(shift(&mut translator, KeyCode::ShiftRight, KeyAction::Release, true), ModifierKeys::empty());
+	}
+
+	#[test]
+	fn a_modifier_is_released_even_if_the_release_of_its_other_key_was_missed() {
+		let mut translator = InputTranslator::default();
+		shift(&mut translator, KeyCode::ShiftLeft, KeyAction::Press, true);
+		shift(&mut translator, KeyCode::ShiftRight, KeyAction::Press, true);
+		assert_eq!(shift(&mut translator, KeyCode::ShiftRight, KeyAction::Release, false), ModifierKeys::empty());
+	}
 
 	fn typed(character: &str, modifiers: Modifiers) -> Vec<String> {
 		let mut translator = InputTranslator::default();
