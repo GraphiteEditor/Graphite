@@ -2,7 +2,7 @@
 
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditOutput;
-use egui::{Id, TextEdit, Ui, vec2};
+use egui::{Event, Id, Key, TextEdit, Ui, vec2};
 
 /// Forgets the undo steps of what the text editor held before, like the text of another layer or node.
 pub(crate) fn forget_undo_steps(ui: &Ui, edit_id: Id) {
@@ -90,4 +90,35 @@ pub(crate) fn scroll_to_dragged_caret(ui: &Ui, output: &TextEditOutput) {
 		ui.scroll_to_rect(caret, None);
 		ui.ctx().request_repaint();
 	}
+}
+
+/// How much of a page the caret moves by, which leaves some of what was in view to go on from.
+const PAGE_MOVED: f32 = 0.875;
+
+/// Has Page Up and Page Down move the caret by a page, by way of the arrow keys, which is all that egui moves it by.
+pub(crate) fn move_by_pages(ui: &Ui, page_height: f32, line_height: f32) {
+	// On a Mac, these keys scroll and leave the caret where it is
+	if cfg!(target_os = "macos") {
+		return;
+	}
+
+	let lines = ((page_height * PAGE_MOVED / line_height) as usize).max(1);
+	let arrow_for = |key: Key| match key {
+		Key::PageUp => Some(Key::ArrowUp),
+		Key::PageDown => Some(Key::ArrowDown),
+		_ => None,
+	};
+	ui.input_mut(|input| {
+		for mut event in std::mem::take(&mut input.events) {
+			let mut presses = 1;
+			if let Event::Key { key, pressed: true, modifiers, .. } = &mut event
+				&& !(modifiers.ctrl || modifiers.alt)
+				&& let Some(arrow) = arrow_for(*key)
+			{
+				*key = arrow;
+				presses = lines;
+			}
+			input.events.extend(std::iter::repeat_n(event, presses));
+		}
+	});
 }

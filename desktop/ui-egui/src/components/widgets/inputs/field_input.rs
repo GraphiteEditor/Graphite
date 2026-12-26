@@ -499,6 +499,9 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 	area_ui.shrink_clip_rect(area);
 	style_text_edit(&mut area_ui, edit_id, text_color);
 
+	if state.editing {
+		text_editing::move_by_pages(&area_ui, area.height(), LINE_HEIGHT);
+	}
 	let scroll_area = |scroll: ScrollArea| scroll.auto_shrink(false).max_height(area.height());
 	scrollbar::show_area(&mut area_ui, id.with("scroll"), Look::SCROLLABLE, [false, true], scroll_area, |ui| {
 		let width = ui.available_width();

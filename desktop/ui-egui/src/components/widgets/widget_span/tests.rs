@@ -1122,3 +1122,18 @@ fn dragging_a_selection_below_a_multi_line_text_field_scrolls_it() {
 	harness.run_steps(20);
 	assert!(top(&harness) < unscrolled, "{} from {unscrolled}", top(&harness));
 }
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn page_down_in_a_multi_line_text_field_moves_the_caret_by_two_of_its_three_lines() {
+	let mut harness = row(vec![TextAreaInput::new("1\n2\n3\n4\n5").tooltip_label("Text").widget_instance()]);
+	harness.get_by_role(Role::MultilineTextInput).click();
+	harness.run();
+	harness.key_press_modifiers(Modifiers::CTRL, Key::Home);
+	harness.run();
+	harness.key_press(Key::PageDown);
+	harness.key_press_modifiers(Modifiers::SHIFT, Key::PageDown);
+	harness.run();
+	let selected = editor::frame(&harness.ctx, |frame| frame.text_field_selection.clone());
+	assert_eq!(selected.as_deref(), Some("3\n4\n"));
+}
