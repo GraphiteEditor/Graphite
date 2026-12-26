@@ -3,13 +3,14 @@ use crate::components::floating_menus::context_menu;
 use crate::input::InputTranslator;
 use crate::managers::clipboard;
 use crate::managers::font_previews;
-use crate::managers::clicks::ClickRules;
+use crate::managers::clicks::{ClickRules, self};
 use crate::managers::input::{InputManager, capture_press};
 use crate::managers::press_hold::PressHold;
 use crate::renderer::Renderer;
 use crate::{UiCommand, UiEvent, theme};
 use egui::{Context, Rect, pos2, vec2};
 use egui_system_font_provider::SystemFontProvider;
+use graphite_desktop_ui_types::{InputEvent, InputEventKind, PointerAction};
 use graphite_wasm_wrapper::EditorCommand;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -86,6 +87,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 	let start = Instant::now();
 	let mut next_auto_save = start + AUTO_SAVE_INTERVAL;
 	let mut latest_cursor = None;
+	let mut waiting_press = None;
 
 	if events.send(UiEvent::Ready).is_err() {
 		return;
@@ -94,13 +96,22 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 	loop {
 		let wake = ui_repaint_at.map_or(next_auto_save, |at| at.min(next_auto_save));
 
-		let first = match commands.recv_timeout(wake.saturating_duration_since(Instant::now())) {
-			Ok(command) => Some(command),
-			Err(RecvTimeoutError::Timeout) => None,
-			Err(RecvTimeoutError::Disconnected) => return,
+		let first = match waiting_press.take() {
+			Some(press) => Some(press),
+			None => match commands.recv_timeout(wake.saturating_duration_since(Instant::now())) {
+				Ok(command) => Some(command),
+				Err(RecvTimeoutError::Timeout) => None,
+				Err(RecvTimeoutError::Disconnected) => return,
+			},
 		};
 
 		for command in first.into_iter().chain(std::iter::from_fn(|| commands.try_recv().ok())) {
+			// A press may close the menu that an earlier click is in, so the interface responds to that click first
+			if size.0 > 0 && size.1 > 0 && is_press(&command) && clicks::any_waiting(&ctx, &input.events) {
+				waiting_press = Some(command);
+				break;
+			}
+
 			let command = match command {
 				Command::Ui(command) => command,
 				Command::Restart => {
@@ -163,7 +174,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 		}
 
 		let mut focus_report = None;
-		if frame_begun && ui_repaint && size.0 > 0 && size.1 > 0 {
+		if (frame_begun && ui_repaint || waiting_press.is_some()) && size.0 > 0 && size.1 > 0 {
 			ui_repaint = false;
 			let raw_input = egui::RawInput {
 				screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(size.0 as f32, size.1 as f32) / scale)),
@@ -217,7 +228,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 			crate::managers::clipboard::answer_selection_read(&mut editor, &output.platform_output.commands);
 
 			let texture = renderer.render(&ctx, output, size);
-			if events.send(UiEvent::Frame(texture)).is_err() {
+			if frame_begun && events.send(UiEvent::Frame(texture)).is_err() {
 				return;
 			}
 
@@ -242,6 +253,17 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 			return;
 		}
 	}
+}
+
+fn is_press(command: &Command) -> bool {
+	let Command::Ui(UiCommand::Input(InputEvent { kind, .. })) = command else { return false };
+	matches!(
+		kind,
+		InputEventKind::Pointer {
+			action: PointerAction::Press { .. },
+			..
+		}
+	)
 }
 
 fn take_events(events: &mut Vec<egui::Event>, tab_moves_focus: bool, tab_moves_through_menu: bool) -> Vec<egui::Event> {

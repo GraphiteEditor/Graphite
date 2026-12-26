@@ -70,11 +70,13 @@ impl Plugin for ClickRules {
 	fn input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
 		let since_last_pass = input.time.map_or(f64::from(input.predicted_dt), |time| time - ctx.input(|input| input.time));
 
-		self.held.append(&mut input.events);
-		input.events = std::mem::take(&mut self.held);
+		if !self.held.is_empty() {
+			self.held.append(&mut input.events);
+			std::mem::swap(&mut self.held, &mut input.events);
+		}
 
 		// A press and its release each end a pass, so the interface responds to the press before the release can click
-		if let Some(index) = input.events.iter().position(|event| matches!(event, Event::PointerButton { .. })) {
+		if let Some(index) = input.events.iter().position(is_button) {
 			// Starting the count over forgets where the pointer was, so the moves before it get a pass of their own
 			let waits = index > 0 && self.starts_count_over(ctx, &input.events[index], since_last_pass);
 			self.held = input.events.split_off(if waits { index } else { index + 1 });
@@ -120,6 +122,15 @@ impl Plugin for ClickRules {
 			self.pressed_on = self.pressed_on.or(under_pointer);
 		}
 	}
+}
+
+fn is_button(event: &Event) -> bool {
+	matches!(event, Event::PointerButton { .. })
+}
+
+/// Whether the interface has yet to respond to a press or release, counting those among the events it hasn't been given.
+pub(crate) fn any_waiting(ctx: &Context, events: &[Event]) -> bool {
+	events.iter().any(is_button) || ctx.plugin_or_default::<ClickRules>().lock().held.iter().any(is_button)
 }
 
 fn is_over(ctx: &Context, widget: Id, position: Pos2) -> bool {
@@ -208,6 +219,21 @@ mod tests {
 	fn a_tap_within_one_frame_clicks_once() {
 		let mut harness = harness(Shown::default());
 		tap(&mut harness, PointerButton::Primary, BUTTON.center());
+		assert_eq!(harness.state().clicks, 1);
+	}
+
+	#[test]
+	fn a_tap_within_one_frame_waits_until_its_release_reaches_the_interface() {
+		let mut harness = harness(Shown::default());
+		let events = [true, false].map(|pressed| button_event(PointerButton::Primary, BUTTON.center(), pressed));
+		assert!(any_waiting(&harness.ctx, &events));
+
+		harness.input_mut().events.extend(events);
+		harness.step();
+		assert!(any_waiting(&harness.ctx, &[]), "the release");
+
+		harness.step();
+		assert!(!any_waiting(&harness.ctx, &[]));
 		assert_eq!(harness.state().clicks, 1);
 	}
 
