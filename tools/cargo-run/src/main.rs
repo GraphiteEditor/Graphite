@@ -6,7 +6,7 @@ use cargo_run::*;
 fn usage() {
 	println!();
 	println!("USAGE:");
-	println!("  cargo run [<command>] [<target>] [<profile>] [-- [args]...]");
+	println!("  cargo run [<command>] [<target>] [<profile>] [hide-experimental] [-- [args]...]");
 	println!();
 	println!("COMMON USAGE:");
 	println!("  cargo run            Run the web app");
@@ -30,11 +30,14 @@ fn usage() {
 	println!("<profile>:");
 	println!("  [debug]      Optimizations disabled (default for run)");
 	println!("  [release]    Optimizations enabled (default for build)");
+	println!("hide-experimental:");
+	println!("  Hide experimental tools and nodes from the web or desktop app");
 	println!();
 	println!("MORE EXAMPLES:");
 	println!("  cargo run build desktop");
 	println!("  cargo run desktop release");
 	println!("  cargo run desktop-cef");
+	println!("  cargo run desktop hide-experimental");
 	println!("  cargo run cli -- --help");
 	println!()
 }
@@ -94,7 +97,7 @@ fn drive(task: &Task) -> ExitCode {
 		}
 
 		// Unlike `frontend::build_wasm`, this stops at a failed build rather than going on to serve the previous one
-		if !sequence(frontend::build_wasm_steps(false, false)).wait() {
+		if !sequence(frontend::build_wasm_steps(false, false, false)).wait() {
 			eprintln!("Error: The Wasm build failed");
 			return ExitCode::FAILURE;
 		}
@@ -144,15 +147,15 @@ fn run_task(task: &Task) -> Result<(), Error> {
 	requirements::check(task)?;
 
 	match (&task.action, &task.target, &task.profile) {
-		(Action::Run, Target::Web, Profile::Debug | Profile::Default) => frontend::watch(false)?,
-		(Action::Run, Target::Web, Profile::Release) => frontend::watch(true)?,
+		(Action::Run, Target::Web, Profile::Debug | Profile::Default) => frontend::watch(false, task.hide_experimental)?,
+		(Action::Run, Target::Web, Profile::Release) => frontend::watch(true, task.hide_experimental)?,
 
 		(Action::Build, Target::Web, Profile::Debug) => {
-			frontend::build_wasm(false, false)?;
+			frontend::build_wasm(false, false, task.hide_experimental)?;
 			frontend::vite().args(["build", "--mode", "dev"]).run()?;
 		}
 		(Action::Build, Target::Web, Profile::Release | Profile::Default) => {
-			frontend::build_wasm(true, false)?;
+			frontend::build_wasm(true, false, task.hide_experimental)?;
 			frontend::vite().args(["build"]).run()?;
 		}
 
@@ -166,7 +169,7 @@ fn run_task(task: &Task) -> Result<(), Error> {
 			}
 
 			// Build the editor's Wasm module with the `native` feature, then bundle the frontend with Vite
-			frontend::build_wasm(matches!(profile, Profile::Release), true)?;
+			frontend::build_wasm(matches!(profile, Profile::Release), true, task.hide_experimental)?;
 			frontend::vite().args(["build", "--mode", "native"]).run()?;
 
 			cmd!("cargo", "run", "-p", "third-party-licenses", "--features", "desktop").run()?;
@@ -177,6 +180,7 @@ fn run_task(task: &Task) -> Result<(), Error> {
 				Profile::Default => unreachable!(),
 			};
 			cmd!("cargo", "run", "--profile", cargo_profile, "-p", "graphite-desktop-bundle", "--features", "cef")
+				.args_if(task.hide_experimental, ["--features", "hide_experimental"])
 				.args_if(matches!(action, Action::Run), ["--", "open"].into_iter().chain(task.args.iter().map(String::as_str)))
 				.run()?;
 		}
@@ -191,6 +195,7 @@ fn run_task(task: &Task) -> Result<(), Error> {
 				Profile::Default => !run,
 			};
 			cmd!("cargo", "run", "--profile", if release { "release" } else { "dev" }, "-p", "graphite-desktop-bundle")
+				.args_if(task.hide_experimental, ["--features", "hide_experimental"])
 				.args_if(run, ["--", "open"].into_iter().chain(task.args.iter().map(String::as_str)))
 				.run()?;
 		}

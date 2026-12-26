@@ -33,6 +33,7 @@ pub struct Task {
 	pub action: Action,
 	pub target: Target,
 	pub profile: Profile,
+	pub hide_experimental: bool,
 	pub args: Vec<String>,
 }
 
@@ -44,6 +45,7 @@ impl Task {
 				action: Action::Drive,
 				target: Target::Web,
 				profile: Profile::Default,
+				hide_experimental: false,
 				args: args[1..].iter().map(|s| s.to_string()).collect(),
 			});
 		}
@@ -54,6 +56,7 @@ impl Task {
 				action: Action::Migration,
 				target: Target::Web,
 				profile: Profile::Default,
+				hide_experimental: false,
 				args: args[1..].iter().map(|s| s.to_string()).collect(),
 			});
 		}
@@ -64,6 +67,7 @@ impl Task {
 				action: Action::Regression,
 				target: Target::Cli,
 				profile: Profile::Default,
+				hide_experimental: false,
 				args: args[1..].iter().map(|s| s.to_string()).collect(),
 			});
 		}
@@ -88,10 +92,15 @@ impl Task {
 			_ => (Target::Web, args),
 		};
 
-		let profile = match args.first() {
-			Some(&"release") => Profile::Release,
-			Some(&"debug") => Profile::Debug,
-			None => Profile::Default,
+		let (profile, args) = match args.first() {
+			Some(&"release") => (Profile::Release, &args[1..]),
+			Some(&"debug") => (Profile::Debug, &args[1..]),
+			_ => (Profile::Default, args),
+		};
+
+		let hide_experimental = match args {
+			[] => false,
+			["hide-experimental"] if !matches!(target, Target::Cli) => true,
 			_ => return None,
 		};
 
@@ -99,6 +108,7 @@ impl Task {
 			target,
 			action,
 			profile,
+			hide_experimental,
 			args: passthru_args,
 		})
 	}
@@ -133,4 +143,24 @@ pub enum Error {
 	/// Used by the duct-based `cmd` module; folds in `Command` once call sites are migrated.
 	#[error("{0}")]
 	Command(#[source] std::io::Error),
+}
+
+#[cfg(test)]
+mod tests {
+	use super::Task;
+
+	#[test]
+	fn hide_experimental_follows_any_target_that_builds_the_editor() {
+		let hides_experimental = |args: &[&str]| Task::parse(args).map(|task| task.hide_experimental);
+
+		for args in [&["hide-experimental"][..], &["desktop", "hide-experimental"], &["build", "web", "debug", "hide-experimental"]] {
+			assert_eq!(hides_experimental(args), Some(true), "{args:?}");
+		}
+		for args in [&[][..], &["desktop"], &["build", "web", "debug"], &["desktop", "--", "hide-experimental"]] {
+			assert_eq!(hides_experimental(args), Some(false), "{args:?}");
+		}
+		for args in [&["cli", "hide-experimental"][..], &["hide-experimental", "desktop"], &["desktop", "unknown"]] {
+			assert_eq!(hides_experimental(args), None, "{args:?}");
+		}
+	}
 }

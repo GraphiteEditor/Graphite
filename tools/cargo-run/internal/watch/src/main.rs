@@ -22,9 +22,10 @@ const INCLUDED_EXTENSIONS: &[&str] = &["rs"];
 const DEBOUNCE: Duration = Duration::from_millis(500);
 
 fn main() -> ExitCode {
-	let release = std::env::args().nth(1).as_deref() == Some("release");
+	let release = std::env::args().skip(1).any(|argument| argument == "release");
+	let hide_experimental = std::env::args().skip(1).any(|argument| argument == "hide-experimental");
 
-	let _guard = match watch(cargo_run::frontend::build_wasm_steps(release, false)) {
+	let _guard = match watch(cargo_run::frontend::build_wasm_steps(release, false, hide_experimental)) {
 		Ok(guard) => guard,
 		Err(e) => {
 			eprintln!("Error setting up file watcher: {e}");

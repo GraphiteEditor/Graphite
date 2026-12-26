@@ -107,12 +107,12 @@ fn best_effort_remove_dir_all(dir: &Path) {
 	let _ = std::fs::remove_dir(dir);
 }
 
-pub fn build_wasm(release: bool, native: bool) -> Result<(), Error> {
-	sequence(build_wasm_steps(release, native)).wait();
+pub fn build_wasm(release: bool, native: bool, hide_experimental: bool) -> Result<(), Error> {
+	sequence(build_wasm_steps(release, native, hide_experimental)).wait();
 	Ok(())
 }
 
-pub fn build_wasm_steps(release: bool, native: bool) -> Vec<Expression> {
+pub fn build_wasm_steps(release: bool, native: bool, hide_experimental: bool) -> Vec<Expression> {
 	let wasm_artifact = target_dir().join(WASM_TARGET).join(if release { "release" } else { "debug" }).join(format!("{OUT_NAME}.wasm"));
 	let pkg_dir = pkg_dir(native);
 
@@ -120,6 +120,7 @@ pub fn build_wasm_steps(release: bool, native: bool) -> Vec<Expression> {
 		cmd!("cargo", "build", "--lib", "--package", WRAPPER_CRATE, "--target", WASM_TARGET)
 			.arg_if(release, "--release")
 			.args_if(native, ["--no-default-features", "--features", "native"])
+			.args_if(hide_experimental, ["--features", "hide_experimental"])
 			.dir(workspace_dir())
 			.before_spawn(move |_| {
 				if is_build_corrupted(wasm_glue_path(native)) {
@@ -165,14 +166,15 @@ pub fn vite() -> Expression {
 	utils::node_bin("vite/bin/vite.js").dir(frontend_dir()).env("CARGO_TARGET_DIR", target_dir())
 }
 
-pub fn watch(release: bool) -> Result<(), Error> {
+pub fn watch(release: bool, hide_experimental: bool) -> Result<(), Error> {
 	use crate::cmd::prelude::*;
 
-	build_wasm(release, false)?;
+	build_wasm(release, false, hide_experimental)?;
 
 	let vite = vite().env("FORCE_COLOR", "1").env("CARGO_TERM_COLOR", "always");
 	let rust = utils::internal("watch")
 		.arg_if(release, "release")
+		.arg_if(hide_experimental, "hide-experimental")
 		.dir(workspace_dir())
 		.env("CARGO_TARGET_DIR", target_dir())
 		.env("CARGO_TERM_COLOR", "always");
