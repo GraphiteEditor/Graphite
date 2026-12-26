@@ -222,7 +222,7 @@ export function parseDecision(value: unknown, title: string): Decision | undefin
 
 // The check that PRs show. It's a commit status rather than the workflow run's own result,
 // since GitHub emails whoever triggered a failed run, which would repeat on every push to a PR whose title needs revising.
-export const STATUS_CONTEXT = "PR title";
+export const STATUS_CONTEXT = "PR Title Approval";
 export type StatusState = "pending" | "success" | "failure" | "error";
 type CommitStatus = { state: StatusState; context: string; target_url: string | null; creator: { login: string } | null };
 

@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # This job passes whatever the verdict, which it posts as the "PR title" commit status instead (see `STATUS_CONTEXT` in `shared.ts`)
+  # This job passes whatever the verdict, which it posts as the "PR Title Approval" commit status instead (see `STATUS_CONTEXT` in `shared.ts`)
   review:
     name: Review PR title
     if: github.repository == 'GraphiteEditor/Graphite' && github.event.pull_request.state == 'open'
