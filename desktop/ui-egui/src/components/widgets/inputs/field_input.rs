@@ -18,6 +18,7 @@ use egui::{
 use std::sync::Arc;
 
 pub(crate) mod text_editing;
+pub(crate) mod words;
 
 pub(crate) const FIELD_MARGIN: f32 = 8.;
 const AFTER_LABEL_SPACER: f32 = 4.;
@@ -335,6 +336,9 @@ impl<'a> FieldInput<'a> {
 			let mut edit_ui = ui.new_child(UiBuilder::new().id_salt(id.with("edit_ui")).max_rect(text_rect));
 			edit_ui.shrink_clip_rect(text_rect);
 			style_text_edit(&mut edit_ui, edit_id, text_color);
+			if state.editing {
+				words::pass_decimal_points(ui, edit_id, &state.text);
+			}
 			let focused_before = ui.memory(|memory| memory.focused());
 			let mut edit_output = TextEdit::singleline(&mut state.text)
 				.id(edit_id)
@@ -349,6 +353,7 @@ impl<'a> FieldInput<'a> {
 
 			ui.ctx().options_mut(|options| options.input_options.surrender_focus_on = surrender_focus_on);
 			text_editing::ignore_other_buttons(ui, edit_id, focused_before, &mut edit_output);
+			words::select_whole_number(ui, edit_id, &state.text, &mut edit_output);
 			if let Some(padding) = padding {
 				select_from_padding(ui, &padding, edit_id, &mut edit_output);
 			}
@@ -501,6 +506,7 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 
 	if state.editing {
 		text_editing::move_by_pages(&area_ui, area.height(), LINE_HEIGHT);
+		words::pass_decimal_points(&area_ui, edit_id, &state.text);
 	}
 	let scroll_area = |scroll: ScrollArea| scroll.auto_shrink(false).max_height(area.height());
 	scrollbar::show_area(&mut area_ui, id.with("scroll"), Look::SCROLLABLE, [false, true], scroll_area, |ui| {
@@ -524,6 +530,7 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 			.event_filter(FIELD_EVENT_FILTER)
 			.show(ui);
 		text_editing::ignore_other_buttons(ui, edit_id, focused_before, &mut edit_output);
+		words::select_whole_number(ui, edit_id, &state.text, &mut edit_output);
 		text_editing::scroll_to_dragged_caret(ui, &edit_output);
 		text_editing::keep_caret_moves_out_of_undo(ui, edit_id, &state.text);
 		report_selection(ui.ctx(), edit_output.cursor_range, &state.text);

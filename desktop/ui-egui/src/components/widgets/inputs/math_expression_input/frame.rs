@@ -1,7 +1,7 @@
 use super::indices::{slice, unit_of_char};
 use super::{Instance, TextRange, paint_field};
 use crate::components::editor::{self, TooltipExt};
-use crate::components::widgets::inputs::field_input::{self, text_editing};
+use crate::components::widgets::inputs::field_input::{self, text_editing, words};
 use crate::stores::tooltip::TooltipContent;
 use egui::text::LayoutJob;
 use egui::{Align2, Color32, Frame, Pos2, Rect, Response, Sense, TextBuffer, TextEdit, Ui, UiBuilder, vec2};
@@ -52,6 +52,11 @@ impl Instance<'_> {
 		self.editor = paint_field(ui, self.field, self.width, &self.look);
 
 		let selection_before = self.state.selection;
+		if self.state.focused
+			&& let Some(text) = self.rendered_text()
+		{
+			words::pass_decimal_points(ui, self.edit_id, text);
+		}
 		let focused_before = self.ctx.memory(|memory| memory.focused());
 		let mut output = self.show_text_edit(ui);
 		text_editing::ignore_other_buttons(ui, self.edit_id, focused_before, &mut output);

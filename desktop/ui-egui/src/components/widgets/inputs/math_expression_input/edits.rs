@@ -1,9 +1,8 @@
 use super::indices::{byte_at, char_at, char_index, line_edge, slice, unit_of_char, units};
 use super::{Instance, MathExpressionInputEvent, Snapshot, TextRange};
+use crate::components::widgets::inputs::field_input::words::word_end;
 use crate::utility_functions::math_expression::from_math_glyphs;
 use egui::Modifiers;
-use egui::text::CCursor;
-use egui::text_selection::text_cursor_state::{ccursor_next_word, ccursor_previous_word};
 
 const UNDO_LIMIT: usize = 100;
 const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
@@ -112,9 +111,7 @@ impl Instance<'_> {
 			let other = if modifiers.mac_cmd {
 				line_edge(text, caret, backward)
 			} else if modifiers.alt || modifiers.ctrl {
-				let cursor = CCursor::new(char_index(text, caret));
-				let word = if backward { ccursor_previous_word(text, cursor) } else { ccursor_next_word(text, cursor) };
-				unit_of_char(text, word.index.0)
+				unit_of_char(text, word_end(text, char_index(text, caret), backward))
 			} else if backward {
 				caret - text[..byte_at(text, caret)].chars().next_back().map_or(0, char::len_utf16)
 			} else {

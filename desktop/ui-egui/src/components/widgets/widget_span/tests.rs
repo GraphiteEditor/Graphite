@@ -1137,3 +1137,16 @@ fn page_down_in_a_multi_line_text_field_moves_the_caret_by_two_of_its_three_line
 	let selected = editor::frame(&harness.ctx, |frame| frame.text_field_selection.clone());
 	assert_eq!(selected.as_deref(), Some("3\n4\n"));
 }
+
+#[test]
+fn ctrl_and_backspace_in_a_text_field_deletes_a_whole_decimal_number() {
+	let mut harness = row(vec![TextInput::new("2 1.25").tooltip_label("Dashes").widget_instance()]);
+	harness.get_by_role(Role::TextInput).click();
+	harness.run();
+	key(&mut harness, Key::End);
+	harness.key_press_modifiers(Modifiers::CTRL, Key::Backspace);
+	harness.key_press(Key::Enter);
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!("2 "), true);
+	assert_eq!(harness.state().commands, [expected]);
+}
