@@ -95,7 +95,6 @@ struct DragState {
 	node_id: u64,
 	start: Pos2,
 	active: bool,
-	from_index: Option<usize>,
 	last_y: f32,
 }
 
@@ -181,7 +180,6 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 			node_id,
 			start,
 			active: false,
-			from_index: None,
 			last_y: start.y,
 		});
 	}
@@ -256,14 +254,23 @@ fn visibility_toggle_ended(cx: &mut Cx, engaged: bool) {
 }
 
 fn process_events(ui: &Ui, cx: &mut Cx, state: &mut State, container: Rect) {
-	let (pointer, any_released, secondary_pressed, escape, focused, alt) = ui.input(|input| {
+	let (latest_pointer, release, primary_down, secondary_pressed, escape, focused) = ui.input(|input| {
+		let release = input.events.iter().find_map(|event| match event {
+			Event::PointerButton {
+				pos,
+				button: PointerButton::Primary,
+				pressed: false,
+				modifiers,
+			} => Some((*pos, *modifiers)),
+			_ => None,
+		});
 		(
 			input.pointer.latest_pos(),
-			input.pointer.any_released(),
+			release,
+			input.pointer.primary_down(),
 			input.pointer.secondary_pressed(),
 			input.key_pressed(Key::Escape),
 			input.focused,
-			input.modifiers.alt,
 		)
 	});
 
@@ -271,39 +278,41 @@ fn process_events(ui: &Ui, cx: &mut Cx, state: &mut State, container: Rect) {
 		abort_drag(state);
 	}
 
-	if !any_released && !ui.input(|input| input.pointer.primary_down()) {
+	if release.is_none() && !primary_down {
 		abort_drag(state);
 	}
 
 	let Some(drag) = state.drag_state.as_mut() else { return };
 
-	if let Some(pointer) = pointer {
+	// The dragged section goes away if something else is selected during the drag
+	let node_id = drag.node_id;
+	let from_index = editor::last_frame(ui.ctx(), |last| last.reorderable_sections.iter().position(|section| section.node_id == node_id));
+	let Some(from_index) = from_index else {
+		abort_drag(state);
+		return;
+	};
+
+	if let Some(pointer) = release.map(|(position, _)| position).or(latest_pointer) {
 		if !drag.active && (pointer - drag.start).length() > DRAG_THRESHOLD {
 			drag.active = true;
-			let node_id = drag.node_id;
-			drag.from_index = editor::last_frame(ui.ctx(), |last| last.reorderable_sections.iter().position(|section| section.node_id == node_id));
 		}
-		if drag.active && ui.input(|input| input.pointer.delta() != Vec2::ZERO) {
+		if drag.active && (release.is_some() || ui.input(|input| input.pointer.delta() != Vec2::ZERO)) {
 			drag.last_y = pointer.y;
 			state.auto_scroller.update(container, pointer, 1.);
 		}
 	}
 
-	if any_released {
+	if let Some((_, modifiers)) = release {
 		if drag.active {
 			editor::frame(ui.ctx(), |frame| frame.section_click_suppressed = true);
-
-			let duplicate = alt;
-			let node_id = drag.node_id;
 
 			// The marker was last drawn before the move that may have come along with this release
 			let insert_index = editor::last_frame(ui.ctx(), |last| insert_index(&last.reorderable_sections, drag.last_y));
 
-			if let Some(from_index) = drag.from_index {
-				let into_own_slot = insert_index == from_index || insert_index == from_index + 1;
-				if duplicate || !into_own_slot {
-					cx.send(EditorCommand::ReorderInspectorSection { node_id, insert_index, duplicate });
-				}
+			let duplicate = modifiers.alt;
+			let into_own_slot = insert_index == from_index || insert_index == from_index + 1;
+			if duplicate || !into_own_slot {
+				cx.send(EditorCommand::ReorderInspectorSection { node_id, insert_index, duplicate });
 			}
 		}
 		abort_drag(state);
@@ -432,6 +441,47 @@ mod tests {
 			harness.run();
 			assert_eq!(harness.state().commands, [reordered(insert_index)]);
 		}
+	}
+
+	#[test]
+	fn a_section_lands_where_it_was_released_whatever_the_pointer_and_keys_do_after() {
+		let mut harness = inspector([1, 2, 3].map(draggable_section).to_vec());
+		let [first, second] = [1, 2].map(|id| header(&harness, id));
+		harness.hover_at(first);
+		harness.event(left_button(first, true));
+		harness.step();
+
+		let position = second + vec2(0., 2.);
+		let release = Event::PointerButton {
+			pos: position,
+			button: PointerButton::Primary,
+			pressed: false,
+			modifiers: Modifiers::ALT,
+		};
+		harness.input_mut().events.extend([Event::PointerMoved(position), release, Event::PointerMoved(first)]);
+		harness.run();
+		let duplicated = EditorCommand::ReorderInspectorSection {
+			node_id: 1,
+			insert_index: 2,
+			duplicate: true,
+		};
+		assert_eq!(harness.state().commands, [Message::from(duplicated)]);
+	}
+
+	#[test]
+	fn a_drag_ends_once_its_section_is_no_longer_shown() {
+		let mut harness = inspector([1, 2].map(draggable_section).to_vec());
+		let [first, second] = [1, 2].map(|id| header(&harness, id));
+		harness.hover_at(second);
+		harness.event(left_button(second, true));
+		harness.hover_at(first);
+		harness.step();
+
+		harness.state_mut().stores.portfolio.inspector_layout = Layout(vec![draggable_section(3)]);
+		harness.step();
+		harness.event(left_button(first, false));
+		harness.run();
+		assert!(harness.state().commands.is_empty());
 	}
 
 	fn middle_button(harness: &mut Harness<Inspector>, pos: Pos2, pressed: bool) {
