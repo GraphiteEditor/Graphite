@@ -386,6 +386,11 @@ fn pastes_text(name: &str, modifiers: ModifierKeys, frame: &FrameState) -> bool 
 }
 
 fn should_redirect_keyboard_event(name: &str, modifiers: ModifierKeys, stores: &Stores, frame: &FrameState) -> bool {
+	// Full screen can be toggled whatever is in use
+	if name == "F11" {
+		return true;
+	}
+
 	let accel = modifiers.contains(ACCEL);
 
 	// The clipboard is only reachable through the editor, so a dialog's text is copied and pasted by way of it
@@ -556,6 +561,19 @@ mod tests {
 		for (position, part) in [(pos2(8., 8.), RulerPart::Corner), (pos2(100., 8.), RulerPart::Top), (pos2(8., 100.), RulerPart::Left)] {
 			assert_eq!(press(position, MouseButton::Left), [EditorCommand::PressRuler { part }.into(), mouse_down(position)]);
 		}
+	}
+
+	#[test]
+	fn full_screen_can_be_toggled_from_a_dialog_menu_or_text_field() {
+		let mut stores = Stores::default();
+		stores.dialog.visible = true;
+		let frame = FrameState {
+			open_floating_menus: 1,
+			text_field_focused: true,
+			..Default::default()
+		};
+		assert!(should_redirect_keyboard_event("F11", ModifierKeys::empty(), &stores, &frame));
+		assert!(!should_redirect_keyboard_event("F10", ModifierKeys::empty(), &stores, &frame));
 	}
 
 	#[test]
