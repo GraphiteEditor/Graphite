@@ -199,9 +199,10 @@ impl InputTranslator {
 						modifiers: new_modifiers,
 					});
 				}
+				// Option types characters on macOS, while elsewhere Alt only does as AltGr, which isn't reported as Alt
+				let types_text = !modifiers.control && !modifiers.meta && (!modifiers.alt || cfg!(target_os = "macos"));
 				if down
-					&& !modifiers.control
-					&& !modifiers.meta
+					&& types_text
 					&& let Some(text) = text
 					&& text.chars().all(is_printable)
 				{
@@ -338,5 +339,45 @@ fn egui_key(key: &Key) -> Option<EguiKey> {
 		},
 		Key::Character(text) => EguiKey::from_name(text),
 		_ => None,
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use winit::keyboard::{KeyCode, KeyLocation};
+
+	fn typed(character: &str, modifiers: Modifiers) -> Vec<String> {
+		let mut translator = InputTranslator::default();
+		let kind = InputEventKind::Key {
+			key: Key::Character(character.into()),
+			key_without_modifiers: Key::Character(character.into()),
+			physical_key: PhysicalKey::Code(KeyCode::KeyS),
+			location: KeyLocation::Standard,
+			text: Some(character.into()),
+			action: KeyAction::Press,
+		};
+		translator.translate(InputEvent { kind, modifiers }, 1.);
+		let text = |event| match event {
+			Event::Text(text) => Some(text),
+			_ => None,
+		};
+		translator.events.into_iter().filter_map(text).collect()
+	}
+
+	#[test]
+	fn alt_with_a_letter_types_it_only_on_macos() {
+		let alt = Modifiers { alt: true, ..Default::default() };
+		assert_eq!(typed("s", Modifiers::default()), ["s"]);
+		assert_eq!(typed("s", alt).is_empty(), !cfg!(target_os = "macos"));
+	}
+
+	#[test]
+	fn alt_graph_types_its_characters() {
+		let alt_graph = Modifiers {
+			alt_graph: true,
+			..Default::default()
+		};
+		assert_eq!(typed("€", alt_graph), ["€"]);
 	}
 }
