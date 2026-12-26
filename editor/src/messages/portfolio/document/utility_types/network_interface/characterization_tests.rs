@@ -1929,6 +1929,133 @@ async fn drag_in_graph(editor: &mut EditorTestUtils, path: &[NodeId], from: DVec
 }
 
 #[tokio::test]
+async fn a_wire_dragged_to_a_new_node_connects_to_its_compatible_hidden_input() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+
+	let source = editor
+		.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::bool_value::IDENTIFIER), 0, 0)
+		.await;
+	let output = OutputConnector::primary_output(source);
+	let rectangle = editor.create_node_by_name_at(rectangle_definition(), 0, 8).await;
+	editor
+		.handle_message(NodeGraphMessage::CreateWire {
+			output_connector: output,
+			input_connector: InputConnector::node_at_index(rectangle, 4),
+		})
+		.await;
+	editor
+		.handle_message(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::primary_output(rectangle),
+			input_connector: InputConnector::Export(0),
+		})
+		.await;
+	assert!(editor.active_document().network_interface.output_type(&output, &[]).compiled_nested_type().is_some());
+	let output_position = editor.active_document().network_interface.output_position(&output, &[]).unwrap();
+	drag_in_graph(&mut editor, &[], output_position, output_position + DVec2::new(240., 0.)).await;
+
+	let sine = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::sine::IDENTIFIER), 10, 0).await;
+	let network_interface = &editor.active_document().network_interface;
+	assert_eq!(network_interface.upstream_output_connector(&InputConnector::node_at_index(sine, 1), &[]), Some(output));
+	assert!(network_interface.upstream_output_connector(&InputConnector::primary_input(sine), &[]).is_none());
+	assert!(network_interface.input_from_connector(&InputConnector::node_at_index(sine, 1), &[]).unwrap().is_exposed());
+	assert!(editor.active_document().node_graph_handler.context_menu.is_none());
+	assert!(editor.active_document().node_graph_handler.wire_in_progress_from_connector.is_none());
+	assert_invariants(&editor, "after creating Sine from a Bool wire");
+
+	editor.handle_message(DocumentMessage::Undo).await;
+	assert!(!editor.active_document().network_interface.document_network().nodes.contains_key(&sine));
+	editor.handle_message(DocumentMessage::Redo).await;
+	assert_eq!(
+		editor.active_document().network_interface.upstream_output_connector(&InputConnector::node_at_index(sine, 1), &[]),
+		Some(output)
+	);
+	editor.handle_message(NodeGraphMessage::TogglePreview { node_id: sine }).await;
+	assert_invariants(&editor, "after undoing, redoing, and evaluating Sine from a Bool wire");
+}
+
+#[tokio::test]
+async fn a_resolved_item_wire_connects_to_a_new_nodes_list_input() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let source = editor
+		.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number_value::IDENTIFIER), 0, 0)
+		.await;
+	let output = OutputConnector::primary_output(source);
+	editor
+		.handle_message(NodeGraphMessage::SetInputValue {
+			node_id: source,
+			input_index: 1,
+			value: Box::new(TaggedValue::Number(100.)),
+		})
+		.await;
+	let rectangle = editor.create_node_by_name_at(rectangle_definition(), 0, 8).await;
+	editor
+		.handle_message(NodeGraphMessage::CreateWire {
+			output_connector: output,
+			input_connector: InputConnector::node_at_index(rectangle, 1),
+		})
+		.await;
+	editor
+		.handle_message(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::primary_output(rectangle),
+			input_connector: InputConnector::Export(0),
+		})
+		.await;
+	assert_eq!(
+		editor.active_document().network_interface.output_type(&output, &[]).compiled_nested_type(),
+		Some(&core_types::item!(f64))
+	);
+	let output_position = editor.active_document().network_interface.output_position(&output, &[]).unwrap();
+	drag_in_graph(&mut editor, &[], output_position, output_position + DVec2::new(240., 0.)).await;
+	let sum = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::sum::IDENTIFIER), 10, 0).await;
+	assert_eq!(
+		editor.active_document().network_interface.upstream_output_connector(&InputConnector::primary_input(sum), &[]),
+		Some(output)
+	);
+	editor
+		.handle_message(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::primary_output(sum),
+			input_connector: InputConnector::node_at_index(rectangle, 1),
+		})
+		.await;
+	assert!(editor.active_document().network_interface.resolved_types.node_graph_errors.is_empty());
+	assert_invariants(&editor, "after creating and evaluating Sum from an item wire");
+}
+
+#[tokio::test]
+async fn a_wire_dragged_to_a_new_node_respects_conversions_and_internal_inputs() {
+	use graphene_std::NodeParameter;
+	use graphene_std::math_nodes::{bool_value, color_value, number_value, sine};
+	use graphene_std::vector_nodes::fill;
+
+	for (source_type, target_type, expected_input) in [
+		(number_value::IDENTIFIER, sine::IDENTIFIER, Some(0)),
+		(color_value::IDENTIFIER, fill::IDENTIFIER, Some(fill::PaintInput::INDEX)),
+		(bool_value::IDENTIFIER, bool_value::IDENTIFIER, Some(1)),
+		(graphene_std::vector::generator_nodes::rectangle::IDENTIFIER, sine::IDENTIFIER, None),
+	] {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let source = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(source_type), 0, 0).await;
+		let output = OutputConnector::primary_output(source);
+		let output_position = editor.active_document().network_interface.output_position(&output, &[]).unwrap();
+		drag_in_graph(&mut editor, &[], output_position, output_position + DVec2::new(240., 0.)).await;
+		let target = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(target_type), 10, 0).await;
+
+		let network_interface = &editor.active_document().network_interface;
+		for input_index in 0..network_interface.number_of_inputs(&target, &[]) {
+			assert_eq!(
+				network_interface.upstream_output_connector(&InputConnector::node_at_index(target, input_index), &[]),
+				expected_input.filter(|&index| index == input_index).map(|_| output),
+				"unexpected connection at input {input_index}"
+			);
+		}
+		assert_invariants(&editor, "after creating a node from an unresolved output");
+	}
+}
+
+#[tokio::test]
 async fn a_wire_dragged_backward_from_an_empty_input_connects_to_the_output_it_is_dropped_on() {
 	let mut editor = EditorTestUtils::create();
 	editor.new_document().await;

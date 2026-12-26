@@ -14,6 +14,7 @@ use glam::DVec2;
 use graph_craft::ProtoNodeIdentifier;
 use graph_craft::document::value::*;
 use graph_craft::document::*;
+use graph_craft::proto::Promotion;
 use graph_craft::{concrete, list};
 use graphene_std::raster::{CellularDistanceFunction, CellularReturnType, Color, DomainWarpType, FractalType, NoiseType};
 use graphene_std::vector::Vector;
@@ -1515,7 +1516,7 @@ impl InputTypeConstraint {
 
 	/// Check if type satisfies the constraint
 	#[must_use]
-	fn satisfies(&self, ty: &Type) -> bool {
+	pub(super) fn satisfies(&self, ty: &Type) -> bool {
 		match self {
 			Self::Limited(types) => types.contains(&Self::type_name(ty)),
 			Self::All => true,
@@ -1527,6 +1528,27 @@ impl InputTypeConstraint {
 		match self {
 			Self::Limited(types) => types.insert(Self::type_name(ty)),
 			Self::All => false,
+		}
+	}
+
+	fn insert_with_promotions(&mut self, ty: &Type) {
+		static PROMOTION_SOURCES: once_cell::sync::Lazy<HashMap<Type, Vec<Type>>> = once_cell::sync::Lazy::new(|| {
+			let mut sources: HashMap<Type, Vec<Type>> = HashMap::new();
+			for node_io in interpreted_executor::node_registry::NODE_REGISTRY.values().flat_map(|implementations| implementations.keys()) {
+				let [source] = node_io.inputs.as_slice() else { continue };
+				let (source, target) = (source.nested_type(), node_io.return_value.nested_type());
+				if Promotion::exists_between(source, target) {
+					sources.entry(target.clone()).or_default().push(source.clone());
+				}
+			}
+			sources
+		});
+
+		self.insert(ty);
+		if let Some(sources) = PROMOTION_SOURCES.get(ty.nested_type()) {
+			for source in sources {
+				self.insert(source);
+			}
 		}
 	}
 
@@ -1584,7 +1606,20 @@ impl InputTypeConstraint {
 				let mut result_accepted = Self::empty();
 				for node_io in implementations.keys() {
 					if let Some(input_type) = node_io.inputs.get(input_index) {
-						result_accepted.insert(input_type);
+						result_accepted.insert_with_promotions(input_type);
+					}
+				}
+				let input_types = implementations.keys().filter_map(|node_io| node_io.inputs.get(input_index).cloned()).collect();
+				if let Some(adapter) = preprocessor::input_adapter_identifier(&input_types, &interpreted_executor::node_registry::NODE_REGISTRY)
+					&& let Some(adapters) = interpreted_executor::node_registry::NODE_REGISTRY.get(&adapter)
+				{
+					for node_io in adapters.keys() {
+						let target = node_io.return_value.nested_type();
+						if input_types.iter().any(|input| input.nested_type() == target || Promotion::exists_between(target, input.nested_type()))
+							&& let Some(source) = node_io.inputs.first()
+						{
+							result_accepted.insert(source);
+						}
 					}
 				}
 				result_accepted
@@ -1598,7 +1633,7 @@ impl InputTypeConstraint {
 
 	/// Compute the type constraints for each input, validating that the current input satisfies the value.
 	#[must_use]
-	fn constraints_for_all_inputs(template_document_node: &NodeTemplate, name: &str) -> Vec<Self> {
+	pub(super) fn constraints_for_all_inputs(template_document_node: &NodeTemplate, name: &str) -> Vec<Self> {
 		let input_indices = 0..template_document_node.inputs.len();
 		let all_input_constraints: Vec<_> = input_indices.map(|input_index| Self::compute_constraint_for_input(template_document_node, name, input_index)).collect();
 
@@ -1867,6 +1902,25 @@ mod test_type_constraints {
 		}
 
 		assert!(violations.is_empty(), "Default values rejected by their input constraints:\n{}", violations.join("\n"));
+	}
+
+	#[node_macro::node(category(""))]
+	fn test_wire_ranks(_: impl Ctx, content: core_types::list::List<f64>, item: Item<f64>, bundle: Item<core_types::list::Bundle<f64>>) -> core_types::list::List<f64> {
+		let _ = (item, bundle);
+		content
+	}
+
+	#[test]
+	fn template_constraints_respect_wire_ranks() {
+		use core_types::list::Bundle;
+
+		let node_type = resolve_proto_node_type(test_wire_ranks::IDENTIFIER).unwrap();
+		let constraints = InputTypeConstraint::constraints_for_all_inputs(&node_type.node_template, "rank test");
+		for (input_index, expected) in [[true, true, true], [true, false, false], [false, true, true]].into_iter().enumerate() {
+			for (source, expected) in [core_types::item!(f64), core_types::list!(f64), core_types::item!(Bundle<f64>)].into_iter().zip(expected) {
+				assert_eq!(constraints[input_index].satisfies(&source), expected, "input {input_index} accepting {source}");
+			}
+		}
 	}
 
 	#[test]
