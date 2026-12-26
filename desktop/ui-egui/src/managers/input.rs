@@ -241,6 +241,13 @@ impl InputManager {
 			}
 			Translated::Key { name, down, repeat, modifiers } => {
 				let Some(name) = name else { return };
+				if down
+					&& frame.text_field_focused
+					&& let Some(message) = other_clipboard_shortcut(&name, modifiers)
+				{
+					commands.push(message.into());
+					return;
+				}
 				if repeat && NO_KEY_REPEAT_MODIFIER_KEYS.contains(&name.as_str()) {
 					return;
 				}
@@ -370,6 +377,19 @@ fn mouse_held(position: Pos2, buttons: MouseKeys, modifiers: ModifierKeys) -> Me
 		eraser: false,
 	}
 	.into()
+}
+
+/// The clipboard shortcuts besides those with X, C, and V that browsers take in text fields on Windows and Linux.
+fn other_clipboard_shortcut(name: &str, modifiers: ModifierKeys) -> Option<ClipboardMessage> {
+	if cfg!(target_os = "macos") {
+		return None;
+	}
+	match name {
+		"Delete" if modifiers == ModifierKeys::SHIFT => Some(ClipboardMessage::Cut),
+		"Insert" if modifiers == ModifierKeys::CONTROL => Some(ClipboardMessage::Copy),
+		"Insert" if modifiers == ModifierKeys::SHIFT => Some(ClipboardMessage::Paste),
+		_ => None,
+	}
 }
 
 /// Shift is allowed too, since that's how to paste without formatting, which is the only way a text field pastes.
@@ -680,6 +700,32 @@ mod tests {
 		};
 		assert_eq!(reaches_editor(true), [true, false]);
 		assert_eq!(reaches_editor(false), [true, true], "with no layer to rename");
+	}
+
+	#[cfg(not(target_os = "macos"))]
+	#[test]
+	fn insert_and_delete_cut_copy_and_paste_only_in_a_text_field() {
+		let sent = |name: &str, modifiers: ModifierKeys, text_field_focused: bool| {
+			let pressed = Translated::Key {
+				name: Some(name.into()),
+				down: true,
+				repeat: false,
+				modifiers,
+			};
+			let mut frame = FrameState {
+				text_field_focused,
+				..Default::default()
+			};
+			let mut commands = Vec::new();
+			InputManager::default().handle(pressed, 0., &Stores::default(), &mut frame, &mut commands);
+			commands
+		};
+		let (shift, control) = (ModifierKeys::SHIFT, ModifierKeys::CONTROL);
+		assert_eq!(sent("Delete", shift, true), [ClipboardMessage::Cut.into()]);
+		assert_eq!(sent("Insert", control, true), [ClipboardMessage::Copy.into()]);
+		assert_eq!(sent("Insert", shift, true), [ClipboardMessage::Paste.into()]);
+		assert!(sent("Delete", ModifierKeys::empty(), true).is_empty());
+		assert!(!sent("Delete", shift, false).contains(&ClipboardMessage::Cut.into()));
 	}
 
 	const BUTTON: Rect = Rect::from_min_max(pos2(0., 0.), pos2(32., 32.));

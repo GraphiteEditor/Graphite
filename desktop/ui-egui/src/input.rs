@@ -173,7 +173,9 @@ impl InputTranslator {
 				let down = action != KeyAction::Release;
 				let repeat = action == KeyAction::Repeat;
 				let egui_key = egui_key(&key_without_modifiers).or_else(|| egui_key(&key));
-				if let Some(egui_key) = egui_key {
+				// This is a shortcut for cutting, but egui would delete the text ahead of that on Linux
+				let cuts = cfg!(not(target_os = "macos")) && egui_key == Some(EguiKey::Delete) && new_modifiers == EguiModifiers::SHIFT;
+				if let Some(egui_key) = egui_key.filter(|_| !cuts) {
 					self.events.push(Event::Key {
 						key: egui_key,
 						physical_key: None,
