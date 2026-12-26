@@ -5,7 +5,7 @@ const PERSISTENCE_STORE = "store";
 
 function emptyPersistedState(): PersistedState {
 	// eslint-disable-next-line camelcase
-	return { documents: [], current_document: undefined, workspace_layout: undefined };
+	return { documents: [], current_document: undefined, workspace_layout: undefined, opening_document: undefined, crashed_documents: [] };
 }
 
 function createDocumentInfo(id: bigint, name: string, isSaved: boolean): DocumentInfo {

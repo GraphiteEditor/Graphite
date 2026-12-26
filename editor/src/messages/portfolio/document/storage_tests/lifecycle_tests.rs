@@ -15,7 +15,9 @@ fn portfolio(editor: &EditorTestUtils) -> &PortfolioMessageHandler {
 	&editor.editor.dispatcher.message_handlers.portfolio_message_handler
 }
 
+/// Closes the session normally and starts another.
 fn restart(editor: &mut EditorTestUtils, state: PersistedState) {
+	let state = PersistedState { opening_document: None, ..state };
 	dispatch(editor, PortfolioMessage::DestroyAllDocuments);
 	dispatch(editor, PersistentStateMessage::LoadState { state });
 }

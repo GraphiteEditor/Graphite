@@ -1,9 +1,25 @@
 use crate::wrapper::messages::PersistedState;
 
-pub(crate) fn read_state() -> PersistedState {
+pub(crate) fn read_state_with_crash() -> PersistedState {
 	if let Err(error) = migrate_documents() {
 		tracing::error!("Autosave migration failed: {error}");
 	}
+
+	PersistedState {
+		crash_log: crate::crash_log::read_previous(),
+		..read_state()
+	}
+}
+
+/// Records that the document being opened, if any, isn't to blame for the app closing.
+pub(crate) fn closed_normally() {
+	let state = read_state();
+	if state.opening_document.is_some() {
+		write_state(PersistedState { opening_document: None, ..state });
+	}
+}
+
+fn read_state() -> PersistedState {
 	let path = state_file_path();
 	let data = match std::fs::read_to_string(&path) {
 		Ok(d) => d,
