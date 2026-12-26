@@ -36,7 +36,8 @@ pub enum LSystemError {
 	name("L-System"),
 	category("Text", "L-System", 1, 1),
 	keywords("Lindenmayer", "Fractal", "Plant Growth", "Tree Growth", "Turtle Path"),
-	icon("NodeLSystem")
+	icon("NodeLSystem"),
+	version(2)
 )]
 fn l_system(
 	_: impl Ctx,

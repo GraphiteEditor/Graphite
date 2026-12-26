@@ -528,7 +528,7 @@ pub struct MathExpressionToken {
 	pub subscript: Option<u32>,
 	/// The index among the tokens of the delimiter pairing with this one.
 	pub partner: Option<u32>,
-	/// For a comma or semicolon, the index among the tokens of the opener of the group whose parts it separates.
+	/// For a comma, semicolon, or `..`, the index among the tokens of the opener of the group whose parts it separates.
 	pub separates: Option<u32>,
 	/// The index among the tooltips of what hovering the token shows: a builtin's, constant's, or operator's documentation, or the
 	/// drawing of a matrix or range literal.

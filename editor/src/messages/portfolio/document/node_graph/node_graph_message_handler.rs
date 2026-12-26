@@ -181,7 +181,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 		match message {
 			// TODO: automatically remove broadcast messages.
 			NodeGraphMessage::AddNodes { nodes, new_ids } => {
-				let Some(new_layer_id) = new_ids.get(&NodeId(0)).cloned().or_else(|| nodes.first().map(|(node_id, _)| *node_id)) else {
+				let Some(new_layer_id) = new_ids.get(&NodeId(0)).or_else(|| new_ids.get(&nodes.first()?.0)).copied() else {
 					log::error!("No nodes to add in AddNodes");
 					return;
 				};
@@ -758,9 +758,11 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				if selected_nodes.is_empty() {
 					return;
 				}
-				let new_ids = selected_nodes.iter().map(|id| (*id, *id)).collect::<HashMap<NodeId, NodeId>>();
+				let copy_ids = selected_nodes.iter().map(|id| (*id, *id)).collect::<HashMap<NodeId, NodeId>>();
 
-				let copied_nodes = network_interface.copy_nodes(&new_ids, breadcrumb_network_path).collect::<Vec<_>>();
+				let copied_nodes = network_interface.copy_nodes(&copy_ids, breadcrumb_network_path).collect::<Vec<_>>();
+				// Node IDs are unique across the document's networks, so undoing or removing this step can't confuse the merged nodes with their originals
+				let new_ids = copied_nodes.iter().map(|(node_id, _)| (*node_id, NodeId::new())).collect::<HashMap<_, _>>();
 				let selected_node_ids = copied_nodes.iter().map(|(node_id, _)| *node_id).collect::<HashSet<_>>();
 				let selected_node_ids_vec = copied_nodes.iter().map(|(node_id, _)| *node_id).collect::<Vec<_>>();
 				// Mapping of the encapsulating node inputs/outputs to where it needs to be connected
@@ -797,6 +799,8 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					}
 				}
 				for node_id in nodes_sorted_top_to_bottom {
+					let Some(&merged_node_id) = new_ids.get(&node_id) else { continue };
+
 					for input_index in 0..network_interface.number_of_inputs(&node_id, breadcrumb_network_path) {
 						let current_input_connector = InputConnector::node_at_index(node_id, input_index);
 						let Some(upstream_connector) = network_interface.upstream_output_connector(&current_input_connector, breadcrumb_network_path) else {
@@ -814,7 +818,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 							input_connections.push(upstream_connector);
 							input_connections.len() - 1
 						});
-						import_connections.push((current_input_connector, import_index));
+						import_connections.push((InputConnector::node_at_index(merged_node_id, input_index), import_index));
 					}
 					for output_index in 0..network_interface.number_of_outputs(&node_id, breadcrumb_network_path) {
 						let current_output_connector = OutputConnector::node(node_id, output_index);
@@ -837,7 +841,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						}
 						if !connect_output_to.is_empty() {
 							// Every output connected to some non selected node forms a new export
-							export_connections.push(current_output_connector);
+							export_connections.push(OutputConnector::node(merged_node_id, output_index));
 							output_connections.push(connect_output_to);
 						}
 					}
@@ -865,8 +869,9 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				for _ in 0..output_connections.len() {
 					responses.add(NodeGraphMessage::AddExport);
 				}
+				let merged_node_ids = new_ids.values().copied().collect();
 				responses.add(NodeGraphMessage::AddNodes { nodes: copied_nodes, new_ids });
-				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: selected_node_ids_vec.clone() });
+				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: merged_node_ids });
 
 				// Shift the nodes back to the origin
 				responses.add(NodeGraphMessage::ShiftSelectedNodesByAmount {

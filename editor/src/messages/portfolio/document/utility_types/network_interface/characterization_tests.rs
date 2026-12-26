@@ -7,6 +7,7 @@ use crate::messages::input_mapper::utility_types::pointer::EditorPointerState;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, Direction};
 use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
+use crate::messages::portfolio::history::utility_types::LineChange;
 use crate::test_utils::test_prelude::*;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeImplementation, NodeInput};
@@ -2535,9 +2536,6 @@ async fn shake_nodes_in(editor: &mut EditorTestUtils, network_path: &[NodeId], n
 	let Some(&pressed) = nodes.first() else { return };
 	editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes }).await;
 
-	// TODO: Remove once aborting a transaction (which shaking does) keeps the edits still uncommitted from before it began, instead of dropping them from the stored history
-	editor.handle_message(DocumentMessage::AddTransaction).await;
-
 	let network_interface = &editor.active_document().network_interface;
 	let bounds = network_interface.node_bounding_box(&pressed, network_path).expect("the node should have bounds");
 	let node_graph_to_viewport = network_interface
@@ -4340,4 +4338,350 @@ async fn adding_nodes_to_a_groups_chain_moves_its_layers_one_chain_width_left_ea
 		assert_eq!(offsets(&editor), shifted, "after adding {added} nodes to the group's chain");
 		assert_invariants(&editor, &format!("after adding {added} nodes to the group's chain"));
 	}
+}
+
+/// Merges a node of the network at `path`, which is open in the graph, into a subgraph and opens it, returning the subgraph and the merged node.
+async fn merge_and_open(editor: &mut EditorTestUtils, path: &[NodeId], node: NodeId) -> (NodeId, NodeId) {
+	editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![node] }).await;
+	editor.handle_message(NodeGraphMessage::MergeSelectedNodes).await;
+
+	let selected = editor.active_document().network_interface.selected_nodes_in_nested_network(path).expect("the network should exist");
+	let subgraph = *selected.selected_nodes().next().expect("the subgraph should be selected");
+	editor.handle_message(DocumentMessage::EnterNestedNetwork { node_id: subgraph }).await;
+
+	let subgraph_path = [path, &[subgraph]].concat();
+	let network = editor.active_document().network_interface.nested_network(&subgraph_path).expect("the subgraph should have a network");
+	assert_eq!(network.nodes.len(), 1, "the subgraph should hold only the merged node");
+	let merged = *network.nodes.keys().next().expect("the subgraph should hold the merged node");
+
+	(subgraph, merged)
+}
+
+/// Merges the middle node of a floating flow into a subgraph and opens it, returning the subgraph and the merged node.
+async fn open_merged_subgraph(editor: &mut EditorTestUtils) -> (NodeId, NodeId) {
+	let (_, _, middle, _) = floating_flow(editor).await;
+	merge_and_open(editor, &[], middle).await
+}
+
+/// Asserts the registry staged from the recorded edits equals a conversion of the whole document.
+fn assert_storage_matches_document(editor: &EditorTestUtils, context: &str) {
+	let document = editor.active_document();
+	let storage = document.storage().expect("the document should have storage");
+	let network_interface = &document.network_interface;
+
+	let metadata_view = super::storage_metadata::StorageMetadataView::new(network_interface);
+	let converted = document_graph_storage::Registry::convert_from_runtime(network_interface.document_network(), &metadata_view, &document.resources.registry, storage.session().peer())
+		.expect("the document should convert")
+		.registry;
+
+	assert!(
+		storage.registry().value_equal(&converted),
+		"the stored registry drifted from the document {context}:\n{}",
+		crate::messages::portfolio::document::document_diff::diff_registries(storage.registry(), &converted)
+	);
+}
+
+#[tokio::test]
+async fn editing_inside_a_merged_subgraph_keeps_storage_in_step() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let (subgraph, middle) = open_merged_subgraph(&mut editor).await;
+
+	// Stage the merge, then commit an edit inside it
+	let (_, mut errors) = crate::test_utils::capture_logged_errors(|| editor.editor.handle_message(DocumentMessage::StartTransaction));
+	editor
+		.handle_message(NodeGraphMessage::DisconnectInput {
+			input_connector: InputConnector::primary_input(middle),
+		})
+		.await;
+	let (_, commit_errors) = crate::test_utils::capture_logged_errors(|| editor.editor.handle_message(DocumentMessage::EndTransaction));
+	errors.extend(commit_errors);
+
+	assert!(errors.is_empty(), "staging the merge and the edit after it should log nothing, but logged: {errors:#?}");
+	let network_interface = &editor.active_document().network_interface;
+	assert!(
+		network_interface.upstream_output_connector(&InputConnector::primary_input(middle), &[subgraph]).is_none(),
+		"the merged node should be disconnected from the import"
+	);
+}
+
+#[tokio::test]
+async fn shaking_a_node_out_inside_a_merged_subgraph_stages_cleanly() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let (subgraph, middle) = open_merged_subgraph(&mut editor).await;
+	let path = vec![subgraph];
+
+	// Press the merged node and drag it far below, clear of any wire it would be inserted into
+	let network_interface = &editor.active_document().network_interface;
+	let body = network_interface
+		.input_position(&InputConnector::primary_input(middle), &path)
+		.expect("The merged node should have a position")
+		+ DVec2::new(48., 0.);
+	let node_graph_to_viewport = network_interface
+		.network_metadata(&path)
+		.expect("The subgraph should have metadata")
+		.persistent_metadata
+		.navigation_metadata
+		.node_graph_to_viewport;
+	let (press, release) = (node_graph_to_viewport.transform_point2(body), node_graph_to_viewport.transform_point2(body + DVec2::new(0., 480.)));
+	editor.move_mouse(press.x, press.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+	let pointer_down = NodeGraphMessage::PointerDown {
+		shift_click: false,
+		control_click: false,
+		alt_click: false,
+		right_click: false,
+	};
+	let (_, mut errors) = crate::test_utils::capture_logged_errors(|| editor.editor.handle_message(pointer_down));
+	editor.move_mouse(release.x, release.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+	editor.handle_message(NodeGraphMessage::PointerMove { shift: Key::Shift }).await;
+
+	// Shaking aborts the drag back to where it began, which must not drop the merge that came before it
+	editor.handle_message(NodeGraphMessage::ShakeNode).await;
+	let (_, release_errors) = crate::test_utils::capture_logged_errors(|| editor.editor.handle_message(NodeGraphMessage::PointerUp));
+	errors.extend(release_errors);
+
+	assert!(errors.is_empty(), "the shake should stage without errors, but logged: {errors:#?}");
+	assert_storage_matches_document(&editor, "after the shake");
+	assert!(
+		editor
+			.active_document()
+			.network_interface
+			.upstream_output_connector(&InputConnector::primary_input(middle), &path)
+			.is_none(),
+		"the merged node should be shaken out of its flow"
+	);
+}
+
+#[tokio::test]
+async fn moving_an_import_wire_to_another_node_keeps_storage_in_step() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let (_, node) = subgraph_holding_one_node(&mut editor).await;
+	let other = editor.create_node_by_name_at(fill_definition(), 10, 6).await;
+
+	editor.handle_message(DocumentMessage::StartTransaction).await;
+	editor
+		.handle_message(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::primary_output(other),
+			input_connector: InputConnector::primary_input(node),
+		})
+		.await;
+	editor
+		.handle_message(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::Import(0),
+			input_connector: InputConnector::primary_input(other),
+		})
+		.await;
+	editor.handle_message(DocumentMessage::EndTransaction).await;
+
+	// Including which inputs carry an import's type
+	assert_storage_matches_document(&editor, "after moving the import's wire");
+}
+
+#[tokio::test]
+async fn disconnecting_and_reconnecting_an_import_wire_in_one_drag_keeps_storage_in_step() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let (subgraph, node) = subgraph_holding_one_node(&mut editor).await;
+
+	// A wire dragged off its input disconnects it, then dropped back on the same input reconnects it, all in the drag's one commit
+	editor.handle_message(DocumentMessage::StartTransaction).await;
+	editor
+		.handle_message(NodeGraphMessage::DisconnectInput {
+			input_connector: InputConnector::primary_input(node),
+		})
+		.await;
+	editor
+		.handle_message(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::Import(0),
+			input_connector: InputConnector::primary_input(node),
+		})
+		.await;
+	editor.handle_message(DocumentMessage::EndTransaction).await;
+
+	assert_storage_matches_document(&editor, "after reconnecting the import's wire");
+	assert_eq!(
+		editor.active_document().network_interface.upstream_output_connector(&InputConnector::primary_input(node), &[subgraph]),
+		Some(OutputConnector::Import(0)),
+		"the import should feed the node again"
+	);
+}
+
+#[tokio::test]
+async fn connecting_and_disconnecting_an_import_wire_in_one_drag_keeps_storage_in_step() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	subgraph_holding_one_node(&mut editor).await;
+	let other = editor.create_node_by_name_at(fill_definition(), 10, 6).await;
+
+	// The input starts out unwired, so the import's type is both gained and lost within the drag's one commit
+	editor.handle_message(DocumentMessage::StartTransaction).await;
+	editor
+		.handle_message(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::Import(0),
+			input_connector: InputConnector::primary_input(other),
+		})
+		.await;
+	editor
+		.handle_message(NodeGraphMessage::DisconnectInput {
+			input_connector: InputConnector::primary_input(other),
+		})
+		.await;
+	editor.handle_message(DocumentMessage::EndTransaction).await;
+
+	assert_storage_matches_document(&editor, "after disconnecting the import's wire again");
+}
+
+#[tokio::test]
+async fn merging_a_node_into_a_subgraph_keeps_storage_in_step() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let (_, _, middle, _) = floating_flow(&mut editor).await;
+	editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![middle] }).await;
+	editor.handle_message(NodeGraphMessage::MergeSelectedNodes).await;
+
+	// The merge is staged as the next undo step begins
+	editor.handle_message(DocumentMessage::StartTransaction).await;
+	editor.handle_message(DocumentMessage::AbortTransaction).await;
+
+	assert_storage_matches_document(&editor, "after the merge");
+}
+
+/// The document's graph and what storage holds of it.
+type DocumentState = (graph_craft::document::NodeNetwork, document_graph_storage::Registry);
+
+/// Ends the current undo step, so the next edit begins its own, and returns the state it left.
+async fn finish_step(editor: &mut EditorTestUtils) -> DocumentState {
+	editor.handle_message(DocumentMessage::StartTransaction).await;
+	editor.handle_message(DocumentMessage::AbortTransaction).await;
+	assert_storage_matches_document(editor, "once the step is finished");
+
+	let document = editor.active_document();
+	let registry = document.storage().expect("the document should have storage").registry().clone();
+	(document.network_interface.document_network().clone(), registry)
+}
+
+fn assert_state(editor: &EditorTestUtils, (network, registry): &DocumentState, context: &str) {
+	let document = editor.active_document();
+	assert_eq!(document.network_interface.document_network(), network, "the graph differs {context}");
+
+	let stored = document.storage().expect("the document should have storage").registry();
+	assert!(
+		stored.value_equal(registry),
+		"the stored registry differs {context}:\n{}",
+		crate::messages::portfolio::document::document_diff::diff_registries(stored, registry)
+	);
+	assert_storage_matches_document(editor, context);
+}
+
+/// Undoes from the last of the states, each one undo step after the one before it, back to the first, then redoes to the last.
+async fn assert_undo_and_redo_pass_through(editor: &mut EditorTestUtils, states: &[DocumentState]) {
+	for (step, state) in states.iter().enumerate().rev().skip(1) {
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_state(editor, state, &format!("after undoing back to step {step}"));
+	}
+	for (step, state) in states.iter().enumerate().skip(1) {
+		editor.handle_message(DocumentMessage::Redo).await;
+		assert_state(editor, state, &format!("after redoing up to step {step}"));
+	}
+}
+
+#[tokio::test]
+async fn undoing_and_redoing_a_merge_and_the_edits_inside_it_restores_each_step() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let (_, _, middle, _) = floating_flow(&mut editor).await;
+	let mut states = vec![finish_step(&mut editor).await];
+
+	let (_, merged) = merge_and_open(&mut editor, &[], middle).await;
+	assert_ne!(merged, middle, "the merged node should get an ID of its own");
+	states.push(finish_step(&mut editor).await);
+
+	editor.handle_message(DocumentMessage::StartTransaction).await;
+	editor
+		.handle_message(NodeGraphMessage::DisconnectInput {
+			input_connector: InputConnector::primary_input(merged),
+		})
+		.await;
+	editor.handle_message(DocumentMessage::EndTransaction).await;
+	states.push(finish_step(&mut editor).await);
+
+	editor.create_node_by_name_at(fill_definition(), 10, 6).await;
+	states.push(finish_step(&mut editor).await);
+
+	editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![merged] }).await;
+	editor.handle_message(NodeGraphMessage::DeleteSelectedNodes { delete_children: false }).await;
+	states.push(finish_step(&mut editor).await);
+
+	// First the edits inside the subgraph, then the merge along with them
+	assert_undo_and_redo_pass_through(&mut editor, &states[1..]).await;
+	assert_undo_and_redo_pass_through(&mut editor, &states).await;
+}
+
+#[tokio::test]
+async fn undoing_and_redoing_a_merge_inside_a_merged_subgraph_restores_each_step() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+
+	// A drawn shape is evaluated, so a graph left naming a missing node would fail to compile
+	editor.draw_rect(0., 0., 100., 100.).await;
+	let network_interface = &editor.active_document().network_interface;
+	let fill = *network_interface
+		.document_network()
+		.nodes
+		.keys()
+		.find(|node_id| network_interface.reference(node_id, &[]) == Some(fill_definition()))
+		.expect("the rectangle should have a Fill node");
+	let mut states = vec![finish_step(&mut editor).await];
+
+	let (subgraph, merged) = merge_and_open(&mut editor, &[], fill).await;
+	states.push(finish_step(&mut editor).await);
+
+	merge_and_open(&mut editor, &[subgraph], merged).await;
+	states.push(finish_step(&mut editor).await);
+
+	// First the inner merge, then both
+	assert_undo_and_redo_pass_through(&mut editor, &states[1..]).await;
+	assert_undo_and_redo_pass_through(&mut editor, &states).await;
+}
+
+#[tokio::test]
+async fn removing_and_bringing_back_a_merge_in_history_keeps_its_nodes() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let (_, _, middle, _) = floating_flow(&mut editor).await;
+	let (network_before, _) = finish_step(&mut editor).await;
+
+	let (_, merged) = merge_and_open(&mut editor, &[], middle).await;
+	finish_step(&mut editor).await;
+	editor.active_document_mut().retire_storage_interaction();
+	let storage = editor.active_document().storage().expect("the document should have storage");
+	let merge_step = storage.session().head_rev().expect("the merge should be in history");
+
+	// A later step edits the merged node
+	editor.handle_message(DocumentMessage::StartTransaction).await;
+	editor
+		.handle_message(NodeGraphMessage::DisconnectInput {
+			input_connector: InputConnector::primary_input(merged),
+		})
+		.await;
+	editor.handle_message(DocumentMessage::EndTransaction).await;
+	let (network_after, _) = finish_step(&mut editor).await;
+
+	let change = LineChange::Remove;
+	editor.handle_message(DocumentMessage::ChangeHistoryLine { rev: merge_step, change }).await;
+	assert_eq!(
+		editor.active_document().network_interface.document_network(),
+		&network_before,
+		"removing the merge should put the original node back in its flow"
+	);
+
+	let change = LineChange::Restore;
+	editor.handle_message(DocumentMessage::ChangeHistoryLine { rev: merge_step, change }).await;
+	assert_eq!(
+		editor.active_document().network_interface.document_network(),
+		&network_after,
+		"bringing the merge back should bring back the merged node, as later edited"
+	);
 }

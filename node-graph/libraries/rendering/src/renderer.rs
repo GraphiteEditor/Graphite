@@ -3265,7 +3265,7 @@ pub(crate) fn gradient_placement(transform: DAffine2, shape: GradientShape) -> D
 }
 
 /// The frame with the same gradient-space position along the gradient line as `transform` but no shear, as [`gradient_placement`] places a linear gradient.
-fn desheared_placement(transform: DAffine2) -> DAffine2 {
+pub(crate) fn desheared_placement(transform: DAffine2) -> DAffine2 {
 	let axis = transform.matrix2.x_axis;
 	let band_normal = transform.matrix2.y_axis.perp();
 	let line = axis.try_project_onto(band_normal).unwrap_or(axis);
@@ -3353,7 +3353,7 @@ fn unit_gradient_kind(gradient_form: GradientForm) -> peniko::GradientKind {
 const POINT_END_RADIUS: f64 = 1e-7;
 
 /// The color an end stop gives when painted alone, from a gradient's renderable `samples`, with no stops painting black.
-fn end_stop_color(samples: &[(f64, Color, Option<f64>)], end: RampEnd) -> Color {
+pub(crate) fn end_stop_color(samples: &[(f64, Color, Option<f64>)], end: RampEnd) -> Color {
 	let sample = match end {
 		RampEnd::First => samples.first(),
 		RampEnd::Last => samples.last(),
@@ -3363,7 +3363,7 @@ fn end_stop_color(samples: &[(f64, Color, Option<f64>)], end: RampEnd) -> Color 
 
 /// What one layer of a curved gradient paints, in gradient space.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum StandardPaint {
+pub(crate) enum StandardPaint {
 	/// The ramp read along the cone's circles.
 	Cone(Cone),
 	/// The ramp read along the gradient line.
@@ -3373,7 +3373,7 @@ enum StandardPaint {
 }
 
 /// The layers a curved gradient draws, from the bottom up, each hidden past the side of a line across the gradient line that it's kept to, if any.
-fn standard_layers(gradient: GradientStandard) -> Vec<(StandardPaint, Option<HalfPlane>)> {
+pub(crate) fn standard_layers(gradient: GradientStandard) -> Vec<(StandardPaint, Option<HalfPlane>)> {
 	let side = |at, keeps_before| Some(HalfPlane { at, keeps_before });
 
 	match gradient {
