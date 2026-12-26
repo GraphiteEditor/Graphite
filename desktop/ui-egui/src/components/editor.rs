@@ -36,6 +36,8 @@ pub(crate) struct FrameState {
 	pub text_tool_input: Option<(Rect, String)>,
 	pub spawners: Vec<Spawner>,
 	pub open_dropdown_menus: usize,
+	/// Whether a menu is open that Tab moves through.
+	pub menu_takes_keys: bool,
 	pub panels: Vec<PanelBounds>,
 	pub text_fields: Vec<TextField>,
 	pub text_field_rects: Vec<Rect>,

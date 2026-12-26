@@ -499,6 +499,37 @@ fn text_typed_into_an_empty_initial_search_box_goes_in_order() {
 }
 
 #[test]
+fn text_typed_after_clearing_the_search_goes_in_order() {
+	let mut harness = row(vec![edit_menu()]);
+	open_menu(&mut harness);
+	type_into_menu(&mut harness, "a");
+	key(&mut harness, Key::Backspace);
+	for text in ["e", "x", "p"] {
+		type_into_menu(&mut harness, text);
+	}
+	let expected = search_command(&harness, 0, "exp");
+	assert_eq!(harness.state().commands.last(), Some(&expected), "{:?}", harness.state().commands);
+}
+
+#[test]
+fn an_empty_search_box_leaves_the_navigation_keys_to_the_menu() {
+	let menu = || TextButton::new("Menu").menu_list_children(edit_entries()).menu_search("").widget_instance();
+	let highlighted_by = |keys: &[Key]| {
+		let mut harness = row(vec![menu()]);
+		open_menu(&mut harness);
+		for &pressed in keys {
+			key(&mut harness, pressed);
+		}
+		harness.event(Event::Text(" ".into()));
+		harness.run();
+		let picked = commit_and_update(&harness, 0, json!(["Delete"]), false);
+		harness.state().commands.contains(&picked)
+	};
+	assert!(highlighted_by(&[Key::End]), "End highlights the last entry and Space picks it");
+	assert!(!highlighted_by(&[Key::Home]));
+}
+
+#[test]
 fn a_new_search_highlights_its_first_enabled_result() {
 	let entries = vec![vec![entry("Edit").children(vec![vec![entry("Copy").disabled(true), entry("Paste")]]), entry("Delete")]];
 	let mut harness = row(vec![TextButton::new("Menu").menu_list_children(entries).widget_instance()]);

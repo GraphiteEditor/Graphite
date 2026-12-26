@@ -152,7 +152,11 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 			let raw_input = egui::RawInput {
 				screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(size.0 as f32, size.1 as f32) / scale)),
 				time: Some(start.elapsed().as_secs_f64()),
-				events: take_events(&mut input.events, editor::frame(&ctx, |frame| frame.text_field_focused) || editor.stores.dialog.visible),
+				events: take_events(
+					&mut input.events,
+					editor::frame(&ctx, |frame| frame.text_field_focused || (editor.stores.dialog.visible && !frame.menu_takes_keys)),
+					editor::frame(&ctx, |frame| frame.menu_takes_keys),
+				),
 				viewports: std::iter::once((
 					egui::ViewportId::ROOT,
 					egui::ViewportInfo {
@@ -218,11 +222,25 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 	}
 }
 
-fn take_events(events: &mut Vec<egui::Event>, tab_moves_focus: bool) -> Vec<egui::Event> {
+fn take_events(events: &mut Vec<egui::Event>, tab_moves_focus: bool, tab_moves_through_menu: bool) -> Vec<egui::Event> {
 	let mut events = std::mem::take(events);
-	if !tab_moves_focus {
-		events.retain(|event| !matches!(event, egui::Event::Key { key: egui::Key::Tab, .. }));
+	if tab_moves_focus {
+		return events;
 	}
+
+	// egui would move its focus by any Tab that it's given, so a menu gets the arrow key that does the same in it
+	if tab_moves_through_menu {
+		for event in &mut events {
+			if let egui::Event::Key {
+				key: key @ egui::Key::Tab, modifiers, ..
+			} = event
+			{
+				*key = if modifiers.shift { egui::Key::ArrowUp } else { egui::Key::ArrowDown };
+				modifiers.shift = false;
+			}
+		}
+	}
+	events.retain(|event| !matches!(event, egui::Event::Key { key: egui::Key::Tab, .. }));
 	events
 }
 
@@ -230,6 +248,28 @@ fn take_events(events: &mut Vec<egui::Event>, tab_moves_focus: bool) -> Vec<egui
 mod tests {
 	use super::*;
 	use std::sync::mpsc::channel;
+
+	#[test]
+	fn tab_steps_through_an_open_menu_and_is_otherwise_kept_from_moving_the_focus() {
+		let taken = |modifiers, tab_moves_focus, tab_moves_through_menu| {
+			let mut events = vec![egui::Event::Key {
+				key: egui::Key::Tab,
+				physical_key: None,
+				pressed: true,
+				repeat: false,
+				modifiers,
+			}];
+			take_events(&mut events, tab_moves_focus, tab_moves_through_menu).first().and_then(|event| match event {
+				egui::Event::Key { key, .. } => Some(*key),
+				_ => None,
+			})
+		};
+		let (plain, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+		assert_eq!(taken(plain, false, true), Some(egui::Key::ArrowDown));
+		assert_eq!(taken(shift, false, true), Some(egui::Key::ArrowUp));
+		assert_eq!(taken(plain, true, true), Some(egui::Key::Tab), "in the menu's search box");
+		assert_eq!(taken(plain, false, false), None);
+	}
 
 	#[test]
 	fn a_run_that_panics_is_reported_as_a_crash_and_run_again() {
