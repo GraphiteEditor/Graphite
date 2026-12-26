@@ -8,7 +8,7 @@ use crate::stores::dropdown_menus::Spawner;
 use crate::stores::panel_drag::PanelBounds;
 use crate::stores::tooltip::TooltipContent;
 use crate::utility_functions::drag_out::DragOutButton;
-use egui::{Context, Id, Plugin, Pos2, Rect, Ui};
+use egui::{Context, Event, Id, Plugin, Pos2, Rect, Ui};
 use graphite_editor::messages::layout::utility_types::layout_widget::Layout;
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::CheckboxId;
 use graphite_editor::messages::portfolio::document::rulers::RulerPart;
@@ -41,6 +41,8 @@ pub(crate) struct FrameState {
 	/// Whether F2 opens a text field to rename a layer, which gets the keys pressed after it.
 	pub renames_on_f2: bool,
 	pub text_tool_input: Option<(Rect, String)>,
+	/// How many presses the interface has been given so far.
+	pub presses: usize,
 	pub spawners: Vec<Spawner>,
 	pub open_dropdown_menus: usize,
 	/// Whether a menu is open that Tab moves through.
@@ -113,9 +115,13 @@ impl Plugin for Frames {
 		"frames"
 	}
 
-	fn on_begin_pass(&mut self, _: &mut Ui) {
+	fn on_begin_pass(&mut self, ui: &mut Ui) {
+		let is_press = |event: &&Event| matches!(event, Event::PointerButton { pressed: true, .. });
+		let presses = ui.input(|input| input.events.iter().filter(is_press).count());
+
 		self.last = std::mem::take(&mut self.this);
 		self.this.scroll_latch = self.last.scroll_latch.next_pass();
+		self.this.presses = self.last.presses + presses;
 	}
 }
 

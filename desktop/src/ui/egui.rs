@@ -30,6 +30,7 @@ impl UiBackend for Ui {
 			egui::UiEvent::Ready => UiEvent::Ready,
 			egui::UiEvent::Frame(texture) => UiEvent::Frame(texture),
 			egui::UiEvent::Cursor(cursor) => UiEvent::Cursor(cursor),
+			egui::UiEvent::TextFieldFocused(focused) => UiEvent::TextFieldFocused(focused),
 			egui::UiEvent::Message(message) => UiEvent::Message(DesktopWrapperMessage::FromUi(message)),
 			egui::UiEvent::Failure(error) => {
 				tracing::error!("UI failure: {error}");
