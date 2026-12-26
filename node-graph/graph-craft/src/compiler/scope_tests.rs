@@ -90,6 +90,19 @@ fn the_nearest_injection_resolves_a_scope_input() {
 }
 
 #[test]
+fn a_scope_input_nothing_injects_is_left_empty() {
+	let mut network = shadowed_scope_input(concrete!(i64));
+	network.scope_injections.clear();
+	network.nodes.get_mut(&NodeId(20)).unwrap().inputs.push(NodeInput::scope("injected"));
+	network.resolve_scope_inputs();
+
+	let empty = Some(NodeInput::value(TaggedValue::None, false));
+	assert_eq!(network.nodes[&NodeId(20)].inputs.last(), empty.as_ref());
+	let unshadowed = network.definitions.values().filter_map(|definition| definition.nodes.get(&NodeId(1))?.inputs.last());
+	assert_eq!(unshadowed.filter(|input| **input == NodeInput::value(TaggedValue::None, false)).count(), 1);
+}
+
+#[test]
 fn a_shadowing_injection_of_another_type_specializes_the_entry() {
 	let mut network = shadowed_scope_input(concrete!(f64));
 	network.resolve_scope_inputs();
