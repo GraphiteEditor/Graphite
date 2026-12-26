@@ -231,6 +231,12 @@ pub(crate) fn take_state<T: Clone + Send + Sync + 'static>(ui: &Ui, id: Id) -> O
 	kept.filter(|(drawn, _)| drawn + 1 >= pass).map(|(_, state)| state)
 }
 
+pub(crate) fn peek_state<T: Clone + Send + Sync + 'static>(ui: &Ui, id: Id) -> Option<T> {
+	let pass = ui.ctx().cumulative_pass_nr();
+	let kept = ui.data(|data| data.get_temp::<Option<(u64, T)>>(id)).flatten();
+	kept.filter(|(drawn, _)| drawn + 1 >= pass).map(|(_, state)| state)
+}
+
 pub(crate) fn keep_state<T: Clone + Send + Sync + 'static>(ui: &Ui, id: Id, state: T) {
 	keep(ui, id, state, |ui, _, id| {
 		take_expired::<T>(ui, id);

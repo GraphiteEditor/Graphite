@@ -255,6 +255,56 @@ fn typing_into_a_text_input_and_pressing_enter_commits_the_text() {
 }
 
 #[test]
+fn dragging_a_text_areas_resize_grip_changes_its_height_down_to_its_minimum() {
+	let mut harness = row(vec![TextAreaInput::new("").widget_instance()]);
+	harness.run();
+	let text = |harness: &Harness<Row>| harness.get_by_role(Role::MultilineTextInput).rect();
+	let minimum = text(&harness);
+	let grip = minimum.right_bottom() - vec2(6., 6.);
+
+	harness.hover_at(grip);
+	harness.run();
+	harness.drag_at(grip);
+	harness.run();
+	assert_eq!(text(&harness).height(), minimum.height(), "pressed");
+
+	harness.hover_at(grip + vec2(0., 40.));
+	harness.run();
+	assert_eq!(text(&harness).height(), minimum.height() + 40., "dragged down");
+
+	harness.hover_at(grip - vec2(0., 100.));
+	harness.run();
+	assert_eq!(text(&harness).height(), minimum.height(), "dragged above the minimum");
+
+	harness.hover_at(grip + vec2(0., 20.));
+	harness.run();
+	harness.drop_at(grip + vec2(0., 20.));
+	harness.run();
+	harness.hover_at(grip + vec2(0., 200.));
+	harness.run();
+	assert_eq!(text(&harness).height(), minimum.height() + 20., "released");
+}
+
+#[test]
+fn pressing_the_resize_grip_keeps_editing_the_text_area() {
+	let mut harness = row(vec![TextAreaInput::new("").widget_instance()]);
+	harness.ctx.options_mut(|options| options.input_options.surrender_focus_on = egui::SurrenderFocusOn::Presses);
+	harness.get_by_role(Role::MultilineTextInput).click();
+	harness.run();
+	harness.get_by_role(Role::MultilineTextInput).type_text("Lake");
+	harness.run();
+
+	let grip = harness.get_by_role(Role::MultilineTextInput).rect().right_bottom() - vec2(6., 6.);
+	harness.hover_at(grip);
+	harness.run();
+	harness.drag_at(grip);
+	harness.run();
+	harness.drop_at(grip);
+	harness.run();
+	assert_eq!(harness.state().commands, []);
+}
+
+#[test]
 fn a_number_typed_over_a_focused_number_input_is_sent_as_text_to_evaluate() {
 	let mut harness = row(vec![NumberInput::new(Some(2.)).tooltip_label("Width").widget_instance()]);
 	harness.get_by_role(Role::SpinButton).click();

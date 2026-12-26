@@ -221,7 +221,7 @@ pub(crate) fn widget_height(ui: &Ui, instance: &WidgetInstance, target: LayoutTa
 	match &*instance.widget {
 		Widget::MathExpressionInput(input) => inputs::math_expression_input::height(ui, widget_id(target, instance), input, width),
 		Widget::TextLabel(label) => text_label::height(ui, label, width, style.widget_height),
-		Widget::TextAreaInput(input) => inputs::text_area_input::height(ui, input),
+		Widget::TextAreaInput(_) => inputs::text_area_input::height(ui, widget_id(target, instance)),
 		Widget::SliderInput(input) => inputs::slider_input::height(ui, input, style.widget_height),
 		Widget::TransferCurveInput(_) => inputs::transfer_curve_input::height(ui, width),
 		Widget::VisualColorPickersInput(input) => inputs::visual_color_pickers_input::height(ui, input),

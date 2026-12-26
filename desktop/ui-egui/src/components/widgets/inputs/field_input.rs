@@ -1,4 +1,4 @@
-use crate::components::editor::{self, TooltipExt, keep_state, take_state};
+use crate::components::editor::{self, TooltipExt, keep_state, peek_state, take_state};
 use crate::components::layout::atoms;
 use crate::components::layout::scrollbar::{self, Look};
 use crate::components::widgets::labels::text_label;
@@ -26,6 +26,7 @@ const VERTICAL_PADDING: f32 = 3.;
 pub(crate) const TEXTAREA_MARGIN: f32 = 3.;
 const TEXTAREA_PADDING: i8 = 5;
 const PANEL_TEXTAREA_MARGIN: f32 = 4.;
+const RESIZE_GRIP_SIZE: f32 = 15.;
 pub(crate) const LINE_HEIGHT: f32 = 18.;
 pub(crate) const CARET_WIDTH: f32 = 1.;
 
@@ -317,6 +318,7 @@ impl<'a> FieldInput<'a> {
 			if !props.fills_panel {
 				paint_resize_grip(ui, rect, style.resize_grip);
 			}
+			drag_resize_grip(ui, id, rect, state.editing);
 		} else if state.editing || (!props.keeps_press && !props.disabled) {
 			let centered = props.centered && !state.editing;
 			let align = if centered { Align2::CENTER_CENTER } else { Align2::LEFT_CENTER };
@@ -557,6 +559,58 @@ fn paint_resize_grip(ui: &Ui, rect: Rect, (light, dark): (Color32, Color32)) {
 		}
 	}
 	ui.painter().with_clip_rect(rect).add(Shape::mesh(mesh));
+}
+
+#[derive(Clone, Copy)]
+struct ResizedTextarea {
+	height: f32,
+	height_at_press: Option<f32>,
+}
+
+fn resized_textarea_id(id: Id) -> Id {
+	id.with("resized_textarea")
+}
+
+fn drag_resize_grip(ui: &Ui, id: Id, rect: Rect, editing: bool) {
+	let state_id = resized_textarea_id(id);
+	let mut resized: Option<ResizedTextarea> = take_state(ui, state_id);
+
+	let corner = rect.max - Vec2::splat(TEXTAREA_MARGIN);
+	let grip = Rect::from_min_max(corner - Vec2::splat(RESIZE_GRIP_SIZE), corner);
+	let response = ui.interact(grip, id.with("resize_grip"), Sense::click_and_drag());
+
+	let pressed = response.is_pointer_button_down_on() && ui.input(|input| input.pointer.primary_down());
+	if response.hovered() || pressed {
+		ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+	}
+
+	let pointer = ui.input(|input| input.pointer.press_origin().zip(input.pointer.interact_pos()));
+	if pressed && let Some((press, pointer)) = pointer {
+		let height_at_press = resized.and_then(|resized| resized.height_at_press).unwrap_or(rect.height());
+		let height = (height_at_press + pointer.y - press.y).max(textarea_natural_size(ui).y);
+		if height != resized.map_or(rect.height(), |resized| resized.height) {
+			ui.ctx().request_discard("A resized text area is as tall as it was dragged");
+		}
+		resized = Some(ResizedTextarea {
+			height,
+			height_at_press: Some(height_at_press),
+		});
+
+		// Pressing the grip isn't pressing outside the text, so it doesn't end the editing
+		if editing {
+			ui.memory_mut(|memory| memory.request_focus(text_edit_id(id)));
+		}
+	} else if let Some(resized) = &mut resized {
+		resized.height_at_press = None;
+	}
+
+	if let Some(resized) = resized {
+		keep_state(ui, state_id, resized);
+	}
+}
+
+pub(crate) fn textarea_height(ui: &Ui, id: Id, default_height: f32) -> f32 {
+	peek_state::<ResizedTextarea>(ui, resized_textarea_id(id)).map_or(default_height, |resized| resized.height)
 }
 
 fn paint_label(ui: &mut Ui, rect: Rect, width: f32, clip: Rect, label: &str, style: &FieldInputStyle) {
