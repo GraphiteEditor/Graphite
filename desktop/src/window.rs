@@ -279,9 +279,11 @@ impl Window {
 	}
 
 	/// A file dialog that stays in front of the window and blocks it, except on macOS, where that would attach the dialog to the window as a sheet.
-	pub(crate) fn file_dialog(&self) -> AsyncFileDialog {
+	/// The dialog only has raw handles to the window, so it comes with a share of the window that keeps them valid.
+	pub(crate) fn file_dialog(&self) -> (AsyncFileDialog, Arc<dyn WinitWindow>) {
 		let dialog = AsyncFileDialog::new();
-		if cfg!(target_os = "macos") { dialog } else { dialog.set_parent(&*self.winit_window) }
+		let dialog = if cfg!(target_os = "macos") { dialog } else { dialog.set_parent(&*self.winit_window) };
+		(dialog, self.winit_window.clone())
 	}
 
 	pub(crate) fn update_menu(&self, entries: Vec<MenuItem>) {

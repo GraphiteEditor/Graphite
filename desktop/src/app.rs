@@ -340,8 +340,10 @@ impl App {
 			DesktopFrontendMessage::ToUi(messages) => self.send_or_queue_ui_message(messages),
 			DesktopFrontendMessage::OpenFileDialog { title, options, action } => {
 				let app_event_scheduler = self.app_event_scheduler.clone();
-				let mut dialog = self.file_dialog().set_title(title);
+				let (dialog, owner) = self.file_dialog();
 				let _ = thread::spawn(move || {
+					let _owner = owner;
+					let mut dialog = dialog.set_title(title);
 					for filter in data_transfer::selectable_file_types(options.filters) {
 						dialog = dialog.add_filter(filter.name, &filter.extensions);
 					}
@@ -367,8 +369,10 @@ impl App {
 				context,
 			} => {
 				let app_event_scheduler = self.app_event_scheduler.clone();
-				let mut dialog = self.file_dialog().set_title(title).set_file_name(default_filename);
+				let (dialog, owner) = self.file_dialog();
 				let _ = thread::spawn(move || {
+					let _owner = owner;
+					let mut dialog = dialog.set_title(title).set_file_name(default_filename);
 					if let Some(folder) = default_folder {
 						dialog = dialog.set_directory(folder);
 					}
@@ -681,9 +685,11 @@ impl App {
 		}
 	}
 
-	/// A file dialog that belongs to the window, which has to be created on the window's thread.
-	fn file_dialog(&self) -> AsyncFileDialog {
-		self.window.as_ref().map_or_else(AsyncFileDialog::new, Window::file_dialog)
+	/// A file dialog that belongs to the window, which has to be created on the window's thread. The window given with it has to be kept until the dialog closes.
+	fn file_dialog(&self) -> (AsyncFileDialog, Option<Arc<dyn winit::window::Window>>) {
+		let Some(window) = &self.window else { return (AsyncFileDialog::new(), None) };
+		let (dialog, owner) = window.file_dialog();
+		(dialog, Some(owner))
 	}
 
 	fn drag_over(&self, position: PhysicalPosition<f64>) {
