@@ -360,6 +360,7 @@ mod tests {
 		asked: Option<usize>,
 		names: Option<[String; 2]>,
 		session: Option<SessionStatus>,
+		close_buttons: bool,
 		clicked: Option<usize>,
 		closed: Option<usize>,
 	}
@@ -404,6 +405,7 @@ mod tests {
 						}
 					}
 					props.tab_labels[1].session = bar.session;
+					props.tab_close_buttons = bar.close_buttons;
 					props.actions.click = true;
 					props.actions.close = true;
 					let styles = Styles::of(ui, &props);
@@ -510,16 +512,18 @@ mod tests {
 	}
 
 	#[test]
-	fn the_rename_field_of_a_name_longer_than_its_tab_stays_within_the_tab() {
+	fn the_rename_field_of_a_name_longer_than_its_tab_ends_before_the_close_button() {
 		let mut harness = bar_harness(false);
 		harness.state_mut().rename = true;
 		harness.state_mut().begin_rename = Some(0);
 		harness.state_mut().names = Some(["Long name ".repeat(12), "Another long name ".repeat(12)]);
+		harness.state_mut().close_buttons = true;
 		harness.step();
 
 		let field = harness.get_by_role(Role::TextInput).rect();
-		assert!(field.width() > 200., "it fills the room for the name");
-		assert!(field.max.x < 300., "the tabs share the 600px bar evenly");
+		let close_button = harness.get_all_by_label("Close Document").map(|button| button.rect().min.x).fold(f32::INFINITY, f32::min);
+		assert!(field.width() > 100., "it fills the room for the name");
+		assert!(field.max.x < close_button);
 	}
 
 	fn closed_by_a_middle_click(harness: &mut Harness<Bar>, position: Pos2) -> Option<usize> {
