@@ -152,7 +152,7 @@ jobs:
           NODE_ENV: production
           # Split the Wasm binary to fit Cloudflare Pages' file size limit (see `wasmSplitting` in `frontend/vite.config.ts`)
           SPLIT_WASM: "1"
-        run: cargo run build web${{ inputs.debug && ' debug' || '' }}
+        run: cargo run build web${{ inputs.debug && ' debug' || '' }}${{ github.event_name == 'push' && github.ref == 'refs/tags/latest-stable' && ' hide-experimental' || '' }}
 
       - name: 📤 Publish to Cloudflare Pages
         if: inputs.merge_queue == false && !github.event.pull_request.head.repo.fork
