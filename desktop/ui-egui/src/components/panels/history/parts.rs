@@ -146,7 +146,7 @@ fn tag<'a>(ui: &Ui, style: &HistoryChipStyle, tag: &str, max_width: f32) -> Cont
 		let mut job = LayoutJob::clone(&text.job);
 		job.wrap = TextWrapping::wrap_at_width(room);
 		let wrapped = ui.ctx().fonts_mut(|fonts| fonts.layout_job(job));
-		let height = wrapped.rows.len() as f32 * style.line_height;
+		let height = wrapped.size().y;
 		chip_around(style, galley_atom(wrapped, height).atom_size(vec2(room, height)))
 	};
 	container.push_right(Atom::container(remove).atom_id(IdSalt::new(REMOVE)).atom_align(Align2::LEFT_CENTER));
@@ -236,6 +236,32 @@ mod tests {
 		harness.get_by_label("Remove the tag v1").click();
 		harness.run();
 		assert_eq!((harness.state().chip, harness.state().tag), (0, 1));
+	}
+
+	#[test]
+	fn a_wrapped_tag_has_room_for_all_its_lines_at_a_fractional_scale() {
+		let mut harness = Harness::builder()
+			.with_size(vec2(300., 200.))
+			.with_pixels_per_point(1.25)
+			.with_context_setup(|ctx| {
+				ctx.set_fonts(theme::font_definitions());
+				theme::register(ctx);
+			})
+			.build_ui_state(
+				|ui, sizes: &mut [Vec2; 2]| {
+					let text = "Several words ".repeat(12);
+					let style = chip_look(ui, Some(TAG), false);
+					let size = tag_size(ui, &text, 100.);
+					let text_width = size.x - tag_size(ui, "", f32::INFINITY).x;
+					let mut job = LayoutJob::simple(text, style.text.font_id.clone(), style.text.color, text_width);
+					job.sections[0].format.line_height = Some(style.line_height);
+					*sizes = [size, ui.ctx().fonts_mut(|fonts| fonts.layout_job(job)).size()];
+				},
+				[Vec2::ZERO; 2],
+			);
+		harness.run();
+		let [tag, text] = *harness.state();
+		assert!(tag.y >= text.y, "{tag:?} for {text:?}");
 	}
 
 	#[test]
