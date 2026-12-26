@@ -9,7 +9,10 @@ use crate::stores::tooltip::TooltipContent;
 use crate::theme::{self, *};
 use egui::class::{Classes, HasClasses};
 use egui::widget_style::{AtomLayoutStyle, StyleArgs, TextVisuals, WidgetState, WidgetStyle};
-use egui::{Align2, Atom, AtomExt, ContainerAtom, Event, FontId, Frame, Id, IdSalt, Key, Margin, Pos2, Rect, Sense, TextBuffer, TextEdit, TextWrapMode, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{
+	Align2, Atom, AtomExt, ContainerAtom, CursorIcon, Event, FontId, Frame, Id, IdSalt, Key, Margin, Pos2, Rect, Sense, SurrenderFocusOn, TextBuffer, TextEdit, TextWrapMode, Ui, UiBuilder, Vec2,
+	pos2, vec2,
+};
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::{MenuDirection, TextButton};
 use graphite_wasm_wrapper::EditorCommand;
 
@@ -373,6 +376,14 @@ fn show_name_field(ui: &mut Ui, cx: &mut Cx, state: &mut State, id: Id, viewport
 	let background = text_rect.expand2(vec2(style.frame.inner_margin.leftf() * scale, 0.));
 	ui.painter().rect_filled(background, f32::from(style.frame.corner_radius.nw) * scale, style.frame.fill);
 
+	// Registered ahead of the text, which takes what's pressed within it
+	let padding = ui.interact(background, id.with("name-input-padding"), Sense::CLICK | Sense::DRAG);
+	let surrender_focus_on = ui.ctx().options(|options| options.input_options.surrender_focus_on);
+	if padding.contains_pointer() {
+		ui.ctx().set_cursor_icon(CursorIcon::Text);
+		ui.ctx().options_mut(|options| options.input_options.surrender_focus_on = SurrenderFocusOn::Never);
+	}
+
 	let mut layouter = name_layouter(&style, scale);
 	let mut edit_ui = ui.new_child(UiBuilder::new().id_salt(id.with("name-input-ui")).max_rect(text_rect));
 	field_input::style_text_edit(&mut edit_ui, edit_id, style.text.color);
@@ -387,12 +398,14 @@ fn show_name_field(ui: &mut Ui, cx: &mut Cx, state: &mut State, id: Id, viewport
 		.event_filter(field_input::FIELD_EVENT_FILTER)
 		.return_key(None)
 		.show(&mut edit_ui);
+	ui.ctx().options_mut(|options| options.input_options.surrender_focus_on = surrender_focus_on);
 	// Only now has the text taken in what was typed ahead of the key
 	if let Some(key) = ended_by {
 		ui.memory_mut(|memory| memory.surrender_focus(edit_id));
 		return end_name_edit(cx, state, (key == Key::Enter).then_some(field.text));
 	}
 	text_editing::ignore_other_buttons(ui, edit_id, focused_before, &mut output);
+	field_input::select_from_padding(ui, &padding, edit_id, &mut output);
 	text_editing::keep_caret_moves_out_of_undo(ui, edit_id, &field.text);
 	field_input::report_selection(ui.ctx(), output.cursor_range, &field.text);
 	if output.response.changed() {
@@ -505,5 +518,22 @@ mod tests {
 		let typed = |text: &str| Event::Text(text.into());
 		assert_eq!(rename([vec![typed("Riv"), typed("er"), key(Key::Enter), typed("s")]]), renamed(Some("River")));
 		assert_eq!(rename([vec![typed("River"), key(Key::Escape)]]), renamed(None));
+	}
+
+	#[test]
+	fn a_press_beside_the_text_of_a_name_places_the_caret_there() {
+		// The text starts at the field's position within the viewport, with padding on its left
+		let beside = VIEWPORT.min + vec2(100. - NAME_INPUT_PADDING / 2., 100. + NAME_INPUT_HEIGHT / 2.);
+		let button = |pressed: bool| Event::PointerButton {
+			pos: beside,
+			button: egui::PointerButton::Primary,
+			pressed,
+			modifiers: Default::default(),
+		};
+		let click = [vec![Event::PointerMoved(beside)], vec![button(true)], vec![button(false)]];
+		assert!(rename(click.clone()).is_empty(), "the rename goes on");
+
+		let typed = vec![Event::Text("Blue ".into()), key(Key::Enter)];
+		assert_eq!(rename(click.into_iter().chain([typed])), renamed(Some("Blue Lake")));
 	}
 }

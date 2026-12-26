@@ -439,7 +439,7 @@ fn put_caret_at_end(ui: &Ui, edit_id: Id, text: &str) {
 }
 
 /// Moves the caret, or selects text, by a press or drag that began in the padding just as if it began at the nearest end of the text.
-fn select_from_padding(ui: &Ui, padding: &Response, edit_id: Id, output: &mut TextEditOutput) {
+pub(crate) fn select_from_padding(ui: &Ui, padding: &Response, edit_id: Id, output: &mut TextEditOutput) {
 	let Some(pointer) = padding.interact_pointer_pos() else { return };
 	if !ui.input(|input| input.pointer.primary_down() || input.pointer.primary_released()) {
 		return;
