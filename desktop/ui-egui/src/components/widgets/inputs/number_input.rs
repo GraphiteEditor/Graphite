@@ -232,10 +232,12 @@ impl Instance<'_> {
 		let pointer_locked = self.state.drag_press == DragPress::Dragging;
 		let sliding = matches!(self.state.range_slider_click_drag_state, RangeSliderClickDragState::Deciding | RangeSliderClickDragState::Dragging);
 		let escape_cancels_press = sliding || self.state.pressing_arrow.is_some();
-		editor::frame(ui.ctx(), |frame| {
-			frame.pointer_locked |= pointer_locked;
-			frame.escape_cancels_press |= escape_cancels_press;
-		});
+		if pointer_locked || escape_cancels_press {
+			editor::frame(ui.ctx(), |frame| {
+				frame.pointer_locked |= pointer_locked;
+				frame.escape_cancels_press |= escape_cancels_press;
+			});
+		}
 
 		ui.painter()
 			.set(output.underlay, self.underlay_shape(ui, rect, output.response.contains_pointer(), arrow_hovered, slider_hovered));
