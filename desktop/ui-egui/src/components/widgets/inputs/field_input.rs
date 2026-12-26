@@ -24,6 +24,7 @@ const AFTER_LABEL_SPACER: f32 = 4.;
 const VERTICAL_PADDING: f32 = 3.;
 pub(crate) const TEXTAREA_MARGIN: f32 = 3.;
 const TEXTAREA_PADDING: i8 = 5;
+const PANEL_TEXTAREA_MARGIN: f32 = 4.;
 pub(crate) const LINE_HEIGHT: f32 = 18.;
 pub(crate) const CARET_WIDTH: f32 = 1.;
 
@@ -89,6 +90,8 @@ pub(crate) struct FieldInputProps<'a> {
 	pub monospace: bool,
 	pub narrow: bool,
 	pub textarea: bool,
+	/// Whether this is a text area as tall as its panel, which can't be resized.
+	pub fills_panel: bool,
 	/// Whether this renames something in place, where the space beside the text is padding that takes presses rather than a margin.
 	pub rename: bool,
 	pub inset: (f32, f32),
@@ -303,8 +306,11 @@ impl<'a> FieldInput<'a> {
 		}
 		let mut press = None;
 		if props.textarea {
-			show_textarea(ui, id, text_rect, &props, &mut state, &style);
-			paint_resize_grip(ui, rect, style.resize_grip);
+			let margin = if props.fills_panel { PANEL_TEXTAREA_MARGIN - TEXTAREA_MARGIN } else { 0. };
+			show_textarea(ui, id, text_rect.shrink2(vec2(0., margin)), &props, &mut state, &style);
+			if !props.fills_panel {
+				paint_resize_grip(ui, rect, style.resize_grip);
+			}
 		} else if state.editing || (!props.keeps_press && !props.disabled) {
 			let centered = props.centered && !state.editing;
 			let align = if centered { Align2::CENTER_CENTER } else { Align2::LEFT_CENTER };

@@ -459,7 +459,8 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 		}
 		Widget::TextAreaInput(props) => {
 			let mut text = props.value.clone();
-			if place(ui, rect, |ui| ui.add(inputs::text_area_input::TextAreaInput::new(id, props, &mut text))).changed() {
+			let input = inputs::text_area_input::TextAreaInput::new(id, props, &mut text).fills_panel(target == LayoutTarget::DataPanel);
+			if place(ui, rect, |ui| ui.add(input)).changed() {
 				widget.commit_and_update(cx, json!(text), false);
 			}
 		}
