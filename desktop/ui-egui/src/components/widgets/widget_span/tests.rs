@@ -273,6 +273,28 @@ fn number_commands(harness: &Harness<Row>, value: f64) -> (Message, Message) {
 }
 
 #[test]
+fn a_number_flicked_and_let_go_within_one_frame_is_not_opened_for_typing() {
+	let mut harness = row(vec![NumberInput::new(Some(2.)).tooltip_label("Width").widget_instance()]);
+	let field = harness.get_by_role(Role::SpinButton).rect().center();
+	harness.hover_at(field);
+	harness.run();
+	harness.drag_at(field);
+	harness.run();
+	let released = Event::PointerButton {
+		pos: field + vec2(5., 0.),
+		button: egui::PointerButton::Primary,
+		pressed: false,
+		modifiers: Modifiers::NONE,
+	};
+	harness.input_mut().events.extend([Event::PointerMoved(field + vec2(5., 0.)), released]);
+	harness.run();
+
+	let (start, end) = number_commands(&harness, 2.);
+	assert_eq!(harness.state().commands, [start, end]);
+	assert!(!editor::frame(&harness.ctx, |frame| frame.text_field_focused));
+}
+
+#[test]
 fn escape_while_dragging_a_number_puts_its_value_back() {
 	let mut harness = row(vec![NumberInput::new(Some(2.)).tooltip_label("Width").widget_instance()]);
 	let field = harness.get_by_role(Role::SpinButton).rect().center();

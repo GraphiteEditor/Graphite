@@ -11,8 +11,6 @@ const CHANGE_PER_DRAG_PX_SLOW: f64 = CHANGE_PER_DRAG_PX / 10.;
 
 impl Instance<'_> {
 	fn begin_drag(&mut self) {
-		self.events.push(NumberInputEvent::PointerLock);
-
 		self.state.changed_value = None;
 		self.state.initial_value_before_dragging = self.props.value;
 		self.state.initial_exact_before_dragging = self.exact.map(|exact| exact.text.to_string());
@@ -156,15 +154,18 @@ impl Instance<'_> {
 		}
 
 		if self.state.drag_press == DragPress::Waiting {
-			if primary_released || !primary_down {
+			// Moving starts a drag, even one let go in the same frame
+			if moved && !just_pressed {
+				self.state.drag_press = DragPress::Dragging;
+				if primary_down {
+					self.events.push(NumberInputEvent::PointerLock);
+				}
+				self.begin_drag();
+			} else if primary_released || !primary_down {
 				self.state.drag_press = DragPress::None;
 				self.state.focus_requested = true;
 				ui.ctx().request_repaint();
 				return;
-			}
-			if moved && !just_pressed {
-				self.state.drag_press = DragPress::Dragging;
-				self.begin_drag();
 			}
 		}
 
