@@ -40,6 +40,9 @@ pub fn start() -> ExitCode {
 
 	let cli = Cli::parse();
 
+	// Reading the preferences already generates an ID, so this can't wait for the editor to be created
+	wrapper::set_uuid_seed(rand::random());
+
 	let Ok(lock_file) = std::fs::OpenOptions::new()
 		.read(true)
 		.write(true)
