@@ -191,6 +191,22 @@ impl InputState {
 					_ => MouseKeys::NONE,
 				};
 
+				let count = mouse_button.map_or(1, |button| self.click_tracker.input(*position, button, *state));
+				let input = InputEvent::pointer().position(*position);
+				let input = match state {
+					ElementState::Pressed => input.pressed(button.clone(), count),
+					ElementState::Released => input.released(button.clone(), count),
+				}
+				.modifiers(self.modifiers);
+
+				// These step through the selection history from anywhere, unless a dialog, menu, or the Text tool's box is open, even during a stroke
+				let steps_through_history = matches!(mouse_button, Some(MouseButton::Back | MouseButton::Forward));
+				let kept_by_ui = if state.is_pressed() { !self.direct_input } else { !self.pointer_keys().contains(keys) };
+				if steps_through_history && kept_by_ui {
+					ui_callback(input.build());
+					return;
+				}
+
 				let (pointer, route) = match self.pointer_state {
 					PointerState::Hover { route } => match (state.is_pressed(), keys.is_empty()) {
 						(true, false) => {
@@ -221,16 +237,6 @@ impl InputState {
 				};
 				self.pointer_state = pointer;
 
-				let count = mouse_button.map_or(1, |button| self.click_tracker.input(*position, button, *state));
-
-				// These step through the selection history from anywhere, unless a dialog, menu, or the Text tool's box is open
-				let steps_through_history = self.direct_input && matches!(mouse_button, Some(MouseButton::Back | MouseButton::Forward));
-				let pointer = InputEvent::pointer().position(*position);
-				let input = match state {
-					ElementState::Pressed => pointer.pressed(button.clone(), count),
-					ElementState::Released => pointer.released(button.clone(), count),
-				}
-				.modifiers(self.modifiers);
 				if self.pointer_locked() || keys.is_empty() || !(steps_through_history || route == Route::Editor) {
 					ui_callback(input.build());
 					return;
@@ -645,6 +651,15 @@ mod tests {
 		let received = process(&mut behind_a_dialog, back());
 		assert!(received.editor.is_empty(), "{:?}", received.editor);
 		assert_eq!(received.ui.len(), 1);
+
+		let mut opened_during_a_stroke = over_the_canvas();
+		process(&mut opened_during_a_stroke, button(500., 200., ElementState::Pressed, ButtonSource::Mouse(MouseButton::Middle)));
+		opened_during_a_stroke.set_direct_input(false);
+		for state in [ElementState::Pressed, ElementState::Released] {
+			let received = process(&mut opened_during_a_stroke, button(500., 200., state, ButtonSource::Mouse(MouseButton::Back)));
+			assert!(received.editor.is_empty(), "{:?}", received.editor);
+		}
+		assert_eq!(opened_during_a_stroke.pointer_keys(), MouseKeys::MIDDLE);
 	}
 
 	#[test]
