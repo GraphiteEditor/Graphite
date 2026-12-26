@@ -300,6 +300,9 @@ impl App {
 	fn begin_frame(&mut self, tick: FrameTick) {
 		if let Some(window) = &self.window {
 			if !window.can_render() {
+				if window.is_minimized() {
+					self.frame_clock.set_paused(true);
+				}
 				return;
 			}
 			self.frame_clock.follow(window.current_monitor());
@@ -729,6 +732,9 @@ impl ApplicationHandler for App {
 			self.input_state.finish_window_drag(position, button, |input| self.ui.send(UiCommand::Input(input)));
 			return;
 		}
+
+		// Restoring the window always asks for a redraw, and the clock pauses again if the window is still minimized
+		self.frame_clock.set_paused(false);
 
 		self.process_input(&event);
 

@@ -15,6 +15,7 @@ pub(crate) struct FrameTick {
 trait NativeFrameClock {
 	fn new(ticks: Weak<FrameTicks>) -> Self;
 	fn follow(&mut self, _monitor: &MonitorHandle) {}
+	fn set_paused(&mut self, _paused: bool) {}
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -36,6 +37,7 @@ type NativeFrameClockImpl = dwm::DwmFrameClock;
 pub(crate) struct FrameClock {
 	ticks: Arc<FrameTicks>,
 	monitor: Option<MonitorHandle>,
+	paused: bool,
 	native: NativeFrameClockImpl,
 }
 
@@ -46,7 +48,12 @@ impl FrameClock {
 			app_event_scheduler,
 		});
 		let native = NativeFrameClockImpl::new(Arc::downgrade(&ticks));
-		Self { ticks, monitor: None, native }
+		Self {
+			ticks,
+			monitor: None,
+			paused: false,
+			native,
+		}
 	}
 
 	pub(crate) fn follow(&mut self, monitor: Option<MonitorHandle>) {
@@ -57,6 +64,14 @@ impl FrameClock {
 			self.native.follow(monitor);
 		}
 		self.monitor = monitor;
+	}
+
+	pub(crate) fn set_paused(&mut self, paused: bool) {
+		if paused == self.paused {
+			return;
+		}
+		self.native.set_paused(paused);
+		self.paused = paused;
 	}
 
 	pub(crate) fn take_tick(&self) -> Option<FrameTick> {

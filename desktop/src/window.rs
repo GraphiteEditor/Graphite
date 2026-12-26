@@ -121,6 +121,10 @@ impl Window {
 		self.winit_window.set_minimized(true);
 	}
 
+	pub(crate) fn is_minimized(&self) -> bool {
+		self.winit_window.is_minimized().unwrap_or_default()
+	}
+
 	pub(crate) fn toggle_maximize(&self) {
 		if self.is_fullscreen() {
 			return;
