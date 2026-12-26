@@ -1,4 +1,5 @@
 use super::{UiBackend, UiCommand, UiError, UiEvent};
+use crate::data_transfer::TransferTarget;
 use crate::wrapper::WgpuContext;
 use crate::wrapper::messages::DesktopWrapperMessage;
 use graphite_desktop_ui_egui as egui;
@@ -31,6 +32,10 @@ impl UiBackend for Ui {
 			egui::UiEvent::Frame(texture) => UiEvent::Frame(texture),
 			egui::UiEvent::Cursor(cursor) => UiEvent::Cursor(cursor),
 			egui::UiEvent::TextFieldFocus { focused, answered_presses } => UiEvent::TextFieldFocus { focused, answered_presses },
+			egui::UiEvent::DropTarget(target) => UiEvent::DropTarget(target.map(|target| match target {
+				egui::DropTarget::Ingest(action) => TransferTarget::Ingest(action),
+				egui::DropTarget::Widget { layout_target, widget_id } => TransferTarget::Widget { layout_target, widget_id },
+			})),
 			egui::UiEvent::Message(message) => UiEvent::Message(DesktopWrapperMessage::FromUi(message)),
 			egui::UiEvent::Failure(error) => {
 				tracing::error!("UI failure: {error}");

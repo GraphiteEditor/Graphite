@@ -4,7 +4,7 @@ mod drag;
 mod style;
 mod tab_bar;
 
-use crate::components::editor::{Cx, Unmount, keep_mounted};
+use crate::components::editor::{self, Cx, Unmount, keep_mounted};
 use crate::components::layout::atoms;
 use crate::components::panels::{collaboration, data, document, history, inspector, layers, welcome};
 use crate::theme;
@@ -111,6 +111,10 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, props: PanelProps) -> PanelOutput {
 		body_ui.shrink_clip_rect(body);
 		body_ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
 		ContainerAtom::new(()).frame(style.body).measure(ui, body.size()).paint_at(ui, body);
+
+		if matches!(panel, PanelType::Welcome | PanelType::Document) {
+			editor::frame(ui.ctx(), |frame| frame.drop_area = Some(body));
+		}
 
 		let body_id = id.with(panel);
 		match panel {

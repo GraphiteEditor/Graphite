@@ -17,6 +17,7 @@ mod utility_functions;
 
 pub use graphite_editor::messages::frontend::FrontendMessage;
 pub use graphite_editor::messages::prelude::Message;
+pub use managers::file_drop::DropTarget;
 
 pub struct UiContext<S: Stage = Started> {
 	_stage: std::marker::PhantomData<S>,
@@ -157,6 +158,8 @@ pub enum UiEvent {
 		focused: bool,
 		answered_presses: usize,
 	},
+	/// Where the drag over the window would be dropped, or none to refuse it there.
+	DropTarget(Option<DropTarget>),
 	Message(Box<Message>),
 	Failure(String),
 	Crashed,

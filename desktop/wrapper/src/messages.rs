@@ -6,6 +6,8 @@ pub(crate) use graphite_editor::messages::prelude::Message as EditorMessage;
 pub use graphite_editor::messages::frontend::utility_types::{DocumentInfo, FileDialogOptions, FileFilter, PersistedState};
 pub use graphite_editor::messages::input_mapper::utility_types::keyboard::{Key, ModifierKeys};
 pub use graphite_editor::messages::input_mapper::utility_types::pointer::{EditorPointerState, MouseKeys, ScrollDelta};
+pub use graphite_editor::messages::layout::utility_types::layout_widget::{LayoutTarget, WidgetId};
+pub use graphite_editor::messages::layout::utility_types::widgets::input_widgets::DroppedFile;
 pub use graphite_editor::messages::portfolio::ingest::utility_types::{DataTransfer, DataTransferItem, DataType, IngestAction, RawData, TransferData};
 pub use graphite_editor::messages::prelude::DocumentId;
 pub use graphite_editor::messages::prelude::InputPreprocessorMessage as InputMessage;
@@ -78,6 +80,7 @@ pub enum DesktopWrapperMessage {
 	AnimationFrame { timestamp: u64 },
 	Input(InputMessage),
 	Ingest { content: DataTransfer, action: IngestAction },
+	DropOnWidget { layout_target: LayoutTarget, widget_id: WidgetId, file: DroppedFile },
 	SaveFileDialogResult { path: Option<PathBuf>, context: SaveFileDialogContext },
 	DocumentWriteResult { document_id: DocumentId, result: Result<PathBuf, String> },
 	UpdateMaximized { maximized: bool },

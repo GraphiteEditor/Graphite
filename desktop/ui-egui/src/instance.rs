@@ -88,6 +88,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 	let mut next_auto_save = start + AUTO_SAVE_INTERVAL;
 	let mut latest_cursor = None;
 	let mut waiting_press = None;
+	let mut latest_drop_target = None;
 
 	if events.send(UiEvent::Ready).is_err() {
 		return;
@@ -137,6 +138,9 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 							input_manager.handle(translated, start.elapsed().as_secs_f64(), &editor.stores, frame, &mut editor.commands)
 						});
 						press_hold.hold(&mut editor.commands, first_command);
+					}
+					if input.incoming_drag.is_none() {
+						latest_drop_target = None;
 					}
 					ui_repaint = true;
 				}
@@ -196,6 +200,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 				max_texture_side: Some(device.limits().max_texture_dimension_2d as usize),
 				..Default::default()
 			};
+			editor::frame(&ctx, |frame| frame.incoming_drag = input.incoming_drag);
 			let output = ctx.run_ui(raw_input, |ui| editor.ui(ui));
 			focus_report = editor::frame(&ctx, |frame| press_hold.drawn(frame, &mut editor.commands));
 
@@ -222,6 +227,17 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 				latest_cursor = Some(cursor.clone());
 				if events.send(UiEvent::Cursor(cursor)).is_err() {
 					return;
+				}
+			}
+
+			if input.incoming_drag.is_some() {
+				let graph_open = editor.stores.document.graph_view_overlay_open;
+				let drop_target = editor::frame(&ctx, |frame| frame.drop_target(graph_open));
+				if latest_drop_target.as_ref() != Some(&drop_target) {
+					latest_drop_target = Some(drop_target.clone());
+					if events.send(UiEvent::DropTarget(drop_target)).is_err() {
+						return;
+					}
 				}
 			}
 

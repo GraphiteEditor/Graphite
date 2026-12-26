@@ -2,12 +2,15 @@ use super::LayersState;
 use super::chain::ChainSlot;
 use super::chain_drag::{abort_chain_drag, chain_dragging_pointer_move, chain_dragging_pointer_up, chain_node_pointer_down};
 use super::layout::ListFrame;
-use super::target::LayerPart;
+use super::target::{LayerPart, Target};
 use crate::components::editor::Cx;
+use crate::managers::file_drop::IncomingDrag;
 use crate::utility_functions::auto_scroll::speed_while_aiming_at;
 use egui::{Modifiers, Pos2};
 use graph_craft::document::NodeId;
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::DragDropKinds;
+use graphite_editor::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
+use graphite_editor::messages::portfolio::ingest::utility_types::IngestAction;
 use graphite_wasm_wrapper::EditorCommand;
 
 pub(super) const DRAG_THRESHOLD: f32 = 5.;
@@ -187,6 +190,46 @@ pub(super) fn dragging_pointer_up(state: &mut LayersState, cx: &mut Cx, frame: &
 	}
 
 	abort_drag(state);
+}
+
+/// Follows files dragged from outside the app over the list, giving what dropping them there would do.
+pub(super) fn incoming_drag_move(state: &mut LayersState, frame: &ListFrame, drag: Option<IncomingDrag>) -> Option<IngestAction> {
+	// The insertion marker and auto-scroll are in use by the panel's own drag
+	if state.internal_drag_state.is_some() || state.chain_drag_state.is_some() {
+		return None;
+	}
+
+	let pointer = drag.filter(|drag| drag.has_files && state.draggable()).map(|drag| drag.position);
+	let over_list_area = pointer.map(|pointer| (pointer, frame.target_at(pointer))).filter(|(_, target)| *target != Target::Outside);
+	let Some((pointer, target)) = over_list_area else {
+		if state.drag_in_panel {
+			abort_drag(state);
+		}
+		return None;
+	};
+	if matches!(target, Target::ListArea | Target::Scrollbar) {
+		return None;
+	}
+
+	// Only moves update the auto-scroller, so it can rest while the pointer is still and away from the edges
+	if state.last_drag_pointer != Some(pointer) {
+		state.last_drag_pointer = Some(pointer);
+		state.auto_scroller.update(frame.list_area, pointer, 1.);
+	}
+
+	// Among the root's layers there's no parent layer to name, so the drop is placed like a paste
+	let data = calculate_drag_index(state, frame, pointer.y);
+	let action = match (data.insert_parent_id, data.insert_index) {
+		(Some(parent), Some(insert_index)) => IngestAction::DropOnLayers {
+			parent: LayerNodeIdentifier::new_unchecked(parent),
+			insert_index: insert_index as u32,
+		},
+		_ => IngestAction::Paste,
+	};
+
+	state.drag_in_panel = true;
+	state.dragging_data = Some(data);
+	Some(action)
 }
 
 fn abort_drag(state: &mut LayersState) {
