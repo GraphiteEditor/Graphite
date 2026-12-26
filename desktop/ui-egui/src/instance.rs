@@ -10,7 +10,6 @@ use crate::renderer::Renderer;
 use crate::{UiCommand, UiEvent, theme};
 use egui::{Context, Rect, pos2, vec2};
 use egui_system_font_provider::SystemFontProvider;
-use graphite_desktop_ui_types::MULTICLICK_TIMEOUT;
 use graphite_wasm_wrapper::EditorCommand;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -41,7 +40,6 @@ fn context() -> Context {
 		options.zoom_with_keyboard = false;
 		options.input_options.surrender_focus_on = egui::SurrenderFocusOn::Presses;
 		options.input_options.max_click_duration = f64::INFINITY;
-		options.input_options.max_double_click_delay = MULTICLICK_TIMEOUT.as_secs_f64();
 	});
 	ctx
 }
