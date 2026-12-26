@@ -9,7 +9,7 @@ use super::inputs::slider_input::SliderInputEvent;
 use super::inputs::transfer_curve_input::TransferCurveInputEvent;
 use super::inputs::visual_color_pickers_input::VisualColorPickersInputEvent;
 use super::inputs::working_colors_input::WorkingColorsInputEvent;
-use super::labels::{icon_label, image_label, separator, shortcut_label, text_label};
+use super::labels::{icon_label, image_label, progress_bar, separator, shortcut_label, text_label};
 use super::widget_layout::{self, SpanClass, SpanStyle};
 use crate::components::editor::Cx;
 use crate::components::floating_menus::color_picker;
@@ -27,6 +27,7 @@ use graphite_wasm_wrapper::EditorCommand;
 use serde_json::{Value, json};
 
 const NARROW_HEIGHT: f32 = 20.;
+const STATUS_BAR_PROGRESS_WIDTH: f32 = 80.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Direction {
@@ -114,6 +115,7 @@ pub(crate) fn flex_item(ui: &Ui, instance: &WidgetInstance) -> FlexItem {
 		Widget::ParameterExposeButton(widget) => buttons::parameter_expose_button::flex(ui, widget),
 		Widget::ReferencePointInput(widget) => inputs::reference_point_input::flex(ui, widget),
 		Widget::PopoverButton(widget) => buttons::popover_button::flex(ui, widget),
+		Widget::ProgressBar(_) => progress_bar::flex(),
 		Widget::RadioInput(widget) => inputs::radio_input::flex(ui, widget),
 		Widget::RibbonButton(widget) => buttons::ribbon_button::flex(ui, widget),
 		Widget::Separator(widget) => separator::flex(ui, widget),
@@ -136,6 +138,7 @@ pub(crate) fn sibling_margin(previous: &Widget, widget: &Widget, style: SpanStyl
 		},
 		SpanClass::StatusBarInfo => match (previous, widget) {
 			(Widget::TextLabel(_), Widget::TextLabel(_)) => 4.,
+			(Widget::TextLabel(_), Widget::ProgressBar(_)) => 8.,
 			_ => 0.,
 		},
 		_ => match (previous, widget) {
@@ -170,10 +173,25 @@ fn class_min_width(widget: &Widget, style: SpanStyle) -> f32 {
 	}
 }
 
+fn text_button_shape(style: SpanStyle) -> TextButtonShape {
+	TextButtonShape {
+		start_aligned: style.class == SpanClass::DialogColumn2,
+		faded: style.class == SpanClass::StatusBarInfo,
+		..Default::default()
+	}
+}
+
+fn flex_item_in(ui: &Ui, instance: &WidgetInstance, style: SpanStyle) -> FlexItem {
+	match (&*instance.widget, style.class) {
+		(Widget::ProgressBar(_), SpanClass::StatusBarInfo) => FlexItem::fixed(STATUS_BAR_PROGRESS_WIDTH),
+		_ => flex_item(ui, instance),
+	}
+}
+
 pub(crate) fn flex_items(ui: &Ui, widgets: &[WidgetInstance], style: SpanStyle) -> Vec<FlexItem> {
 	let mut items = Vec::with_capacity(widgets.len());
 	for (index, instance) in widgets.iter().enumerate() {
-		let mut item = flex_item(ui, instance);
+		let mut item = flex_item_in(ui, instance, style);
 		if index > 0 {
 			item.margin_left += sibling_margin(&widgets[index - 1].widget, &instance.widget, style);
 		}
@@ -350,6 +368,9 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 		Widget::ShortcutLabel(props) => {
 			place(ui, rect, |ui| ui.add(shortcut_label::ShortcutLabel::new(props)));
 		}
+		Widget::ProgressBar(props) => {
+			place(ui, rect, |ui| progress_bar::ProgressBar::new(id, props.fraction).show(ui, props));
+		}
 		Widget::ImageLabel(props) => {
 			place(ui, rect, |ui| ui.add(image_label::ImageLabel::new(id, props)));
 		}
@@ -433,10 +454,7 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 			}
 		}
 		Widget::TextButton(props) => {
-			let shape = TextButtonShape {
-				start_aligned: style.class == SpanClass::DialogColumn2,
-				..Default::default()
-			};
+			let shape = text_button_shape(style);
 			let output = place(ui, rect, |ui| {
 				text_button::TextButton::new(id, props)
 					.shape(shape)
@@ -467,7 +485,9 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 			}
 		}
 		Widget::TextLabel(props) => {
-			place(ui, rect, |ui| ui.add(text_label::TextLabel::new(id, props).ellipsis(style.class == SpanClass::Ellipsis)));
+			place(ui, rect, |ui| {
+				ui.add(text_label::TextLabel::new(id, props).ellipsis(matches!(style.class, SpanClass::Ellipsis | SpanClass::StatusBarInfo)))
+			});
 		}
 	}
 }

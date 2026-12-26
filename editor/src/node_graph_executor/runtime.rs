@@ -848,7 +848,10 @@ impl Spawn for NodeTaskExecutor {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::consts::RENDER_STATUS_DELAY_MILLISECONDS;
 	use crate::messages::frontend::utility_types::RenderStatus;
+	use crate::messages::layout::utility_types::layout_widget::LayoutTarget;
+	use crate::messages::portfolio::document::node_graph::utility_types::IncompleteCause;
 	use crate::messages::portfolio::document::utility_types::network_interface::InputConnector;
 	use crate::test_utils::EditorTestUtils;
 	use glam::{DVec2, UVec2};
@@ -1001,14 +1004,9 @@ mod tests {
 	}
 
 	fn drawn(messages: &[FrontendMessage]) -> bool {
-		messages.iter().any(|message| {
-			matches!(
-				message,
-				FrontendMessage::UpdateRenderStatus {
-					status: RenderStatus::Rendering | RenderStatus::Partial | RenderStatus::Fallback
-				}
-			)
-		})
+		messages
+			.iter()
+			.any(|message| matches!(message, FrontendMessage::UpdateRenderStatus { status: RenderStatus::Rendering }))
 	}
 
 	fn shows_the_layer(editor: &EditorTestUtils) -> bool {
@@ -1196,15 +1194,12 @@ mod tests {
 		assert!(image_drawn_after(&mut editor, PortfolioMessage::DocumentPassMessage { document_id, message: resolved }).await);
 	}
 
-	async fn assert_missing_resource_error(new_compiler: bool, is_expected: impl Fn(&(dyn std::error::Error + Send + Sync + 'static)) -> bool) {
+	/// Feeds the document's layer from an 'Image' node with a missing resource and evaluates the graph. Returns the node.
+	async fn evaluate_missing_image(editor: &mut EditorTestUtils) -> NodeId {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 		use crate::messages::portfolio::document::utility_types::network_interface::OutputConnector;
-		use crate::messages::preferences::PreferencesMessage;
 		use graph_craft::application_io::resource::ResourceId;
 		use graphene_std::raster_nodes::std_nodes::image;
-
-		let mut editor = editor().await;
-		editor.dispatch(PreferencesMessage::NewCompiler { enabled: new_compiler });
 
 		let image_node = NodeId::new();
 		let missing_image = NodeInput::value(TaggedValue::Resource(ResourceId::new()), false);
@@ -1216,14 +1211,74 @@ mod tests {
 			input_connector: InputConnector::node_at_index(layer.to_node(), 1),
 		});
 
-		send_update(&mut editor);
+		send_update(editor);
 		editor.runtime.update();
 		editor.runtime.run().await;
-		assert!(evaluated(&mut editor));
+		assert!(evaluated(editor));
+
+		image_node
+	}
+
+	async fn assert_missing_resource_error(new_compiler: bool, is_expected: impl Fn(&(dyn std::error::Error + Send + Sync + 'static)) -> bool) {
+		use crate::messages::preferences::PreferencesMessage;
+
+		let mut editor = editor().await;
+		editor.dispatch(PreferencesMessage::NewCompiler { enabled: new_compiler });
+		let image_node = evaluate_missing_image(&mut editor).await;
 
 		let errors = editor.portfolio_message_handler_mut().executor.take_evaluation_errors().unwrap();
 		let traced_through_image = errors.iter().any(|(error, trace)| is_expected(error) && trace.iter().flatten().any(|path| **path == [image_node]));
 		assert!(traced_through_image, "{errors:?}");
+	}
+
+	/// The text and progress shown at the right end of the status bar.
+	fn status_bar_info(editor: &EditorTestUtils) -> String {
+		format!("{:?}", editor.editor.dispatcher.message_handlers.layout_message_handler.layout(LayoutTarget::StatusBarInfo))
+	}
+
+	#[tokio::test]
+	async fn a_failed_node_shows_in_the_status_bar_and_is_found_in_the_graph() {
+		let mut editor = editor().await;
+		assert!(!status_bar_info(&editor).contains("Failed"));
+
+		let image_node = evaluate_missing_image(&mut editor).await;
+		assert!(status_bar_info(&editor).contains("1 Node Failed"));
+
+		editor.dispatch(DocumentMessage::ShowIncompleteNodesInGraph { cause: IncompleteCause::Failed });
+		let document = editor.active_document();
+		assert!(document.is_graph_overlay_open());
+		assert_eq!(document.network_interface.selected_nodes().selected_nodes_ref(), &[image_node]);
+	}
+
+	/// The Layers panel selects within the document's network while the graph can be showing a nested one.
+	#[tokio::test]
+	async fn a_failed_node_is_selected_in_the_network_already_shown_while_the_layers_panel_is_active() {
+		use crate::messages::portfolio::utility_types::PanelType;
+
+		let mut editor = editor().await;
+		evaluate_missing_image(&mut editor).await;
+		editor.dispatch(DocumentMessage::ShowIncompleteNodesInGraph { cause: IncompleteCause::Failed });
+		editor.dispatch(NodeGraphMessage::MergeSelectedNodes);
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+
+		editor.dispatch(DocumentMessage::ShowIncompleteNodesInGraph { cause: IncompleteCause::Failed });
+		let network_path = editor.active_document().breadcrumb_network_path().to_vec();
+		assert_eq!(network_path.len(), 1, "the graph should show the subgraph holding the failed node");
+
+		editor.dispatch(DocumentMessage::SetActivePanel { active_panel: PanelType::Layers });
+		assert!(editor.active_document().selection_network_path().is_empty());
+		editor.dispatch(DocumentMessage::ShowIncompleteNodesInGraph { cause: IncompleteCause::Failed });
+		assert_eq!(editor.active_document().selection_network_path(), network_path);
+		assert_eq!(
+			editor
+				.active_document()
+				.network_interface
+				.selected_nodes_in_nested_network(&network_path)
+				.map(|nodes| nodes.selected_nodes_ref().len()),
+			Some(1)
+		);
 	}
 
 	#[tokio::test]
@@ -1921,28 +1976,31 @@ mod tests {
 	/// A trace renders partial frames and shows its progress on its node until it is canceled, which keeps the shapes traced so far.
 	#[tokio::test]
 	async fn a_trace_shows_its_progress_until_it_is_canceled() {
+		const START: u64 = 1000;
+
 		let mut editor = EditorTestUtils::create();
+		editor.dispatch_animation_frame(START);
 		editor.new_document().await;
 		let vectorize = add_traced_noise_layer(&mut editor).await;
 
 		send_update_at(&mut editor, UVec2::splat(512));
 		editor.runtime.update();
 		editor.runtime.run().await;
-		let messages = editor.dispatch(Message::Wake);
-		assert!(
-			messages.contains(&FrontendMessage::UpdateRenderStatus { status: RenderStatus::Partial }),
-			"the trace's frame isn't partial"
-		);
+		editor.dispatch(Message::Wake);
 		assert!(editor.portfolio_message_handler_mut().executor.node_progress(&[vectorize]).is_some(), "the trace shows no progress");
+
+		// The status bar leaves out work until it has gone on for a while
+		assert!(!status_bar_info(&editor).contains("ProgressBar"), "the status bar shows brief work");
+		editor.dispatch_animation_frame(START + RENDER_STATUS_DELAY_MILLISECONDS);
+		assert!(status_bar_info(&editor).contains("Vectorize"), "the status bar doesn't show the trace");
 
 		editor.dispatch(PortfolioMessage::CancelNodeWork { node_path: vec![vectorize] });
 		editor.runtime.update();
 		editor.runtime.run().await;
-		let messages = editor.dispatch(Message::Wake);
-		assert!(
-			messages.contains(&FrontendMessage::UpdateRenderStatus { status: RenderStatus::Fallback }),
-			"the canceled trace's frame isn't a fallback"
-		);
+		editor.dispatch(Message::Wake);
+		assert!(!status_bar_info(&editor).contains("ProgressBar"), "the status bar still shows the canceled trace");
+		assert!(status_bar_info(&editor).contains("1 Node Stopped"), "the status bar doesn't show that the trace was stopped");
+		assert!(!status_bar_info(&editor).contains("Failed"), "stopping the trace counts as a failure");
 		assert!(
 			editor.portfolio_message_handler_mut().executor.node_progress(&[vectorize]).is_none(),
 			"the canceled trace still shows progress"

@@ -1,5 +1,6 @@
 use super::document::utility_types::document_metadata::LayerNodeIdentifier;
 use super::persistent_state::{PersistentStateMessage, PersistentStateMessageContext, PersistentStateMessageHandler};
+use super::status_bar::StatusBarInfo;
 use super::tab_sync::{TabPacket, TabRoom};
 use super::utility_types::PanelType;
 use crate::application::{Environment, generate_uuid};
@@ -88,6 +89,7 @@ pub struct PortfolioMessageHandler {
 	/// The saved flag of each tab as the other windows know it, so only a change is sent to them.
 	shared_saved_flags: HashMap<DocumentId, bool>,
 	shared_session_tokens: HashMap<DocumentId, Option<String>>,
+	status_bar_info: StatusBarInfo,
 }
 
 #[message_handler_data]
@@ -401,6 +403,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if self.document_ids.is_empty() {
 					self.active_document_id = None;
 					responses.add(MenuBarMessage::SendLayout);
+					responses.add(PortfolioMessage::RequestStatusBarInfoLayout);
 				} else if self.active_document_id.is_none() {
 					self.select_after_load(responses);
 				} else if self.active_document_id == Some(document_id) {
@@ -428,6 +431,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				self.restore_select = None;
 				self.queued_decodes.clear();
 				responses.add(MenuBarMessage::SendLayout);
+				responses.add(PortfolioMessage::RequestStatusBarInfoLayout);
 				responses.add(PersistentStateMessage::WriteState);
 			}
 			PortfolioMessage::GarbageCollectResources => {
@@ -756,6 +760,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				self.loading_documents.insert(document_id, info);
 				if self.active_document_id == Some(document_id) {
 					self.restore_select = Some(document_id);
+					responses.add(PortfolioMessage::RequestStatusBarInfoLayout);
 				}
 
 				responses.add(DialogMessage::DisplayDialogError {
@@ -1087,17 +1092,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				});
 			}
 			PortfolioMessage::RequestStatusBarInfoLayout => {
-				#[cfg(not(target_family = "wasm"))]
-				let widgets = vec![TextLabel::new("Graphite 1.0.0-RC6").disabled(true).widget_instance()]; // TODO: After the RCs, call this "Graphite (beta) x.y.z"
-				#[cfg(target_family = "wasm")]
-				let widgets = vec![];
-
-				let row = LayoutGroup::row(widgets);
-
-				responses.add(LayoutMessage::SendLayout {
-					layout: Layout(vec![row]),
-					layout_target: LayoutTarget::StatusBarInfo,
-				});
+				let active_document = self.active_document_id.and_then(|document_id| Some((document_id, self.documents.get(&document_id)?)));
+				self.status_bar_info.update(active_document, &self.executor, ipp.time, responses);
 			}
 			PortfolioMessage::SelectDocument { document_id } => {
 				let mut reveal = None;
@@ -1145,6 +1141,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					self.restore_select = Some(document_id);
 					self.decode_next(resource_storage.resources_mut(), responses);
 					responses.add(MenuBarMessage::SendLayout);
+					responses.add(PortfolioMessage::RequestStatusBarInfoLayout);
 					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 					responses.add(FrontendMessage::UpdateActiveDocument { document_id });
 					return;
@@ -1162,6 +1159,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				self.end_history_preview_without_panel(responses);
 
 				responses.add(MenuBarMessage::SendLayout);
+				responses.add(PortfolioMessage::RequestStatusBarInfoLayout);
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 				responses.add(FrontendMessage::UpdateActiveDocument { document_id });
 				responses.add(ToolMessage::InitTools);
@@ -1472,6 +1470,7 @@ impl PortfolioMessageHandler {
 			closed: Default::default(),
 			shared_saved_flags: Default::default(),
 			shared_session_tokens: Default::default(),
+			status_bar_info: Default::default(),
 		}
 	}
 

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use super::utility_types::misc::{GroupFolderType, SnappingState};
 use crate::messages::input_mapper::utility_types::keyboard::Key;
 use crate::messages::portfolio::document::data_panel::DataPanelMessage;
+use crate::messages::portfolio::document::node_graph::utility_types::IncompleteCause;
 use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, OverlaysType};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::misc::{AlignAggregate, AlignAxis, FlipAxis, GridSnapping};
@@ -273,6 +274,10 @@ pub enum DocumentMessage {
 	},
 	SetRenderMode {
 		render_mode: RenderMode,
+	},
+	/// Opens the graph on the nodes that failed or were stopped, or on those sharing a network with the first of them if they're spread across several.
+	ShowIncompleteNodesInGraph {
+		cause: IncompleteCause,
 	},
 	ShowNodeInGraph {
 		node_id: NodeId,

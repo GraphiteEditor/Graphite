@@ -106,7 +106,7 @@ fn cascade(has: impl Fn(&str) -> bool, hovered: bool) -> NodeSectionStyle {
 		expand_arrow: Vec2::splat(8.),
 		name_margin: 4.,
 		name_height: text_label::LINE_HEIGHT,
-		progress_margin: 8.,
+		progress_margin: 16.,
 		drag_grip: vec2(DRAG_GRIP_WIDTH, HEADER_HEIGHT),
 		drag_grip_dots_offset: vec2(6., 8.),
 		drag_grip_dots_size: vec2(8., 24.),
