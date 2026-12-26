@@ -174,8 +174,14 @@ pub(crate) fn flex(_ui: &Ui, label: &Props) -> FlexItem {
 	FlexItem::hug(size(label).x)
 }
 
-pub(crate) fn height(_ui: &Ui, label: &Props) -> f32 {
-	size(label).y
+pub(crate) fn height(_ui: &Ui, label: &Props, width: f32) -> f32 {
+	let size = size(label);
+	if css_pixels(&label.height).is_some() { size.y } else { height_at_width(size, width) }
+}
+
+/// The height that keeps an image's proportions once its width is shrunk to fit.
+fn height_at_width(size: Vec2, width: f32) -> f32 {
+	if width < size.x { size.y * width / size.x } else { size.y }
 }
 
 pub(crate) struct ImageLabel<'a> {
@@ -226,6 +232,14 @@ mod tests {
 
 		let gray = png(GrayImage::from_pixel(3, 2, Luma([90])));
 		assert_eq!(decode(&gray, 100).unwrap().pixels, [Color32::from_gray(90); 6]);
+	}
+
+	#[test]
+	fn an_image_shrunk_to_fit_its_row_keeps_its_proportions() {
+		assert_eq!(height_at_width(vec2(800., 400.), 300.), 150.);
+		assert_eq!(height_at_width(vec2(800., 400.), 800.), 400.);
+		assert_eq!(height_at_width(vec2(800., 400.), 1000.), 400.);
+		assert_eq!(height_at_width(Vec2::ZERO, 300.), 0.);
 	}
 
 	#[test]
