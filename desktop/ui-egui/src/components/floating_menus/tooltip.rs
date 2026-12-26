@@ -144,14 +144,18 @@ impl HeaderText {
 		self.spans.is_empty()
 	}
 
+	fn job(&self, width: f32) -> LayoutJob {
+		markdown::job(&self.spans, self.color, self.strong_color, self.monospace, width)
+	}
+
 	fn lay_out(&self, width: f32, layout: &mut impl FnMut(LayoutJob) -> Arc<Galley>) -> Arc<Galley> {
-		let mut galley = layout(markdown::job(&self.spans, self.color, self.strong_color, self.monospace, width));
+		let mut galley = layout(self.job(width));
 		markdown::decorate(&mut galley, &self.spans, self.monospace);
 		galley
 	}
 
 	fn natural_width(&self, layout: &mut impl FnMut(LayoutJob) -> Arc<Galley>) -> f32 {
-		if self.is_empty() { 0. } else { self.lay_out(f32::INFINITY, layout).size().x }
+		if self.is_empty() { 0. } else { layout(self.job(f32::INFINITY)).size().x }
 	}
 }
 
