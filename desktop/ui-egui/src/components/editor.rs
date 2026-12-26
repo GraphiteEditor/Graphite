@@ -185,6 +185,18 @@ pub(crate) fn offer_tooltip(ctx: &Context, tooltip: TooltipContent) {
 	}
 }
 
+/// Whether the pointer is over the rect, unless it's dragging a press that began elsewhere.
+pub(crate) fn hovers(ui: &Ui, rect: Rect) -> bool {
+	let pressed = ui.input(|input| input.pointer.any_down());
+	ui.rect_contains_pointer(rect) && (!pressed || holds_press(ui, rect))
+}
+
+/// Whether the pointer is held down from a press that began in the rect.
+pub(crate) fn holds_press(ui: &Ui, rect: Rect) -> bool {
+	let Some(pressed_at) = ui.input(|input| input.pointer.press_origin()) else { return false };
+	ui.clip_rect().intersect(rect).contains(pressed_at) && ui.ctx().layer_id_at(pressed_at) == Some(ui.layer_id())
+}
+
 pub(crate) trait TooltipExt {
 	fn on_hover_tooltip(self, tooltip: impl FnOnce() -> TooltipContent) -> Self;
 }
@@ -331,7 +343,7 @@ fn choose_presses_that_take_focus(ui: &Ui, graph_open: bool) {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use egui::vec2;
+	use egui::{Modifiers, vec2};
 
 	#[test]
 	fn a_middle_press_takes_the_focus_only_on_the_artwork() {
@@ -510,6 +522,39 @@ mod tests {
 		let beside_the_viewport = pos2(900., 300.);
 		assert!(shows(beside_the_viewport, pos2(100., 100.)), "dragged out of the viewport");
 		assert!(shows(beside_the_viewport, pos2(8., 8.)), "dragged off a ruler");
+	}
+
+	#[test]
+	fn a_press_hovers_only_what_it_began_in_until_released() {
+		let row = Rect::from_min_size(pos2(100., 0.), vec2(100., 20.));
+		let (in_the_row, outside_the_row) = (pos2(110., 10.), pos2(110., 60.));
+
+		let hovered = |events: &[Event]| {
+			let ctx = egui::Context::default();
+			let mut hovered = false;
+			for event in events {
+				let input = egui::RawInput {
+					screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(200., 100.))),
+					events: vec![event.clone()],
+					..Default::default()
+				};
+				ctx.run_ui(input, |ui| hovered = hovers(ui, row)).textures_delta.clear();
+			}
+			hovered
+		};
+
+		let over_the_row = Event::PointerMoved(row.center());
+		let button = |pos: Pos2, pressed: bool| Event::PointerButton {
+			pos,
+			button: PointerButton::Primary,
+			pressed,
+			modifiers: Modifiers::NONE,
+		};
+
+		assert!(hovered(&[over_the_row.clone()]), "nothing pressed");
+		assert!(hovered(&[button(in_the_row, true), over_the_row.clone()]), "pressed in the row");
+		assert!(!hovered(&[button(outside_the_row, true), over_the_row.clone()]), "pressed outside the row");
+		assert!(hovered(&[button(outside_the_row, true), over_the_row, button(row.center(), false)]), "released over the row");
 	}
 
 	#[test]

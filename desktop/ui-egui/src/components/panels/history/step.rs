@@ -4,7 +4,7 @@ use super::style::{HistoryExpandStyle, HistoryRowStyle, ICON_BUTTON_SIZE, hover_
 use super::text::{author_label, count, line, text_column, truthy, when};
 use super::wrap::{WrapItem, wrap};
 use super::{ABANDONED, ANONYMOUS, BRANCHES, HEAD, ICON, LABEL, NAME, NAMED, OpenField, PREVIEWED, Shared, State, TAG, TAGS, UNDONE, slot, space};
-use crate::components::editor::{Cx, TooltipExt};
+use crate::components::editor::{self, Cx, TooltipExt};
 use crate::components::layout::atoms;
 use crate::components::layout::place;
 use crate::components::widgets::buttons::icon_button;
@@ -118,7 +118,7 @@ pub(super) fn show_step_row(ui: &mut Ui, cx: &mut Cx, id: Id, top_left: Pos2, wi
 	let rect = row_rect(ui, &style, top_left, width, text_height, Some(actions_width));
 
 	let response = ui.interact(rect, id, Sense::click());
-	let hovered = ui.rect_contains_pointer(rect);
+	let hovered = editor::hovers(ui, rect);
 	if hovered {
 		ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
 	}

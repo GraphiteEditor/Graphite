@@ -2,7 +2,7 @@ use super::header::show_header;
 use super::rows::show_parameter_row;
 use super::style::{NodeSectionStyle, section_style};
 use super::wires::paint_turning_wire;
-use super::{contains_pointer, show_section};
+use super::{contains_pointer, show_section, takes_hover};
 use crate::components::editor::Cx;
 use egui::widget_style::WidgetState;
 use egui::{Id, Rect, Shape, StrokeKind, Ui, pos2};
@@ -133,9 +133,9 @@ pub(super) fn show_contents(ui: &mut Ui, cx: &mut Cx, section: &NodeSection, sty
 
 	let header_hovered = contains_pointer(ui, target, header);
 	let own_part_hovered = header_hovered || body.is_some_and(|body| contains_pointer(ui, target, body));
-	let nested_hovered = nested.iter().any(|rect| contains_pointer(ui, target, *rect));
+	let nested_hovered = nested.iter().any(|rect| takes_hover(ui, target, *rect));
 	let highlighted = own_part_hovered && !nested_hovered;
-	let buttons_shown = contains_pointer(ui, target, section_rect) && !chain.is_some_and(|chain| contains_pointer(ui, target, chain));
+	let buttons_shown = contains_pointer(ui, target, section_rect) && !chain.is_some_and(|chain| takes_hover(ui, target, chain));
 
 	show_header(
 		ui,
