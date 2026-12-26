@@ -200,16 +200,15 @@ fn show_column(ui: &mut Ui, cx: &mut Cx, room: Rect, layout: fn(&mut Stores) -> 
 	let (width, least, scrolls) = {
 		let layout = layout(cx.stores);
 		let scrolls = widgets(layout).any(|instance| matches!(&*instance.widget, Widget::TextLabel(label) if label.multiline && label.monospace));
-		let least = widget_layout::spans(layout)
-			.map(|widgets| widget_span::flex_items(ui, widgets, style).iter().map(|item| item.margin_left + item.min).sum::<f32>())
-			.fold(0., f32::max);
-		let natural = widget_layout::natural_width(ui, layout, style);
-		let width = if scrolls {
-			natural
+		if scrolls {
+			let least = widget_layout::spans(layout)
+				.map(|widgets| widget_span::flex_items(ui, widgets, style).iter().map(|item| item.margin_left + item.min).sum::<f32>())
+				.fold(0., f32::max);
+			(widget_layout::natural_width(ui, layout, style), least, scrolls)
 		} else {
-			natural.min(room.width()).max(widget_layout::width_beside_wrapping_text(ui, layout, style))
-		};
-		(width, least, scrolls)
+			let (natural, least) = widget_layout::natural_and_least_widths(ui, layout, style);
+			(natural.min(room.width()).max(least), 0., scrolls)
+		}
 	};
 	let height_id = Id::unique(("dialog_column_height", target));
 	let too_tall = take_state::<f32>(ui, height_id).is_some_and(|height| height > room.height());
