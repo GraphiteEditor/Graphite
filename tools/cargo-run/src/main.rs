@@ -93,9 +93,8 @@ fn drive(task: &Task) -> ExitCode {
 			return ExitCode::FAILURE;
 		}
 
-		// Unlike `frontend::build_wasm`, this stops at a failed build rather than going on to serve the previous one
-		if !sequence(frontend::build_wasm_steps(false, false)).wait() {
-			eprintln!("Error: The Wasm build failed");
+		if let Err(e) = frontend::build_wasm(false, false) {
+			eprintln!("Error: {e}");
 			return ExitCode::FAILURE;
 		}
 	}

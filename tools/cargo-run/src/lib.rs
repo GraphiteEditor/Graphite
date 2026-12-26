@@ -133,4 +133,7 @@ pub enum Error {
 	/// Used by the duct-based `cmd` module; folds in `Command` once call sites are migrated.
 	#[error("{0}")]
 	Command(#[source] std::io::Error),
+
+	#[error("The Wasm build failed")]
+	WasmBuild,
 }
