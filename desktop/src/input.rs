@@ -2,7 +2,7 @@ use glam::DVec2;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use winit::dpi::PhysicalPosition;
-use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, ScrollSource, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
+use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, ScrollSource, TabletToolButton, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
 use winit::keyboard::ModifiersState;
 
 use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, Pen, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED, WindowArea};
@@ -180,7 +180,7 @@ impl InputState {
 					ButtonSource::TabletTool { kind, data, .. } => Some(pen_state(kind, data)),
 					_ => None,
 				};
-				let mouse_button = button.clone().mouse_button();
+				let mouse_button = if is_eraser(button) { None } else { button.clone().mouse_button() };
 				let keys = match mouse_button {
 					Some(MouseButton::Left) => MouseKeys::LEFT,
 					Some(MouseButton::Right) => MouseKeys::RIGHT,
@@ -455,6 +455,18 @@ impl InputState {
 	}
 }
 
+/// Whether this is the eraser end of a pen, which winit numbers like the mouse's Forward button on Windows.
+fn is_eraser(button: &ButtonSource) -> bool {
+	let numbered_as_eraser = matches!(
+		button,
+		ButtonSource::TabletTool {
+			button: TabletToolButton::Other(4),
+			..
+		}
+	);
+	cfg!(target_os = "windows") && numbered_as_eraser
+}
+
 fn pen_state(kind: &TabletToolKind, data: &TabletToolData) -> Pen {
 	Pen {
 		// On Windows, winit reports a pressure of zero as there being none
@@ -638,7 +650,7 @@ mod tests {
 	use super::*;
 	use graphite_desktop_ui_types::{InputEventKind, PointerAction};
 	use winit::dpi::PhysicalSize;
-	use winit::event::{FingerId, Force, PointerKind, TabletToolButton};
+	use winit::event::{FingerId, Force, PointerKind};
 
 	#[derive(Default)]
 	struct Received {
@@ -711,6 +723,18 @@ mod tests {
 			panic!("{:?}", received.editor)
 		};
 		assert_eq!(editor_mouse_state.pressure, Some(0.));
+	}
+
+	#[test]
+	#[cfg(target_os = "windows")]
+	fn the_eraser_end_of_a_pen_presses_no_button_in_the_editor() {
+		let eraser = ButtonSource::TabletTool {
+			kind: TabletToolKind::Pen,
+			button: TabletToolButton::Other(4),
+			data: TabletToolData::default(),
+		};
+		let received = process(&mut over_the_canvas(), button(500., 200., ElementState::Pressed, eraser));
+		assert!(received.editor.is_empty(), "{:?}", received.editor);
 	}
 
 	#[test]
