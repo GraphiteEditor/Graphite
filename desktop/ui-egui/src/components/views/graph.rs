@@ -432,6 +432,7 @@ fn show_name_field(ui: &mut Ui, cx: &mut Cx, state: &mut State, id: Id, viewport
 mod tests {
 	use super::*;
 	use crate::stores::Stores;
+	use egui::Modifiers;
 	use graphite_editor::messages::portfolio::document::node_graph::graph_ui::GraphNameField;
 	use graphite_editor::messages::prelude::Message;
 	use std::cell::Cell;
@@ -540,5 +541,51 @@ mod tests {
 
 		let typed = vec![Event::Text("Blue ".into()), key(Key::Enter)];
 		assert_eq!(rename(click.into_iter().chain([typed])), renamed(Some("Blue Lake")));
+	}
+
+	fn name_edit_ended_by(key: Key, modifiers: Modifiers) -> Vec<Message> {
+		let ctx = egui::Context::default();
+		ctx.set_fonts(font_definitions());
+		register(&ctx);
+		let mut stores = Stores::default();
+		stores.document.graph_view_overlay_open = true;
+		stores.node_graph.name_field_opens = true;
+		stores.node_graph.name_field = Some(GraphNameField {
+			name: "Lake".into(),
+			x: 100.,
+			top: 100.,
+			align_right: false,
+			dimmed: false,
+		});
+
+		let mut commands = Vec::new();
+		let press = egui::Event::Key {
+			key,
+			physical_key: None,
+			pressed: true,
+			repeat: false,
+			modifiers,
+		};
+		for events in [Vec::new(), Vec::new(), vec![press]] {
+			let input = egui::RawInput { events, ..Default::default() };
+			let mut output = ctx.run_ui(input, |ui| {
+				let mut cx = Cx {
+					stores: &mut stores,
+					commands: &mut commands,
+				};
+				show(&mut ui.new_child(UiBuilder::new().max_rect(VIEWPORT)), &mut cx, Id::unique("document"));
+			});
+			output.textures_delta.clear();
+		}
+		commands
+	}
+
+	#[test]
+	fn enter_saves_a_name_and_escape_cancels_it_whatever_modifiers_are_held() {
+		for modifiers in [Modifiers::NONE, Modifiers::CTRL | Modifiers::COMMAND, Modifiers::SHIFT, Modifiers::ALT] {
+			let saved = EditorCommand::EndGraphNameEdit { name: Some("Lake".into()) };
+			assert_eq!(name_edit_ended_by(Key::Enter, modifiers), [saved.into()], "{modifiers:?}");
+			assert_eq!(name_edit_ended_by(Key::Escape, modifiers), [EditorCommand::EndGraphNameEdit { name: None }.into()], "{modifiers:?}");
+		}
 	}
 }
