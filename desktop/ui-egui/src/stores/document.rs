@@ -83,6 +83,8 @@ pub(crate) struct DocumentStore {
 	pub rulers_visible: bool,
 	pub scrollbars: Scrollbars,
 	pub canvas_cursor: MouseCursorIcon,
+	/// Whether a drag would pan the canvas, so it shows an open hand in place of its cursor.
+	pub open_hand_cursor: bool,
 	pub eyedropper: Option<EyedropperSampling>,
 	pub gradient_stop_picker: Option<(SRGBA8, (f64, f64))>,
 	pub editable_textbox: Option<EditableTextbox>,
@@ -109,6 +111,7 @@ impl Default for DocumentStore {
 				multiplier: (0., 0.),
 			},
 			canvas_cursor: MouseCursorIcon::Default,
+			open_hand_cursor: false,
 			eyedropper: None,
 			gradient_stop_picker: None,
 			editable_textbox: None,
@@ -142,6 +145,7 @@ impl DocumentStore {
 			}
 			FrontendMessage::UpdateDocumentScrollbars { position, size, multiplier } => self.scrollbars = Scrollbars { position, size, multiplier },
 			FrontendMessage::UpdateMouseCursor { cursor } => self.canvas_cursor = cursor,
+			FrontendMessage::UpdateOpenHandCursor { shown } => self.open_hand_cursor = shown,
 			FrontendMessage::UpdateEyedropperSamplingState {
 				image,
 				mouse_position,

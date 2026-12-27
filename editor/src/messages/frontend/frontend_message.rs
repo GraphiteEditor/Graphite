@@ -272,6 +272,10 @@ pub enum FrontendMessage {
 	UpdateMouseCursor {
 		cursor: MouseCursorIcon,
 	},
+	/// Shows an open hand over the canvas in place of the tool's cursor, while a drag would pan it.
+	UpdateOpenHandCursor {
+		shown: bool,
+	},
 	UpdateNodeGraphSelection {
 		selected: Vec<NodeId>,
 	},

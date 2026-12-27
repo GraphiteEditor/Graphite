@@ -88,6 +88,9 @@ pub(crate) fn cursor_for(ctx: &Context, egui_cursor: EguiCursor, editor: &Editor
 	});
 	// What a drag off the canvas passes over isn't what it would act on, so the cursor of that doesn't show
 	if (egui_cursor == EguiCursor::Default || dragged_off_canvas) && !editor.stores.document.graph_view_overlay_open && over_canvas {
+		if editor.stores.document.open_hand_cursor {
+			return drawn_on_windows(ctx, &GRAB);
+		}
 		let icon = match editor.stores.document.canvas_cursor {
 			MouseCursorIcon::None => return Cursor::None,
 			MouseCursorIcon::Rotate => return drawn(ctx, &ROTATE),
@@ -248,6 +251,27 @@ mod tests {
 		for drawing in [ROTATE, GRAB, GRABBING, ZOOM_IN, ZOOM_OUT, CLIP, EYEDROPPER_ELSEWHERE] {
 			assert!(matches!(drawn(&ctx, &drawing), Cursor::Custom { rgba, .. } if rgba.iter().any(|&value| value != 0)), "{}", drawing.name);
 		}
+	}
+
+	#[test]
+	fn a_drag_that_would_pan_shows_an_open_hand_in_place_of_the_tools_cursor() {
+		let ctx = Context::default();
+		let mut editor = Editor::default();
+		editor.stores.document.canvas_cursor = MouseCursorIcon::None;
+		let over_canvas = |editor: &Editor| {
+			let input = egui::RawInput {
+				events: vec![Event::PointerMoved(pos2(100., 100.))],
+				..Default::default()
+			};
+			let mut output = ctx.run_ui(input, |ui| {
+				editor::frame(ui.ctx(), |frame| frame.viewport = Some(Rect::from_min_size(pos2(0., 0.), vec2(800., 600.))));
+			});
+			output.textures_delta.clear();
+			cursor_for(&ctx, EguiCursor::Default, editor)
+		};
+		assert_eq!(over_canvas(&editor), Cursor::None);
+		editor.stores.document.open_hand_cursor = true;
+		assert_eq!(over_canvas(&editor), drawn_on_windows(&ctx, &GRAB));
 	}
 
 	#[test]
