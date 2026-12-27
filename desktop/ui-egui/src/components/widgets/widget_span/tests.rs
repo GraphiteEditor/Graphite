@@ -5,12 +5,17 @@ use crate::theme;
 use egui::{Event, Key, Modifiers, Pos2, Role, Shape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use graphene_std::vector::style::FillChoice;
 use graphite_editor::messages::frontend::FrontendMessage;
 use graphite_editor::messages::layout::utility_types::layout_widget::{DiffUpdate, Layout, LayoutGroup, WidgetDiff};
 use graphite_editor::messages::layout::utility_types::menu_search::MenuSearchResult;
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::{BreadcrumbTrailButtons, IconButton, PopoverButton, RibbonButton, RibbonPanel, TextButton};
-use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{CheckboxInput, CornerRadiusInput, DropdownInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextInput};
+use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{
+	CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextInput,
+};
+use graphite_editor::messages::layout::utility_types::widgets::label_widgets::TextLabel;
 use graphite_editor::messages::prelude::Message;
+use graphite_wasm_wrapper::editor_commands::FillChoiceSRGBA8;
 
 const TARGET: LayoutTarget = LayoutTarget::ToolOptions;
 
@@ -21,6 +26,10 @@ struct Row {
 }
 
 fn row<'a>(widgets: Vec<WidgetInstance>) -> Harness<'a, Row> {
+	row_in(TARGET, widgets)
+}
+
+fn row_in<'a>(target: LayoutTarget, widgets: Vec<WidgetInstance>) -> Harness<'a, Row> {
 	Harness::builder()
 		.with_size(vec2(600., 300.))
 		.with_context_setup(|ctx| {
@@ -28,12 +37,12 @@ fn row<'a>(widgets: Vec<WidgetInstance>) -> Harness<'a, Row> {
 			theme::register(ctx);
 		})
 		.build_ui_state(
-			|ui, row: &mut Row| {
+			move |ui, row: &mut Row| {
 				let mut cx = Cx {
 					stores: &mut row.stores,
 					commands: &mut row.commands,
 				};
-				show(ui, &mut cx, &row.widgets, Direction::Row, TARGET, SpanStyle::default());
+				show(ui, &mut cx, &row.widgets, Direction::Row, target, SpanStyle::default());
 			},
 			Row {
 				stores: Stores::default(),
@@ -149,6 +158,19 @@ fn clicking_a_checkbox_commits_its_toggled_value() {
 }
 
 #[test]
+fn hovering_the_text_beside_a_checkbox_offers_its_tooltip() {
+	let id = CheckboxId::new();
+	let checkbox = CheckboxInput::new(false).for_label(id).tooltip_label("Snap").widget_instance();
+	let label = TextLabel::new("Snap").for_checkbox(id).tooltip_label("Snapping").widget_instance();
+	let mut harness = row(vec![checkbox, label]);
+	harness.run();
+	harness.get_by_role(Role::Label).hover();
+	harness.run();
+	let tooltip = editor::frame(&harness.ctx, |frame| frame.tooltip.take());
+	assert_eq!(tooltip.map(|tooltip| tooltip.label).as_deref(), Some("Snapping"));
+}
+
+#[test]
 fn clicking_a_text_button_commits_it() {
 	let mut harness = row(vec![TextButton::new("Apply").widget_instance()]);
 	harness.get_by_label("Apply").click();
@@ -210,6 +232,21 @@ fn a_number_typed_over_a_focused_number_input_is_sent_as_text_to_evaluate() {
 }
 
 #[test]
+fn a_number_input_without_a_value_is_clicked_to_type_one() {
+	for input in [NumberInput::new(None), NumberInput::new(None).mode_range()] {
+		let mut harness = row(vec![input.tooltip_label("Opacity").widget_instance()]);
+		harness.ctx.options_mut(|options| options.input_options.surrender_focus_on = egui::SurrenderFocusOn::Presses);
+		harness.get_by_role(Role::SpinButton).click();
+		harness.run();
+		harness.get_by_role(Role::TextInput).type_text("50");
+		harness.key_press(Key::Enter);
+		harness.run();
+		let expected = update(&harness, 0, json!("50"), true);
+		assert_eq!(harness.state().commands, [expected]);
+	}
+}
+
+#[test]
 fn text_typed_into_a_corner_radius_field_is_sent_as_that_corners_radius_text() {
 	let mut harness = row(vec![CornerRadiusInput::new([1., 2., 3., 4.]).widget_instance()]);
 	harness.get_by_label("Bottom Right Radius").click();
@@ -244,14 +281,112 @@ fn dragging_a_corner_radius_field_sends_that_corners_radius_within_one_transacti
 	let radius = update(&harness, 0, json!({ "Radius": { "corner": 1, "radius": 3. } }), true);
 	assert_eq!(
 		harness.state().commands,
-		[
-			EditorCommand::AppWindowPointerLock {}.into(),
-			start.into(),
-			radius.clone(),
-			radius,
-			EditorCommand::EndTransaction {}.into()
-		]
+		[EditorCommand::AppWindowPointerLock {}.into(), start.into(), radius, EditorCommand::EndTransaction {}.into()]
 	);
+}
+
+fn number_commands(harness: &Harness<Row>, value: f64) -> (Message, Message) {
+	let start = EditorCommand::WidgetValueCommit {
+		layout_target: TARGET,
+		widget_id: harness.state().widgets[0].widget_id.0,
+		value: any(json!(value)),
+	};
+	(start.into(), EditorCommand::EndTransaction {}.into())
+}
+
+#[test]
+fn a_number_flicked_and_let_go_within_one_frame_is_not_opened_for_typing() {
+	let mut harness = row(vec![NumberInput::new(Some(2.)).tooltip_label("Width").widget_instance()]);
+	let field = harness.get_by_role(Role::SpinButton).rect().center();
+	harness.hover_at(field);
+	harness.run();
+	harness.drag_at(field);
+	harness.run();
+	let released = Event::PointerButton {
+		pos: field + vec2(5., 0.),
+		button: egui::PointerButton::Primary,
+		pressed: false,
+		modifiers: Modifiers::NONE,
+	};
+	harness.input_mut().events.extend([Event::PointerMoved(field + vec2(5., 0.)), released]);
+	harness.run();
+
+	assert!(harness.state().commands.is_empty(), "a transaction would clear Redo: {:?}", harness.state().commands);
+	assert!(!editor::frame(&harness.ctx, |frame| frame.text_field_focused));
+}
+
+#[test]
+fn escape_while_dragging_a_number_puts_its_value_back() {
+	let mut harness = row(vec![NumberInput::new(Some(2.)).tooltip_label("Width").widget_instance()]);
+	let field = harness.get_by_role(Role::SpinButton).rect().center();
+	harness.hover_at(field);
+	harness.drag_at(field);
+	harness.run();
+	for step in 1..=2 {
+		harness.hover_at(field + vec2(10. * step as f32, 0.));
+		harness.event(Event::MouseMoved(vec2(10., 0.)));
+		harness.run();
+	}
+	assert!(editor::frame(&harness.ctx, |frame| frame.pointer_locked));
+
+	// Movement that arrives along with Escape isn't followed
+	harness.input_mut().events.push(Event::MouseMoved(vec2(10., 0.)));
+	key(&mut harness, Key::Escape);
+	assert!(!editor::frame(&harness.ctx, |frame| frame.pointer_locked));
+	harness.event(Event::MouseMoved(vec2(10., 0.)));
+	harness.drop_at(field + vec2(20., 0.));
+	harness.run();
+
+	let (start, end) = number_commands(&harness, 2.);
+	let [dragged, restored] = [3., 2.].map(|value| update(&harness, 0, json!(value), true));
+	assert_eq!(harness.state().commands, [EditorCommand::AppWindowPointerLock {}.into(), start, dragged, restored, end]);
+}
+
+/// Presses near the right edge of a number input, moves the pointer left, and presses Escape before letting go.
+fn cancel_a_press(input: NumberInput, moved: f32, modifiers: Modifiers) -> Harness<'static, Row> {
+	let mut harness = row(vec![input.tooltip_label("Width").widget_instance()]);
+	let claimed = |harness: &Harness<Row>| editor::frame(&harness.ctx, |frame| frame.escape_cancels_press);
+	let right_edge = harness.get_by_role(Role::SpinButton).rect().right_center() - vec2(5., 0.);
+	harness.hover_at(right_edge);
+	harness.run();
+	harness.drag_at(right_edge);
+	harness.step();
+	if moved > 0. {
+		harness.hover_at(right_edge - vec2(moved, 0.));
+		harness.step();
+	}
+	assert!(claimed(&harness));
+
+	harness.key_down_modifiers(modifiers, Key::Escape);
+	harness.step();
+	assert!(!claimed(&harness));
+	harness.drop_at(right_edge - vec2(moved, 0.));
+	harness.run();
+	harness
+}
+
+#[test]
+fn escape_puts_the_value_back_while_sliding_a_number_even_with_ctrl_held() {
+	for modifiers in [Modifiers::NONE, Modifiers::CTRL] {
+		let harness = cancel_a_press(NumberInput::new(Some(0.2)).mode_range(), 20., modifiers);
+		let (start, end) = number_commands(&harness, 0.2);
+		let restored = update(&harness, 0, json!(0.2), true);
+		let commands = &harness.state().commands;
+		assert_eq!(commands.len(), 4, "{commands:?}");
+		assert_eq!(commands[0], start);
+		assert_ne!(commands[1], restored, "the slid value");
+		assert_eq!(commands[2..], [restored, end]);
+	}
+}
+
+#[test]
+fn escape_puts_the_value_back_while_holding_an_arrow_even_with_ctrl_held() {
+	for modifiers in [Modifiers::NONE, Modifiers::CTRL] {
+		let harness = cancel_a_press(NumberInput::new(Some(2.)), 0., modifiers);
+		let (start, end) = number_commands(&harness, 2.);
+		let [increased, restored] = [3., 2.].map(|value| update(&harness, 0, json!(value), true));
+		assert_eq!(harness.state().commands, [start, increased, restored, end]);
+	}
 }
 
 #[test]
@@ -386,6 +521,37 @@ fn text_typed_into_an_empty_initial_search_box_goes_in_order() {
 }
 
 #[test]
+fn text_typed_after_clearing_the_search_goes_in_order() {
+	let mut harness = row(vec![edit_menu()]);
+	open_menu(&mut harness);
+	type_into_menu(&mut harness, "a");
+	key(&mut harness, Key::Backspace);
+	for text in ["e", "x", "p"] {
+		type_into_menu(&mut harness, text);
+	}
+	let expected = search_command(&harness, 0, "exp");
+	assert_eq!(harness.state().commands.last(), Some(&expected), "{:?}", harness.state().commands);
+}
+
+#[test]
+fn an_empty_search_box_leaves_the_navigation_keys_to_the_menu() {
+	let menu = || TextButton::new("Menu").menu_list_children(edit_entries()).menu_search("").widget_instance();
+	let highlighted_by = |keys: &[Key]| {
+		let mut harness = row(vec![menu()]);
+		open_menu(&mut harness);
+		for &pressed in keys {
+			key(&mut harness, pressed);
+		}
+		harness.event(Event::Text(" ".into()));
+		harness.run();
+		let picked = commit_and_update(&harness, 0, json!(["Delete"]), false);
+		harness.state().commands.contains(&picked)
+	};
+	assert!(highlighted_by(&[Key::End]), "End highlights the last entry and Space picks it");
+	assert!(!highlighted_by(&[Key::Home]));
+}
+
+#[test]
 fn a_new_search_highlights_its_first_enabled_result() {
 	let entries = vec![vec![entry("Edit").children(vec![vec![entry("Copy").disabled(true), entry("Paste")]]), entry("Delete")]];
 	let mut harness = row(vec![TextButton::new("Menu").menu_list_children(entries).widget_instance()]);
@@ -506,6 +672,55 @@ fn a_popover_button_without_a_popover_asks_the_editor_with_a_null_update() {
 	let expected = update(&harness, 0, Value::Null, false);
 	assert_eq!(harness.state().commands, [expected]);
 	assert!(editor::frame(&harness.ctx, |frame| frame.floating_menus.is_empty()), "its own popover stays shut");
+}
+
+#[test]
+fn a_popover_closes_once_its_layout_is_empty() {
+	let popover_button = |popover_layout: Layout| PopoverButton::new().tooltip_label("Options").popover_layout(popover_layout).widget_instance();
+	let shown = |harness: &Harness<Row>| editor::frame(&harness.ctx, |frame| !frame.floating_menus.is_empty());
+
+	let mut harness = row(vec![popover_button(Layout(vec![LayoutGroup::row(vec![menu_button(3)])]))]);
+	harness.get_by_label("Options").click();
+	harness.run();
+	assert!(shown(&harness));
+
+	let filled = std::mem::replace(&mut harness.state_mut().widgets[0].widget, popover_button(Layout::default()).widget);
+	harness.run();
+	assert!(!shown(&harness));
+
+	harness.state_mut().widgets[0].widget = filled;
+	harness.run();
+	assert!(!shown(&harness), "it takes another click to open again");
+}
+
+#[test]
+fn a_color_picker_opens_again_after_another_took_over_from_it() {
+	let color_input = |label: &str| ColorInput::new(FillChoice::None).tooltip_label(label).widget_instance();
+	let mut harness = row(vec![color_input("First"), color_input("Second")]);
+	let opened = |harness: &Harness<Row>| {
+		let command = EditorCommand::OpenColorPicker {
+			initial_value: FillChoiceSRGBA8(FillChoice::None),
+			allow_none: true,
+			disabled: false,
+		};
+		let message = Message::from(command);
+		harness.state().commands.iter().filter(|sent| **sent == message).count()
+	};
+
+	// Unlike with the pointer, the second opens without a press outside the first closing it
+	for label in ["First", "Second"] {
+		harness.get_by_label(label).click_accesskit();
+		harness.run_steps(3);
+	}
+	assert_eq!(opened(&harness), 2);
+
+	click_at(&harness, pos2(500., 280.));
+	harness.run_steps(3);
+	assert!(editor::frame(&harness.ctx, |frame| frame.floating_menus.is_empty()));
+
+	harness.get_by_label("First").click_accesskit();
+	harness.run_steps(3);
+	assert_eq!(opened(&harness), 3);
 }
 
 #[test]
@@ -712,4 +927,26 @@ fn the_status_bar_cuts_off_only_a_name_wider_than_its_limit() {
 		assert_eq!(elided, [cut_off], "{name}");
 		assert_eq!(width == 160., cut_off, "{name} is {width} wide");
 	}
+}
+
+#[test]
+fn keys_press_again_what_was_clicked_in_a_dialog() {
+	let presses = |target, widget: WidgetInstance, label: &str, pressed: Key| {
+		let mut harness = row_in(target, vec![widget]);
+		harness.get_by_label(label).click();
+		harness.run();
+		let clicked = harness.state().commands.len();
+		assert_eq!(clicked, 1);
+
+		key(&mut harness, pressed);
+		harness.state().commands.len() - clicked
+	};
+	let button = || TextButton::new("Apply").widget_instance();
+	let checkbox = || CheckboxInput::new(false).tooltip_label("Snap").widget_instance();
+
+	assert_eq!(presses(LayoutTarget::DialogButtons, button(), "Apply", Key::Space), 1);
+	assert_eq!(presses(LayoutTarget::DialogButtons, button(), "Apply", Key::Enter), 1);
+	assert_eq!(presses(LayoutTarget::DialogColumn1, checkbox(), "Snap", Key::Space), 1);
+	assert_eq!(presses(LayoutTarget::DialogColumn1, checkbox(), "Snap", Key::Enter), 0, "browsers toggle a checkbox with only Space");
+	assert_eq!(presses(TARGET, button(), "Apply", Key::Space), 0, "outside of a dialog");
 }

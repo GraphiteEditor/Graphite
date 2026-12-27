@@ -187,9 +187,12 @@ impl Widget for TextLabel<'_> {
 		}
 
 		response.widget_info(|| WidgetInfo::labeled(Role::Label, !label.disabled, display_text(label)));
-		let response = response.on_hover_tooltip(|| TooltipContent::new(&label.tooltip_label, &label.tooltip_description, &label.tooltip_shortcut));
-		checkbox_input::label_for_checkbox(ui, id, rect, label.for_checkbox);
-		response
+		let tooltip = || TooltipContent::new(&label.tooltip_label, &label.tooltip_description, &label.tooltip_shortcut);
+		// The area that toggles the checkbox covers the label, which is then no longer hovered itself
+		if let Some(checkbox_area) = checkbox_input::label_for_checkbox(ui, id, rect, label.for_checkbox) {
+			checkbox_area.on_hover_tooltip(tooltip);
+		}
+		response.on_hover_tooltip(tooltip)
 	}
 }
 

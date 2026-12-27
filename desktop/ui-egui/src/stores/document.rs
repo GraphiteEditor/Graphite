@@ -158,7 +158,12 @@ impl DocumentStore {
 					set_color_choice,
 				});
 			}
-			FrontendMessage::UpdateGradientStopColorPickerPosition { color, position } => self.gradient_stop_picker = Some((color, position)),
+			FrontendMessage::UpdateGradientStopColorPickerPosition { color, position, opening } => {
+				// An update sent before the editor heard that the picker was dismissed doesn't bring it back
+				if opening || self.gradient_stop_picker.is_some() {
+					self.gradient_stop_picker = Some((color, position));
+				}
+			}
 			FrontendMessage::TriggerTextCommit => {
 				if let Some(textbox) = &mut self.editable_textbox {
 					textbox.commit_requested = true;
@@ -261,6 +266,23 @@ mod tests {
 		store.apply(FrontendMessage::DisplayRemoveEditableTextbox);
 		store.apply(display_textbox());
 		assert_ne!(store.editable_textbox.as_ref().map(|textbox| textbox.generation), first);
+	}
+
+	#[test]
+	fn a_late_update_does_not_reopen_the_dismissed_gradient_stop_picker() {
+		let color = SRGBA8::new(255, 0, 0, 255);
+		let update = |position, opening| FrontendMessage::UpdateGradientStopColorPickerPosition { color, position, opening };
+
+		let mut store = DocumentStore::default();
+		store.apply(update((10., 20.), true));
+		store.apply(update((30., 20.), false));
+		assert_eq!(store.gradient_stop_picker, Some((color, (30., 20.))), "it follows its stop while open");
+
+		store.gradient_stop_picker = None;
+		store.apply(update((50., 20.), false));
+		assert_eq!(store.gradient_stop_picker, None);
+		store.apply(update((50., 20.), true));
+		assert_eq!(store.gradient_stop_picker, Some((color, (50., 20.))));
 	}
 
 	#[test]

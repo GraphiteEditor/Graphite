@@ -153,6 +153,7 @@ impl<'a> TransferCurveInput<'a> {
 		});
 		let hovered = response.hovered() && pointer.is_some_and(|pointer| field.contains(pointer));
 		let moved = pointer != state.last_pointer;
+		let was_dragging = state.drag_restore.is_some();
 
 		if !props.disabled
 			&& hovered
@@ -169,7 +170,11 @@ impl<'a> TransferCurveInput<'a> {
 			if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
 				state.abort_drag(&mut events);
 			} else {
-				if moved && let Some(pointer) = pointer {
+				// The move that brought the pointer to where it pressed isn't part of the drag
+				if moved
+					&& was_dragging
+					&& let Some(pointer) = pointer
+				{
 					state.on_pointer_move(&mut events, &frame, pointer);
 				}
 				if !any_down {
@@ -515,6 +520,8 @@ fn paint_point(painter: &Painter, center: Pos2, style: &TransferCurveStyle) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::components::layout::place;
+	use egui::{Context, Event};
 
 	fn curve(points: Vec<(f64, f64)>) -> Props {
 		Props {
@@ -550,6 +557,38 @@ mod tests {
 		let frame = frame(&props);
 		assert_eq!(frame.insertion_at((0.5, 0.5 + 10. / 256.)), (0.5, 0.5));
 		assert_eq!(frame.insertion_at((0.5, 0.5 + 20. / 256.)), (0.5, 0.5 + 20. / 256.));
+	}
+
+	#[test]
+	fn a_press_that_ends_a_move_takes_hold_of_a_point_without_moving_it() {
+		let props = curve(vec![(0., 0.), (0.5, 0.5), (1., 1.)]);
+		let ctx = Context::default();
+		theme::register(&ctx);
+		let pass = |events: Vec<Event>| {
+			let mut sent = Vec::new();
+			let input = egui::RawInput { events, ..Default::default() };
+			ctx.run_ui(input, |ui| {
+				let field = Rect::from_min_size(Pos2::ZERO, Vec2::splat(max_size(ui)));
+				sent.extend(place(ui, field, |ui| TransferCurveInput::new(Id::unique("curve"), &props).show(ui)).events);
+			})
+			.textures_delta
+			.clear();
+			sent
+		};
+
+		pass(Vec::new());
+		let beside_the_point = pos2(142., 132.);
+		let press = Event::PointerButton {
+			pos: beside_the_point,
+			button: PointerButton::Primary,
+			pressed: true,
+			modifiers: Modifiers::NONE,
+		};
+		let pressed = pass(vec![Event::PointerMoved(beside_the_point), press]);
+		assert!(matches!(pressed[..], [TransferCurveInputEvent::Commit]));
+
+		let moved = pass(vec![Event::PointerMoved(pos2(143., 132.))]);
+		assert!(matches!(moved[..], [TransferCurveInputEvent::Update(TransferCurveInputUpdate::MovePoint { index: 1, .. })]));
 	}
 
 	#[test]

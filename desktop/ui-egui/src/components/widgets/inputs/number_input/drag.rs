@@ -1,5 +1,5 @@
 use super::state::DragPress;
-use super::{Instance, NumberInputEvent};
+use super::{Instance, NumberInputEvent, consume_escape};
 use crate::components::widgets::inputs::field_input::FieldInputOutput;
 use crate::utility_functions::decimal::{DigitPart, compare_decimal, parse_decimal, round_decimal, step_digit};
 use egui::{CursorIcon, Event, Response, Ui, Vec2};
@@ -10,9 +10,7 @@ const CHANGE_PER_DRAG_PX: f64 = 0.1;
 const CHANGE_PER_DRAG_PX_SLOW: f64 = CHANGE_PER_DRAG_PX / 10.;
 
 impl Instance<'_> {
-	fn begin_drag(&mut self) {
-		self.events.push(NumberInputEvent::PointerLock);
-
+	fn begin_drag(&mut self, held: bool) {
 		self.state.changed_value = None;
 		self.state.initial_value_before_dragging = self.props.value;
 		self.state.initial_exact_before_dragging = self.exact.map(|exact| exact.text.to_string());
@@ -22,7 +20,10 @@ impl Instance<'_> {
 		self.state.exact_drag_base = None;
 		self.state.cumulative_drag_delta = 0.;
 
-		self.start_dragging();
+		// Exact mode's owner has to know of the drag from the start, to leave Escape to it
+		if held && self.exact.is_some() {
+			self.start_dragging();
+		}
 
 		self.state.ignored_first_movement = false;
 	}
@@ -82,18 +83,28 @@ impl Instance<'_> {
 		}
 	}
 
-	fn drag_pointer_up(&mut self) {
-		self.state.initial_value_before_dragging = self.current_value();
+	fn drag_pointer_up(&mut self, moved: bool) {
 		if self.state.initial_exact_before_dragging.is_some() {
 			self.state.initial_exact_before_dragging = Some(self.state.text.clone());
+			self.restore_initial_value();
+		} else if !moved {
+			// The editor may hold something else than it was sent, such as a negative scale as a half turn
+			self.watch_value();
 		}
 
 		self.end_drag();
 	}
 
+	fn abort_drag(&mut self) {
+		if self.state.transaction_in_progress {
+			self.restore_initial_value();
+		}
+		self.end_drag();
+	}
+
 	fn end_drag(&mut self) {
-		self.restore_initial_value();
 		self.state.initial_value_before_dragging = None;
+		self.state.initial_exact_before_dragging = None;
 		self.state.exact_drag_base = None;
 		self.state.stepping_digit = None;
 		self.state.cumulative_drag_delta = 0.;
@@ -131,6 +142,17 @@ impl Instance<'_> {
 			ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
 		}
 
+		// Without a value there's nothing to drag, so a press goes straight to typing one
+		if hovering_press_area && !self.present() {
+			if !increment_mode {
+				ui.ctx().set_cursor_icon(CursorIcon::Text);
+			}
+			if primary_pressed {
+				self.state.focus_requested = true;
+				ui.ctx().request_repaint();
+			}
+		}
+
 		let mut just_pressed = false;
 		if primary_pressed && hovering_press_area && increment_mode && self.present() && !self.props.disabled && !self.state.editing && self.state.drag_press == DragPress::None {
 			self.state.drag_press = DragPress::Waiting;
@@ -138,19 +160,28 @@ impl Instance<'_> {
 		}
 
 		if self.state.drag_press == DragPress::Waiting {
-			if primary_released || !primary_down {
+			// Moving starts a drag, even one let go in the same frame
+			if moved && !just_pressed {
+				self.state.drag_press = DragPress::Dragging;
+				if primary_down {
+					self.events.push(NumberInputEvent::PointerLock);
+				}
+				self.begin_drag(primary_down);
+			} else if primary_released || !primary_down {
 				self.state.drag_press = DragPress::None;
 				self.state.focus_requested = true;
 				ui.ctx().request_repaint();
 				return;
 			}
-			if moved && !just_pressed {
-				self.state.drag_press = DragPress::Dragging;
-				self.begin_drag();
-			}
 		}
 
 		if self.state.drag_press == DragPress::Dragging {
+			// Checked ahead of the movements, since exact mode can't take back a number its owner hasn't been told of yet
+			if consume_escape(ui) || secondary_down {
+				self.abort_drag();
+				return;
+			}
+
 			let movements: Vec<f32> = ui.input(|input| {
 				input
 					.events
@@ -158,17 +189,20 @@ impl Instance<'_> {
 					.filter_map(|event| if let Event::MouseMoved(delta) = event { Some(delta.x) } else { None })
 					.collect()
 			});
+			let moved = !movements.is_empty();
 			for delta in movements {
-				if self.state.ignored_first_movement {
+				// Starting a transaction clears Redo, so it waits until the number is about to change
+				if self.state.ignored_first_movement && delta != 0. && !self.state.transaction_in_progress {
+					self.start_dragging();
+				}
+				if self.state.ignored_first_movement && self.state.transaction_in_progress {
 					self.drag_update(f64::from(delta), modifiers.shift, modifiers.ctrl);
 				}
 				self.state.ignored_first_movement = true;
 			}
 
-			if secondary_down {
-				self.end_drag();
-			} else if primary_released || !primary_down {
-				self.drag_pointer_up();
+			if primary_released || !primary_down {
+				self.drag_pointer_up(moved);
 			}
 		}
 	}
@@ -191,5 +225,25 @@ mod tests {
 		instance.pointer_lock_move_update(50., false, false, 9.);
 		instance.pointer_lock_move_update(-10., false, false, 9.);
 		assert_eq!(instance.events, [NumberInputEvent::Value(10.), NumberInputEvent::Value(9.)]);
+	}
+
+	#[test]
+	fn a_drag_ends_without_sending_its_value_again_and_shows_what_the_editor_holds() {
+		let props = Props {
+			value: Some(0.5),
+			..Default::default()
+		};
+		let mut instance = instance(&props);
+		instance.state.initial_value_before_dragging = props.value;
+		instance.start_dragging();
+		instance.drag_update(-10., false, false);
+		assert_eq!(instance.state.text, "-0.5");
+
+		instance.drag_pointer_up(false);
+		assert_eq!(instance.state.text, "0.5");
+		assert_eq!(
+			instance.events,
+			[NumberInputEvent::StartHistoryTransaction, NumberInputEvent::Value(-0.5), NumberInputEvent::CommitHistoryTransaction]
+		);
 	}
 }

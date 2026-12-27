@@ -107,11 +107,13 @@ pub(crate) fn show(ui: &Ui, cx: &mut Cx) {
 		}
 	});
 
-	let mounted_id = Id::unique("dialog_mounted");
-	if take_state::<()>(ui, mounted_id).is_none() {
+	// The first pass only measures the dialog, with its widgets disabled, so they can't keep the focus until the second
+	let passes_shown_id = Id::unique("dialog_passes_shown");
+	let passes_shown: usize = take_state(ui, passes_shown_id).unwrap_or_default();
+	if passes_shown < 2 {
 		focus_button(ui, &cx.stores.dialog);
 	}
-	keep_state(ui, mounted_id, ());
+	keep_state(ui, passes_shown_id, passes_shown + 1);
 
 	let style = theme::style::<DialogStyle>(ui, &Classes::default(), WidgetState::Noninteractive);
 	let window = ui.ctx().content_rect();
@@ -247,4 +249,50 @@ fn widgets(layout: &Layout) -> impl Iterator<Item = &WidgetInstance> {
 fn even_ceil(length: f32) -> f32 {
 	let ceiled = (length - 1e-3).ceil();
 	if ceiled % 2. == 1. { ceiled + 1. } else { ceiled }
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use egui::Key;
+	use egui_kittest::Harness;
+	use egui_kittest::kittest::Queryable;
+	use graphite_editor::messages::layout::utility_types::widgets::button_widgets::TextButton;
+	use graphite_editor::messages::prelude::Message;
+
+	#[derive(Default)]
+	struct Shown {
+		stores: Stores,
+		commands: Vec<Message>,
+	}
+
+	#[test]
+	fn enter_presses_the_emphasized_button_as_soon_as_the_dialog_opens() {
+		let buttons = vec![TextButton::new("Cancel").widget_instance(), TextButton::new("OK").emphasized(true).widget_instance()];
+		let mut shown = Shown::default();
+		shown.stores.dialog.buttons = Layout(vec![LayoutGroup::row(buttons)]);
+
+		let mut harness = Harness::builder()
+			.with_context_setup(|ctx| {
+				ctx.set_fonts(theme::font_definitions());
+				theme::register(ctx);
+			})
+			.build_ui_state(
+				|ui, shown: &mut Shown| {
+					let mut cx = Cx {
+						stores: &mut shown.stores,
+						commands: &mut shown.commands,
+					};
+					show(ui, &mut cx);
+				},
+				shown,
+			);
+		harness.run();
+		assert!(harness.get_by_label("OK").is_focused());
+		assert!(harness.state().commands.is_empty());
+
+		harness.key_press(Key::Enter);
+		harness.run();
+		assert_eq!(harness.state().commands.len(), 1);
+	}
 }

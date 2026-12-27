@@ -36,6 +36,8 @@ pub(crate) struct FrameState {
 	pub text_tool_input: Option<(Rect, String)>,
 	pub spawners: Vec<Spawner>,
 	pub open_dropdown_menus: usize,
+	/// Whether a menu is open that Tab moves through.
+	pub menu_takes_keys: bool,
 	pub panels: Vec<PanelBounds>,
 	pub text_fields: Vec<TextField>,
 	pub text_field_rects: Vec<Rect>,
@@ -49,6 +51,10 @@ pub(crate) struct FrameState {
 	pub section_dragging: bool,
 	pub section_click_suppressed: bool,
 	pub abortable_drag: bool,
+	/// Whether a number is being dragged, when Escape only cancels that, as it would release a browser's pointer lock.
+	pub pointer_locked: bool,
+	/// Whether something in use would cancel on Escape, which leaves the dialog around it open.
+	pub escape_cancels_press: bool,
 	pub drag_out: Option<DragOutButton>,
 	pub dragged_out: Option<Id>,
 }

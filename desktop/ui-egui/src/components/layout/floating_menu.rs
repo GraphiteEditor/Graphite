@@ -359,11 +359,13 @@ impl FloatingMenu {
 
 	fn watch_pointer(&self, ctx: &Context, first_menu: usize, own: Rect, transfer: &mut HoverTransfer, opened: bool, open: &mut bool) {
 		let (pointer, moved, pressed, primary_pressed, now) = ctx.input(|input| {
+			// A press while another button is held belongs to what that button is doing, such as canceling a drag that has left the menu
+			let pressed = input.pointer.any_pressed() && !button_held_before(&input.pointer);
 			(
 				input.pointer.latest_pos(),
 				input.pointer.delta() != Vec2::ZERO,
-				input.pointer.any_pressed(),
-				input.pointer.primary_pressed(),
+				pressed,
+				pressed && input.pointer.primary_pressed(),
 				input.time,
 			)
 		});
@@ -556,6 +558,13 @@ fn transfer_to(ctx: &Context, target: Id, open: &mut bool) {
 pub(crate) fn spawner(ui: &Ui, id: Id, rect: Rect) -> bool {
 	editor::frame(ui.ctx(), |frame| frame.spawners.push(Spawner::new(ui, id, rect)));
 	dropdown_menus::with(ui.ctx(), |menus| menus.take_click(id))
+}
+
+fn button_held_before(pointer: &egui::PointerState) -> bool {
+	use egui::PointerButton::{Extra1, Extra2, Middle, Primary, Secondary};
+	[Primary, Secondary, Middle, Extra1, Extra2]
+		.into_iter()
+		.any(|button| pointer.button_down(button) && !pointer.button_pressed(button))
 }
 
 fn outside(menus: &[Rect], pointer: Pos2, distance: f32) -> bool {
@@ -970,13 +979,17 @@ mod tests {
 			self.pass(Vec::new());
 		}
 
-		fn press(&mut self, x: f32, y: f32) {
+		fn button(&mut self, button: egui::PointerButton, x: f32, y: f32, pressed: bool) {
 			self.pass(vec![Event::PointerButton {
 				pos: pos2(x, y),
-				button: egui::PointerButton::Primary,
-				pressed: true,
+				button,
+				pressed,
 				modifiers: Modifiers::NONE,
 			}]);
+		}
+
+		fn press(&mut self, x: f32, y: f32) {
+			self.button(egui::PointerButton::Primary, x, y, true);
 		}
 
 		fn onto_the_neighbor_toward_the_menu(&mut self) {
@@ -1029,6 +1042,21 @@ mod tests {
 		neighbors.below_open = true;
 		neighbors.press(20., 20.);
 		assert!(!neighbors.below_open);
+	}
+
+	#[test]
+	fn a_press_outside_a_menu_closes_it_unless_another_button_is_held() {
+		let mut neighbors = Neighbors::opened();
+		neighbors.press(200., 116.);
+		neighbors.move_to(60., 116.);
+		neighbors.button(egui::PointerButton::Secondary, 60., 116., true);
+		assert!(neighbors.open, "a right click during a drag out of the menu");
+
+		neighbors.button(egui::PointerButton::Secondary, 60., 116., false);
+		neighbors.button(egui::PointerButton::Primary, 60., 116., false);
+		assert!(neighbors.open);
+		neighbors.button(egui::PointerButton::Secondary, 60., 116., true);
+		assert!(!neighbors.open, "a right click alone");
 	}
 
 	#[test]

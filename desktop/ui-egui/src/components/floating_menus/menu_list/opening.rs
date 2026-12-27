@@ -34,6 +34,13 @@ impl SearchResults {
 }
 
 pub(super) fn take_search_reply(props: &MenuListProps, levels: &mut [MenuLevel]) {
+	// A search that was cleared shows every entry again before any keys act on what's shown
+	for level in levels.iter_mut().filter(|level| level.search.trim().is_empty() && !level.shown_search.is_empty()) {
+		level.requested = None;
+		level.shown_search.clear();
+		level.results = Default::default();
+	}
+
 	let Some(reply) = props.search_reply.filter(|reply| Some(reply.widget_id) == props.widget_id) else {
 		return;
 	};

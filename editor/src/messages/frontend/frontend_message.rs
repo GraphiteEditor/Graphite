@@ -146,6 +146,8 @@ pub enum FrontendMessage {
 	UpdateGradientStopColorPickerPosition {
 		color: SRGBA8, // TODO: Color (without `none`) -> Color (with `none`)
 		position: (f64, f64),
+		/// Whether this opens the color picker, rather than keeping an open one up to date.
+		opening: bool,
 	},
 	/// The Rust color picker handler picked a new color/gradient. The frontend `<ColorPicker />` forwards this as its `colorOrGradient` event.
 	ColorPickerColorChanged {

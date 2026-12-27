@@ -1,8 +1,8 @@
 use super::state::RangeSliderClickDragState;
 use super::style::NumberInputStyle;
-use super::{Instance, NumberInputEvent};
+use super::{Instance, NumberInputEvent, consume_escape};
 use crate::utility_functions::numbers::math_round;
-use egui::{Id, Key, Modifiers, PointerButton, Rect, Sense, Ui, Vec2, pos2};
+use egui::{Id, PointerButton, Rect, Sense, Ui, Vec2, pos2};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{NumberInput as Props, NumberInputMode};
 
 fn sanitized_slider_value(props: &Props, value: f64) -> f64 {
@@ -133,7 +133,7 @@ impl Instance<'_> {
 		let slider_state = self.state.range_slider_click_drag_state;
 		if matches!(slider_state, RangeSliderClickDragState::Deciding | RangeSliderClickDragState::Dragging) {
 			let right_click = if slider_state == RangeSliderClickDragState::Dragging { secondary_down } else { secondary_pressed };
-			if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) || right_click {
+			if consume_escape(ui) || right_click {
 				self.slider_abort();
 			}
 		}

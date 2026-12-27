@@ -84,7 +84,10 @@ pub(crate) fn content_size(ui: &Ui, id: Id) -> Vec2 {
 pub(crate) fn show(ui: &Ui, cx: &mut Cx, id: Id, spawner: Rect, props: &ColorPickerProps, open: &mut bool) -> Vec<ColorPickerEvent> {
 	handle_open_change(ui, cx, id, props, *open);
 
+	// Another picker may have opened, which takes over from this one
 	if cx.stores.color_picker.owner != Some(id) {
+		*open = false;
+		handle_open_change(ui, cx, id, props, false);
 		return Vec::new();
 	}
 	keep_mounted(ui, id, Mount);

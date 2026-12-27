@@ -20,6 +20,8 @@ enum KeyInput<'a> {
 
 impl<'a> Menu<'a> {
 	pub(super) fn key_input(&mut self, ctx: &Context) {
+		editor::frame(ctx, |frame| frame.menu_takes_keys = true);
+
 		let (any_keys, modifiers) = ctx.input(|input| (input.events.iter().any(|event| matches!(event, Event::Key { pressed: true, .. } | Event::Text(_))), input.modifiers));
 		if !any_keys {
 			return;
@@ -95,14 +97,16 @@ impl<'a> Menu<'a> {
 
 	fn handle_key(&mut self, index: usize, input: &KeyInput) -> KeyOutcome {
 		let submenu = index > 0;
-		let search_focused = self.search_focused(index);
+		let search_box_focused = self.search_focused(index);
+		// An empty search box leaves the keys that would move or edit within its text to the menu
+		let search_focused = search_box_focused && !self.state.levels[index].search.is_empty();
 		let start = self.keyboard_start(index);
 		let start_opening_submenu = start.filter(|entry| !entry.disabled && has_children(entry));
 
 		let (key, modifiers) = match input {
 			KeyInput::Key(key, modifiers) => (*key, *modifiers),
 			KeyInput::Text(" ", modifiers) if !search_focused && !modifiers.alt => return self.confirm(index, start, start_opening_submenu),
-			KeyInput::Text(text, modifiers) => return self.type_into_search(index, text, *modifiers, search_focused),
+			KeyInput::Text(text, modifiers) => return self.type_into_search(index, text, *modifiers, search_box_focused),
 		};
 
 		if modifiers.ctrl || modifiers.command || modifiers.mac_cmd || modifiers.alt {

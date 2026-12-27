@@ -244,6 +244,7 @@ impl<'a> FieldInput<'a> {
 		}
 		if let Some(text) = props.set_text {
 			state.text = text.to_string();
+			put_caret_at_end(ui, edit_id, &state.text);
 		}
 
 		let (mut cancel, mut commit) = (false, false);
@@ -403,6 +404,13 @@ pub(crate) fn style_text_edit(ui: &mut Ui, edit_id: Id, text_color: Color32) {
 	visuals.selection.bg_fill = style.selection;
 	visuals.selection.stroke = Stroke::new(1., text_color);
 	visuals.text_cursor.stroke = if selecting { Stroke::NONE } else { style.caret };
+}
+
+fn put_caret_at_end(ui: &Ui, edit_id: Id, text: &str) {
+	let mut edit_state = TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
+	let end = CCursorRange::select_all_str(text).primary;
+	edit_state.cursor.set_char_range(Some(CCursorRange::one(end)));
+	TextEdit::store_state(ui.ctx(), edit_id, edit_state);
 }
 
 pub(crate) fn select_all_text(ui: &Ui, edit_id: Id, text: &str) {

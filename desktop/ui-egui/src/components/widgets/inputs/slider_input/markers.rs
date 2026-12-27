@@ -1,5 +1,5 @@
 use graphene_std::vector::style::GradientInterpolation;
-use graphite_editor::messages::layout::utility_types::widgets::input_widgets::SliderMarker;
+use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{MarkerOverlap, SliderMarker};
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,6 +23,8 @@ pub(super) struct Marker {
 	pub(super) dashed_to_next: bool,
 	#[serde(rename = "betweenNeighbors")]
 	pub(super) between_neighbors: bool,
+	#[serde(rename = "overlapNext")]
+	pub(super) overlap_next: MarkerOverlap,
 }
 
 pub(super) fn read_markers(markers: &[SliderMarker]) -> Vec<Marker> {
@@ -88,6 +90,16 @@ pub(super) fn marker_spans(markers: &[Marker], allow_wrap: bool, linked: impl Fn
 		}
 	}
 
+	spans
+}
+
+/// The spans of the dashed links between markers, leaving out a link whose markers have overlapped past each other.
+pub(super) fn dashed_spans(markers: &[Marker], allow_wrap: bool) -> Vec<Span> {
+	let mut spans = marker_spans(markers, allow_wrap, |marker| marker.dashed_to_next);
+	spans.retain(|span| {
+		let (marker, next) = (&markers[span.index], &markers[span.index + 1]);
+		marker.overlap_next == MarkerOverlap::Never || next.position >= marker.position
+	});
 	spans
 }
 

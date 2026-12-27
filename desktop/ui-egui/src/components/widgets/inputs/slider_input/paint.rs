@@ -52,7 +52,7 @@ impl Instance<'_> {
 	pub(super) fn paint(&self, ui: &Ui, id: Id, pointer: Option<Pos2>, hit: Option<Hit>, hovered: bool) {
 		let (frame, state) = (&self.frame, &self.state);
 		let props = frame.props;
-		let painter = ui.painter().with_clip_rect(frame.rect);
+		let painter = ui.painter().with_clip_rect(frame.rect.expand(HALO_MARGIN));
 
 		frame.paint_strip(&painter, id, hovered);
 

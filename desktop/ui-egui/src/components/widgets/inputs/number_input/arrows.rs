@@ -1,9 +1,9 @@
 use super::style::NumberInputStyle;
-use super::{IncrementDirection, Instance, NumberInputEvent};
+use super::{IncrementDirection, Instance, NumberInputEvent, consume_escape};
 use crate::components::layout::atoms;
 use crate::managers::input::{PRESS_REPEAT_DELAY, PRESS_REPEAT_INTERVAL};
 use crate::utility_functions::decimal::{parse_decimal, step_digit};
-use egui::{Atom, ContainerAtom, Id, IdSalt, Key, Modifiers, PointerButton, Rect, Sense, TextWrapMode, Ui, vec2};
+use egui::{Atom, ContainerAtom, Id, IdSalt, PointerButton, Rect, Sense, TextWrapMode, Ui, vec2};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::NumberInputIncrementBehavior;
 use std::time::Duration;
 
@@ -81,7 +81,7 @@ impl Instance<'_> {
 		let time = ui.input(|input| input.time);
 
 		if let Some(direction) = self.state.pressing_arrow {
-			let escape = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+			let escape = consume_escape(ui);
 			let right_click = ui.input(|input| input.pointer.button_pressed(PointerButton::Secondary));
 			let area = arrow_rect(ui, rect, &self.arrow_style(ui, direction, false));
 			let pointer_inside = ui.input(|input| input.pointer.latest_pos()).is_some_and(|position| area.contains(position));

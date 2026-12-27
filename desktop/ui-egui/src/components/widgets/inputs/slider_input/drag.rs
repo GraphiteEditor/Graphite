@@ -5,6 +5,8 @@ use egui::{Context, Pos2};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::SliderInputUpdate;
 
 const DUPLICATE_POSITION_EPSILON: f64 = 1e-6;
+/// How far a position may drift by being turned into the editor's value and back.
+const ROUND_TRIP_EPSILON: f64 = 1e-9;
 const REPLY_TIMEOUT: f64 = 0.1;
 
 impl Instance<'_> {
@@ -106,7 +108,8 @@ impl Instance<'_> {
 	}
 
 	fn emit_move(&mut self, index: usize, position: f64) {
-		if self.frame.markers.get(index).is_none_or(|marker| marker.position != position) {
+		// The editor doesn't reply to a position it already has, so sending it would only hold up the moves after it
+		if self.frame.markers.get(index).is_none_or(|marker| (marker.position - position).abs() > ROUND_TRIP_EPSILON) {
 			self.emit(SliderInputUpdate::MoveMarker { index: index as u32, position });
 		}
 	}
@@ -206,5 +209,46 @@ impl Instance<'_> {
 			self.state.drag_is_midpoint = false;
 		}
 		self.outgoing.push(SliderInputEvent::Dragging(false));
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::super::frame::Frame;
+	use super::super::state::State;
+	use super::super::style::layout_style;
+	use super::super::tests::marker;
+	use super::*;
+	use egui::Rect;
+	use graphite_editor::messages::layout::utility_types::widgets::input_widgets::SliderInput as Props;
+
+	#[test]
+	fn a_marker_is_moved_unless_it_is_already_there_up_to_rounding() {
+		let props = Props::default();
+		let markers = [marker(0.1 + 0.2)];
+		let mut instance = Instance {
+			frame: Frame {
+				props: &props,
+				style: &layout_style(&props),
+				markers: &markers,
+				rect: Rect::NOTHING,
+				strip: Rect::NOTHING,
+				lane: Rect::NOTHING,
+				strips: Vec::new(),
+				dashes: Vec::new(),
+				midpoints: Vec::new(),
+				time: 0.,
+			},
+			state: State::default(),
+			outgoing: Vec::new(),
+		};
+		instance.emit_move(0, 0.3);
+		assert!(instance.outgoing.is_empty());
+
+		instance.emit_move(0, 0.301);
+		assert!(matches!(
+			instance.outgoing[..],
+			[SliderInputEvent::StartHistoryTransaction, SliderInputEvent::Update(SliderInputUpdate::MoveMarker { index: 0, .. })]
+		));
 	}
 }

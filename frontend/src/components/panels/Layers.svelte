@@ -19,6 +19,10 @@
 	import { operatingSystem } from "/src/utility-functions/platform";
 	import type { EditorWrapper, LayerPanelChainInsertion, LayerPanelChainNode, LayerPanelEntry, LayerStructureEntry } from "/wrapper/pkg/graphite_wasm_wrapper";
 
+	// Matches the one in egui's `cursor.rs`
+	const CLIP_CURSOR_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" width="20" height="20"><path fill="black" stroke="black" stroke-width="2" stroke-linejoin="round" d="M3,14H11V17H3zM14,3V5H9C8.4,5,8,5.4,8,6V8H11L7,12L3,8H6V6C6,4.3,7.3,3,9,3z" /><path fill="white" d="M3,14H11V17H3zM14,3V5H9C8.4,5,8,5.4,8,6V8H11L7,12L3,8H6V6C6,4.3,7.3,3,9,3z" /></svg>`;
+	const CLIP_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(CLIP_CURSOR_SVG)}") 7 12, alias`;
+
 	type LayerListingInfo = {
 		id: bigint;
 		folderIndex: number;
@@ -1171,7 +1175,7 @@
 	<LayoutRow class="list-area" classes={{ "drag-ongoing": Boolean(internalDragState?.active && draggingData) }} scrollableY={true} bind:this={listArea} on:scroll={listAreaScroll}>
 		<LayoutCol
 			class="list"
-			styles={{ cursor: layerToClipUponClick && layerToClipAltKeyPressed && layerToClipUponClick.entry?.clippable ? "alias" : "auto" }}
+			styles={{ cursor: layerToClipUponClick && layerToClipAltKeyPressed && layerToClipUponClick.entry?.clippable ? CLIP_CURSOR : "auto" }}
 			data-layer-panel
 			data-context-menu-area="LayersPanel"
 			bind:this={list}
