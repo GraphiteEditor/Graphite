@@ -162,10 +162,13 @@ impl VisitPaintableItems for Item<Graphic> {
 	}
 }
 
-impl<T: PaintableListItem> VisitPaintableItems for List<T> {
+impl<T> VisitPaintableItems for List<T>
+where
+	List<T>: PaintableList,
+{
 	fn visit_paintable_items(&mut self, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
-		for index in 0..self.len() {
-			T::visit_list_item(self, index, placement, visit);
+		for index in 0..self.item_count() {
+			self.visit_list_item(index, placement, visit);
 		}
 	}
 }
@@ -185,28 +188,42 @@ impl VisitPaintableItems for Graphic {
 	}
 }
 
-/// An element of a list whose items the paint nodes can act on one at a time, where a whole group counts as one item.
-trait PaintableListItem: Sized {
+/// A list with items the paint nodes can act on one at a time, where a whole group counts as one item.
+trait PaintableList {
+	fn item_count(&self) -> usize;
+
 	/// Calls `visit` on every vector and text item in the list's item at `index`, which is the item itself unless it's a group.
-	fn visit_list_item(list: &mut List<Self>, index: usize, placement: DAffine2, visit: &mut impl FnMut(PaintableItem));
+	fn visit_list_item(&mut self, index: usize, placement: DAffine2, visit: &mut impl FnMut(PaintableItem));
 }
 
-impl PaintableListItem for Vector {
-	fn visit_list_item(list: &mut List<Self>, index: usize, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
-		visit(PaintableItem::new(PaintableContent::VectorListItem(list, index), placement));
+impl PaintableList for List<Vector> {
+	fn item_count(&self) -> usize {
+		self.len()
+	}
+
+	fn visit_list_item(&mut self, index: usize, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
+		visit(PaintableItem::new(PaintableContent::VectorListItem(self, index), placement));
 	}
 }
 
-impl PaintableListItem for String {
-	fn visit_list_item(list: &mut List<Self>, index: usize, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
-		visit(PaintableItem::new(PaintableContent::TextListItem(list, index), placement));
+impl PaintableList for List<String> {
+	fn item_count(&self) -> usize {
+		self.len()
+	}
+
+	fn visit_list_item(&mut self, index: usize, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
+		visit(PaintableItem::new(PaintableContent::TextListItem(self, index), placement));
 	}
 }
 
-impl PaintableListItem for Graphic {
-	fn visit_list_item(list: &mut List<Self>, index: usize, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
-		let placement = placement * list.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, index);
-		let Some(graphic) = list.element_mut(index) else { return };
+impl PaintableList for List<Graphic> {
+	fn item_count(&self) -> usize {
+		self.len()
+	}
+
+	fn visit_list_item(&mut self, index: usize, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
+		let placement = placement * self.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, index);
+		let Some(graphic) = self.element_mut(index) else { return };
 		graphic.visit_paintable_items(placement, visit);
 	}
 }
@@ -339,12 +356,12 @@ pub enum VaryColorsError {
 	version(2),
 	footprint_invariant
 )]
-fn vary_fill_colors<T: PaintableListItem + Send>(
+fn vary_fill_colors<T>(
 	_: impl Ctx,
 	/// The content with items to fill individually.
 	#[implementations(List<Graphic>, List<Vector>)]
 	#[widget(ParsedWidgetOverride::Hidden)]
-	content: List<T>,
+	content: T,
 	/// The range of colors to select from.
 	#[default(Color::BLACK, Color::WHITE)]
 	#[widget(ParsedWidgetOverride::Custom = "vary_fill_colors_gradient")]
@@ -361,7 +378,10 @@ fn vary_fill_colors<T: PaintableListItem + Send>(
 	#[widget(ParsedWidgetOverride::Custom = "vary_fill_colors_repeat_every")]
 	#[hard(0..)]
 	repeat_every: Item<i64>,
-) -> Result<List<T>, VaryColorsError> {
+) -> Result<T, VaryColorsError>
+where
+	T: PaintableList + Send,
+{
 	vary_cover_colors(content, Cover::Fill, gradient, reverse, randomize, seed, repeat_every)
 }
 
@@ -373,12 +393,12 @@ fn vary_fill_colors<T: PaintableListItem + Send>(
 	path(graphene_core::vector),
 	footprint_invariant
 )]
-fn vary_stroke_colors<T: PaintableListItem + Send>(
+fn vary_stroke_colors<T>(
 	_: impl Ctx,
 	/// The content with items to recolor individually.
 	#[implementations(List<Graphic>, List<Vector>)]
 	#[widget(ParsedWidgetOverride::Hidden)]
-	content: List<T>,
+	content: T,
 	/// The range of colors to select from.
 	#[default(Color::BLACK, Color::WHITE)]
 	#[widget(ParsedWidgetOverride::Custom = "vary_stroke_colors_gradient")]
@@ -395,20 +415,23 @@ fn vary_stroke_colors<T: PaintableListItem + Send>(
 	#[widget(ParsedWidgetOverride::Custom = "vary_stroke_colors_repeat_every")]
 	#[hard(0..)]
 	repeat_every: Item<i64>,
-) -> Result<List<T>, VaryColorsError> {
+) -> Result<T, VaryColorsError>
+where
+	T: PaintableList + Send,
+{
 	vary_cover_colors(content, Cover::Stroke, gradient, reverse, randomize, seed, repeat_every)
 }
 
 /// Paints the fill or stroke of each item in the list, throughout those which are groups, with its own color from along the gradient, for the Vary Fill Colors and Vary Stroke Colors nodes.
-fn vary_cover_colors<T: PaintableListItem>(
-	content: List<T>,
+fn vary_cover_colors<T: PaintableList>(
+	content: T,
 	cover: Cover,
 	gradient: Item<Gradient>,
 	reverse: Item<bool>,
 	randomize: Item<bool>,
 	seed: Item<i64>,
 	repeat_every: Item<i64>,
-) -> Result<List<T>, VaryColorsError> {
+) -> Result<T, VaryColorsError> {
 	let (reverse, randomize, seed, repeat_every) = (reverse.into_element(), randomize.into_element(), seed.into_element(), repeat_every.into_element());
 
 	if gradient.element().is_empty() {
@@ -426,12 +449,12 @@ fn vary_cover_colors<T: PaintableListItem>(
 	let evaluator = gradient.evaluator(settings);
 
 	let mut content = content;
-	let factors = spread_factors(content.len(), randomize, seed as u64, repeat_every as u64);
+	let factors = spread_factors(content.item_count(), randomize, seed as u64, repeat_every as u64);
 
 	for (index, factor) in factors.enumerate() {
 		let color_paint = Graphic::ColorList(List::new_from_element(evaluator.evaluate(factor)));
 
-		T::visit_list_item(&mut content, index, DAffine2::IDENTITY, &mut |mut item| {
+		content.visit_list_item(index, DAffine2::IDENTITY, &mut |mut item| {
 			// Restyling never adds a stroke, so an item without one is passed over
 			if cover == Cover::Stroke && !item.appearance().is_some_and(|appearance| appearance.has_cover(Cover::Stroke)) {
 				return;
