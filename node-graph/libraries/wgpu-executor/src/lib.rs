@@ -1,6 +1,7 @@
 mod buffer;
 mod context;
 mod deferred_svg_images;
+mod overlay_contrast;
 mod pipeline;
 mod raster_readback;
 mod texture_cache;
@@ -10,13 +11,14 @@ mod vello_effects;
 mod vello_generators;
 mod vello_render;
 
+use crate::overlay_contrast::OverlayContrast;
 use crate::texture_cache::TextureCache;
 use crate::vello_render::VelloRenderer;
 pub use crate::vello_render::{MAX_LAYER_RENDER_SIZE, VelloCanvas};
 use glam::{DAffine2, UVec2};
 use graphene_application_io::{ApplicationIo, EditorApi};
 use std::sync::Arc;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use wgpu::util::DeviceExt;
 
 pub use buffer::Buffer;
@@ -58,6 +60,8 @@ pub struct WgpuExecutorInner {
 	vello_renderer: VelloRenderer,
 	/// The canvas the node graph renders documents on.
 	document_canvas: Mutex<VelloCanvas>,
+	/// The pass [`WgpuExecutor::draw_contrasting_marks`] runs, made when first used.
+	overlay_contrast: OnceLock<OverlayContrast>,
 }
 
 impl std::fmt::Debug for WgpuExecutor {
@@ -110,6 +114,13 @@ impl WgpuExecutor {
 		self.inner.vello_renderer.render_scene(self, canvas, scene, &texture);
 
 		texture
+	}
+
+	/// A copy of `artwork` drawn over by `marks`, each of their pixels in the color contrasting with what's beneath it, so they show over any color.
+	/// That color is the inverse of what's beneath, with each channel moved to half its range from there where the inverse lies nearer. Over nothing it's white.
+	pub fn draw_contrasting_marks(&self, artwork: Option<&Texture>, marks: &Texture) -> Texture {
+		let pass = self.inner.overlay_contrast.get_or_init(|| OverlayContrast::new(&self.context().device));
+		pass.run(self, artwork, marks)
 	}
 
 	/// Reads a texture's pixels back to the CPU, as tightly packed rows of the bytes its format stores, waiting on the GPU.
@@ -226,6 +237,7 @@ impl WgpuExecutor {
 				texture_cache: texture_cache.into(),
 				vello_renderer,
 				document_canvas: Mutex::default(),
+				overlay_contrast: OnceLock::new(),
 			}),
 		})
 	}

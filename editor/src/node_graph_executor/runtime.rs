@@ -91,6 +91,8 @@ pub struct NodeRuntime {
 	overlays_stale: bool,
 	overlays_canvas: VelloCanvas,
 	overlays_texture: Option<Texture>,
+	/// The overlays' marks to be drawn in the colors contrasting with the artwork, given by their coverage.
+	contrasting_overlays_texture: Option<Texture>,
 	overlays_redrawn: bool,
 
 	graph_ui_scene: GraphUiScene,
@@ -233,6 +235,7 @@ impl NodeRuntime {
 			overlays_stale: false,
 			overlays_canvas: VelloCanvas::default(),
 			overlays_texture: None,
+			contrasting_overlays_texture: None,
 			overlays_redrawn: false,
 
 			graph_ui_scene: GraphUiScene::default(),
@@ -440,13 +443,17 @@ impl NodeRuntime {
 		self.overlays_redrawn = true;
 		if request.graph_ui_config.is_some() {
 			self.overlays_texture = None;
+			self.contrasting_overlays_texture = None;
 			return;
 		}
 
 		let Some(overlays) = &self.overlays else { return };
 		let executor = self.editor_api.application_io.as_ref().and_then(|application_io| application_io.gpu_executor());
 		if let Some(executor) = executor {
-			self.overlays_texture = Some(executor.render_vello_scene_on_canvas(&mut self.overlays_canvas, overlays.render(&self.rendered_layers)));
+			let scenes = overlays.render(&self.rendered_layers);
+
+			self.overlays_texture = Some(executor.render_vello_scene_on_canvas(&mut self.overlays_canvas, scenes.scene));
+			self.contrasting_overlays_texture = scenes.contrasting_scene.map(|scene| executor.render_vello_scene_on_canvas(&mut self.overlays_canvas, scene));
 		}
 	}
 
@@ -515,10 +522,15 @@ impl NodeRuntime {
 		let executor = self.editor_api.application_io.as_ref().and_then(|application_io| application_io.gpu_executor())?;
 
 		let artwork = self.viewport_artwork.as_ref().map(|artwork| &artwork.displayed);
-		let frame = match (artwork, self.graph_ui_texture.as_ref(), self.overlays_texture.as_ref()) {
-			(None, None, None) => return None,
-			(Some(frame), None, None) | (None, Some(frame), None) | (None, None, Some(frame)) => frame.clone(),
-			(artwork, graph_ui, overlays) => {
+
+		// The contrasting marks are drawn into a copy of the artwork, or by themselves when that isn't a texture to read
+		let marked = self.contrasting_overlays_texture.as_ref().map(|marks| executor.draw_contrasting_marks(artwork, marks));
+		let (artwork, marks_alone) = if artwork.is_some() { (marked.as_ref().or(artwork), None) } else { (None, marked.as_ref()) };
+
+		let frame = match (artwork, self.graph_ui_texture.as_ref(), self.overlays_texture.as_ref(), marks_alone) {
+			(None, None, None, _) => return None,
+			(Some(frame), None, None, _) | (None, Some(frame), None, _) | (None, None, Some(frame), None) => frame.clone(),
+			(artwork, graph_ui, overlays, marks_alone) => {
 				// The node graph is drawn at the viewport's size, which artwork from before a resize doesn't have
 				let base = graph_ui.or(artwork).or(overlays)?;
 				let (width, height) = (base.width(), base.height());
@@ -528,9 +540,10 @@ impl NodeRuntime {
 				for layer in [artwork, graph_ui].into_iter().flatten() {
 					scene.draw_texture(layer.clone(), ImageSampler::new(), kurbo::Affine::IDENTITY);
 				}
-				if let Some(overlays) = overlays {
-					let overlays_to_frame = kurbo::Affine::scale_non_uniform(width as f64 / overlays.width() as f64, height as f64 / overlays.height() as f64);
-					scene.draw_texture(overlays.clone(), ImageSampler::new(), overlays_to_frame);
+				let overlays_to_frame = |overlays: &Texture| kurbo::Affine::scale_non_uniform(width as f64 / overlays.width() as f64, height as f64 / overlays.height() as f64);
+
+				for overlays in [marks_alone, overlays].into_iter().flatten() {
+					scene.draw_texture(overlays.clone(), ImageSampler::new(), overlays_to_frame(overlays));
 				}
 
 				executor.render_vello_scene_on_canvas(&mut self.overlays_canvas, scene)

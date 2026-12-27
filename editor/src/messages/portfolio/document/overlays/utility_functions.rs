@@ -1,16 +1,17 @@
-use super::utility_types::{DrawHandles, OverlayContext, Pivot};
+use super::utility_types::{DrawHandles, LayerVectorSource, OverlayContext, Pivot, TurnedAnchor};
 use crate::consts::{
-	COLOR_OVERLAY_BLUE, COLOR_OVERLAY_BLUE_50, COLOR_OVERLAY_MAGENTA, CURVATURE_COMB_MAX_TEETH_PER_SEGMENT, CURVATURE_COMB_MAX_TOOTH_LENGTH, CURVATURE_COMB_TOOTH_SPACING, HIDE_HANDLE_DISTANCE,
-	INDEX_LABEL_GAP, PATH_DIRECTION_ARC_LENGTH_ACCURACY, PATH_DIRECTION_ARROW_SPACING, PATH_DIRECTION_CHEVRON_SIZE, PATH_DIRECTION_HARPOON_OFFSET, PATH_END_MARKER_DISTANCE, PATH_END_MARKER_SIZE,
-	PATH_FLOW_JOIN_TICK_LENGTH, PATH_FLOW_JOIN_TICK_THICKNESS, PATH_INDEX_LABEL_OFFSET, PATH_MARKERS_MIN_LENGTH, POINT_INDEX_LABEL_OFFSET,
+	COLOR_OVERLAY_BLUE, COLOR_OVERLAY_BLUE_50, COLOR_OVERLAY_MAGENTA, COLOR_OVERLAY_WHITE, CURVATURE_COMB_MAX_TEETH_PER_SEGMENT, CURVATURE_COMB_MAX_TOOTH_LENGTH, CURVATURE_COMB_TOOTH_SPACING,
+	HIDE_HANDLE_DISTANCE, INDEX_LABEL_GAP, PATH_DIRECTION_ARC_LENGTH_ACCURACY, PATH_DIRECTION_ARROW_SPACING, PATH_DIRECTION_CHEVRON_SIZE, PATH_DIRECTION_HARPOON_OFFSET, PATH_END_MARKER_DISTANCE,
+	PATH_END_MARKER_SIZE, PATH_FLOW_JOIN_TICK_LENGTH, PATH_FLOW_JOIN_TICK_THICKNESS, PATH_INDEX_LABEL_OFFSET, PATH_MARKERS_MIN_LENGTH, POINT_INDEX_LABEL_OFFSET,
 };
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
-use crate::messages::portfolio::document::utility_types::network_interface::NodeNetworkInterface;
+use crate::messages::portfolio::document::utility_types::network_interface::{NodeNetworkInterface, vector_outline_targets};
 pub use crate::messages::portfolio::document::utility_types::text_metrics::text_width;
 use crate::messages::tool::common_functionality::shape_editor::{SelectedLayerState, ShapeState};
 use crate::messages::tool::tool_messages::tool_prelude::DocumentMessageHandler;
 use glam::{DAffine2, DVec2};
 use graphene_std::vector::algorithms::util::pathseg_tangent;
+use graphene_std::vector::click_target::ClickTargetType;
 use graphene_std::vector::misc::{BezierHandles, ManipulatorPointId, PathSegPoints, dvec2_to_point, pathseg_points, point_to_dvec2, segment_to_handles};
 use graphene_std::vector::{PointId, SegmentId, VectorGeometry, curve_type_at, handle_point, segment_id_of, span_endpoints, spans};
 use kurbo::{Affine, BezPath, ParamCurve, ParamCurveArclen, ParamCurveArea, ParamCurveDeriv, PathSeg, Rect, Shape};
@@ -189,6 +190,96 @@ pub fn path_overlays(document: &DocumentMessageHandler, draw_handles: DrawHandle
 			layer_path_overlays(layer, &vector, transform, &draw_handles, &selected_shape_state, document_zoom, overlay_context);
 		});
 	}
+}
+
+/// How far a wireframe goes from the artwork's colors to the contrasting ones.
+pub const WIREFRAME_OPACITY: f32 = 0.5;
+
+/// Draws just the centerlines of the layers' paths and their anchors as hollow squares, in the colors contrasting with the artwork beneath, to show that they're selected or hovered.
+/// That's every copy of a layer's paths, or for a group, the paths of all its content.
+/// Anchors are left out of groups and text, which would be crowded with them.
+pub fn layer_wireframes(document: &DocumentMessageHandler, layers: impl IntoIterator<Item = LayerNodeIdentifier>, opacity: f32, overlay_context: &mut OverlayContext) {
+	struct Wireframe {
+		/// The Path node's output, if it's drawn as the Path tool edits it.
+		source: Option<LayerVectorSource>,
+		/// The layers to otherwise draw the outlines of.
+		members: Vec<LayerNodeIdentifier>,
+		/// What to draw if the render lacks it.
+		latest: Vec<ClickTargetType>,
+		layer_to_viewport: DAffine2,
+		has_anchors: bool,
+	}
+
+	let (metadata, network_interface) = (document.metadata(), &document.network_interface);
+	let wireframe_of = |layer: LayerNodeIdentifier| {
+		// Such as the centerline of a stroke that's solidified after the Path node
+		if let Some(latest) = network_interface.path_aware_outline_targets(layer) {
+			let source = network_interface.layer_vector_source(layer);
+			return Wireframe {
+				layer_to_viewport: source.layer_to_viewport,
+				source: Some(source),
+				members: Vec::new(),
+				latest,
+				has_anchors: true,
+			};
+		}
+
+		Wireframe {
+			source: None,
+			members: std::iter::once(layer).chain(layer.descendants(metadata)).collect(),
+			latest: metadata.layer_with_free_points_outline(layer).collect(),
+			layer_to_viewport: metadata.transform_to_viewport(layer),
+			has_anchors: metadata.layer_vector_data.contains_key(&layer) && !metadata.is_text_layer(layer) && !layer.has_children(metadata),
+		}
+	};
+	let wireframes: Vec<_> = layers.into_iter().map(wireframe_of).collect();
+	if wireframes.is_empty() {
+		return;
+	}
+
+	let display_anchors = overlay_context.visibility_settings.anchors();
+	overlay_context.contrasting(opacity, |overlay_context| {
+		overlay_context.with_rendered_layers(move |overlay_context, rendered| {
+			let mut anchors = Vec::new();
+			let mut paths = Vec::new();
+
+			for wireframe in &wireframes {
+				let from_path_node = wireframe.source.and_then(|source| rendered.vector(source));
+				let from_path_node = from_path_node.map(|(vector, to_viewport)| vec![(vector_outline_targets(&vector), to_viewport)]);
+				let from_layers = || {
+					let members = wireframe.members.iter().map(|&member| {
+						let (to_viewport, targets) = rendered.layer(member)?;
+						Some((targets.iter().map(|target| target.target_type()).collect(), to_viewport))
+					});
+					members.collect::<Option<Vec<_>>>().filter(|members| !members.is_empty())
+				};
+				let drawn = from_path_node.or_else(from_layers).unwrap_or_else(|| vec![(wireframe.latest.clone(), wireframe.layer_to_viewport)]);
+
+				for (targets, to_viewport) in drawn {
+					let place = TurnedAnchor::placed_by(to_viewport);
+					for target in targets {
+						match target {
+							// Points on their own have nothing else to show where they are
+							ClickTargetType::FreePoint(point) => anchors.push(place(point.position)),
+							ClickTargetType::Path(path) => {
+								if wireframe.has_anchors && display_anchors {
+									let ends = path.elements().iter().filter_map(|element| element.end_point());
+									anchors.extend(ends.map(|end| place(point_to_dvec2(end))));
+								}
+								paths.push((path, to_viewport));
+							}
+						}
+					}
+				}
+			}
+
+			overlay_context.around_hollow_anchors(anchors, |overlay_context| {
+				for (path, to_viewport) in &paths {
+					overlay_context.stroke_path(path, *to_viewport, COLOR_OVERLAY_WHITE);
+				}
+			});
+		});
+	});
 }
 
 fn layer_path_overlays(
