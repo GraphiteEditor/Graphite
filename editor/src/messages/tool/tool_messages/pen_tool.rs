@@ -42,7 +42,7 @@ pub struct PenOptions {
 impl Default for PenOptions {
 	fn default() -> Self {
 		Self {
-			drawing: DrawingToolState::new(true),
+			drawing: DrawingToolState::new(false),
 			pen_overlay_mode: PenOverlayMode::FrontierHandles,
 		}
 	}
@@ -276,7 +276,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for PenT
 
 		if matches!(&message, ToolMessage::Pen(PenToolMessage::SelectionChanged))
 			&& self.fsm_state == PenToolFsmState::Ready
-			&& sync_drawing_state(&mut self.options.drawing, true, true, context.global_tool_data, context.document)
+			&& sync_drawing_state(&mut self.options.drawing, false, true, context.global_tool_data, context.document)
 		{
 			self.send_layout(responses, LayoutTarget::ToolOptions);
 		}
@@ -4372,6 +4372,9 @@ mod test_pen_tool {
 
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
+		editor.select_tool(ToolType::Pen).await;
+		let options = super::PenOptionsUpdate::FillEnabled(true);
+		editor.handle_message(super::PenToolMessage::UpdateOptions { options }).await;
 		click_pen(&mut editor, A).await;
 		click_pen(&mut editor, B).await;
 		editor.press(Key::Escape, ModifierKeys::empty()).await;
