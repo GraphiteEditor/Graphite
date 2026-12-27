@@ -48,12 +48,12 @@
 	<button style:--outline-amount={outlineFactor} on:click={() => (open = true)} data-floating-menu-spawner>
 		{#if swatchSamples.length > 0}
 			<svg class="swatch" xmlns="http://www.w3.org/2000/svg">
-				<linearGradient id={gradientId} x1="0" y1="0" x2="1" y2="0">
+				<linearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="100%" y2="0">
 					{#each swatchSamples as sample}
 						<stop offset={sample.position} stop-color={sample.color} stop-opacity={sample.alpha} />
 					{/each}
 				</linearGradient>
-				<rect width="100%" height="100%" fill={`url(#${gradientId})`} />
+				<rect height="100%" fill={`url(#${gradientId})`} />
 			</svg>
 		{/if}
 	</button>
@@ -96,11 +96,19 @@
 			position: relative;
 
 			> .swatch {
+				--end-cap-width: 4px;
 				position: absolute;
 				top: 0;
-				left: 0;
-				width: 100%;
+				left: var(--end-cap-width);
+				width: calc(100% - 2 * var(--end-cap-width));
 				height: 100%;
+				overflow: visible;
+
+				// Reaches past both ends of the gradient, which pads with the solid colors it starts and ends on
+				rect {
+					x: calc(-1 * var(--end-cap-width));
+					width: calc(100% + 2 * var(--end-cap-width));
+				}
 			}
 
 			.text-label {

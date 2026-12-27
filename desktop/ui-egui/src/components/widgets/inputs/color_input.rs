@@ -6,7 +6,9 @@ use crate::components::widgets::widget_span;
 use crate::stores::color_picker::ColorPickerEvent;
 use crate::stores::tooltip::TooltipContent;
 use crate::theme::{self, *};
-use crate::utility_functions::colors::{contrasting_outline_factor, fill_choice_color, fill_choice_gradient, gradient_stops, paint_color_none, paint_gradient_stops, paint_transparent_checkered};
+use crate::utility_functions::colors::{
+	GradientStop, contrasting_outline_factor, fill_choice_color, fill_choice_gradient, gradient_stops, paint_color_none, paint_gradient_stops, paint_transparent_checkered,
+};
 use egui::class::{Classes, HasClasses};
 use egui::emath::GuiRounding;
 use egui::widget_style::{StyleArgs, WidgetState, WidgetStyle};
@@ -16,6 +18,8 @@ use graphene_std::vector::style::FillChoice;
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::ColorInput as Props;
 
 const MIN_WIDTH: f32 = 80.;
+/// The solid colors that a gradient starts and ends on are shown across this much of either end.
+const END_CAP_WIDTH: f32 = 4.;
 
 const DISABLED: &str = "disabled";
 const NONE: &str = "none";
@@ -29,6 +33,7 @@ pub(crate) struct ColorInputStyle {
 	pub backdrop: Color32,
 	pub outline: Stroke,
 	pub none_image_height: f32,
+	pub end_cap_width: f32,
 	pub veil: Color32,
 	pub dash: Frame,
 	pub dash_size: Vec2,
@@ -46,6 +51,7 @@ pub(crate) fn style(args: &StyleArgs<'_>) -> ColorInputStyle {
 		backdrop: COLOR_3_DARKGRAY,
 		outline: Stroke::new(1., COLOR_5_DULLGRAY),
 		none_image_height: 24.,
+		end_cap_width: END_CAP_WIDTH,
 		veil: if veiled { with_alpha(COLOR_4_DIMGRAY, 0.5) } else { Color32::TRANSPARENT },
 		dash: Frame::new().fill(COLOR_8_UPPERGRAY).corner_radius(1),
 		dash_size: vec2(8., 2.),
@@ -71,6 +77,12 @@ fn container<'a>(props: &Props, style: &ColorInputStyle) -> ContainerAtom<'a> {
 		container.push_right(Atom::container(ContainerAtom::new(()).frame(style.dash).min_size(style.dash_size)));
 	}
 	container
+}
+
+/// The stops as positioned along the whole swatch, when their gradient only spans what's between its end caps.
+fn between_end_caps(stops: Vec<GradientStop>, width: f32, end_cap_width: f32) -> Vec<GradientStop> {
+	let position = |stop: &GradientStop| (end_cap_width + stop.position * (width - 2. * end_cap_width)) / width;
+	stops.into_iter().map(|stop| GradientStop { position: position(&stop), ..stop }).collect()
 }
 
 pub(crate) fn flex(ui: &Ui, props: &Props) -> FlexItem {
@@ -162,7 +174,8 @@ fn paint(ui: &Ui, rect: Rect, props: &Props, value: &FillChoice<SRGBA8>, state: 
 	}
 
 	if !props.swatch_samples.is_empty() {
-		paint_gradient_stops(painter, swatch, style.radius, &gradient_stops(&props.swatch_samples));
+		let stops = between_end_caps(gradient_stops(&props.swatch_samples), swatch.width(), style.end_cap_width);
+		paint_gradient_stops(painter, swatch, style.radius, &stops);
 	}
 
 	if outlined {
