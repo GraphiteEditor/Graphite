@@ -33,12 +33,15 @@ pub(crate) enum Color {
 pub(crate) struct Look {
 	pub width: Width,
 	pub color: Color,
+	/// The length left clear below a vertical bar, for the grip in the corner of an area that can be resized.
+	pub clear_below: f32,
 }
 
 impl Look {
 	pub(crate) const SCROLLABLE: Self = Self {
 		width: Width::Thin,
 		color: Color::Dimgray,
+		clear_below: 0.,
 	};
 
 	pub(crate) fn thickness(self, ui: &Ui) -> f32 {
@@ -422,7 +425,11 @@ impl Shown {
 		} else {
 			Rect::from_min_max(client.right_top(), client.max + vec2(thickness, 0.))
 		};
-		Scrollbar::new(look, axis, rect, self.content[axis], self.offset[axis])
+		let mut bar = Scrollbar::new(look, axis, rect, self.content[axis], self.offset[axis])?;
+		if axis == 1 {
+			bar.rect.max.y -= look.clear_below;
+		}
+		Some(bar)
 	}
 
 	/// The offset that a browser scrolls to from the given one by a key, if the key scrolls.

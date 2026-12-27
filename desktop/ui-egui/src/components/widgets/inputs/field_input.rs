@@ -317,8 +317,8 @@ impl<'a> FieldInput<'a> {
 			show_textarea(ui, id, text_rect.shrink2(vec2(0., margin)), &props, &mut state, &style);
 			if !props.fills_panel {
 				paint_resize_grip(ui, rect, style.resize_grip);
+				drag_resize_grip(ui, id, rect, state.editing);
 			}
-			drag_resize_grip(ui, id, rect, state.editing);
 		} else if state.editing || (!props.keeps_press && !props.disabled) {
 			let centered = props.centered && !state.editing;
 			let align = if centered { Align2::CENTER_CENTER } else { Align2::LEFT_CENTER };
@@ -512,7 +512,11 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 		words::pass_decimal_points(&area_ui, edit_id, &state.text);
 	}
 	let scroll_area = |scroll: ScrollArea| scroll.auto_shrink(false).min_scrolled_height(0.).max_height(area.height());
-	scrollbar::show_area(&mut area_ui, id.with("scroll"), Look::SCROLLABLE, [false, true], scroll_area, |ui| {
+	let look = Look {
+		clear_below: if props.fills_panel { 0. } else { RESIZE_GRIP_SIZE },
+		..Look::SCROLLABLE
+	};
+	scrollbar::show_area(&mut area_ui, id.with("scroll"), look, [false, true], scroll_area, |ui| {
 		let width = ui.available_width();
 		let focused_before = ui.memory(|memory| memory.focused());
 		let mut read_only;
