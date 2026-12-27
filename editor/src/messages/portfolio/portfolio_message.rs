@@ -43,6 +43,10 @@ pub enum PortfolioMessage {
 	AutoSaveDocument {
 		document_id: DocumentId,
 	},
+	/// Autosaves the document as the page unloads, unless nothing would change in storage. Chrome never frees a page that's still writing a file then.
+	AutoSaveDocumentBeforeUnload {
+		document_id: DocumentId,
+	},
 	/// Cancels the work in progress of the active document's node at this full path from the root network.
 	CancelNodeWork {
 		node_path: Vec<graphene_std::uuid::NodeId>,

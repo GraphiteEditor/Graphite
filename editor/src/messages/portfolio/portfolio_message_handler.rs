@@ -16,8 +16,8 @@ use crate::messages::portfolio::document::DocumentMessageContext;
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::graph_ui;
 use crate::messages::portfolio::document_storage_io::{
-	DocumentStoreHandle, attach_container, close_stored_document, copy_guest_storage, list_stored_documents, load_legacy_document, load_stored_document, mark_stored_document_removed,
-	open_document_file, open_guest_storage, open_takeover_container, remove_stored_document, remove_undecoded_document, wait_for_held_document, write_document_contents,
+	DocumentContents, DocumentStoreHandle, attach_container, close_stored_document, copy_guest_storage, list_stored_documents, load_legacy_document, load_stored_document,
+	mark_stored_document_removed, open_document_file, open_guest_storage, open_takeover_container, remove_stored_document, remove_undecoded_document, wait_for_held_document,
 };
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
@@ -294,8 +294,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			}
 			PortfolioMessage::AutoSaveAllDocuments => {
 				for document_id in self.document_ids.iter() {
-					if let Some(document) = self.documents.get(document_id)
-						&& !document.is_auto_saved()
+					if let Some(document) = self.documents.get_mut(document_id)
+						&& document.with_current_state(|document| !document.is_auto_saved() || document.has_unsaved_view_settled())
 					{
 						responses.add(PortfolioMessage::AutoSaveDocument { document_id: *document_id });
 					}
@@ -303,22 +303,32 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 				responses.add(PortfolioMessage::GarbageCollectResources);
 			}
-			PortfolioMessage::AutoSaveDocument { document_id } => {
+			message @ (PortfolioMessage::AutoSaveDocument { document_id } | PortfolioMessage::AutoSaveDocumentBeforeUnload { document_id }) => {
 				let Some(document) = self.documents.get_mut(&document_id) else { return };
 				let Some(container) = document.container.clone() else { return };
 
-				document.with_current_state(|document| match write_document_contents(&container, document) {
-					Ok(()) => {
-						document.commit_storage_snapshot(&resource_storage.resources_mut());
-						document.set_auto_save_state(true);
+				let is_unloading = matches!(message, PortfolioMessage::AutoSaveDocumentBeforeUnload { .. });
+				document.with_current_state(|document| {
+					let contents = DocumentContents::of(document);
+					let contents_hash = contents.content_hash();
+					if is_unloading && document.is_stored_as(contents_hash) {
+						return;
 					}
-					Err(error) => {
-						document.set_auto_save_state(false);
-						log::error!("Autosave of {document_id:?} failed: {error}");
-						responses.add(DialogMessage::DisplayDialogError {
-							title: "Autosave is not working".to_string(),
-							description: format!("Save your documents manually to avoid losing changes.\n\n{error}"),
-						});
+
+					match contents.write(&container) {
+						Ok(()) => {
+							document.commit_storage_snapshot(&resource_storage.resources_mut());
+							document.set_auto_save_state(true);
+							document.set_auto_saved_contents(contents_hash);
+						}
+						Err(error) => {
+							document.set_auto_save_state(false);
+							log::error!("Autosave of {document_id:?} failed: {error}");
+							responses.add(DialogMessage::DisplayDialogError {
+								title: "Autosave is not working".to_string(),
+								description: format!("Save your documents manually to avoid losing changes.\n\n{error}"),
+							});
+						}
 					}
 				});
 				responses.add(PersistentStateMessage::WriteState);

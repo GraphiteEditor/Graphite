@@ -26,7 +26,9 @@ use crate::messages::portfolio::document::overlays::grid_overlays::{grid_overlay
 use crate::messages::portfolio::document::overlays::utility_types::{OverlaysType, OverlaysVisibilitySettings, Pivot};
 use crate::messages::portfolio::document::utility_types::document_metadata::{DocumentMetadata, LayerNodeIdentifier};
 use crate::messages::portfolio::document::utility_types::misc::{AlignAggregate, AlignAxis, FlipAxis, PTZ};
-use crate::messages::portfolio::document::utility_types::network_interface::{ChainInsertionPoint, ChainNodeCopy, FlowType, InputConnector, NodeTemplate, OutputConnector, ReconcileError, Reconciled};
+use crate::messages::portfolio::document::utility_types::network_interface::{
+	ChainInsertionPoint, ChainNodeCopy, FlowType, InputConnector, NavigationMetadata, NodeTemplate, OutputConnector, ReconcileError, Reconciled,
+};
 use crate::messages::portfolio::history::utility_types::LineChange;
 use crate::messages::portfolio::history::{Place, place};
 use crate::messages::portfolio::utility_types::PanelType;
@@ -90,6 +92,14 @@ pub struct SelectionParts {
 	pub chain_nodes: Vec<NodeId>,
 	/// Every other selected node, outside the content of the layers above.
 	pub other_nodes: Vec<NodeId>,
+}
+
+/// How a person has the document shown, which is stored with it but doesn't count as changing it.
+#[derive(Clone, Debug, PartialEq)]
+struct StoredView {
+	settings: std::collections::BTreeMap<String, document_graph_storage::Value>,
+	/// How the network open in the node graph is shown.
+	node_graph: Option<NavigationMetadata>,
 }
 
 #[derive(derivative::Derivative, serde::Serialize, serde::Deserialize, ExtractField)]
@@ -201,6 +211,12 @@ pub struct DocumentMessageHandler {
 	/// Hash of the document snapshot that was most recently auto-saved to the IndexedDB storage that will reopen when the editor is reloaded.
 	#[serde(skip)]
 	auto_saved_hash: Option<u64>,
+	/// Hash of all that the last autosave wrote, with node metadata included, and the view it stored. It's forgotten once anything else changes what's stored.
+	#[serde(skip)]
+	auto_saved_contents: Option<(u64, StoredView)>,
+	/// The view when an autosave was last considered.
+	#[serde(skip)]
+	last_view: Option<StoredView>,
 	/// The ID of the layer at the start of a range selection in the Layers panel.
 	/// If the user clicks or Ctrl-clicks one layer, it becomes the start of the range selection and then Shift-clicking another layer selects all layers between the start and end.
 	#[serde(skip)]
@@ -292,6 +308,8 @@ impl Default for DocumentMessageHandler {
 			save_underway: None,
 			waiting_saves: VecDeque::new(),
 			auto_saved_hash: None,
+			auto_saved_contents: None,
+			last_view: None,
 			layer_range_selection_reference: None,
 			chain_node_range_selection_reference: None,
 			layers_panel_hovered_layer: None,
@@ -426,7 +444,11 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			}
 			DocumentMessage::Resource(message) => {
 				let context = ResourceMessageContext { document_id, fonts, resource_storage };
+				let resolved = self.resources.resolved_hash();
 				self.resources.process_message(message, responses, context);
+				if self.resources.resolved_hash() != resolved {
+					self.auto_saved_contents = None;
+				}
 			}
 			DocumentMessage::AlignSelectedLayers { axis, aggregate } => {
 				let axis = match axis {
@@ -2769,6 +2791,7 @@ impl DocumentMessageHandler {
 	pub fn commit_storage_snapshot(&mut self, byte_store: &dyn graph_craft::application_io::resource::ResourceStorage) {
 		self.network_interface.settle_definitions();
 		let deltas = self.network_interface.take_deltas();
+		self.auto_saved_contents = None;
 		if self.history.storage().is_none() {
 			return;
 		}
@@ -3522,6 +3545,7 @@ impl DocumentMessageHandler {
 	/// Marks the per-person view settings as changed, so the next autosave keeps them.
 	fn view_settings_changed(&mut self) {
 		self.set_auto_save_state(false);
+		self.auto_saved_contents = None;
 	}
 
 	pub fn is_auto_saved(&self) -> bool {
@@ -3571,6 +3595,33 @@ impl DocumentMessageHandler {
 
 		self.node_graph_handler.end_wire_in_progress(&mut self.network_interface, &self.selection_network_path, responses);
 		true
+	}
+
+	/// Whether the view isn't as the last autosave stored it, and hasn't changed since this was last asked.
+	/// Writing the whole document over and over while it's being panned could make that choppy.
+	pub fn has_unsaved_view_settled(&mut self) -> bool {
+		let view = self.stored_view();
+		let is_unsaved = self.auto_saved_contents.as_ref().is_none_or(|(_, auto_saved)| *auto_saved != view);
+		let is_still = self.last_view.as_ref() == Some(&view);
+		self.last_view = Some(view);
+		is_unsaved && is_still
+	}
+
+	/// Whether the last autosave stored all of the document, given the hash of what one would write now.
+	pub fn is_stored_as(&self, contents_hash: u64) -> bool {
+		!self.network_interface.has_deltas() && self.auto_saved_contents.as_ref().is_some_and(|&(auto_saved, _)| auto_saved == contents_hash)
+	}
+
+	pub fn set_auto_saved_contents(&mut self, contents_hash: u64) {
+		self.auto_saved_contents = Some((contents_hash, self.stored_view()));
+	}
+
+	fn stored_view(&self) -> StoredView {
+		let network_metadata = self.network_interface.network_metadata(&self.breadcrumb_network_path);
+		StoredView {
+			settings: self.storage_view_settings(),
+			node_graph: network_metadata.map(|metadata| metadata.persistent_metadata.navigation_metadata.clone()),
+		}
 	}
 
 	pub fn set_auto_save_state(&mut self, is_saved: bool) {
@@ -4922,7 +4973,9 @@ impl DocumentMessageHandler {
 
 	pub fn garbage_collect_resources(&mut self) {
 		let used_resources = self.used_resources();
-		self.resources.collect_garbage(&used_resources);
+		if self.resources.collect_garbage(&used_resources) {
+			self.auto_saved_contents = None;
+		}
 	}
 
 	pub fn resource_gc_roots(&self) -> HashSet<ResourceHash> {

@@ -23,6 +23,7 @@ use document_graph_storage::{Declarations, PeerId, UserId};
 use graph_craft::application_io::resource::{DataSource, ResourceHash, ResourceStorage};
 use peer_transport::MemoryRooms;
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -110,10 +111,32 @@ pub(super) async fn list_stored_documents(store: DocumentStoreHandle) -> Message
 	PortfolioMessage::StoredDocumentsListed { document_ids, held }.into()
 }
 
-pub(super) fn write_document_contents(container: &AnyContainer, document: &DocumentMessageHandler) -> document_container::Result<()> {
-	container.write_non_blocking(legacy_path(), document.serialize_document().as_bytes())?;
-	let saved_state = if document.is_saved() { document.saved_state_hash() } else { UNSAVED.to_string() };
-	container.write_non_blocking(SAVED_STATE_PATH, saved_state.as_bytes())
+/// What an autosave writes for a document.
+#[derive(Hash)]
+pub(super) struct DocumentContents {
+	serialized: String,
+	/// Whether it's saved to a file of its own, and as what.
+	saved_state: String,
+}
+
+impl DocumentContents {
+	pub fn of(document: &DocumentMessageHandler) -> Self {
+		Self {
+			serialized: document.serialize_document(),
+			saved_state: if document.is_saved() { document.saved_state_hash() } else { UNSAVED.to_string() },
+		}
+	}
+
+	pub fn write(self, container: &AnyContainer) -> document_container::Result<()> {
+		container.write_non_blocking(legacy_path(), self.serialized.as_bytes())?;
+		container.write_non_blocking(SAVED_STATE_PATH, self.saved_state.as_bytes())
+	}
+
+	pub fn content_hash(&self) -> u64 {
+		let mut hasher = std::hash::DefaultHasher::new();
+		self.hash(&mut hasher);
+		hasher.finish()
+	}
 }
 
 pub(super) const SAVED_STATE_PATH: &str = "saved-state";
