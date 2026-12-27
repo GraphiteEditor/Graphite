@@ -33,8 +33,10 @@ fn number_text(number: f64) -> String {
 	number_to_string(number)
 }
 
+/// Removes the trailing "s" from a unit if the quantity is 1, unless it's an abbreviation like "s" or "ms" rather than a plural word.
 fn un_pluralize(unit: &str, quantity: f64) -> &str {
-	if quantity != 1. { unit } else { unit.strip_suffix('s').unwrap_or(unit) }
+	let is_word = unit.trim().len() > 3;
+	if quantity != 1. || !is_word { unit } else { unit.strip_suffix('s').unwrap_or(unit) }
 }
 
 impl Instance<'_> {
@@ -104,6 +106,13 @@ mod tests {
 		let mut props = Props::default();
 		configure(&mut props);
 		display_text(&props, Some(value))
+	}
+
+	#[test]
+	fn only_the_unit_of_one_that_is_a_plural_word_becomes_singular() {
+		let with_unit = |value: f64, unit: &str| text(value, |props| props.unit = unit.to_string());
+		assert_eq!([with_unit(1., " steps"), with_unit(2., " steps")], ["1 step", "2 steps"]);
+		assert_eq!([" s", " ms", " px", "%"].map(|unit| with_unit(1., unit)), ["1 s", "1 ms", "1 px", "1%"]);
 	}
 
 	#[test]
