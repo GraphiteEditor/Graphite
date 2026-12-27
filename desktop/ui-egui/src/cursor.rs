@@ -1,13 +1,58 @@
 use crate::Cursor;
 use crate::components::editor::{self, Editor};
 use crate::utility_functions::rasterization::rasterize_svg;
-use egui::{Context, CursorIcon as EguiCursor, Id};
+use egui::{Context, CursorIcon as EguiCursor, Id, Vec2, vec2};
 use graphite_editor::messages::frontend::utility_types::MouseCursorIcon;
 use winit::cursor::CursorIcon;
 
-const ROTATE_PATH: &str = "M10,15.8c-3.2,0-5.8-2.6-5.8-5.8S6.8,4.2,10,4.2c0.999,0,1.999,0.273,2.877,0.771L11.7,7h5.8l-2.9-5l-1.013,1.746C12.5,3.125,11.271,2.8,10,2.8C6,2.8,2.8,6,2.8,10S6,17.2,10,17.2s7.2-3.2,7.2-7.2h-1.4C15.8,13.2,13.2,15.8,10,15.8z";
-const ROTATE_SIZE: f32 = 20.;
-const ROTATE_HOTSPOT: f32 = 8.;
+/// A cursor drawn from the inside of an SVG with a view box of its size, which is 1 pixel to the unit without display scaling.
+struct Drawing {
+	name: &'static str,
+	markup: &'static str,
+	size: f32,
+	hotspot: Vec2,
+	fallback: CursorIcon,
+}
+
+const ROTATE: Drawing = Drawing {
+	name: "rotate",
+	markup: r#"<path fill="none" stroke="black" stroke-width="2" d="M10,15.8c-3.2,0-5.8-2.6-5.8-5.8S6.8,4.2,10,4.2c0.999,0,1.999,0.273,2.877,0.771L11.7,7h5.8l-2.9-5l-1.013,1.746C12.5,3.125,11.271,2.8,10,2.8C6,2.8,2.8,6,2.8,10S6,17.2,10,17.2s7.2-3.2,7.2-7.2h-1.4C15.8,13.2,13.2,15.8,10,15.8z" /><path fill="white" d="M10,15.8c-3.2,0-5.8-2.6-5.8-5.8S6.8,4.2,10,4.2c0.999,0,1.999,0.273,2.877,0.771L11.7,7h5.8l-2.9-5l-1.013,1.746C12.5,3.125,11.271,2.8,10,2.8C6,2.8,2.8,6,2.8,10S6,17.2,10,17.2s7.2-3.2,7.2-7.2h-1.4C15.8,13.2,13.2,15.8,10,15.8z" />"#,
+	size: 20.,
+	hotspot: vec2(8., 8.),
+	fallback: CursorIcon::Alias,
+};
+
+const GRAB: Drawing = Drawing {
+	name: "grab",
+	markup: r#"<path fill="black" stroke="black" stroke-width="2" stroke-linejoin="round" d="M9,20C9,18.6,7.4,17.9,6.5,16.2C5.8,14.8,4.8,13.7,3.6,12.6C2.7,11.7,3.5,10.4,4.7,10.7C6.2,11.1,7.1,12.1,7.8,13C8.3,13.6,8.7,13.2,8.5,12.3L7.2,6.6C6.9,5.1,9,4.6,9.4,6.1L10,11H11V4.6C11,3.2,13,3.2,13,4.6V10.6H14L14.3,5.2C14.4,3.9,16.1,4,16.1,5.4L15.9,11H16.9L17.7,7.7C18.1,6.4,19.7,6.8,19.5,8.2C19.1,10.6,18.7,12.4,18.3,14.6C17.9,17,16,18,16,20z" /><path fill="white" d="M9,20C9,18.6,7.4,17.9,6.5,16.2C5.8,14.8,4.8,13.7,3.6,12.6C2.7,11.7,3.5,10.4,4.7,10.7C6.2,11.1,7.1,12.1,7.8,13C8.3,13.6,8.7,13.2,8.5,12.3L7.2,6.6C6.9,5.1,9,4.6,9.4,6.1L10,11H11V4.6C11,3.2,13,3.2,13,4.6V10.6H14L14.3,5.2C14.4,3.9,16.1,4,16.1,5.4L15.9,11H16.9L17.7,7.7C18.1,6.4,19.7,6.8,19.5,8.2C19.1,10.6,18.7,12.4,18.3,14.6C17.9,17,16,18,16,20z" />"#,
+	size: 24.,
+	hotspot: vec2(12., 14.),
+	fallback: CursorIcon::Grab,
+};
+
+const GRABBING: Drawing = Drawing {
+	name: "grabbing",
+	markup: r#"<path fill="black" stroke="black" stroke-width="2" stroke-linejoin="round" d="M9,20C9,18.6,7.4,17.9,6.5,16.2C5.8,14.8,4.6,13.8,4.6,12.7C4.6,12,5.5,11.4,6.6,11C6.8,12,7.3,12.9,7.9,13.5C8.4,14,9.1,13.4,8.6,12.8C7.9,11.9,7.6,10.7,7.6,9.5C7.6,8.5,8.1,8,9,8C9.7,8,10,8.4,10,9.1V11H11V8.3C11,7.5,11.4,7.1,12.1,7.1C12.8,7.1,13.1,7.6,13.1,8.3L13,10.6H14L14.1,8.9C14.15,8.2,14.5,7.85,15.2,7.9C16,7.96,16.2,8.5,16.14,9.3L16,11.2L17,11.25L17.14,10.1C17.3,8.8,19.12,9.15,19,10.8C18.9,12.1,18.5,13.4,18.3,14.6C17.9,17,16,18,16,20z" /><path fill="white" d="M9,20C9,18.6,7.4,17.9,6.5,16.2C5.8,14.8,4.6,13.8,4.6,12.7C4.6,12,5.5,11.4,6.6,11C6.8,12,7.3,12.9,7.9,13.5C8.4,14,9.1,13.4,8.6,12.8C7.9,11.9,7.6,10.7,7.6,9.5C7.6,8.5,8.1,8,9,8C9.7,8,10,8.4,10,9.1V11H11V8.3C11,7.5,11.4,7.1,12.1,7.1C12.8,7.1,13.1,7.6,13.1,8.3L13,10.6H14L14.1,8.9C14.15,8.2,14.5,7.85,15.2,7.9C16,7.96,16.2,8.5,16.14,9.3L16,11.2L17,11.25L17.14,10.1C17.3,8.8,19.12,9.15,19,10.8C18.9,12.1,18.5,13.4,18.3,14.6C17.9,17,16,18,16,20z" />"#,
+	size: 24.,
+	hotspot: vec2(12., 14.),
+	fallback: CursorIcon::Grabbing,
+};
+
+const ZOOM_IN: Drawing = Drawing {
+	name: "zoom-in",
+	markup: r#"<path fill="none" stroke="white" stroke-width="3.25" stroke-linecap="round" d="M12.2,12.2L16.4,16.4" /><path fill="black" stroke="black" stroke-width="2" stroke-linejoin="round" d="M8,3a5,5,0,1,0,0,10a5,5,0,1,0,0-10z" /><path fill="none" stroke="black" stroke-width="2" stroke-linecap="round" d="M11.75,11.75L16.4,16.4" /><path fill="white" d="M8,3a5,5,0,1,0,0,10a5,5,0,1,0,0-10z" /><path fill="none" stroke="black" stroke-width="2" d="M5,8H11M8,5V11" />"#,
+	size: 20.,
+	hotspot: vec2(8., 8.),
+	fallback: CursorIcon::ZoomIn,
+};
+
+const ZOOM_OUT: Drawing = Drawing {
+	name: "zoom-out",
+	markup: r#"<path fill="none" stroke="white" stroke-width="3.25" stroke-linecap="round" d="M12.2,12.2L16.4,16.4" /><path fill="black" stroke="black" stroke-width="2" stroke-linejoin="round" d="M8,3a5,5,0,1,0,0,10a5,5,0,1,0,0-10z" /><path fill="none" stroke="black" stroke-width="2" stroke-linecap="round" d="M11.75,11.75L16.4,16.4" /><path fill="white" d="M8,3a5,5,0,1,0,0,10a5,5,0,1,0,0-10z" /><path fill="none" stroke="black" stroke-width="2" d="M5,8H11" />"#,
+	size: 20.,
+	hotspot: vec2(8., 8.),
+	fallback: CursorIcon::ZoomOut,
+};
 
 pub(crate) fn cursor_for(ctx: &Context, egui_cursor: EguiCursor, editor: &Editor) -> Cursor {
 	let pressed_at = ctx.input(|input| input.pointer.press_origin());
@@ -17,11 +62,11 @@ pub(crate) fn cursor_for(ctx: &Context, egui_cursor: EguiCursor, editor: &Editor
 	if egui_cursor == EguiCursor::Default && !editor.stores.document.graph_view_overlay_open && over_canvas {
 		let icon = match editor.stores.document.canvas_cursor {
 			MouseCursorIcon::None => return Cursor::None,
-			MouseCursorIcon::Rotate => return rotate(ctx),
+			MouseCursorIcon::Rotate => return drawn(ctx, &ROTATE),
 			MouseCursorIcon::Default => CursorIcon::Default,
-			MouseCursorIcon::ZoomIn => CursorIcon::ZoomIn,
-			MouseCursorIcon::ZoomOut => CursorIcon::ZoomOut,
-			MouseCursorIcon::Grabbing => CursorIcon::Grabbing,
+			MouseCursorIcon::ZoomIn => return drawn_on_windows(ctx, &ZOOM_IN),
+			MouseCursorIcon::ZoomOut => return drawn_on_windows(ctx, &ZOOM_OUT),
+			MouseCursorIcon::Grabbing => return drawn_on_windows(ctx, &GRABBING),
 			MouseCursorIcon::Crosshair => CursorIcon::Crosshair,
 			MouseCursorIcon::Text => CursorIcon::Text,
 			MouseCursorIcon::Move => CursorIcon::Move,
@@ -37,8 +82,8 @@ pub(crate) fn cursor_for(ctx: &Context, egui_cursor: EguiCursor, editor: &Editor
 		EguiCursor::Text => CursorIcon::Text,
 		EguiCursor::ResizeHorizontal | EguiCursor::ResizeColumn => CursorIcon::EwResize,
 		EguiCursor::ResizeVertical | EguiCursor::ResizeRow => CursorIcon::NsResize,
-		EguiCursor::Grab => CursorIcon::Grab,
-		EguiCursor::Grabbing => CursorIcon::Grabbing,
+		EguiCursor::Grab => return drawn_on_windows(ctx, &GRAB),
+		EguiCursor::Grabbing => return drawn_on_windows(ctx, &GRABBING),
 		EguiCursor::NotAllowed => CursorIcon::NotAllowed,
 		EguiCursor::Alias => CursorIcon::Alias,
 		_ => CursorIcon::Default,
@@ -46,24 +91,30 @@ pub(crate) fn cursor_for(ctx: &Context, egui_cursor: EguiCursor, editor: &Editor
 	.into()
 }
 
-fn rotate(ctx: &Context) -> Cursor {
+/// Windows lacks these cursors, so its plain or four-way arrow would show instead.
+fn drawn_on_windows(ctx: &Context, drawing: &Drawing) -> Cursor {
+	if cfg!(target_os = "windows") { drawn(ctx, drawing) } else { drawing.fallback.into() }
+}
+
+/// Rasterizes the drawing once for each scale the interface is shown at.
+fn drawn(ctx: &Context, drawing: &Drawing) -> Cursor {
 	let scale = ctx.pixels_per_point();
-	let size = (ROTATE_SIZE * scale).round() as u16;
-	let hotspot = (ROTATE_HOTSPOT * scale).round() as u16;
+	let size = (drawing.size * scale).round() as u16;
+	let [hotspot_x, hotspot_y] = [drawing.hotspot.x, drawing.hotspot.y].map(|hotspot| (hotspot * scale).round() as u16);
+
 	ctx.data_mut(|data| {
-		data.get_temp_mut_or_insert_with(Id::unique(("rotate-cursor", size, hotspot)), || {
-			let svg = format!(
-				r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {ROTATE_SIZE} {ROTATE_SIZE}"><path fill="none" stroke="black" stroke-width="2" d="{ROTATE_PATH}" /><path fill="white" d="{ROTATE_PATH}" /></svg>"#
-			);
+		data.get_temp_mut_or_insert_with(Id::unique(("cursor", drawing.name, size)), || {
+			let Drawing { markup, size: view_box, .. } = drawing;
+			let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {view_box} {view_box}">{markup}</svg>"#);
 			match rasterize_svg(&svg, size.into(), size.into()) {
 				Some(rgba) => Cursor::Custom {
 					rgba,
 					width: size,
 					height: size,
-					hotspot_x: hotspot,
-					hotspot_y: hotspot,
+					hotspot_x,
+					hotspot_y,
 				},
-				None => CursorIcon::Alias.into(),
+				None => drawing.fallback.into(),
 			}
 		})
 		.clone()
@@ -100,7 +151,23 @@ mod tests {
 			pressed,
 			modifiers: Modifiers::NONE,
 		};
-		assert_eq!(pass(vec![middle(true), Event::PointerMoved(over_the_top_ruler)]), CursorIcon::Grabbing.into());
+		assert_eq!(pass(vec![middle(true), Event::PointerMoved(over_the_top_ruler)]), drawn_on_windows(&ctx, &GRABBING));
 		assert_eq!(pass(vec![middle(false), Event::PointerMoved(over_the_top_ruler)]), CursorIcon::Default.into(), "released");
+	}
+
+	#[test]
+	fn every_drawing_is_valid() {
+		let ctx = Context::default();
+		for drawing in [ROTATE, GRAB, GRABBING, ZOOM_IN, ZOOM_OUT] {
+			assert!(matches!(drawn(&ctx, &drawing), Cursor::Custom { rgba, .. } if rgba.iter().any(|&value| value != 0)), "{}", drawing.name);
+		}
+	}
+
+	#[test]
+	fn only_windows_is_given_drawings_of_the_hands() {
+		let ctx = Context::default();
+		let [open, clenched] = [EguiCursor::Grab, EguiCursor::Grabbing].map(|cursor| cursor_for(&ctx, cursor, &Editor::default()));
+		assert_eq!([&open, &clenched].map(|cursor| matches!(cursor, Cursor::Custom { .. })), [cfg!(target_os = "windows"); 2]);
+		assert_ne!(open, clenched);
 	}
 }
