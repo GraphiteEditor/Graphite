@@ -3,6 +3,7 @@ pub(crate) mod drag_toggle;
 pub(crate) mod font_previews;
 pub(crate) mod input;
 pub(crate) mod localization;
+pub(crate) mod press_hold;
 
 use crate::components::editor::Editor;
 use crate::stores::portfolio;

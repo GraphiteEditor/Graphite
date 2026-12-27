@@ -16,17 +16,23 @@ pub(crate) struct TextAreaInput<'a> {
 	id: Id,
 	props: &'a Props,
 	text: &'a mut String,
+	fills_panel: bool,
 }
 
 impl<'a> TextAreaInput<'a> {
 	pub(crate) fn new(id: Id, props: &'a Props, text: &'a mut String) -> Self {
-		Self { id, props, text }
+		Self { id, props, text, fills_panel: false }
+	}
+
+	pub(crate) fn fills_panel(mut self, fills_panel: bool) -> Self {
+		self.fills_panel = fills_panel;
+		self
 	}
 }
 
 impl Widget for TextAreaInput<'_> {
 	fn ui(self, ui: &mut Ui) -> Response {
-		let Self { id, props, text } = self;
+		let Self { id, props, text, fills_panel } = self;
 		let output = FieldInput::new(
 			id,
 			FieldInputProps {
@@ -35,6 +41,7 @@ impl Widget for TextAreaInput<'_> {
 				disabled: props.disabled,
 				monospace: props.monospace,
 				textarea: true,
+				fills_panel,
 				tooltip: TooltipContent::new(&props.tooltip_label, &props.tooltip_description, &props.tooltip_shortcut),
 				..Default::default()
 			},

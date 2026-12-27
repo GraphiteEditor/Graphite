@@ -9,7 +9,9 @@ use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH
 use crate::wrapper::messages::{EditorPointerState, InputMessage, ModifierKeys, MouseKeys, ScrollDelta};
 
 mod momentum;
+mod press_hold;
 use momentum::Momentum;
+pub(crate) use press_hold::PressHold;
 
 // Marks input event as observe-only, meaning it should not result in any input messages being send by the frontend.
 // And should instead be ignored by frontend input processing and only be used to update the UI state (hover, cursor).

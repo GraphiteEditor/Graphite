@@ -1,7 +1,7 @@
 use super::indices::{slice, unit_of_char};
 use super::{Instance, TextRange, paint_field};
 use crate::components::editor::{self, TooltipExt};
-use crate::components::widgets::inputs::field_input;
+use crate::components::widgets::inputs::field_input::{self, text_editing, words};
 use crate::stores::tooltip::TooltipContent;
 use egui::text::LayoutJob;
 use egui::{Align2, Color32, Frame, Pos2, Rect, Response, Sense, TextBuffer, TextEdit, Ui, UiBuilder, vec2};
@@ -52,7 +52,14 @@ impl Instance<'_> {
 		self.editor = paint_field(ui, self.field, self.width, &self.look);
 
 		let selection_before = self.state.selection;
-		let output = self.show_text_edit(ui);
+		if self.state.focused
+			&& let Some(text) = self.rendered_text()
+		{
+			words::pass_decimal_points(ui, self.edit_id, text);
+		}
+		let focused_before = self.ctx.memory(|memory| memory.focused());
+		let mut output = self.show_text_edit(ui);
+		text_editing::ignore_other_buttons(ui, self.edit_id, focused_before, &mut output);
 
 		if self.state.focused && pressed_in_menus && !self.ctx.memory(|memory| memory.has_focus(self.edit_id)) {
 			self.ctx.memory_mut(|memory| memory.request_focus(self.edit_id));
@@ -60,8 +67,7 @@ impl Instance<'_> {
 				self.set_selection(self.state.selection);
 			}
 		}
-		self.sync_focus();
-
+		// The caret moves ahead of losing focus, when what is still waiting to be typed goes in at the caret
 		if self.state.focused
 			&& let Some(range) = output.cursor_range
 			&& let Some(text) = self.rendered_text()
@@ -75,6 +81,7 @@ impl Instance<'_> {
 				self.state.last_interaction = self.now;
 			}
 		}
+		self.sync_focus();
 		self.notify_selection();
 
 		if !disabled
@@ -134,7 +141,7 @@ impl Instance<'_> {
 		edit_ui.shrink_clip_rect(self.field);
 		edit_ui.set_opacity(0.);
 
-		TextEdit::multiline(&mut buffer)
+		let output = TextEdit::multiline(&mut buffer)
 			.id(self.edit_id)
 			.frame(Frame::NONE.inner_margin(self.look.editor_padding))
 			.font(self.look.layout.text_style.font_id.clone())
@@ -146,7 +153,10 @@ impl Instance<'_> {
 			.event_filter(field_input::FIELD_EVENT_FILTER)
 			.return_key(None)
 			.interactive(!self.props.disabled)
-			.show(&mut edit_ui)
+			.show(&mut edit_ui);
+		let name = if self.props.tooltip_label.is_empty() { "Math Expression" } else { &self.props.tooltip_label };
+		output.response.response.clone().accessible_name(name);
+		output
 	}
 
 	fn notify_selection(&mut self) {

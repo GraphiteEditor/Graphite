@@ -38,6 +38,12 @@ pub(crate) enum UiEvent {
 	Ready,
 	Frame(wgpu::Texture),
 	Cursor(Cursor),
+	/// Whether a text field is focused, sent when that changes and once the UI has responded to presses, with how many since it was last sent.
+	#[cfg_attr(not(feature = "ui_egui"), allow(dead_code))]
+	TextFieldFocus {
+		focused: bool,
+		answered_presses: usize,
+	},
 	Message(DesktopWrapperMessage),
 	Crashed,
 }

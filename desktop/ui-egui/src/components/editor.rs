@@ -8,7 +8,7 @@ use crate::stores::dropdown_menus::Spawner;
 use crate::stores::panel_drag::PanelBounds;
 use crate::stores::tooltip::TooltipContent;
 use crate::utility_functions::drag_out::DragOutButton;
-use egui::{Context, Id, Plugin, Pos2, Rect, Ui};
+use egui::{Context, Event, Id, Plugin, PointerButton, Pos2, Rect, SurrenderFocusOn, Ui};
 use graphite_editor::messages::layout::utility_types::layout_widget::Layout;
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::CheckboxId;
 use graphite_editor::messages::portfolio::document::rulers::RulerPart;
@@ -41,6 +41,8 @@ pub(crate) struct FrameState {
 	/// Whether F2 opens a text field to rename a layer, which gets the keys pressed after it.
 	pub renames_on_f2: bool,
 	pub text_tool_input: Option<(Rect, String)>,
+	/// How many presses the interface has been given so far.
+	pub presses: usize,
 	pub spawners: Vec<Spawner>,
 	pub open_dropdown_menus: usize,
 	/// Whether a menu is open that Tab moves through.
@@ -113,9 +115,13 @@ impl Plugin for Frames {
 		"frames"
 	}
 
-	fn on_begin_pass(&mut self, _: &mut Ui) {
+	fn on_begin_pass(&mut self, ui: &mut Ui) {
+		let is_press = |event: &&Event| matches!(event, Event::PointerButton { pressed: true, .. });
+		let presses = ui.input(|input| input.events.iter().filter(is_press).count());
+
 		self.last = std::mem::take(&mut self.this);
 		self.this.scroll_latch = self.last.scroll_latch.next_pass();
+		self.this.presses = self.last.presses + presses;
 	}
 }
 
@@ -238,11 +244,13 @@ fn unmount_expired(ui: &Ui, cx: &mut Cx) {
 	}
 }
 
-/// A copy or cut waiting for egui to give the selected text of a label.
+/// A copy or cut waiting for egui to give the selected text.
 pub(crate) struct SelectionRead {
 	pub cut: bool,
 	/// Whether the selected layers are meant if it turns out that no text is.
 	pub or_layers: bool,
+	/// The text to take if egui gives none, for fields that draw their own.
+	pub fallback: Option<String>,
 }
 
 #[derive(Default)]
@@ -254,6 +262,8 @@ pub(crate) struct Editor {
 
 impl Editor {
 	pub(crate) fn ui(&mut self, ui: &mut Ui) {
+		choose_presses_that_take_focus(ui, self.stores.document.graph_view_overlay_open);
+
 		let mut cx = Cx {
 			stores: &mut self.stores,
 			commands: &mut self.commands,
@@ -263,10 +273,62 @@ impl Editor {
 	}
 }
 
+/// Keeps a text field focused through a middle press, like one that pans the node graph, unless it's on the artwork, as browsers do.
+fn choose_presses_that_take_focus(ui: &Ui, graph_open: bool) {
+	let presses: Vec<(PointerButton, Pos2)> = ui.input(|input| {
+		let press = |event: &Event| match *event {
+			Event::PointerButton { pos, button, pressed: true, .. } => Some((button, pos)),
+			_ => None,
+		};
+		input.events.iter().filter_map(press).collect()
+	});
+
+	let on_artwork = |position| !graph_open && last_frame(ui.ctx(), |last| last.targets_canvas(position));
+	let any_take_focus = presses.iter().any(|&(button, position)| button != PointerButton::Middle || on_artwork(position));
+	let surrender_focus_on = if any_take_focus { SurrenderFocusOn::Presses } else { SurrenderFocusOn::Never };
+	ui.ctx().options_mut(|options| options.input_options.surrender_focus_on = surrender_focus_on);
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use egui::{pos2, vec2};
+
+	#[test]
+	fn a_middle_press_takes_the_focus_only_on_the_artwork() {
+		let takes_focus = |button: PointerButton, position: Pos2, graph_open: bool| {
+			let ctx = egui::Context::default();
+			ctx.set_fonts(crate::theme::font_definitions());
+			let (id, mut text) = (Id::unique("field"), String::from("Lake"));
+			let focused = || ctx.memory(|memory| memory.has_focus(id));
+			let press = Event::PointerButton {
+				pos: position,
+				button,
+				pressed: true,
+				modifiers: Default::default(),
+			};
+			for (index, events) in [Vec::new(), vec![Event::PointerMoved(position)], vec![press]].into_iter().enumerate() {
+				let input = egui::RawInput { events, ..Default::default() };
+				ctx.run_ui(input, |ui| {
+					choose_presses_that_take_focus(ui, graph_open);
+					if index == 0 {
+						ui.memory_mut(|memory| memory.request_focus(id));
+					}
+					ui.put(Rect::from_min_size(pos2(850., 300.), vec2(100., 20.)), egui::TextEdit::singleline(&mut text).id(id));
+					frame(ui.ctx(), |frame| frame.viewport = Some(Rect::from_min_size(pos2(0., 0.), vec2(800., 600.))));
+				})
+				.textures_delta
+				.clear();
+				assert!(focused() || index == 2, "it's focused until the press");
+			}
+			!focused()
+		};
+		let (canvas, panel) = (pos2(100., 100.), pos2(900., 100.));
+		assert!(takes_focus(PointerButton::Primary, panel, true));
+		assert!(takes_focus(PointerButton::Middle, canvas, false));
+		assert!(!takes_focus(PointerButton::Middle, canvas, true), "panning the node graph");
+		assert!(!takes_focus(PointerButton::Middle, panel, false));
+	}
 
 	#[test]
 	fn state_is_gone_after_a_pass_that_doesnt_draw_its_component() {

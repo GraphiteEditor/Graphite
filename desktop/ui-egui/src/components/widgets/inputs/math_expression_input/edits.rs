@@ -1,9 +1,8 @@
 use super::indices::{byte_at, char_at, char_index, line_edge, slice, unit_of_char, units};
 use super::{Instance, MathExpressionInputEvent, Snapshot, TextRange};
+use crate::components::widgets::inputs::field_input::words::word_end;
 use crate::utility_functions::math_expression::from_math_glyphs;
-use egui::Modifiers;
-use egui::text::CCursor;
-use egui::text_selection::text_cursor_state::{ccursor_next_word, ccursor_previous_word};
+use egui::{Key, Modifiers};
 
 const UNDO_LIMIT: usize = 100;
 const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
@@ -102,6 +101,45 @@ impl Instance<'_> {
 		}
 	}
 
+	/// Where the arrow keys move the caret to from the given place, and up to where the keys that delete do so.
+	fn moved_sideways(&self, caret: usize, backward: bool, modifiers: Modifiers) -> usize {
+		let text = &self.state.text;
+		if modifiers.mac_cmd {
+			line_edge(text, caret, backward)
+		} else if modifiers.alt || modifiers.ctrl {
+			unit_of_char(text, word_end(text, char_index(text, caret), backward))
+		} else if backward {
+			caret - text[..byte_at(text, caret)].chars().next_back().map_or(0, char::len_utf16)
+		} else {
+			caret + char_at(text, caret).map_or(0, char::len_utf16)
+		}
+	}
+
+	/// The selection after a key that moves the caret, for when the text it's in isn't drawn, so it can't tell the rows that Up and Down move by.
+	pub(super) fn moved_by_key(&self, key: Key, modifiers: Modifiers) -> TextRange {
+		let selection = self.current_selection();
+		let text = &self.state.text;
+		let (from, to) = selection.ordered();
+		let end = units(text);
+
+		let focus = match key {
+			Key::A => return TextRange { anchor: 0, focus: end },
+			Key::ArrowLeft if modifiers.is_none() && from != to => from,
+			Key::ArrowRight if modifiers.is_none() && from != to => to,
+			Key::ArrowLeft | Key::ArrowRight => self.moved_sideways(selection.focus, key == Key::ArrowLeft, modifiers),
+			Key::ArrowUp => 0,
+			Key::ArrowDown => end,
+			Key::Home if modifiers.ctrl => 0,
+			Key::End if modifiers.ctrl => end,
+			Key::Home | Key::End => line_edge(text, selection.focus, key == Key::Home),
+			_ => return selection,
+		};
+		TextRange {
+			anchor: if modifiers.shift { selection.anchor } else { focus },
+			focus,
+		}
+	}
+
 	pub(super) fn delete(&mut self, backward: bool, modifiers: Modifiers) {
 		let selection = self.current_selection();
 		let text = &self.state.text;
@@ -109,18 +147,10 @@ impl Instance<'_> {
 			selection
 		} else {
 			let caret = selection.focus;
-			let other = if modifiers.mac_cmd {
-				line_edge(text, caret, backward)
-			} else if modifiers.alt || modifiers.ctrl {
-				let cursor = CCursor::new(char_index(text, caret));
-				let word = if backward { ccursor_previous_word(text, cursor) } else { ccursor_next_word(text, cursor) };
-				unit_of_char(text, word.index.0)
-			} else if backward {
-				caret - text[..byte_at(text, caret)].chars().next_back().map_or(0, char::len_utf16)
-			} else {
-				caret + char_at(text, caret).map_or(0, char::len_utf16)
-			};
-			TextRange { anchor: other, focus: caret }
+			TextRange {
+				anchor: self.moved_sideways(caret, backward, modifiers),
+				focus: caret,
+			}
 		};
 		let (from, to) = deleted.ordered();
 

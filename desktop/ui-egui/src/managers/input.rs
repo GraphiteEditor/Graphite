@@ -241,6 +241,10 @@ impl InputManager {
 			}
 			Translated::Key { name, down, repeat, modifiers } => {
 				let Some(name) = name else { return };
+				if down && frame.text_field_focused && !cfg!(target_os = "macos") && name == "Insert" && modifiers == ModifierKeys::SHIFT {
+					commands.push(ClipboardMessage::PasteText.into());
+					return;
+				}
 				if repeat && NO_KEY_REPEAT_MODIFIER_KEYS.contains(&name.as_str()) {
 					return;
 				}
@@ -680,6 +684,30 @@ mod tests {
 		};
 		assert_eq!(reaches_editor(true), [true, false]);
 		assert_eq!(reaches_editor(false), [true, true], "with no layer to rename");
+	}
+
+	#[cfg(not(target_os = "macos"))]
+	#[test]
+	fn shift_and_insert_only_pastes_in_a_text_field() {
+		let sent = |name: &str, modifiers: ModifierKeys, text_field_focused: bool| {
+			let pressed = Translated::Key {
+				name: Some(name.into()),
+				down: true,
+				repeat: false,
+				modifiers,
+			};
+			let mut frame = FrameState {
+				text_field_focused,
+				..Default::default()
+			};
+			let mut commands = Vec::new();
+			InputManager::default().handle(pressed, 0., &Stores::default(), &mut frame, &mut commands);
+			commands
+		};
+		let shift = ModifierKeys::SHIFT;
+		assert_eq!(sent("Insert", shift, true), [ClipboardMessage::PasteText.into()]);
+		assert!(sent("Insert", ModifierKeys::empty(), true).is_empty());
+		assert!(!sent("Insert", shift, false).contains(&ClipboardMessage::PasteText.into()));
 	}
 
 	const BUTTON: Rect = Rect::from_min_max(pos2(0., 0.), pos2(32., 32.));

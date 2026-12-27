@@ -90,12 +90,10 @@ impl Instance<'_> {
 		let pixels_per_point = ui.pixels_per_point();
 		let layout = self.layout();
 		let x = origin.x + layout.galley.pos_from_cursor(range.primary).min.x;
-		let (row_top, _) = layout.row_span(layout.galley.layout_from_cursor(range.primary).row);
-		let top = origin.y + row_top + layout.baseline - layout.ascent;
-		let bottom = top + layout.font_size;
+		let (top, bottom) = layout.caret_area(range.primary);
 
 		let x = x.round_to_pixel_center(pixels_per_point);
-		let rect = Rect::from_min_max(pos2(x, top), pos2(x, bottom));
+		let rect = Rect::from_min_max(pos2(x, origin.y + top), pos2(x, origin.y + bottom));
 		let mut caret_ui = ui.new_child(UiBuilder::new().id_salt(self.id.with("caret")).max_rect(self.field));
 		caret_ui.visuals_mut().text_cursor.stroke = self.look.caret;
 		let painter = ui.painter().with_clip_rect(self.field.expand(1.));

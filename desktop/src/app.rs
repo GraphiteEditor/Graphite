@@ -1,5 +1,7 @@
+use graphite_desktop_ui_types::{InputEventKind, PointerAction};
 use rand::RngExt;
 use rfd::AsyncFileDialog;
+use std::cell::Cell;
 use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
@@ -18,14 +20,14 @@ use crate::data_transfer::{self, TransferReads};
 use crate::dirs;
 use crate::event::{AppEvent, AppEventScheduler};
 use crate::frame_clock::{FrameClock, FrameTick};
-use crate::input::InputState;
+use crate::input::{InputState, PressHold};
 use crate::persist;
 use crate::preferences;
 use crate::render::{RenderError, RenderState, ViewportBounds};
 use crate::spawner::TokioSpawner;
 use crate::ui::{InputEvent, Ui, UiBackend, UiCommand};
 use crate::window::Window;
-use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, FrontendMessage, IngestAction};
+use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, FrontendMessage, IngestAction, InputMessage};
 use crate::wrapper::{DesktopWrapper, FolderStore, MmapResourceStorage, WgpuContext, WgpuExecutor, WgpuFeatures};
 
 mod frame_pacer;
@@ -48,6 +50,7 @@ pub(crate) struct App {
 	window_drag_position: Option<PhysicalPosition<f64>>,
 	transfer_reads: TransferReads,
 	input_state: InputState,
+	press_hold: PressHold,
 	app_event_receiver: Receiver<AppEvent>,
 	app_event_scheduler: AppEventScheduler,
 	desktop_wrapper: DesktopWrapper,
@@ -158,6 +161,7 @@ impl App {
 			window_drag_position: None,
 			transfer_reads: TransferReads::default(),
 			input_state: InputState::new(),
+			press_hold: PressHold::default(),
 			app_event_receiver,
 			app_event_scheduler,
 			desktop_wrapper,
@@ -198,6 +202,8 @@ impl App {
 			return;
 		}
 		self.ui_initialized = false;
+		let held = self.press_hold.reset();
+		self.dispatch_input(held);
 
 		self.window_size = PhysicalSize { width: 0, height: 0 };
 		self.window_scale = 1.;
@@ -257,11 +263,35 @@ impl App {
 	}
 
 	fn process_input(&mut self, event: &WindowEvent) {
+		let ui_told_of_press = Cell::new(false);
 		self.input_state.process(
 			event,
-			|message| self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(DesktopWrapperMessage::Input(message))),
-			|input| self.ui.send(UiCommand::Input(input)),
+			|message| {
+				if let Some(message) = self.press_hold.pass(message, ui_told_of_press.get()) {
+					self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(DesktopWrapperMessage::Input(message)));
+				}
+			},
+			|input| {
+				let is_press = matches!(
+					input.kind,
+					InputEventKind::Pointer {
+						action: PointerAction::Press { .. },
+						..
+					}
+				);
+				ui_told_of_press.set(ui_told_of_press.get() || is_press);
+				self.ui.send(UiCommand::Input(input));
+			},
 		);
+		if ui_told_of_press.get() {
+			self.press_hold.ui_told_of_press();
+		}
+	}
+
+	fn dispatch_input(&mut self, messages: Vec<InputMessage>) {
+		for message in messages {
+			self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::Input(message));
+		}
 	}
 
 	fn begin_frame(&mut self, tick: FrameTick) {
@@ -509,6 +539,10 @@ impl App {
 				for message in self.ui_startup_buffer.drain(..) {
 					self.ui.send(UiCommand::Message(message));
 				}
+			}
+			AppEvent::TextFieldFocus { focused, answered_presses } => {
+				let released = self.press_hold.answer(focused, answered_presses);
+				self.dispatch_input(released);
 			}
 			AppEvent::DesktopWrapperMessage(message) => self.dispatch_desktop_wrapper_message(message),
 			AppEvent::ViewportTexture { texture, updated } => {

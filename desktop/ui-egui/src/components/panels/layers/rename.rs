@@ -164,7 +164,14 @@ pub(super) fn show_name_input(ui: &mut Ui, cx: &mut Cx, state: &mut LayersState,
 	}
 
 	let (escape, enter) = ui.input(|input| (input.key_pressed(Key::Escape), input.key_pressed(Key::Enter)));
-	let unfocus = std::mem::take(&mut state.blur_requested) || escape;
+	// What was typed ahead of the press that ends the rename has yet to reach the field
+	let typing = ui.input(|input| input.events.iter().any(is_typing));
+	if state.blur_requested && typing {
+		ui.ctx().request_repaint();
+	}
+	let blur = state.blur_requested && !typing;
+	state.blur_requested &= typing;
+	let unfocus = blur || escape;
 	let output = place(ui, rect, |ui| {
 		field_input::FieldInput::new(
 			editing.input_id,

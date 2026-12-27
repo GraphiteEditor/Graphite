@@ -2,7 +2,6 @@ use crate::components::editor::{Cx, keep_state, take_state};
 use crate::components::layout::atoms;
 use crate::components::layout::flex;
 use crate::components::layout::scrollbar::{self, Look};
-use crate::components::widgets::inputs::field_input;
 use crate::components::widgets::widget_layout::{self, SpanStyle};
 use crate::components::widgets::widget_span::{self, Direction};
 use crate::components::widgets::widget_table::{self, RowRequests, TableStyle};
@@ -18,7 +17,6 @@ use graphite_wasm_wrapper::EditorCommand;
 const PADDING_X: f32 = 4.;
 const TABLE_MARGIN: f32 = 4.;
 const CELL_MAX_WIDTH: f32 = 400.;
-const TEXT_AREA_PADDING_Y: f32 = 4.;
 
 const BAR: &str = "bar";
 const BODY: &str = "body";
@@ -32,7 +30,6 @@ pub(crate) struct DataStyle {
 	pub body_padding: Margin,
 	pub table_margin: f32,
 	pub cell_max_width: f32,
-	pub text_area_padding: Margin,
 }
 
 impl WidgetStyle for DataStyle {}
@@ -47,7 +44,6 @@ pub(crate) fn style(_: &StyleArgs<'_>) -> DataStyle {
 		body_padding: Margin::symmetric(PADDING_X as i8, 0),
 		table_margin: TABLE_MARGIN,
 		cell_max_width: CELL_MAX_WIDTH,
-		text_area_padding: Margin::symmetric(0, TEXT_AREA_PADDING_Y as i8),
 	}
 }
 
@@ -214,15 +210,13 @@ fn show_row(ui: &mut Ui, cx: &mut Cx, widgets: &[WidgetInstance], top_left: Pos2
 		return rect;
 	}
 
-	let padding = themed(ui).text_area_padding;
 	let rect = Rect::from_min_size(top_left, vec2(width, height.max(bottom - top_left.y)));
 	let mut x = rect.min.x;
 	for ((instance, item), width) in widgets.iter().zip(&items).zip(widths) {
 		x += item.margin_left;
 		let slot = Rect::from_min_size(pos2(x, rect.min.y), vec2(width, rect.height()));
 		if is_text_area(instance) {
-			let field = slot.shrink2(vec2(0., padding.topf() - field_input::TEXTAREA_MARGIN));
-			widget_span::show_widget(ui, cx, instance, field, target, style);
+			widget_span::show_widget(ui, cx, instance, slot, target, style);
 		} else {
 			widget_span::show_in_slot(ui, cx, instance, slot, target, style);
 		}

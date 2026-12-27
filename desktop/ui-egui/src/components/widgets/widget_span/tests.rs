@@ -2,7 +2,7 @@ use super::*;
 use crate::components::editor;
 use crate::stores::Stores;
 use crate::theme;
-use egui::{Event, Key, Modifiers, Pos2, Role, Shape};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Role, Shape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use graphene_std::vector::style::FillChoice;
@@ -11,7 +11,7 @@ use graphite_editor::messages::layout::utility_types::layout_widget::{DiffUpdate
 use graphite_editor::messages::layout::utility_types::menu_search::MenuSearchResult;
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::{BreadcrumbTrailButtons, IconButton, PopoverButton, RibbonButton, RibbonPanel, TextButton};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{
-	CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextAreaInput, TextInput,
+	CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MathExpressionInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextAreaInput, TextInput,
 };
 use graphite_editor::messages::layout::utility_types::widgets::label_widgets::TextLabel;
 use graphite_editor::messages::prelude::Message;
@@ -999,4 +999,245 @@ fn a_disabled_text_area_can_be_selected_but_not_edited() {
 	key(&mut harness, Key::Escape);
 	assert!(!editor::frame(&harness.ctx, |frame| frame.text_field_focused));
 	assert!(harness.state().commands.is_empty(), "nothing was edited");
+}
+
+fn undo(harness: &mut Harness<Row>) {
+	harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+	harness.run();
+}
+
+#[test]
+fn undo_in_a_text_field_does_not_bring_back_the_text_of_the_layer_edited_before() {
+	let mut harness = row(vec![TextInput::new("Lake").tooltip_label("Name").widget_instance()]);
+	harness.get_by_role(Role::TextInput).click();
+	harness.run();
+	harness.get_by_role(Role::TextInput).type_text("River");
+	harness.key_press(Key::Enter);
+	harness.run();
+
+	let Widget::TextInput(input) = &mut *harness.state_mut().widgets[0].widget else {
+		panic!("the row holds a text input")
+	};
+	input.value = "Hill".into();
+	harness.run();
+	harness.state_mut().commands.clear();
+	harness.get_by_role(Role::TextInput).click();
+	harness.run();
+	undo(&mut harness);
+	harness.key_press(Key::Enter);
+	harness.run();
+	assert!(harness.state().commands.is_empty(), "{:?}", harness.state().commands);
+}
+
+#[test]
+fn undo_in_a_text_field_passes_over_caret_moves() {
+	let mut harness = row(vec![TextInput::new("Lake").tooltip_label("Name").widget_instance()]);
+	harness.get_by_role(Role::TextInput).click();
+	harness.run();
+	harness.get_by_role(Role::TextInput).type_text("River");
+	harness.run();
+
+	// Each step becomes one to undo after resting for a second
+	harness.run_steps(6);
+	for caret_key in [Key::Home, Key::ArrowRight, Key::End] {
+		harness.key_press(caret_key);
+		harness.run_steps(6);
+	}
+
+	undo(&mut harness);
+	harness.key_press(Key::Enter);
+	harness.run();
+	assert!(harness.state().commands.is_empty(), "back to the text before typing: {:?}", harness.state().commands);
+}
+
+#[test]
+fn ctrl_and_tab_type_nothing_in_a_multi_line_text_field() {
+	let mut harness = row(vec![TextAreaInput::new("Lake").tooltip_label("Text").widget_instance()]);
+	harness.get_by_role(Role::MultilineTextInput).click();
+	harness.run();
+	for modifiers in [Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT] {
+		harness.key_press_modifiers(modifiers, Key::Tab);
+		harness.run();
+	}
+	harness.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!("Lake"), false);
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn a_right_or_middle_click_on_selected_text_keeps_it_selected() {
+	for button in [PointerButton::Secondary, PointerButton::Middle] {
+		let mut harness = row(vec![TextInput::new("Lake").tooltip_label("Name").widget_instance()]);
+		harness.get_by_role(Role::TextInput).click();
+		harness.run();
+
+		let on_text = harness.get_by_role(Role::TextInput).rect().left_center() + vec2(10., 0.);
+		harness.hover_at(on_text);
+		for pressed in [true, false] {
+			harness.event(Event::PointerButton {
+				pos: on_text,
+				button,
+				pressed,
+				modifiers: Modifiers::NONE,
+			});
+		}
+		harness.run();
+		let selected = editor::frame(&harness.ctx, |frame| frame.text_field_selection.clone());
+		assert_eq!(selected.as_deref(), Some("Lake"), "{button:?}");
+	}
+}
+
+#[test]
+fn a_middle_click_does_not_focus_a_text_field() {
+	let mut harness = row(vec![TextInput::new("Lake").tooltip_label("Name").widget_instance()]);
+	harness.get_by_role(Role::TextInput).click_button(PointerButton::Middle);
+	harness.run();
+	assert!(!editor::frame(&harness.ctx, |frame| frame.text_field_focused));
+}
+
+#[test]
+fn a_multi_line_text_field_focused_after_it_was_given_other_text_has_the_caret_at_the_end() {
+	let mut harness = row(vec![TextAreaInput::new("Lake").tooltip_label("Text").widget_instance()]);
+	let id = widget_id(TARGET, &harness.state().widgets[0]);
+	let append = |harness: &mut Harness<Row>, text: &str| {
+		inputs::field_input::focus(&harness.ctx, id);
+		harness.run();
+		harness.event(Event::Text(text.into()));
+		harness.key_press(Key::Home);
+		harness.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+		harness.run();
+		assert!(harness.state().commands.len() == 1, "{:?}", harness.state().commands);
+		harness.state_mut().commands.remove(0)
+	};
+	harness.run();
+	assert_eq!(append(&mut harness, "s"), commit_and_update(&harness, 0, json!("Lakes"), false));
+
+	let Widget::TextAreaInput(input) = &mut *harness.state_mut().widgets[0].widget else {
+		panic!("the row holds a text area")
+	};
+	input.value = "Hill".into();
+	harness.run();
+	assert_eq!(append(&mut harness, "s"), commit_and_update(&harness, 0, json!("Hills"), false));
+}
+
+#[test]
+fn dragging_a_selection_below_a_multi_line_text_field_scrolls_it() {
+	let lines = (1..=20).map(|line| line.to_string()).collect::<Vec<_>>().join("\n");
+	let mut harness = row(vec![TextAreaInput::new(lines).tooltip_label("Text").widget_instance()]);
+	let top = |harness: &Harness<Row>| harness.get_by_role(Role::MultilineTextInput).rect().top();
+	let unscrolled = top(&harness);
+	let start = harness.get_by_role(Role::MultilineTextInput).rect().left_top() + vec2(8., 8.);
+	harness.hover_at(start);
+	harness.drag_at(start);
+	harness.hover_at(start + vec2(0., 150.));
+	harness.run_steps(20);
+	assert!(top(&harness) < unscrolled, "{} from {unscrolled}", top(&harness));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn page_down_in_a_multi_line_text_field_moves_the_caret_by_two_of_its_three_lines() {
+	let mut harness = row(vec![TextAreaInput::new("1\n2\n3\n4\n5").tooltip_label("Text").widget_instance()]);
+	harness.get_by_role(Role::MultilineTextInput).click();
+	harness.run();
+	harness.key_press_modifiers(Modifiers::CTRL, Key::Home);
+	harness.run();
+	harness.key_press(Key::PageDown);
+	harness.key_press_modifiers(Modifiers::SHIFT, Key::PageDown);
+	harness.run();
+	let selected = editor::frame(&harness.ctx, |frame| frame.text_field_selection.clone());
+	assert_eq!(selected.as_deref(), Some("3\n4\n"));
+}
+
+#[test]
+fn ctrl_and_backspace_in_a_text_field_deletes_a_whole_decimal_number() {
+	let mut harness = row(vec![TextInput::new("2 1.25").tooltip_label("Dashes").widget_instance()]);
+	harness.get_by_role(Role::TextInput).click();
+	harness.run();
+	key(&mut harness, Key::End);
+	harness.key_press_modifiers(Modifiers::CTRL, Key::Backspace);
+	harness.key_press(Key::Enter);
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!("2 "), true);
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn keys_pressed_in_a_math_expression_before_it_is_analyzed_wait_and_keep_their_order() {
+	let mut harness = row(vec![MathExpressionInput::new("").tooltip_label("Expression").widget_instance()]);
+	harness.get_by_role(Role::MultilineTextInput).click();
+	harness.run();
+
+	let analyze = |harness: &Harness<Row>, source: &str, caret: u32| -> Message {
+		EditorCommand::AnalyzeMathExpression {
+			layout_target: TARGET,
+			widget_id: harness.state().widgets[0].widget_id.0,
+			source: source.into(),
+			caret: Some(caret),
+			asked: false,
+		}
+		.into()
+	};
+	for text in ["a", "b"] {
+		harness.event(Event::Text(text.into()));
+	}
+	harness.key_press(Key::ArrowLeft);
+	harness.event(Event::Text("c".into()));
+	harness.step();
+	assert_eq!(harness.state().commands.last(), Some(&analyze(&harness, "ab", 2)));
+
+	let analysis = FrontendMessage::UpdateMathExpressionAnalysis {
+		widget_id: harness.state().widgets[0].widget_id,
+		source: "ab".into(),
+		tokens: Vec::new(),
+		tooltips: Vec::new(),
+		completions: None,
+	};
+	assert!(harness.state_mut().stores.apply(analysis).is_none());
+	harness.run_steps(3);
+	assert_eq!(harness.state().commands.last(), Some(&analyze(&harness, "acb", 2)));
+}
+
+#[test]
+fn leaving_a_math_expression_keeps_the_edits_that_were_waiting_for_it_to_be_analyzed() {
+	let mut harness = row(vec![MathExpressionInput::new("").tooltip_label("Expression").widget_instance()]);
+	harness.get_by_role(Role::MultilineTextInput).click();
+	harness.run();
+
+	let left = Event::Key {
+		key: Key::ArrowLeft,
+		pressed: true,
+		modifiers: Modifiers::NONE,
+		repeat: false,
+		physical_key: None,
+	};
+	let text = |text: &str| Event::Text(text.into());
+	harness.input_mut().events.extend([text("a"), text("b"), left, text("c")]);
+	harness.step();
+	click_at(&harness, pos2(500., 280.));
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!("acb"), true);
+	assert_eq!(harness.state().commands.last(), Some(&expected));
+}
+
+#[test]
+fn deleting_a_word_selected_in_the_same_frame_deletes_only_that() {
+	let mut harness = row(vec![TextInput::new("1.25 abc").tooltip_label("Name").widget_instance()]);
+	harness.get_by_role(Role::TextInput).click();
+	harness.run();
+	key(&mut harness, Key::End);
+	let press = |key: Key, modifiers: Modifiers| Event::Key {
+		key,
+		pressed: true,
+		modifiers,
+		repeat: false,
+		physical_key: None,
+	};
+	let events = [press(Key::ArrowLeft, Modifiers::CTRL | Modifiers::SHIFT), press(Key::Backspace, Modifiers::CTRL)];
+	harness.input_mut().events.extend(events);
+	harness.step();
+	key(&mut harness, Key::Enter);
+	let expected = commit_and_update(&harness, 0, json!("1.25 "), true);
+	assert_eq!(harness.state().commands, [expected]);
 }

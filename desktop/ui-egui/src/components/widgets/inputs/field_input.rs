@@ -12,16 +12,20 @@ use egui::text::{CCursor, CCursorRange, LayoutJob};
 use egui::text_edit::TextEditOutput;
 use egui::widget_style::{AtomLayoutStyle, StyleArgs, TextVisuals, WidgetState, WidgetStyle};
 use egui::{
-	Align2, Atom, AtomExt, AtomKind, Color32, ContainerAtom, CursorIcon, CustomRects, EventFilter, FontId, Frame, Galley, Id, IdSalt, IntoSizedResult, Key, LayerId, Margin, Mesh, Modifiers, Order,
-	Pos2, Rect, Response, ScrollArea, Sense, Shape, SizedAtomKind, Stroke, SurrenderFocusOn, TextBuffer, TextEdit, TextWrapMode, Ui, UiBuilder, Vec2, Widget, WidgetText, pos2, vec2,
+	Align2, Atom, AtomExt, AtomKind, Color32, ContainerAtom, CursorIcon, CustomRects, Event, EventFilter, FontId, Frame, Galley, Id, IdSalt, IntoSizedResult, Key, LayerId, Margin, Mesh, Modifiers,
+	Order, Pos2, Rect, Response, ScrollArea, Sense, Shape, SizedAtomKind, Stroke, SurrenderFocusOn, TextBuffer, TextEdit, TextWrapMode, Ui, UiBuilder, Vec2, Widget, WidgetText, pos2, vec2,
 };
 use std::sync::Arc;
+
+pub(crate) mod text_editing;
+pub(crate) mod words;
 
 pub(crate) const FIELD_MARGIN: f32 = 8.;
 const AFTER_LABEL_SPACER: f32 = 4.;
 const VERTICAL_PADDING: f32 = 3.;
 pub(crate) const TEXTAREA_MARGIN: f32 = 3.;
 const TEXTAREA_PADDING: i8 = 5;
+const PANEL_TEXTAREA_MARGIN: f32 = 4.;
 pub(crate) const LINE_HEIGHT: f32 = 18.;
 pub(crate) const CARET_WIDTH: f32 = 1.;
 
@@ -87,6 +91,8 @@ pub(crate) struct FieldInputProps<'a> {
 	pub monospace: bool,
 	pub narrow: bool,
 	pub textarea: bool,
+	/// Whether this is a text area as tall as its panel, which can't be resized.
+	pub fills_panel: bool,
 	/// Whether this renames something in place, where the space beside the text is padding that takes presses rather than a margin.
 	pub rename: bool,
 	pub inset: (f32, f32),
@@ -236,17 +242,20 @@ impl<'a> FieldInput<'a> {
 
 		if props.value != state.last_value {
 			state.last_value = props.value.to_string();
+			if props.textarea && state.text != state.last_value {
+				text_editing::place_caret_at_end(ui, edit_id, &state.last_value);
+			}
 			state.text.clone_from(&state.last_value);
 		}
 
 		let mut select_all = false;
 		if !state.editing && !props.disabled && ui.memory(|memory| memory.has_focus(edit_id)) {
-			begin_editing(&mut state, &props);
+			begin_editing(ui, edit_id, &mut state, &props);
 			select_all = props.select_all;
 		}
 		if let Some(text) = props.set_text {
 			state.text = text.to_string();
-			put_caret_at_end(ui, edit_id, &state.text);
+			text_editing::place_caret_at_end(ui, edit_id, &state.text);
 		}
 
 		let (mut cancel, mut commit) = (false, false);
@@ -298,8 +307,11 @@ impl<'a> FieldInput<'a> {
 		}
 		let mut press = None;
 		if props.textarea {
-			show_textarea(ui, id, text_rect, &props, &mut state, &style);
-			paint_resize_grip(ui, rect, style.resize_grip);
+			let margin = if props.fills_panel { PANEL_TEXTAREA_MARGIN - TEXTAREA_MARGIN } else { 0. };
+			show_textarea(ui, id, text_rect.shrink2(vec2(0., margin)), &props, &mut state, &style);
+			if !props.fills_panel {
+				paint_resize_grip(ui, rect, style.resize_grip);
+			}
 		} else if state.editing || (!props.keeps_press && !props.disabled) {
 			let centered = props.centered && !state.editing;
 			let align = if centered { Align2::CENTER_CENTER } else { Align2::LEFT_CENTER };
@@ -324,6 +336,10 @@ impl<'a> FieldInput<'a> {
 			let mut edit_ui = ui.new_child(UiBuilder::new().id_salt(id.with("edit_ui")).max_rect(text_rect));
 			edit_ui.shrink_clip_rect(text_rect);
 			style_text_edit(&mut edit_ui, edit_id, text_color);
+			if state.editing {
+				words::pass_decimal_points(ui, edit_id, &state.text);
+			}
+			let focused_before = ui.memory(|memory| memory.focused());
 			let mut edit_output = TextEdit::singleline(&mut state.text)
 				.id(edit_id)
 				.frame(Frame::NONE)
@@ -336,9 +352,12 @@ impl<'a> FieldInput<'a> {
 				.show(&mut edit_ui);
 
 			ui.ctx().options_mut(|options| options.input_options.surrender_focus_on = surrender_focus_on);
+			text_editing::ignore_other_buttons(ui, edit_id, focused_before, &mut edit_output);
+			words::select_whole_number(ui, edit_id, &state.text, &mut edit_output);
 			if let Some(padding) = padding {
 				select_from_padding(ui, &padding, edit_id, &mut edit_output);
 			}
+			text_editing::keep_caret_moves_out_of_undo(ui, edit_id, &state.text);
 			report_selection(ui.ctx(), edit_output.cursor_range, &state.text);
 			name(edit_output.response.response, &props);
 		} else {
@@ -352,7 +371,7 @@ impl<'a> FieldInput<'a> {
 
 		let has_focus = ui.memory(|memory| memory.has_focus(edit_id));
 		if !state.editing && !props.disabled && has_focus {
-			begin_editing(&mut state, &props);
+			begin_editing(ui, edit_id, &mut state, &props);
 			if props.select_all {
 				select_all_text(ui, edit_id, &state.text);
 				ui.ctx().request_repaint();
@@ -402,8 +421,9 @@ pub(crate) const FIELD_EVENT_FILTER: EventFilter = EventFilter {
 	escape: true,
 };
 
-fn begin_editing(state: &mut FieldState, props: &FieldInputProps) {
+fn begin_editing(ui: &Ui, edit_id: Id, state: &mut FieldState, props: &FieldInputProps) {
 	state.editing = true;
+	text_editing::forget_undo_steps(ui, edit_id);
 	if let Some(text) = props.editing_value {
 		state.text = text.to_string();
 	}
@@ -425,16 +445,12 @@ pub(crate) fn style_text_edit(ui: &mut Ui, edit_id: Id, text_color: Color32) {
 	visuals.text_cursor.stroke = if selecting { Stroke::NONE } else { style.caret };
 }
 
-fn put_caret_at_end(ui: &Ui, edit_id: Id, text: &str) {
-	let mut edit_state = TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
-	let end = CCursorRange::select_all_str(text).primary;
-	edit_state.cursor.set_char_range(Some(CCursorRange::one(end)));
-	TextEdit::store_state(ui.ctx(), edit_id, edit_state);
-}
-
 /// Moves the caret, or selects text, by a press or drag that began in the padding just as if it began at the nearest end of the text.
-fn select_from_padding(ui: &Ui, padding: &Response, edit_id: Id, output: &mut TextEditOutput) {
+pub(crate) fn select_from_padding(ui: &Ui, padding: &Response, edit_id: Id, output: &mut TextEditOutput) {
 	let Some(pointer) = padding.interact_pointer_pos() else { return };
+	if !ui.input(|input| input.pointer.primary_down() || input.pointer.primary_released()) {
+		return;
+	}
 
 	let selected_before = output.state.cursor.char_range();
 	let cursor = output.galley.cursor_from_pos(pointer - output.galley_pos);
@@ -481,9 +497,15 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 	area_ui.shrink_clip_rect(area);
 	style_text_edit(&mut area_ui, edit_id, text_color);
 
+	let selecting_only = props.disabled && ui.memory(|memory| memory.has_focus(edit_id));
+	if state.editing || selecting_only {
+		text_editing::move_by_pages(&area_ui, area.height(), LINE_HEIGHT);
+		words::pass_decimal_points(&area_ui, edit_id, &state.text);
+	}
 	let scroll_area = |scroll: ScrollArea| scroll.auto_shrink(false).max_height(area.height());
 	scrollbar::show_area(&mut area_ui, id.with("scroll"), Look::SCROLLABLE, [false, true], scroll_area, |ui| {
 		let width = ui.available_width();
+		let focused_before = ui.memory(|memory| memory.focused());
 		let mut read_only;
 		let text: &mut dyn TextBuffer = if props.disabled {
 			read_only = state.text.as_str();
@@ -491,7 +513,7 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 		} else {
 			&mut state.text
 		};
-		let edit_output = TextEdit::multiline(text)
+		let mut edit_output = TextEdit::multiline(text)
 			.id(edit_id)
 			.frame(Frame::NONE.inner_margin(style.text_padding))
 			.desired_width(width)
@@ -501,6 +523,10 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 			.layouter(&mut layouter)
 			.event_filter(FIELD_EVENT_FILTER)
 			.show(ui);
+		text_editing::ignore_other_buttons(ui, edit_id, focused_before, &mut edit_output);
+		words::select_whole_number(ui, edit_id, &state.text, &mut edit_output);
+		text_editing::scroll_to_dragged_caret(ui, &edit_output);
+		text_editing::keep_caret_moves_out_of_undo(ui, edit_id, &state.text);
 		report_selection(ui.ctx(), edit_output.cursor_range, &state.text);
 		// Text that can't be edited has nothing to undo, and it can be long enough for copies of it to add up
 		if props.disabled {
@@ -601,9 +627,10 @@ fn pending_focus_id() -> Id {
 	Id::unique("text_field_pending_focus")
 }
 
-pub(crate) fn register_text_field(ui: &Ui, id: Id, disabled: bool) {
+/// Has Tab stop at the field, returning whether it was just focused that way.
+pub(crate) fn register_text_field(ui: &Ui, id: Id, disabled: bool) -> bool {
 	if disabled {
-		return;
+		return false;
 	}
 	editor::frame(ui.ctx(), |frame| {
 		frame.text_fields.push(TextField {
@@ -612,9 +639,11 @@ pub(crate) fn register_text_field(ui: &Ui, id: Id, disabled: bool) {
 			clip: ui.clip_rect(),
 		})
 	});
-	if take_pending_focus(ui, id) {
+	let focuses = take_pending_focus(ui, id);
+	if focuses {
 		ui.memory_mut(|memory| memory.request_focus(id));
 	}
+	focuses
 }
 
 fn take_pending_focus(ui: &Ui, id: Id) -> bool {
@@ -627,8 +656,13 @@ fn take_pending_focus(ui: &Ui, id: Id) -> bool {
 	})
 }
 
+/// Takes Tab from the text editor, returning whether Shift is held with it. With other modifiers, it neither types nor moves the focus.
 pub(crate) fn consume_tab(ui: &Ui) -> Option<bool> {
 	ui.input_mut(|input| {
+		input
+			.events
+			.retain(|event| !matches!(event, Event::Key { key: Key::Tab, modifiers, .. } if modifiers.ctrl || modifiers.mac_cmd || modifiers.alt));
+
 		if input.consume_key(Modifiers::SHIFT, Key::Tab) {
 			Some(true)
 		} else if input.consume_key(Modifiers::NONE, Key::Tab) {

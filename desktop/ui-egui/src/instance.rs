@@ -1,8 +1,10 @@
 use crate::components::editor::{self, Editor};
 use crate::components::floating_menus::context_menu;
 use crate::input::InputTranslator;
+use crate::managers::clipboard;
 use crate::managers::font_previews;
 use crate::managers::input::{InputManager, capture_press};
+use crate::managers::press_hold::PressHold;
 use crate::renderer::Renderer;
 use crate::{UiCommand, UiEvent, theme};
 use egui::{Context, Rect, pos2, vec2};
@@ -71,6 +73,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 	let mut editor = Editor::default();
 	let mut input = InputTranslator::default();
 	let mut input_manager = InputManager::default();
+	let mut press_hold = PressHold::default();
 	let mut renderer = Renderer::new(device, queue);
 
 	let mut size = (0_u32, 0_u32);
@@ -111,12 +114,18 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 			match command {
 				UiCommand::Input(event) => {
 					if let Some(translated) = input.translate(event, scale) {
+						let first_command = editor.commands.len();
+						editor::frame(&ctx, |frame| press_hold.handle(&translated, frame));
+						editor::frame(&ctx, |frame| {
+							clipboard::handle_other_shortcuts(&translated, frame, &mut input.events, &mut editor.selection_read);
+						});
 						editor::frame(&ctx, |frame| capture_press(&translated, frame, &mut editor.commands));
 						editor.stores.tooltip.handle(&translated, start.elapsed().as_secs_f64());
 						context_menu::handle(&ctx, &mut editor.stores.context_menu, &translated, &mut editor.commands);
 						editor::frame(&ctx, |frame| {
 							input_manager.handle(translated, start.elapsed().as_secs_f64(), &editor.stores, frame, &mut editor.commands)
 						});
+						press_hold.hold(&mut editor.commands, first_command);
 					}
 					ui_repaint = true;
 				}
@@ -153,6 +162,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 			ui_repaint_at = None;
 		}
 
+		let mut focus_report = None;
 		if frame_begun && ui_repaint && size.0 > 0 && size.1 > 0 {
 			ui_repaint = false;
 			let raw_input = egui::RawInput {
@@ -175,6 +185,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 				..Default::default()
 			};
 			let output = ctx.run_ui(raw_input, |ui| editor.ui(ui));
+			focus_report = editor::frame(&ctx, |frame| press_hold.drawn(frame, &mut editor.commands));
 
 			let tooltip_was_visible = editor.stores.tooltip.visible_at.is_some();
 			if let Some(deadline) = editor.stores.tooltip.update(editor::frame(&ctx, |frame| frame.tooltip.take()), start.elapsed().as_secs_f64()) {
@@ -224,6 +235,11 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 			if events.send(UiEvent::Message(Box::new(message))).is_err() {
 				return;
 			}
+		}
+		if let Some((focused, answered_presses)) = focus_report
+			&& events.send(UiEvent::TextFieldFocus { focused, answered_presses }).is_err()
+		{
+			return;
 		}
 	}
 }
