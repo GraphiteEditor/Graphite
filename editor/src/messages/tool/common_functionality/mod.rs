@@ -12,6 +12,7 @@ pub mod pivot;
 pub mod polygonal_lasso;
 pub mod resize;
 pub mod shape_editor;
+pub mod shape_size;
 pub mod shapes;
 pub mod snap_session;
 pub mod stroke_options;

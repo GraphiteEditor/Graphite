@@ -1,3 +1,4 @@
+use super::shape_size::ShapeSize;
 use super::snap_session::{BoxFeatures, FeatureMap, Locus, Moving, PointOptions, SnapSession, SnapView};
 use super::utility_functions::{name_layer_action, push_nearest_anchors};
 use crate::consts::{
@@ -389,6 +390,8 @@ struct TransformedLayer {
 	layer: LayerNodeIdentifier,
 	/// What its Transform node was set to.
 	original: DAffine2,
+	/// What it gets its size from, if a resize changes that rather than scaling the layer.
+	shape_size: Option<ShapeSize>,
 }
 
 /// A drag of the cage under way, which transforms the layers in it from how they were as it began.
@@ -444,7 +447,14 @@ impl CageDrag {
 			OriginalTransforms::Layer(transforms) => transforms.get(&layer).copied(),
 			OriginalTransforms::Path(_) => None,
 		};
-		let transformed = |layer: LayerNodeIdentifier| Some(TransformedLayer { layer, original: original_of(layer)? });
+		let resizes = matches!(gesture, CageGesture::Resize(_));
+		let transformed = |layer: LayerNodeIdentifier| {
+			// A layer squashed flat can only be scaled
+			let original = original_of(layer)?;
+			let takes_size = resizes && original.matrix2.try_inverse().is_some();
+			let shape_size = takes_size.then(|| ShapeSize::of(layer, document)).flatten();
+			Some(TransformedLayer { layer, original, shape_size })
+		};
 		let layers = document.network_interface.shallowest_unique_layers(&[]).filter_map(transformed).collect();
 
 		let moving = Moving {
@@ -511,13 +521,18 @@ impl CageDrag {
 	}
 
 	/// Gives the layers the transformation in document space from how they were.
-	fn transform_layers(&self, transformation: DAffine2, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+	fn transform_layers(&mut self, transformation: DAffine2, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 		let metadata = document.metadata();
 
-		for TransformedLayer { layer, original } in &self.layers {
+		for TransformedLayer { layer, original, shape_size } in &mut self.layers {
 			let Some(document_to_parent) = metadata.document_to_parent(*layer) else { continue };
 			let transform = document_to_parent * transformation * metadata.parent_to_document(*layer) * *original;
 
+			// A shape takes on its new size itself where that looks the same as scaling its layer
+			if let Some(shape_size) = shape_size {
+				shape_size.resize(*layer, *original, transform, responses);
+				continue;
+			}
 			responses.add(GraphOperationMessage::TransformSet {
 				layer: *layer,
 				transform,

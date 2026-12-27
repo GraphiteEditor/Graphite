@@ -14,10 +14,12 @@ use crate::messages::tool::common_functionality::graph_modification_utils::get_v
 use crate::messages::tool::common_functionality::layer_origin_cross;
 use crate::messages::tool::common_functionality::measure;
 use crate::messages::tool::common_functionality::pivot::{Pivot, PivotGizmo, PivotGizmoType};
+use crate::messages::tool::common_functionality::shape_size::ShapeSize;
 use crate::messages::tool::common_functionality::transformation_cage::CageGeometry;
 use crate::messages::tool::common_functionality::utility_functions::text_bounding_box;
 use crate::messages::tool::tool_messages::tool_prelude::*;
 use graphene_std::renderer::{Quad, Rect};
+use std::sync::Arc;
 
 impl SelectToolData {
 	pub(super) fn draw_overlays(&mut self, mut overlay_context: OverlayContext, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) {
@@ -245,6 +247,8 @@ struct FollowedCage {
 	cage: CageGeometry,
 	/// The first selected layer, or the one of its descendants that it moves with, and its transform to the viewport, as if the selection moves as one.
 	followed: Option<(LayerNodeIdentifier, DAffine2)>,
+	/// Everything selected if any of it is resized by its own parameters, which its transform doesn't tell of, so that the box around it has to come from the same render.
+	measured: Arc<[LayerNodeIdentifier]>,
 }
 
 impl FollowedCage {
@@ -252,9 +256,15 @@ impl FollowedCage {
 		let metadata = document.metadata();
 		let followed = artwork.first().map(|&layer| metadata.layer_to_follow(layer));
 
+		let is_measured = !cage.transform_tampered && artwork.iter().any(|&layer| ShapeSize::of(layer, document).is_some());
+		let is_rendered = |layer: &LayerNodeIdentifier| document.network_interface.is_layer_visible(*layer);
+		let with_descendants = |&layer: &LayerNodeIdentifier| std::iter::once(layer).chain(layer.descendants(metadata).filter(is_rendered));
+		let measured = artwork.iter().filter(|_| is_measured).flat_map(with_descendants);
+
 		Self {
 			cage,
 			followed: followed.map(|layer| (layer, metadata.transform_to_viewport(layer))),
+			measured: measured.collect(),
 		}
 	}
 
@@ -264,7 +274,9 @@ impl FollowedCage {
 	}
 
 	fn in_render(&self, rendered: &RenderedLayers) -> CageGeometry {
-		self.cage.moved_by(self.movement(rendered))
+		let cage = self.cage.moved_by(self.movement(rendered));
+		let bounds = rendered.bounding_box(&self.measured, cage.transform).unwrap_or(cage.bounds);
+		CageGeometry { bounds, ..cage }
 	}
 }
 
@@ -272,6 +284,7 @@ impl FollowedCage {
 mod tests {
 	use super::*;
 	use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
+	use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
 	use crate::test_utils::test_prelude::*;
 	use graphene_std::renderer::RenderMetadata;
 
@@ -309,6 +322,32 @@ mod tests {
 		let rendered = rendered_layers(&editor);
 		let shown = followed_pivot.in_render(&followed.in_render(&rendered), &followed, &rendered);
 		assert!(shown.distance(position + DVec2::new(70., 30.)) < 1e-6, "{shown}");
+	}
+
+	#[tokio::test]
+	async fn the_cage_of_resized_shapes_is_measured_without_hidden_layers() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(100., 100., 200., 200.).await;
+		let hidden = editor.get_selected_layer().await.unwrap();
+		editor
+			.handle_message(DocumentMessage::GroupSelectedLayers {
+				group_folder_type: GroupFolderType::Layer,
+			})
+			.await;
+		let group = editor.get_selected_layer().await.unwrap();
+		editor.draw_rect(300., 100., 400., 200.).await;
+		let shape = editor.get_selected_layer().await.unwrap();
+
+		for (is_hidden, expected) in [(false, vec![shape, group, hidden]), (true, vec![shape, group])] {
+			if is_hidden {
+				let node_id = hidden.to_node();
+				editor.handle_message(NodeGraphMessage::ToggleVisibility { node_id, network_path: Vec::new() }).await;
+			}
+			let document = editor.active_document();
+			let cage = CageGeometry::around_layers(&[shape, group], &document.network_interface).unwrap();
+			assert_eq!(FollowedCage::new(cage, &[shape, group], document).measured.to_vec(), expected);
+		}
 	}
 
 	#[tokio::test]

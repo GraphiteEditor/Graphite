@@ -1035,6 +1035,104 @@ mod test_select_tool {
 	}
 
 	#[tokio::test]
+	async fn the_cage_keeps_a_rectangles_exposed_inputs_and_scales_one_that_another_layer_is_made_from_too() {
+		use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, OutputConnector};
+		use crate::messages::tool::common_functionality::graph_modification_utils::get_rectangle_id;
+		use graph_craft::document::NodeInput;
+		use graph_craft::document::value::TaggedValue;
+		use graphene_std::vector::generator_nodes::rectangle;
+
+		for is_shared in [false, true] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let other = draw_rectangle(&mut editor, DVec2::new(100., 400.), DVec2::new(300., 520.)).await;
+			let layer = draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(300., 220.)).await;
+			let network_interface = &editor.active_document().network_interface;
+			let [node, other_node] = [layer, other].map(|layer| get_rectangle_id(layer, network_interface).unwrap());
+			let height = InputConnector::node(node, rectangle::HeightInput);
+
+			let input = NodeInput::value(TaggedValue::Number(120.), true);
+			editor
+				.handle_message(NodeGraphMessage::SetInput {
+					input_connector: height.clone(),
+					input,
+				})
+				.await;
+			if is_shared {
+				let output = OutputConnector::primary_output(other_node);
+				let reader = editor.active_document().network_interface.with_outward_wires(&[], |wires| wires[&output][0].clone()).unwrap();
+				let input = NodeInput::node(node, 0);
+				editor.handle_message(NodeGraphMessage::SetInput { input_connector: reader, input }).await;
+			}
+			editor.handle_message(NodeGraphMessage::RunDocumentGraph).await;
+
+			resize(&mut editor, DVec2::new(300., 130.), DVec2::new(360., 130.), ModifierKeys::empty()).await;
+			let network_interface = &editor.active_document().network_interface;
+			let input = |connector: &InputConnector| network_interface.input_from_connector(connector, &[]).cloned().unwrap();
+			let width = input(&InputConnector::node(node, rectangle::WidthInput));
+			assert_eq!(width.as_value(), Some(&TaggedValue::Number(if is_shared { 200. } else { 260. })), "shared: {is_shared}");
+			assert!(input(&height).is_exposed(), "shared: {is_shared}");
+		}
+	}
+
+	#[tokio::test]
+	async fn the_cage_resizes_a_rectangle_by_its_width_and_height_and_leaves_its_corner_radius() {
+		use crate::messages::portfolio::document::utility_types::network_interface::InputConnector;
+		use crate::messages::tool::common_functionality::graph_modification_utils::{NodeGraphLayer, get_rectangle_id};
+		use graph_craft::document::NodeInput;
+		use graph_craft::document::value::TaggedValue;
+		use graphene_std::vector::generator_nodes::rectangle;
+
+		let (side, stretched) = (DVec2::new(300., 130.), DVec2::new(360., 130.));
+		let (corner, doubled) = (DVec2::new(300., 220.), DVec2::new(500., 340.));
+		let no_keys = ModifierKeys::empty();
+
+		for (radius, from, to, modifier_keys, size) in [
+			(0., side, stretched, no_keys, DVec2::new(260., 120.)),
+			(10., side, stretched, no_keys, DVec2::new(260., 120.)),
+			(10., corner, doubled, ModifierKeys::SHIFT, DVec2::new(400., 240.)),
+		] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let layer = draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(300., 220.)).await;
+			let network_interface = &editor.active_document().network_interface;
+			let node = get_rectangle_id(layer, network_interface).unwrap();
+			editor
+				.handle_message(NodeGraphMessage::SetInput {
+					input_connector: InputConnector::node(node, rectangle::CornersInput),
+					input: NodeInput::value(TaggedValue::BoxCorners(vec![radius]), false),
+				})
+				.await;
+			editor.handle_message(NodeGraphMessage::RunDocumentGraph).await;
+
+			let rectangle_of = |editor: &EditorTestUtils| {
+				let document = editor.active_document();
+				let parameters = NodeGraphLayer::new(layer, &document.network_interface).find_node_parameters(rectangle::IDENTIFIER).unwrap();
+				let number = |value: Option<&TaggedValue>| if let Some(&TaggedValue::Number(value)) = value { value } else { panic!("{value:?}") };
+				let Some(TaggedValue::BoxCorners(radii)) = parameters.value(rectangle::CornersInput) else {
+					panic!("the radii should be set")
+				};
+				let size = DVec2::new(number(parameters.value(rectangle::WidthInput)), number(parameters.value(rectangle::HeightInput)));
+				(size, radii[0], document.metadata().transform_to_document(layer).to_scale_angle_translation().0)
+			};
+
+			resize(&mut editor, from, to, modifier_keys).await;
+			let resized = rectangle_of(&editor);
+			assert!(
+				resized.0.distance(size) < 1e-6 && resized.1 == radius && resized.2.distance(DVec2::ONE) < 1e-6,
+				"{resized:?} rather than {:?}",
+				(size, radius)
+			);
+			let far_corner = if modifier_keys.is_empty() { DVec2::new(360., 220.) } else { doubled };
+			assert_bounds(&editor, layer, [DVec2::new(100., 100.), far_corner]);
+
+			editor.handle_message(DocumentMessage::Undo).await;
+			assert_eq!(rectangle_of(&editor), (DVec2::new(200., 120.), radius, DVec2::ONE));
+			assert_bounds(&editor, layer, [DVec2::new(100., 100.), DVec2::new(300., 220.)]);
+		}
+	}
+
+	#[tokio::test]
 	async fn a_rectangle_dragged_near_a_corner_of_another_lands_corner_to_corner() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
