@@ -92,6 +92,9 @@ pub const ATTR_EFFECTS: &str = "effects";
 /// Coverage's `Graphic` paint (implicit default `Graphic::None`, painting nothing), on the
 /// `List<Coverage>` inside an `Appearance`.
 pub const ATTR_PAINT: &str = "paint";
+/// Coverage's `bool` (implicit default `false`) for whether it's kept from being replaced by paint nodes further downstream,
+/// on the `List<Coverage>` inside an `Appearance`.
+pub const ATTR_PROTECTED: &str = "protected";
 /// Stroke coverage's line thickness (`f64`, implicit default `0.`), on the `Item<Cover>` inside a `Coverage`.
 pub const ATTR_WEIGHT: &str = "weight";
 /// Stroke coverage's `DashPattern` (implicit default empty, a solid line), on the `Item<Cover>` inside a `Coverage`.

@@ -18,7 +18,7 @@ use glam::{DAffine2, DMat2, DVec2};
 use graphic_types::Vector;
 use graphic_types::graphic::{bake_transform_into_attributes, is_paint_present};
 use graphic_types::raster_types::Image;
-use graphic_types::{Appearance, Cover, CoverPlacement, Coverage, Graphic, IntoGraphicList, paint_with_envelope_effects, stamped_transform};
+use graphic_types::{Appearance, Cover, CoverPlacement, Coverage, Graphic, IntoGraphicList, Protection, paint_with_envelope_effects, stamped_transform};
 use kurbo::simplify::{SimplifyOptions, simplify_bezpath};
 use kurbo::{Affine, BezPath, DEFAULT_ACCURACY, Line, ParamCurve, ParamCurveArclen, PathEl, PathSeg, Shape};
 use rand::{RngExt, SeedableRng};
@@ -620,6 +620,52 @@ where
 	content.visit_paintable_items(DAffine2::IDENTITY, &mut |mut item| {
 		let transform = item.stamped_transform;
 		item.edit_appearance(|appearance| appearance.replace_or_insert(coverage.clone(), paint.clone(), transform, CoverPlacement::Above));
+	});
+
+	content
+}
+
+/// Keeps the content's fill and stroke as they are when nodes that come after this one would change them, such as **Fill**, **Stroke**, and **Vary Fill Colors**. Every shape within a group is protected.
+///
+/// Place another of these nodes later on to unprotect the content again.
+#[node_macro::node(
+	category("Vector", "Appearance", 2, 3),
+	icon("NodeProtectAppearance"),
+	keywords("Unprotect Appearance", "Lock Appearance", "Unlock Appearance", "Lock Fill", "Lock Stroke", "Override"),
+	path(graphene_core::vector)
+)]
+fn protect_appearance<V>(
+	_: impl Ctx,
+	/// The vector paths or text to protect.
+	#[implementations(Vector, Graphic, String)]
+	content: Item<V>,
+	/// Whether the *Fill* property is enabled, protecting or unprotecting the fill.
+	#[widget(ParsedWidgetOverride::Hidden)]
+	#[default(true)]
+	has_fill: Item<bool>,
+	/// Whether later nodes are kept from changing the fill. A shape without a fill is kept from gaining one.
+	#[widget(ParsedWidgetOverride::Custom = "optional_protection")]
+	fill: Item<Protection>,
+	/// Whether the *Stroke* property is enabled, protecting or unprotecting the stroke.
+	#[widget(ParsedWidgetOverride::Hidden)]
+	has_stroke: Item<bool>,
+	/// Whether later nodes are kept from changing the stroke. A shape without a stroke is kept from gaining one.
+	#[widget(ParsedWidgetOverride::Custom = "optional_protection")]
+	stroke: Item<Protection>,
+) -> Item<V>
+where
+	Item<V>: VisitPaintableItems + Send,
+{
+	let (has_fill, fill, has_stroke, stroke) = (has_fill.into_element(), fill.into_element(), has_stroke.into_element(), stroke.into_element());
+
+	let mut content = content;
+	content.visit_paintable_items(DAffine2::IDENTITY, &mut |mut item| {
+		let transform = item.stamped_transform;
+		for (cover, protection) in [(Cover::Fill, has_fill.then_some(fill)), (Cover::Stroke, has_stroke.then_some(stroke))] {
+			if let Some(protection) = protection {
+				item.edit_appearance(|appearance| appearance.set_protection(cover, protection, transform));
+			}
+		}
 	});
 
 	content
@@ -2196,8 +2242,14 @@ fn solidify_stroke_list(content: List<Vector>) -> List<Vector> {
 			// The outlined stroke geometry becomes a fill painted with the original stroke's paint
 			let mut stroke_attributes = attributes;
 			if stroke_attributes.remove::<Appearance>(ATTR_APPEARANCE).is_some() {
-				let stroke_paint = appearance.first_index_of(Cover::Stroke).and_then(|index| appearance.paint_at(index).cloned()).unwrap_or_default();
-				stroke_attributes.insert(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), stroke_paint));
+				let stroke_index = appearance.first_index_of(Cover::Stroke);
+				let stroke_paint = stroke_index.and_then(|index| appearance.paint_at(index).cloned()).unwrap_or_default();
+
+				let mut solidified_appearance = Appearance::new_single(Coverage::new_fill(), stroke_paint);
+				if stroke_index.is_some_and(|index| appearance.protected_at(index)) {
+					solidified_appearance.set_protection(Cover::Fill, Protection::Protect, DAffine2::IDENTITY);
+				}
+				stroke_attributes.insert(ATTR_APPEARANCE, solidified_appearance);
 			}
 			stroke_attributes.set_paths(solidified_stroke_paths);
 
@@ -3402,6 +3454,11 @@ fn morph(
 				.unwrap_or_default();
 
 			result.replace_or_insert(coverage, paint, transform, CoverPlacement::Above);
+
+			let is_protected = |side: &Appearance| side.first_index_of(cover).map(|index| side.protected_at(index));
+			if is_protected(leading).or_else(|| is_protected(trailing)).unwrap_or_default() {
+				result.set_protection(cover, Protection::Protect, transform);
+			}
 		}
 
 		Some(result)
@@ -5469,6 +5526,76 @@ mod test {
 			[solid(Color::WHITE), None, None, None],
 			"only existing strokes should be recolored"
 		);
+	}
+
+	fn protect(content: Item<Graphic>, fill: Option<Protection>, stroke: Option<Protection>) -> Item<Graphic> {
+		let (has_fill, has_stroke) = (item(fill.is_some()), item(stroke.is_some()));
+		super::protect_appearance((), content, has_fill, item(fill.unwrap_or_default()), has_stroke, item(stroke.unwrap_or_default()))
+	}
+
+	fn fill_blue(content: Item<Graphic>) -> Item<Graphic> {
+		let (paint, backup_color, backup_gradient) = (item(Graphic::from(Color::BLUE)), item(Color::BLACK), item(Gradient::default()));
+		super::fill((), content, paint, backup_color, backup_gradient, item(0.), item(0.), item(false), item(DAffine2::IDENTITY))
+	}
+
+	fn stroke_blue(content: Item<Graphic>) -> Item<Graphic> {
+		let (align, cap, join) = (item(Default::default()), item(Default::default()), item(Default::default()));
+		super::stroke(
+			(),
+			content,
+			item(Graphic::from(Color::BLUE)),
+			item(6.),
+			align,
+			cap,
+			join,
+			item(4.),
+			item(DashPattern::default()),
+			item(0.),
+		)
+	}
+
+	#[test]
+	fn protected_appearances_are_kept_by_later_paint_nodes() {
+		let group = item(Graphic::GraphicList(nested_groups()));
+		let paints = |mut content: Item<Graphic>, cover: Cover| -> Vec<Option<Graphic>> { appearances(&mut content).iter().map(|appearance| appearance.first_paint_of(cover).cloned()).collect() };
+		let (original_fills, original_strokes) = (paints(group.clone(), Cover::Fill), paints(group.clone(), Cover::Stroke));
+
+		// Only the fill is protected, where it's missing as well as where it's painted
+		let protected = stroke_blue(fill_blue(protect(group.clone(), Some(Protection::Protect), None)));
+		assert_eq!(paints(protected.clone(), Cover::Fill), original_fills);
+		assert_eq!(paints(protected, Cover::Stroke), vec![Some(Graphic::from(Color::BLUE)); 4]);
+
+		let protected = stroke_blue(fill_blue(protect(group.clone(), None, Some(Protection::Protect))));
+		assert_eq!(paints(protected.clone(), Cover::Fill), vec![Some(Graphic::from(Color::BLUE)); 4]);
+		assert_eq!(paints(protected, Cover::Stroke), original_strokes);
+	}
+
+	#[test]
+	fn protected_items_are_kept_by_the_vary_nodes_without_shifting_the_colors_of_others() {
+		let square = || item(Graphic::from(vector_item_from_bezpath(Rect::new(0., 0., 10., 10.).to_path(DEFAULT_ACCURACY))));
+		let content: List<Graphic> = [square(), protect(square(), Some(Protection::Protect), None), square()].into_iter().collect();
+
+		let gradient = item(Gradient::from(vec![Color::RED, Color::GREEN, Color::BLUE]));
+		let mut varied = super::vary_fill_colors((), content, gradient, item(false), item(false), item(0), item(0)).unwrap();
+
+		let fills: Vec<Option<Graphic>> = appearances(&mut varied).iter().map(|appearance| appearance.first_paint_of(Cover::Fill).cloned()).collect();
+		let solid = |color: Color| Some(Graphic::ColorList(List::new_from_element(color)));
+		assert_eq!(fills, [solid(Color::RED), None, solid(Color::BLUE)]);
+	}
+
+	#[test]
+	fn unprotecting_lets_later_paint_nodes_change_the_appearance_again() {
+		let group = item(Graphic::GraphicList(nested_groups()));
+		let protected = protect(group.clone(), Some(Protection::Protect), Some(Protection::Protect));
+
+		// The coverages that held the place of missing fills and strokes are gone again
+		let mut unprotected = protect(protected, Some(Protection::Unprotect), Some(Protection::Unprotect));
+		let covers = |appearance: &Appearance| appearance.covers().cloned().collect::<Vec<_>>();
+		let original: Vec<_> = appearances(&mut group.clone()).iter().map(covers).collect();
+		assert_eq!(appearances(&mut unprotected).iter().map(covers).collect::<Vec<_>>(), original);
+
+		let filled = appearances(&mut fill_blue(unprotected));
+		assert!(filled.iter().all(|appearance| appearance.first_paint_of(Cover::Fill) == Some(&Graphic::from(Color::BLUE))));
 	}
 
 	fn round_corners_of(bezpath: BezPath, transform: DAffine2) -> Vec<BezPath> {

@@ -1,11 +1,14 @@
 //! The appearance model: an ordered list of paint passes ("coverages") stored in the `ATTR_APPEARANCE` attribute.
 //! Data uniform across all covers rides the outer `List<Coverage>` so columnar presence holds: the paint, and the transform the content had
-//! when the coverage was stamped, like an effect's. Cover-specific data rides the inner `Item<Cover>`.
+//! when the coverage was stamped, like an effect's, and whether it's protected. Cover-specific data rides the inner `Item<Cover>`.
 
 use crate::effects::{rebased_stamped_transform, stamped_transform};
 use crate::graphic::Graphic;
 use core_types::graphene_hash::CacheHash;
-use core_types::list::{ATTR_ALIGN, ATTR_APPEARANCE, ATTR_CAP, ATTR_DASH_OFFSET, ATTR_DASH_PATTERN, ATTR_JOIN, ATTR_JOIN_MITER_LIMIT, ATTR_PAINT, ATTR_TRANSFORM, ATTR_WEIGHT, Item, List};
+use core_types::list::{
+	ATTR_ALIGN, ATTR_APPEARANCE, ATTR_CAP, ATTR_DASH_OFFSET, ATTR_DASH_PATTERN, ATTR_JOIN, ATTR_JOIN_MITER_LIMIT, ATTR_PAINT, ATTR_PROTECTED, ATTR_TRANSFORM, ATTR_WEIGHT, Item, List,
+};
+use dyn_any::DynAny;
 use glam::DAffine2;
 use vector_types::vector::style::{DashPattern, Stroke};
 
@@ -50,6 +53,19 @@ pub enum CoverPlacement {
 	Above,
 }
 
+/// Whether a fill or stroke keeps its look when nodes further downstream would change it.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Hash, CacheHash, DynAny, node_macro::ChoiceType)]
+#[widget(Radio)]
+pub enum Protection {
+	/// Stays as it is, even where it's absent, so nodes that come after this one can't change it.
+	#[default]
+	Protect,
+	/// Can be changed again by nodes that come after this one.
+	Unprotect,
+}
+
 impl Coverage {
 	/// Creates a fill coverage with no parameters beyond its cover.
 	pub fn new_fill() -> Self {
@@ -84,6 +100,14 @@ impl Coverage {
 		}
 
 		Self(item)
+	}
+
+	/// Creates a coverage of the given cover which draws nothing.
+	fn new_empty(cover: Cover) -> Self {
+		match cover {
+			Cover::Fill => Self::new_fill(),
+			Cover::Stroke => Self::new_stroke(&Stroke::default()),
+		}
 	}
 
 	/// This coverage's cover.
@@ -155,6 +179,11 @@ impl Appearance {
 	/// The transform the coverage at the given index was stamped at, which sets the space its lengths are measured in.
 	pub fn transform_at(&self, index: usize) -> DAffine2 {
 		self.0.attribute_cloned_or_default(ATTR_TRANSFORM, index)
+	}
+
+	/// Whether the coverage at the given index is kept from being replaced by paint nodes further downstream.
+	pub fn protected_at(&self, index: usize) -> bool {
+		self.0.attribute_cloned_or_default(ATTR_PROTECTED, index)
 	}
 
 	/// The stroke parameters of the coverage at the given index, measured in the space it was stamped at.
@@ -235,8 +264,13 @@ impl Appearance {
 
 	/// Replaces the first coverage of the incoming cover in place (keeping its position in the paint order),
 	/// or inserts a new row at the requested end of the paint order if none exists, either way stamped at `transform`.
+	/// A protected coverage stays as it is.
 	pub fn replace_or_insert(&mut self, coverage: Coverage, paint: Graphic, transform: DAffine2, placement: CoverPlacement) {
 		if let Some(index) = self.first_index_of(coverage.cover()) {
+			if self.protected_at(index) {
+				return;
+			}
+
 			if let Some(element) = self.0.element_mut(index) {
 				*element = coverage;
 			}
@@ -257,11 +291,41 @@ impl Appearance {
 	}
 
 	/// Sets the paint of the first coverage of the given cover, leaving its other parameters untouched.
-	/// Returns `false` without changing anything if no coverage of that cover exists.
+	/// Returns `false` without changing anything if no coverage of that cover exists. A protected one stays as it is.
 	pub fn set_paint_of(&mut self, cover: Cover, paint: Graphic) -> bool {
 		let Some(index) = self.first_index_of(cover) else { return false };
-		self.0.set_attribute(ATTR_PAINT, index, paint);
+		if !self.protected_at(index) {
+			self.0.set_attribute(ATTR_PAINT, index, paint);
+		}
 		true
+	}
+
+	/// Keeps paint nodes further downstream from replacing the coverages of the given cover, or lets them again.
+	/// Without any, protecting stamps an empty coverage at `transform` to hold the place, which unprotecting takes away again.
+	pub fn set_protection(&mut self, cover: Cover, protection: Protection, transform: DAffine2) {
+		match protection {
+			Protection::Protect => {
+				if !self.has_cover(cover) {
+					self.0.push(cover_row(Coverage::new_empty(cover), Graphic::default(), transform));
+				}
+
+				for index in 0..self.len() {
+					if self.cover_at(index).is_some_and(|coverage| coverage.cover() == cover) {
+						self.0.set_attribute(ATTR_PROTECTED, index, true);
+					}
+				}
+			}
+			Protection::Unprotect => {
+				let is_protected = |row: &Item<Coverage>| row.element().cover() == cover && row.attribute_cloned_or_default(ATTR_PROTECTED);
+				let is_empty = |row: &Item<Coverage>| *row.element() == Coverage::new_empty(cover) && row.attribute::<Graphic>(ATTR_PAINT).is_none_or(Graphic::is_empty);
+
+				self.0 = std::mem::take(&mut self.0)
+					.into_iter()
+					.filter(|row| !(is_protected(row) && is_empty(row)))
+					.map(|row| if is_protected(&row) { row.with_attribute(ATTR_PROTECTED, false) } else { row })
+					.collect();
+			}
+		}
 	}
 
 	/// Discards every coverage that is not of the given cover, preserving the survivors' paint order.
