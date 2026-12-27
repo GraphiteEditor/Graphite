@@ -46,7 +46,9 @@ fn previous_session(names: &[&str]) -> (Arc<MemoryStore>, PersistedState) {
 		editor.dispatch(DocumentMessage::MarkAsSaved);
 	}
 
-	let state = editor.editor.dispatcher.message_handlers.portfolio_message_handler.persisted_state_snapshot();
+	let mut state = editor.editor.dispatcher.message_handlers.portfolio_message_handler.persisted_state_snapshot();
+	// Closed normally
+	state.opening_document = None;
 
 	(store, state)
 }

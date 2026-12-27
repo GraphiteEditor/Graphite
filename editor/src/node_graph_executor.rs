@@ -153,6 +153,8 @@ pub struct NodeGraphExecutor {
 	inspect_context_overrides: ContextOverrides,
 	/// The progress of the active document's nodes with work in progress, by their full path from the root network.
 	node_progress: Vec<(Vec<NodeId>, f64)>,
+	/// The document the runtime last sent a render's result for, even if it failed.
+	last_rendered_document: Option<DocumentId>,
 	/// Evaluation errors of the last evaluation, used in tests
 	#[cfg(test)]
 	evaluation_errors: Option<EvaluationErrors>,
@@ -223,6 +225,7 @@ impl NodeGraphExecutor {
 			graph_ui_scene: GraphUiScene::default(),
 			previous_node_to_inspect: Vec::new(),
 			inspect_context_overrides: ContextOverrides::default(),
+			last_rendered_document: None,
 			node_progress: Vec::new(),
 			#[cfg(test)]
 			evaluation_errors: None,
@@ -595,6 +598,10 @@ impl NodeGraphExecutor {
 		self.queue_export(network, overlay, document.resources.registry.clone(), render_config, ExportTarget::File(export_config))
 	}
 
+	pub(crate) fn last_rendered_document(&self) -> Option<DocumentId> {
+		self.last_rendered_document
+	}
+
 	/// Applies the graph runtime's responses to the active document, giving back the layers whose thumbnails the runtime dropped meanwhile.
 	pub fn poll_node_graph_evaluation(&mut self, document: &mut DocumentMessageHandler, document_id: DocumentId, responses: &mut VecDeque<Message>) -> Vec<NodeId> {
 		// TODO: Eventually remove this document upgrade code
@@ -659,6 +666,9 @@ impl NodeGraphExecutor {
 							self.handle_gradient_measurement(document, document_id, bake_target, inspect_result, responses);
 						}
 						continue;
+					}
+					if !matches!(result, ExecutionResult::Pending) {
+						self.last_rendered_document = Some(document_id);
 					}
 
 					#[cfg(all(target_family = "wasm", feature = "wasm"))]

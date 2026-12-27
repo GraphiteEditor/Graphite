@@ -14,6 +14,7 @@ pub(crate) use graphite_desktop_wrapper as wrapper;
 
 mod app;
 mod cli;
+mod crash_log;
 mod data_transfer;
 mod dirs;
 mod event;
@@ -71,6 +72,8 @@ pub fn start() -> ExitCode {
 		}
 	};
 
+	crash_log::start();
+
 	// Must be called before event loop initialization or native window integrations will break
 	App::init();
 
@@ -126,6 +129,8 @@ pub fn start() -> ExitCode {
 	let app = App::new(ui.clone(), wgpu_context, app_event_receiver, app_event_scheduler, prefs, cli.files);
 
 	let exit_reason = app.run(event_loop);
+
+	persist::closed_normally();
 
 	// ui needs to be shutdown before restarting
 	ui.shutdown();

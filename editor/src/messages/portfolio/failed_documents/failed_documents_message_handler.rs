@@ -45,22 +45,10 @@ impl MessageHandler<FailedDocumentsMessage, FailedDocumentsMessageContext<'_>> f
 					return;
 				}
 
-				let files = recovery_file_names(self.failed_to_load_documents.values());
-				let store = document_store.clone();
-				responses.add(async move {
-					let mut entries = Vec::new();
-					for (document_id, filename) in files {
-						let content = match store.open(document_key(document_id)).await {
-							Ok(container) => container.read(legacy_path()).await.map(|bytes| bytes.as_slice().to_vec()),
-							Err(error) => Err(error),
-						};
-						match content {
-							Ok(bytes) => entries.push((filename, bytes)),
-							Err(error) => log::error!("Reading the stored document {document_id:?} for recovery failed: {error}"),
-						}
-					}
-					recovery_download(entries)
-				});
+				download_stored_documents(document_store.clone(), self.failed_to_load_documents.values(), responses);
+			}
+			FailedDocumentsMessage::DownloadDocument { document } => {
+				download_stored_documents(document_store.clone(), std::iter::once(&document), responses);
 			}
 		}
 	}
@@ -75,7 +63,6 @@ impl FailedDocumentsMessageHandler {
 	}
 }
 
-// TODO: Eventually remove this document upgrade code
 fn display_name_with_fallback(info: &DocumentInfo) -> String {
 	if info.name.trim().is_empty() {
 		format!("Untitled Document ({:x})", info.id.0)
@@ -84,7 +71,24 @@ fn display_name_with_fallback(info: &DocumentInfo) -> String {
 	}
 }
 
-// TODO: Eventually remove this document upgrade code
+fn download_stored_documents<'a>(store: DocumentStoreHandle, documents: impl Iterator<Item = &'a DocumentInfo>, responses: &mut VecDeque<Message>) {
+	let files = recovery_file_names(documents);
+	responses.add(async move {
+		let mut entries = Vec::new();
+		for (document_id, filename) in files {
+			let content = match store.open(document_key(document_id)).await {
+				Ok(container) => container.read(legacy_path()).await.map(|bytes| bytes.as_slice().to_vec()),
+				Err(error) => Err(error),
+			};
+			match content {
+				Ok(bytes) => entries.push((filename, bytes)),
+				Err(error) => log::error!("Reading the stored document {document_id:?} for recovery failed: {error}"),
+			}
+		}
+		recovery_download(entries)
+	});
+}
+
 fn recovery_file_names<'a>(infos: impl Iterator<Item = &'a DocumentInfo>) -> Vec<(DocumentId, String)> {
 	let mut used_names = HashSet::new();
 	infos
@@ -104,7 +108,6 @@ fn recovery_file_names<'a>(infos: impl Iterator<Item = &'a DocumentInfo>) -> Vec
 		.collect()
 }
 
-// TODO: Eventually remove this document upgrade code
 fn recovery_download(files: Vec<(String, Vec<u8>)>) -> Message {
 	const FOLDER_NAME: &str = "Graphite Recovered Documents";
 
@@ -155,7 +158,6 @@ fn recovery_download(files: Vec<(String, Vec<u8>)>) -> Message {
 }
 
 /// Returns `None` if the name has no safe filename characters left or matches a Windows reserved device name, so callers fall back to an ID-based stem.
-// TODO: Eventually remove this document upgrade code
 fn sanitize_filename_stem(name: &str) -> Option<String> {
 	let replaced: String = name
 		.chars()
@@ -213,7 +215,6 @@ fn sanitize_filename_stem(name: &str) -> Option<String> {
 	Some(trimmed.to_string())
 }
 
-// TODO: Eventually remove this document upgrade code
 fn build_recovery_zip(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
 	use std::io::{Cursor, Write};
 	use zip::write::{SimpleFileOptions, ZipWriter};
