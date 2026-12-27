@@ -426,7 +426,12 @@ impl ShakeDetector {
 		const SENSITIVITY_DISTANCE_TO_DISPLACEMENT_RATIO: f32 = 0.1;
 		const DETECTION_WINDOW: f64 = 0.5;
 		const DEBOUNCE: f64 = 1.;
+		const MIN_SAMPLE_SPACING: f64 = 0.012;
 
+		// The squared distances below depend on how far apart the samples are, so a fast mouse is thinned to about the rate of a 60 Hz display
+		if self.samples.back().is_some_and(|(_, sampled)| time - *sampled < MIN_SAMPLE_SPACING) {
+			return false;
+		}
 		self.samples.push_back((position, time));
 
 		while self.samples.front().is_some_and(|(_, sampled)| time - *sampled > DETECTION_WINDOW) {

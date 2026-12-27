@@ -531,8 +531,13 @@ impl ShakeTracker {
 	const SENSITIVITY_DISTANCE_TO_DISPLACEMENT_RATIO: f64 = 0.1;
 	const DETECTION_WINDOW: Duration = Duration::from_millis(500);
 	const DEBOUNCE: Duration = Duration::from_millis(1000);
+	const MIN_SAMPLE_SPACING: Duration = Duration::from_millis(12);
 
 	fn detect(&mut self, position: PhysicalPosition<f64>, now: Duration) -> bool {
+		// The squared distances below depend on how far apart the samples are, so a fast mouse is thinned to about the rate of a 60 Hz display
+		if self.samples.back().is_some_and(|&(_, time)| now.saturating_sub(time) < Self::MIN_SAMPLE_SPACING) {
+			return false;
+		}
 		self.samples.push_back((position, now));
 
 		while self.samples.front().is_some_and(|&(_, time)| now.saturating_sub(time) > Self::DETECTION_WINDOW) {

@@ -20,7 +20,7 @@ let viewportPointerInteractionOngoing = false;
 let latestMousePress: { button: number; x: number; y: number } | undefined = undefined;
 let textToolInteractiveInputElement: HTMLDivElement | undefined = undefined;
 let inPointerLock = false;
-let lastShakeTime = 0;
+let lastShakeTime = -Infinity;
 const shakeSamples: { x: number; y: number; time: number }[] = [];
 const openFloatingMenus = new Set<string>();
 
@@ -134,10 +134,12 @@ export function onPointerMove(e: PointerEvent, editor: EditorWrapper) {
 	if (!viewportPointerInteractionOngoing && inFloatingMenu) return;
 
 	const modifiers = makeKeyboardModifiersBitfield(e);
-	if (detectShake(e)) editor.onMouseShake(e.clientX, e.clientY, e.buttons, modifiers, e.timeStamp);
 
 	// Where the pointer has been since the last event, usually up to and including this one. Browsers leave this out of insecure contexts.
 	const coalesced = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+
+	if (detectShake(coalesced.length > 0 ? coalesced : [e])) editor.onMouseShake(e.clientX, e.clientY, e.buttons, modifiers, e.timeStamp);
+
 	const earlierSamples = new Float64Array(coalesced.flatMap(pointerSample));
 	editor.onMouseMove(e.clientX, e.clientY, e.buttons, modifiers, ...pointerAttributes(e), earlierSamples);
 }
@@ -354,14 +356,23 @@ function pointerSample(e: PointerEvent): number[] {
 }
 
 // Keep heuristic and constants in sync with `ShakeTracker` in `desktop/src/input.rs`.
-function detectShake(e: PointerEvent | MouseEvent): boolean {
+function detectShake(events: PointerEvent[]): boolean {
+	// Every sample is gone through, even once a shake is found, so the next one is looked for from where the pointer is now
+	return events.map(addShakeSample).includes(true);
+}
+
+function addShakeSample(e: PointerEvent): boolean {
 	const SENSITIVITY_DIRECTION_CHANGES = 3;
 	const SENSITIVITY_DISTANCE_TO_DISPLACEMENT_RATIO = 0.1;
 	const DETECTION_WINDOW_MS = 500;
 	const DEBOUNCE_MS = 1000;
+	// The squared distances below depend on how far apart the samples are, so a fast mouse is thinned to about the rate of a 60 Hz display
+	const MIN_SAMPLE_SPACING_MS = 12;
 
-	// Add the current mouse position and time to our list of samples
-	const now = Date.now();
+	// Add the mouse position and time to our list of samples
+	const now = e.timeStamp;
+	const lastSample = shakeSamples[shakeSamples.length - 1];
+	if (lastSample && now - lastSample.time < MIN_SAMPLE_SPACING_MS) return false;
 	shakeSamples.push({ x: e.clientX, y: e.clientY, time: now });
 
 	// Remove samples that are older than our time window
