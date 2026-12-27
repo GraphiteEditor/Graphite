@@ -5,6 +5,7 @@ use super::layout::ListFrame;
 use super::rename::EditingKind;
 use super::target::{ChainRowPart, LayerPart, Target};
 use crate::components::editor::Cx;
+use crate::components::layout::floating_menu;
 use egui::{Modifiers, Pos2};
 use graph_craft::document::NodeId;
 use graphite_desktop_ui_types::{MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT};
@@ -30,7 +31,7 @@ fn select_layer(state: &LayersState, cx: &mut Cx, row: usize, accel: bool, shift
 }
 
 fn accel_keys(modifiers: Modifiers) -> (bool, bool) {
-	let opposite_accel = cfg!(target_os = "macos") && modifiers.ctrl;
+	let opposite_accel = if cfg!(target_os = "macos") { modifiers.ctrl } else { modifiers.mac_cmd };
 	(modifiers.command, opposite_accel)
 }
 
@@ -75,12 +76,29 @@ fn deselect_all_layers(state: &LayersState, cx: &mut Cx) {
 }
 
 pub(super) fn click(state: &mut LayersState, cx: &mut Cx, frame: &ListFrame, target: Target, position: Pos2, modifiers: Modifiers, time: f64) {
-	if state.drag_toggle.take_suppressed(target) {
+	if state.drag_toggle.take_suppressed(target) || matches!(target, Target::Outside | Target::ListArea | Target::Scrollbar) {
 		return;
 	}
 
+	// A click that only closed a menu still counts toward a double-click
+	if !floating_menu::click_canceled(&frame.ctx) {
+		act_on_click(state, cx, frame, target, modifiers);
+	}
+
+	let double = state
+		.last_click
+		.is_some_and(|last| last.target == target && time - last.time <= MULTICLICK_TIMEOUT.as_secs_f64() && (position - last.position).abs().max_elem() <= MULTICLICK_ALLOWED_TRAVEL as f32);
+	if double {
+		state.last_click = None;
+		double_click(state, cx, frame, target);
+	} else {
+		state.last_click = Some(LastClick { target, time, position });
+	}
+}
+
+fn act_on_click(state: &mut LayersState, cx: &mut Cx, frame: &ListFrame, target: Target, modifiers: Modifiers) {
 	match target {
-		Target::Outside | Target::ListArea | Target::Scrollbar => return,
+		Target::Outside | Target::ListArea | Target::Scrollbar => {}
 		Target::List => deselect_all_layers(state, cx),
 		Target::Layer {
 			part: LayerPart::Visibility | LayerPart::Lock,
@@ -116,16 +134,6 @@ pub(super) fn click(state: &mut LayersState, cx: &mut Cx, frame: &ListFrame, tar
 			};
 			chain_node_click(state, cx, row, node.id, modifiers);
 		}
-	}
-
-	let double = state
-		.last_click
-		.is_some_and(|last| last.target == target && time - last.time <= MULTICLICK_TIMEOUT.as_secs_f64() && (position - last.position).abs().max_elem() <= MULTICLICK_ALLOWED_TRAVEL as f32);
-	if double {
-		state.last_click = None;
-		double_click(state, cx, frame, target);
-	} else {
-		state.last_click = Some(LastClick { target, time, position });
 	}
 }
 

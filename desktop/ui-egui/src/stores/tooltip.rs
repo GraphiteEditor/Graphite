@@ -1,4 +1,5 @@
 use crate::input::Translated;
+use egui::Id;
 use epaint::Pos2;
 use graphite_editor::messages::frontend::FrontendMessage;
 use graphite_editor::messages::input_mapper::utility_types::misc::ActionShortcut;
@@ -10,6 +11,8 @@ pub(crate) struct TooltipContent {
 	pub description: String,
 	pub code: String,
 	pub shortcut: Option<ActionShortcut>,
+	/// Tells apart elements that may have identical tooltips and be scrolled to beneath a pointer at rest.
+	pub source: Option<Id>,
 }
 
 impl TooltipContent {
@@ -19,6 +22,7 @@ impl TooltipContent {
 			description: description.to_string(),
 			code: String::new(),
 			shortcut: shortcut.clone(),
+			source: None,
 		}
 	}
 
@@ -140,6 +144,42 @@ mod tests {
 		assert_eq!(store.visible_at, None);
 		assert_eq!(store.update(element(), 1.5), None);
 		assert_eq!(store.visible_at, Some(pos2(10., 10.)));
+	}
+
+	#[test]
+	fn after_scrolling_a_tooltip_shows_again_only_for_another_element_though_it_reads_the_same() {
+		let shows_after_scrolling_to = |row: u64| {
+			let element = |row: u64| {
+				Some(TooltipContent {
+					source: Some(Id::unique(row)),
+					..TooltipContent::new("Hide", "", &None)
+				})
+			};
+			let mut store = TooltipStore::default();
+			store.handle(&moved(10., MouseKeys::empty()), 0.);
+			store.update(element(1), 0.);
+			store.update(element(1), SHOW_TOOLTIP_DELAY);
+			assert!(store.visible_at.is_some());
+
+			store.handle(
+				&Translated::Scrolled {
+					position: pos2(10., 10.),
+					x: 0.,
+					y: 33.,
+					coasting: false,
+					buttons: MouseKeys::empty(),
+					modifiers: ModifierKeys::empty(),
+				},
+				1.,
+			);
+			assert_eq!(store.update(element(row), 1.), None, "the pointer hasn't moved");
+			store.handle(&moved(11., MouseKeys::empty()), 1.);
+			store.update(element(row), 1.);
+			store.update(element(row), 1. + SHOW_TOOLTIP_DELAY);
+			store.visible_at.is_some()
+		};
+		assert!(shows_after_scrolling_to(2));
+		assert!(!shows_after_scrolling_to(1));
 	}
 
 	#[test]

@@ -172,7 +172,7 @@ impl Instance<'_> {
 			label: tooltip.label.clone(),
 			description: tooltip.description.clone(),
 			code: tooltip.form.clone().unwrap_or_default(),
-			shortcut: None,
+			..Default::default()
 		})
 	}
 }

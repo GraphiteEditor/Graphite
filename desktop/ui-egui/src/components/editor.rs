@@ -38,6 +38,8 @@ pub(crate) struct FrameState {
 	pub tooltip: Option<TooltipContent>,
 	pub text_field_selection: Option<String>,
 	pub text_field_focused: bool,
+	/// Whether F2 opens a text field to rename a layer, which gets the keys pressed after it.
+	pub renames_on_f2: bool,
 	pub text_tool_input: Option<(Rect, String)>,
 	pub spawners: Vec<Spawner>,
 	pub open_dropdown_menus: usize,
@@ -52,6 +54,8 @@ pub(crate) struct FrameState {
 	pub section_headers: Vec<SectionHeader>,
 	/// Where a middle press only toggles a node's visibility, rather than also making its panel the active one.
 	pub middle_press_targets: Vec<Rect>,
+	/// Buttons whose press may begin a drag that toggles others like them, which leaves an open menu open.
+	pub drag_toggle_targets: Vec<Rect>,
 	pub section_press: Option<(u64, Pos2)>,
 	pub section_dragging: bool,
 	pub section_click_suppressed: bool,

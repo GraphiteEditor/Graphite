@@ -5,7 +5,7 @@ use super::layout::ListFrame;
 use super::target::{ChainRowPart, LayerPart, Target};
 use crate::components::editor::{self, Cx};
 use crate::stores::tooltip::TooltipContent;
-use egui::{Event, Ui};
+use egui::{Event, Id, Ui};
 use graphite_editor::messages::portfolio::document::utility_types::nodes::LayerPanelChainNode;
 use graphite_wasm_wrapper::EditorCommand;
 
@@ -148,5 +148,6 @@ pub(super) fn offer_tooltip(ui: &Ui, cx: &Cx, state: &LayersState, frame: &ListF
 		}
 		_ => return,
 	};
-	editor::offer_tooltip(ui.ctx(), tooltip);
+	let source = Some(Id::unique(("layers-tooltip", hover)));
+	editor::offer_tooltip(ui.ctx(), TooltipContent { source, ..tooltip });
 }

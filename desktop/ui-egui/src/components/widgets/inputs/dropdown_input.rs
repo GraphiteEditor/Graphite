@@ -387,7 +387,11 @@ fn file_drop(ui: &Ui, events: &mut Vec<DropdownInputEvent>, rect: Rect, props: &
 		let mut points = Vec::new();
 		path::rounded_rectangle(&mut points, RoundedRect::new(outline, style.file_drop_outline_radius - half));
 		points.extend(points.first().copied());
-		ui.painter().add(Shape::dashed_line(&points, stroke, 3., 3.));
+
+		// Shown in full beside a dropdown at the edge of a row that cuts off what's too wide for it
+		let mut painter = ui.painter().clone();
+		painter.set_clip_rect(ui.clip_rect().expand2(vec2(style.file_drop_outline_reach, 0.)));
+		painter.add(Shape::dashed_line(&points, stroke, 3., 3.));
 	}
 
 	let dropped = ui.input(|input| input.raw.dropped_files.first().cloned());

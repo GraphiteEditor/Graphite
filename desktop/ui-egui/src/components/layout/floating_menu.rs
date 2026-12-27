@@ -5,7 +5,7 @@ use crate::utility_functions::menu_approach::{self, APPROACH_MOVES};
 use egui::class::{Classes, HasClasses};
 use egui::emath::GUI_ROUNDING;
 use egui::widget_style::{StyleArgs, WidgetState, WidgetStyle};
-use egui::{Area, Color32, Context, Frame, Id, Key, LayerId, Modifiers, Order, Painter, Plugin, Pos2, Rect, Shadow, Shape, Stroke, Ui, UiBuilder, Vec2, pos2};
+use egui::{Area, Color32, Context, Frame, Id, Key, LayerId, Modifiers, Order, Painter, Plugin, PointerButton, Pos2, Rect, Shadow, Shape, Stroke, Ui, UiBuilder, Vec2, pos2};
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::MenuDirection;
 
 const PADDING: f32 = 8.;
@@ -436,7 +436,7 @@ impl FloatingMenu {
 		if !canvas_press_closes && editor::last_frame(ctx, |last| last.targets_canvas(pointer)) {
 			return;
 		}
-		if *open && pressed && !(opened && self.spawner.contains(pointer)) && outside(&menus, pointer, 0.) {
+		if *open && pressed && !(opened && self.spawner.contains(pointer)) && outside(&menus, pointer, 0.) && !presses_drag_toggle(ctx, pointer, top_layer) {
 			*open = false;
 			if primary_pressed {
 				cancel_click(ctx);
@@ -583,6 +583,14 @@ fn button_held_before(pointer: &egui::PointerState) -> bool {
 		.any(|button| pointer.button_down(button) && !pointer.button_pressed(button))
 }
 
+/// Whether the press is on a button that toggles others when dragged across them, which keeps the press to itself.
+fn presses_drag_toggle(ctx: &Context, pointer: Pos2, top_layer: LayerId) -> bool {
+	let (primary, middle) = ctx.input(|input| (input.pointer.primary_pressed(), input.pointer.button_pressed(PointerButton::Middle)));
+	let on_any_of = |targets: &[Rect]| targets.iter().any(|target| target.contains(pointer));
+
+	top_layer == LayerId::background() && editor::last_frame(ctx, |last| (primary && on_any_of(&last.drag_toggle_targets)) || (middle && on_any_of(&last.middle_press_targets)))
+}
+
 fn outside(menus: &[Rect], pointer: Pos2, distance: f32) -> bool {
 	menus
 		.iter()
@@ -613,6 +621,11 @@ pub(crate) fn cancel_click(ctx: &Context) {
 	if saved.0.is_none() {
 		saved.0 = Some(ctx.options_mut(|options| std::mem::replace(&mut options.input_options.max_click_duration, -1.)));
 	}
+}
+
+/// Whether the click that a release would now make was canceled, for what works out its clicks without egui.
+pub(crate) fn click_canceled(ctx: &Context) -> bool {
+	ctx.plugin_or_default::<RestoreClicks>().lock().0.is_some()
 }
 
 fn paint_tail(painter: &Painter, tip: Pos2, tail: &TailStyle) {

@@ -13,7 +13,7 @@ use egui::{
 	Align2, Atom, AtomExt, AtomKind, ContainerAtom, Direction, Event, Frame, Id, IdSalt, IntoSizedResult, Key, Margin, PointerButton, Pos2, Rect, ScrollArea, Sense, SizedAtomKind, Stroke,
 	TextWrapMode, Ui, UiBuilder, Vec2, pos2, vec2,
 };
-use graphite_editor::messages::layout::utility_types::layout_widget::LayoutTarget;
+use graphite_editor::messages::layout::utility_types::layout_widget::{Layout, LayoutGroup, LayoutTarget};
 use graphite_wasm_wrapper::EditorCommand;
 
 const PADDING_TOP: f32 = 4.;
@@ -95,8 +95,6 @@ struct DragState {
 	node_id: u64,
 	start: Pos2,
 	active: bool,
-	from_index: Option<usize>,
-	insert_index: Option<usize>,
 	last_y: f32,
 }
 
@@ -165,12 +163,11 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 		let height = contents.min_rect().max.y - top.y;
 		ui.allocate_exact_size(vec2(ui.available_width(), height.max(empty.y)), Sense::hover());
 
-		if let Some(drag) = state.drag_state.as_mut().filter(|drag| drag.active) {
+		if let Some(drag) = state.drag_state.filter(|drag| drag.active) {
 			let marker = editor::frame(ui.ctx(), |frame| {
 				insert_marker(&frame.reorderable_sections, drag.last_y, sections.min.y, style.insert_mark.width, section_gap)
 			});
-			drag.insert_index = marker.map(|(index, _)| index);
-			if let Some((_, rect)) = marker {
+			if let Some(rect) = marker {
 				ui.painter().rect_filled(rect, 0, style.insert_mark.color);
 			}
 		}
@@ -183,8 +180,6 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 			node_id,
 			start,
 			active: false,
-			from_index: None,
-			insert_index: None,
 			last_y: start.y,
 		});
 	}
@@ -259,14 +254,26 @@ fn visibility_toggle_ended(cx: &mut Cx, engaged: bool) {
 }
 
 fn process_events(ui: &Ui, cx: &mut Cx, state: &mut State, container: Rect) {
-	let (pointer, any_released, secondary_pressed, escape, focused, alt) = ui.input(|input| {
+	let (latest_pointer, release, primary_down, secondary_pressed, escape, focused) = ui.input(|input| {
+		let release = input.events.iter().enumerate().find_map(|(index, event)| match event {
+			Event::PointerButton {
+				pos,
+				button: PointerButton::Primary,
+				pressed: false,
+				modifiers,
+			} => Some((index, (*pos, *modifiers))),
+			_ => None,
+		});
+		// Escape is too late to cancel once the section is dropped
+		let during_drag = &input.events[..release.map_or(input.events.len(), |(index, _)| index)];
+		let escape = during_drag.iter().any(|event| matches!(event, Event::Key { key: Key::Escape, pressed: true, .. }));
 		(
 			input.pointer.latest_pos(),
-			input.pointer.any_released(),
+			release.map(|(_, release)| release),
+			input.pointer.primary_down(),
 			input.pointer.secondary_pressed(),
-			input.key_pressed(Key::Escape),
+			escape,
 			input.focused,
-			input.modifiers.alt,
 		)
 	});
 
@@ -274,36 +281,42 @@ fn process_events(ui: &Ui, cx: &mut Cx, state: &mut State, container: Rect) {
 		abort_drag(state);
 	}
 
-	if !any_released && !ui.input(|input| input.pointer.primary_down()) {
+	if release.is_none() && !primary_down {
 		abort_drag(state);
 	}
 
 	let Some(drag) = state.drag_state.as_mut() else { return };
 
-	if let Some(pointer) = pointer {
+	// The dragged section goes away if something else is selected during the drag, even if that's since the last frame it was drawn in
+	let node_id = drag.node_id;
+	let from_index =
+		editor::last_frame(ui.ctx(), |last| last.reorderable_sections.iter().position(|section| section.node_id == node_id)).filter(|_| has_section(&cx.stores.portfolio.inspector_layout, node_id));
+	let Some(from_index) = from_index else {
+		abort_drag(state);
+		return;
+	};
+
+	if let Some(pointer) = release.map(|(position, _)| position).or(latest_pointer) {
 		if !drag.active && (pointer - drag.start).length() > DRAG_THRESHOLD {
 			drag.active = true;
-			let node_id = drag.node_id;
-			drag.from_index = editor::last_frame(ui.ctx(), |last| last.reorderable_sections.iter().position(|section| section.node_id == node_id));
 		}
-		if drag.active && ui.input(|input| input.pointer.delta() != Vec2::ZERO) {
+		if drag.active && (release.is_some() || ui.input(|input| input.pointer.delta() != Vec2::ZERO)) {
 			drag.last_y = pointer.y;
 			state.auto_scroller.update(container, pointer, 1.);
 		}
 	}
 
-	if any_released {
+	if let Some((_, modifiers)) = release {
 		if drag.active {
 			editor::frame(ui.ctx(), |frame| frame.section_click_suppressed = true);
 
-			let duplicate = alt;
-			let node_id = drag.node_id;
+			// The marker was last drawn before the move that may have come along with this release
+			let insert_index = editor::last_frame(ui.ctx(), |last| insert_index(&last.reorderable_sections, drag.last_y));
 
-			if let (Some(insert_index), Some(from_index)) = (drag.insert_index, drag.from_index) {
-				let into_own_slot = insert_index == from_index || insert_index == from_index + 1;
-				if duplicate || !into_own_slot {
-					cx.send(EditorCommand::ReorderInspectorSection { node_id, insert_index, duplicate });
-				}
+			let duplicate = modifiers.alt;
+			let into_own_slot = insert_index == from_index || insert_index == from_index + 1;
+			if duplicate || !into_own_slot {
+				cx.send(EditorCommand::ReorderInspectorSection { node_id, insert_index, duplicate });
 			}
 		}
 		abort_drag(state);
@@ -312,14 +325,25 @@ fn process_events(ui: &Ui, cx: &mut Cx, state: &mut State, container: Rect) {
 	editor::frame(ui.ctx(), |frame| frame.section_dragging = state.drag_state.is_some_and(|drag| drag.active));
 }
 
+fn has_section(layout: &Layout, node_id: u64) -> bool {
+	layout.0.iter().any(|group| match group {
+		LayoutGroup::NodeSection(section) => section.id == node_id || has_section(&section.layout, node_id),
+		_ => false,
+	})
+}
+
 fn abort_drag(state: &mut State) {
 	state.auto_scroller.stop();
 	state.drag_state = None;
 }
 
-fn insert_marker(sections: &[ReorderableSection], y: f32, top: f32, mark_height: f32, section_gap: f32) -> Option<(usize, Rect)> {
+fn insert_index(sections: &[ReorderableSection], y: f32) -> usize {
+	sections.iter().take_while(|section| y >= section.rect.center().y).count()
+}
+
+fn insert_marker(sections: &[ReorderableSection], y: f32, top: f32, mark_height: f32, section_gap: f32) -> Option<Rect> {
 	let first = sections.first()?;
-	let index = sections.iter().take_while(|section| y >= section.rect.center().y).count();
+	let index = insert_index(sections, y);
 
 	let marker_y = if index == 0 {
 		(first.content_above.unwrap_or(top) + first.rect.min.y) / 2.
@@ -329,7 +353,7 @@ fn insert_marker(sections: &[ReorderableSection], y: f32, top: f32, mark_height:
 		(sections[index - 1].rect.max.y + sections[index].rect.min.y) / 2.
 	};
 
-	Some((index, Rect::from_center_size(pos2(first.rect.center().x, marker_y), vec2(first.rect.width(), mark_height))))
+	Some(Rect::from_center_size(pos2(first.rect.center().x, marker_y), vec2(first.rect.width(), mark_height)))
 }
 
 #[cfg(test)]
@@ -338,7 +362,6 @@ mod tests {
 	use crate::stores::Stores;
 	use egui::Modifiers;
 	use egui_kittest::Harness;
-	use graphite_editor::messages::layout::utility_types::layout_widget::{Layout, LayoutGroup};
 	use graphite_editor::messages::prelude::Message;
 
 	struct Inspector {
@@ -383,6 +406,94 @@ mod tests {
 		headers.iter().find(|header| header.node_id == node_id).expect("the section is shown").rect.center()
 	}
 
+	fn left_button(pos: Pos2, pressed: bool) -> Event {
+		Event::PointerButton {
+			pos,
+			button: PointerButton::Primary,
+			pressed,
+			modifiers: Modifiers::NONE,
+		}
+	}
+
+	fn draggable_section(id: u64) -> LayoutGroup {
+		let mut section = section(id, true, false);
+		if let LayoutGroup::NodeSection(section) = &mut section {
+			section.draggable = true;
+		}
+		section
+	}
+
+	#[test]
+	fn a_section_released_in_the_frame_of_its_last_move_lands_in_the_gap_it_was_moved_to() {
+		let mut harness = inspector([1, 2, 3].map(draggable_section).to_vec());
+		let [first, second, third] = [1, 2, 3].map(|id| header(&harness, id));
+		let reordered = |insert_index| {
+			Message::from(EditorCommand::ReorderInspectorSection {
+				node_id: 1,
+				insert_index,
+				duplicate: false,
+			})
+		};
+
+		// Released in the frame the drag begins, then in the frame after it was over another gap
+		for (over_before, released_at, insert_index) in [(None, second, 2), (Some(second), third, 3)] {
+			harness.state_mut().commands.clear();
+			harness.hover_at(first);
+			harness.event(left_button(first, true));
+			harness.step();
+			if let Some(position) = over_before {
+				harness.hover_at(position + vec2(0., 2.));
+				harness.step();
+			}
+
+			let position = released_at + vec2(0., 2.);
+			harness.input_mut().events.extend([Event::PointerMoved(position), left_button(position, false)]);
+			harness.run();
+			assert_eq!(harness.state().commands, [reordered(insert_index)]);
+		}
+	}
+
+	#[test]
+	fn a_section_lands_where_it_was_released_whatever_the_pointer_and_keys_do_after() {
+		let mut harness = inspector([1, 2, 3].map(draggable_section).to_vec());
+		let [first, second] = [1, 2].map(|id| header(&harness, id));
+		harness.hover_at(first);
+		harness.event(left_button(first, true));
+		harness.step();
+
+		let position = second + vec2(0., 2.);
+		let release = Event::PointerButton {
+			pos: position,
+			button: PointerButton::Primary,
+			pressed: false,
+			modifiers: Modifiers::ALT,
+		};
+		harness.input_mut().events.extend([Event::PointerMoved(position), release, Event::PointerMoved(first)]);
+		harness.run();
+		let duplicated = EditorCommand::ReorderInspectorSection {
+			node_id: 1,
+			insert_index: 2,
+			duplicate: true,
+		};
+		assert_eq!(harness.state().commands, [Message::from(duplicated)]);
+	}
+
+	#[test]
+	fn a_drag_ends_once_its_section_is_no_longer_shown() {
+		let mut harness = inspector([1, 2].map(draggable_section).to_vec());
+		let [first, second] = [1, 2].map(|id| header(&harness, id));
+		harness.hover_at(second);
+		harness.event(left_button(second, true));
+		harness.hover_at(first - vec2(0., 2.));
+		harness.step();
+
+		// Released in the same frame as something else is shown
+		harness.state_mut().stores.portfolio.inspector_layout = Layout(vec![draggable_section(3)]);
+		harness.event(left_button(first - vec2(0., 2.), false));
+		harness.run();
+		assert!(harness.state().commands.is_empty());
+	}
+
 	fn middle_button(harness: &mut Harness<Inspector>, pos: Pos2, pressed: bool) {
 		harness.hover_at(pos);
 		harness.event(Event::PointerButton {
@@ -410,7 +521,7 @@ mod tests {
 			content_above: None,
 		};
 		let sections = [section(10., 50.), section(58., 98.)];
-		let gap = |y: f32| insert_marker(&sections, y, 0., INSERT_MARK_HEIGHT, 8.).map(|(index, marker)| (index, marker.center().y));
+		let gap = |y: f32| insert_marker(&sections, y, 0., INSERT_MARK_HEIGHT, 8.).map(|marker| (insert_index(&sections, y), marker.center().y));
 		assert_eq!(gap(29.), Some((0, 5.)));
 		assert_eq!(gap(30.), Some((1, 54.)));
 		assert_eq!(gap(78.), Some((2, 102.)));

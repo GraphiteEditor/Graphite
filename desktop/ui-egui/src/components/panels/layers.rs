@@ -24,7 +24,7 @@ use chain_drag::{ChainDragState, ChainDrop};
 use click::LastClick;
 use drag::{DraggingData, InternalDragState, abort_drags, dragging_pointer_move};
 use egui::emath::GuiRounding;
-use egui::{CursorIcon, Id, Key, Pos2, Rect, Ui, pos2};
+use egui::{CursorIcon, Event, Id, Pos2, Rect, Ui, pos2};
 use graph_craft::document::NodeId;
 use graphite_wasm_wrapper::EditorCommand;
 use hover::{clipping_hover, offer_tooltip, update_hover};
@@ -32,7 +32,7 @@ use input::{DragToggleGroup, FrameInput, drag_toggle_ended, process_events};
 use layout::{ListFrame, lay_out_list};
 use listing::{LayerListingInfo, rebuild_layer_hierarchy, update_rendered_rows, update_scroll};
 use paint::Textures;
-use rename::{Editing, EditingKind, handle_layer_panel_key_down, start_editing};
+use rename::{Editing, EditingKind, handle_layer_panel_key_down, hold_keys_for_field, layer_to_rename, start_editing};
 use rows::show_list;
 use std::collections::HashSet;
 use style::Styles;
@@ -77,6 +77,8 @@ struct LayersState {
 
 	editing: Option<Editing>,
 	pending_edit: Option<(usize, EditingKind)>,
+	/// What was typed ahead of the rename field it's meant for.
+	held_keys: Vec<Event>,
 	editing_sessions: u64,
 	blur_requested: bool,
 	alias_updates: Vec<(NodeId, String)>,
@@ -143,11 +145,20 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	let bottom_bar = body.with_min_y(body.max.y - bottom_bar_height);
 	let list_area = Rect::from_min_max(control_bar.left_bottom(), pos2(body.max.x, bottom_bar.min.y + style.bar_border.width));
 
+	let mut held_keys = std::mem::take(&mut state.held_keys);
+	if !held_keys.is_empty() {
+		ui.ctx().input_mut(|input| {
+			held_keys.append(&mut input.events);
+			input.events = held_keys;
+		});
+	}
+
 	let input = FrameInput::read(ui);
 
 	rebuild_layer_hierarchy(&mut state, cx, &styles);
 	let pixels_per_point = ui.pixels_per_point();
 	let shown_scroll_top = state.scroll_top.round_to_pixels(pixels_per_point);
+	handle_layer_panel_key_down(ui, &mut state);
 	if let Some((row, kind)) = state.pending_edit.take() {
 		start_editing(&mut state, &styles, id, list_area, row, kind);
 	}
@@ -157,18 +168,17 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	}
 	update_rendered_rows(&mut state, cx, style, list_area);
 
-	if ui.input(|input| input.key_pressed(Key::F2)) {
-		handle_layer_panel_key_down(ui, &mut state);
-	}
-
 	let bottom_bar_layout = lay_out_bottom_bar(ui, cx, &mut state, style, bottom_bar);
 
 	let mut layer_cache = std::mem::take(&mut cx.stores.portfolio.layer_cache);
 	{
 		let frame = lay_out_list(ui, &state, &styles, &layer_cache, list_area, bottom_bar_layout);
 
-		let middle_press_targets = frame.middle_press_targets();
-		editor::frame(ui.ctx(), |frame| frame.middle_press_targets.extend(middle_press_targets));
+		let (middle_press_targets, drag_toggle_targets) = (frame.middle_press_targets(), frame.drag_toggle_targets());
+		editor::frame(ui.ctx(), |frame| {
+			frame.middle_press_targets.extend(middle_press_targets);
+			frame.drag_toggle_targets.extend(drag_toggle_targets);
+		});
 
 		process_events(&mut state, cx, &frame, &input);
 		if scrolled_by_auto_scroller && let Some(pointer) = state.last_drag_pointer {
@@ -200,7 +210,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 		}
 		show_list(ui, cx, id, &mut state, &styles, &frame, hover);
 
-		if matches!(hover, Target::Layer { .. } | Target::ChainRow { .. } | Target::List) && state.layer_to_clip(&frame, input.modifiers.alt).is_some() {
+		if matches!(hover, Target::Layer { .. } | Target::ChainRow { .. } | Target::List) && !frame.is_button(hover) && state.layer_to_clip(&frame, input.modifiers.alt).is_some() {
 			ui.ctx().set_cursor_icon(CursorIcon::Alias);
 		}
 		offer_tooltip(ui, cx, &state, &frame, hover);
@@ -216,7 +226,12 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	if state.auto_scroller.running() || state.pending_edit.is_some() {
 		ui.ctx().request_repaint();
 	}
-	editor::frame(ui.ctx(), |frame| frame.abortable_drag |= state.dragging());
+	let field_opening = hold_keys_for_field(ui, &mut state);
+	editor::frame(ui.ctx(), |frame| {
+		frame.abortable_drag |= state.dragging();
+		frame.text_field_focused |= field_opening;
+		frame.renames_on_f2 = layer_to_rename(&state).is_some();
+	});
 	keep_mounted(ui, id, state);
 }
 
