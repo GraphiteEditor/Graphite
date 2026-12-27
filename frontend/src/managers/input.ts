@@ -19,6 +19,7 @@ import {
 	onDragOver,
 	onDrop,
 	onPaste,
+	preventMiddleClickPaste,
 	onPointerLockChange,
 	updateDirectInput,
 } from "/src/utility-functions/input";
@@ -44,6 +45,8 @@ const listeners: Listener[] = [
 	{ target: window, eventName: "pointerup", action: (e: PointerEvent) => editorWrapper && onPointerUp(e, editorWrapper) },
 	{ target: window, eventName: "mousedown", action: (e: MouseEvent) => onMouseDown(e) },
 	{ target: window, eventName: "mouseup", action: (e: MouseEvent) => editorWrapper && onPotentialDoubleClick(e, editorWrapper) },
+	{ target: window, eventName: "mouseup", action: (e: MouseEvent) => preventMiddleClickPaste(e), options: { capture: true } },
+	{ target: window, eventName: "auxclick", action: (e: MouseEvent) => preventMiddleClickPaste(e), options: { capture: true } },
 	{ target: window, eventName: "wheel", action: (e: WheelEvent) => editorWrapper && onWheelScroll(e, editorWrapper), options: { passive: false } },
 	{ target: window, eventName: "modifyinputfield", action: (e: CustomEvent) => editorWrapper && onModifyInputField(e, editorWrapper) },
 	{ target: window, eventName: "dragover", action: (e: DragEvent) => onDragOver(e) },
