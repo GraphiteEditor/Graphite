@@ -262,6 +262,9 @@ pub enum FrontendMessage {
 		primary_color: String,
 		#[serde(rename = "secondaryColor")]
 		secondary_color: String,
+		/// Whether there's artwork under the pointer to pick the color of.
+		#[serde(rename = "overArtwork")]
+		over_artwork: bool,
 		#[serde(rename = "setColorChoice")]
 		set_color_choice: Option<PrimarySecondary>,
 	},

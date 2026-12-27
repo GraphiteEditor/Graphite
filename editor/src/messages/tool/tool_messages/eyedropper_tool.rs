@@ -32,6 +32,7 @@ pub enum EyedropperToolMessage {
 		data: Vec<u8>,
 		width: u32,
 		height: u32,
+		over_artwork: bool,
 		set_color_choice: Option<PrimarySecondary>,
 	},
 }
@@ -78,6 +79,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Eyed
 			data,
 			width,
 			height,
+			over_artwork,
 			set_color_choice,
 		}) = message
 		{
@@ -85,10 +87,14 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Eyed
 			if !self.data.preview && set_color_choice.is_none() {
 				return;
 			}
+			// Only the canvas or checkerboard is there, which isn't a color to pick
+			if set_color_choice.is_some() && !over_artwork {
+				return;
+			}
 
 			let image = EyedropperPreviewImage { data: data.into(), width, height };
 			let pointer = self.data.pointer_in_viewport(context.viewport);
-			show_cursor_preview(responses, image, pointer, context.global_tool_data, set_color_choice);
+			show_cursor_preview(responses, image, over_artwork, pointer, context.global_tool_data, set_color_choice);
 
 			if !self.data.preview {
 				disable_cursor_preview(responses, &mut self.data);
@@ -254,6 +260,7 @@ fn disable_cursor_preview(responses: &mut VecDeque<Message>, tool_data: &mut Eye
 		mouse_position: None,
 		primary_color: "".into(),
 		secondary_color: "".into(),
+		over_artwork: false,
 		set_color_choice: None,
 	});
 }
@@ -278,12 +285,20 @@ fn pixel_under_pointer(position: DVec2, viewport: &ViewportMessageHandler) -> UV
 	(position * viewport.scale() + ROUNDING).floor().clamp(DVec2::ZERO, last_pixel).as_uvec2()
 }
 
-fn show_cursor_preview(responses: &mut VecDeque<Message>, image: EyedropperPreviewImage, pointer: DVec2, global_tool_data: &DocumentToolData, set_color_choice: Option<PrimarySecondary>) {
+fn show_cursor_preview(
+	responses: &mut VecDeque<Message>,
+	image: EyedropperPreviewImage,
+	over_artwork: bool,
+	pointer: DVec2,
+	global_tool_data: &DocumentToolData,
+	set_color_choice: Option<PrimarySecondary>,
+) {
 	responses.add(FrontendMessage::UpdateEyedropperSamplingState {
 		image: Some(image),
 		mouse_position: Some(pointer.into()),
 		primary_color: SRGBA8::from(global_tool_data.primary_color).to_css_hex(),
 		secondary_color: SRGBA8::from(global_tool_data.secondary_color).to_css_hex(),
+		over_artwork,
 		set_color_choice,
 	});
 }
@@ -301,6 +316,7 @@ mod test_eyedropper {
 	use std::time::{Duration, Instant};
 
 	const BLUE: [u8; 4] = [0, 0, 255, 255];
+	const RED: [u8; 4] = [255, 0, 0, 255];
 	const TRANSPARENT: [u8; 4] = [0; 4];
 
 	/// Whether the color is one of the checkerboard's, which shows wherever there's no artwork.
@@ -480,6 +496,15 @@ mod test_eyedropper {
 	async fn pressing_again_before_the_sample_is_read_keeps_its_color() {
 		let (mut editor, spawner) = eyedropper_over_rectangle(1., RenderMode::Normal).await;
 
+		// The tool would draw with the selected rectangle's color rather than the working ones
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		let red = Color::from_rgbaf32_unchecked(1., 0., 0., 1.);
+		editor.select_primary_color(red).await;
+		editor.select_secondary_color(red).await;
+		editor.draw_rect(70., 70., 90., 90.).await;
+		editor.select_tool(ToolType::Eyedropper).await;
+		render_viewport(&mut editor, &spawner).await;
+
 		press(&mut editor, 40., 40., ModifierKeys::empty());
 		release(&mut editor, 40., 40., ModifierKeys::empty());
 		press(&mut editor, 80., 80., ModifierKeys::SHIFT);
@@ -494,8 +519,28 @@ mod test_eyedropper {
 		let [(first, PrimarySecondary::Primary), (second, PrimarySecondary::Secondary)] = picks[..] else {
 			panic!("expected two picks, got {picks:?}")
 		};
-		assert_eq!(first, BLUE);
-		assert!(is_checkerboard(second), "{second:?}");
+		assert_eq!([first, second], [BLUE, RED]);
+	}
+
+	#[tokio::test]
+	async fn only_artwork_and_an_artboards_background_have_a_color_to_pick() {
+		for on_artboard in [false, true] {
+			let (mut editor, spawner) = eyedropper_over_rectangle(1., RenderMode::Normal).await;
+			if on_artboard {
+				editor.drag_tool(ToolType::Artboard, 10., 10., 80., 80., ModifierKeys::empty()).await;
+				editor.select_tool(ToolType::Eyedropper).await;
+				render_viewport(&mut editor, &spawner).await;
+			}
+
+			// The rectangle, then around it within the artboard, then past the artboard
+			for (position, has_color) in [(40., true), (70., on_artboard), (90., false)] {
+				press(&mut editor, position, position, ModifierKeys::empty());
+				finish_sampling(&mut editor, &spawner).await;
+				release(&mut editor, position, position, ModifierKeys::empty());
+				let picks = finish_sampling(&mut editor, &spawner).await;
+				assert_eq!(picks.iter().any(|(_, choice)| choice.is_some()), has_color, "at {position}, on an artboard: {on_artboard}");
+			}
+		}
 	}
 
 	#[tokio::test]

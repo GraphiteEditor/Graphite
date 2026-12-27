@@ -15,11 +15,19 @@ pub struct ArtworkSample {
 	pub set_color_choice: Option<PrimarySecondary>,
 }
 
+/// What the viewport displays.
+#[derive(Clone, Debug)]
+pub(super) struct ViewportArtwork {
+	pub displayed: Texture,
+	/// The artwork alone, unless that's what is displayed.
+	pub without_background: Option<Texture>,
+}
+
 /// A sample waiting to be read back from the artwork that was displayed when it was requested, which is `None` where nothing was.
 #[derive(Clone, Debug)]
 pub(super) struct QueuedSample {
 	pub sample: ArtworkSample,
-	pub artwork: Option<Texture>,
+	pub artwork: Option<ViewportArtwork>,
 }
 
 /// Decides which sample of the viewport artwork to read back next, with only one readback in flight at a time.
@@ -34,7 +42,7 @@ pub(super) struct ArtworkSampler {
 }
 
 impl ArtworkSampler {
-	pub fn request(&mut self, sample: ArtworkSample, artwork: Option<Texture>) {
+	pub fn request(&mut self, sample: ArtworkSample, artwork: Option<ViewportArtwork>) {
 		self.drop_queued_preview();
 		self.queued.push_back(QueuedSample { sample, artwork });
 
@@ -48,7 +56,7 @@ impl ArtworkSampler {
 		self.previewed_pixel = None;
 	}
 
-	pub fn artwork_changed(&mut self, artwork: Option<Texture>) {
+	pub fn artwork_changed(&mut self, artwork: Option<ViewportArtwork>) {
 		if let Some(pixel) = self.previewed_pixel {
 			self.request(ArtworkSample { pixel, set_color_choice: None }, artwork);
 		}

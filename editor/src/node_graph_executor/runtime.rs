@@ -3,7 +3,7 @@ use crate::messages::frontend::utility_types::{ExportBounds, FileType};
 use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, RenderedLayers};
 use crate::task::{Spawn, Spawner, Task};
 pub use artwork_sampler::ArtworkSample;
-use artwork_sampler::{ArtworkSampler, QueuedSample, SampledRegion, transparent_preview};
+use artwork_sampler::{ArtworkSampler, QueuedSample, SampledRegion, ViewportArtwork, transparent_preview};
 use graph_craft::application_io::resource::ResourceRegistry;
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
@@ -30,7 +30,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 use thumbnails::Thumbnails;
 use vello_gpu::peniko::ImageSampler;
-use wgpu_executor::{VelloCanvas, VelloSceneBuilder};
+use wgpu_executor::{DownloadError, VelloCanvas, VelloSceneBuilder};
 
 mod artwork_sampler;
 #[cfg(test)]
@@ -65,7 +65,7 @@ pub struct NodeRuntime {
 	#[cfg(test)]
 	pub(super) delta_updates: usize,
 
-	viewport_artwork: Option<Texture>,
+	viewport_artwork: Option<ViewportArtwork>,
 	artwork_sampler: ArtworkSampler,
 
 	exports: Vec<(u64, RenderConfig, GraphHandle)>,
@@ -438,9 +438,12 @@ impl NodeRuntime {
 		let Some(mut result) = result else { return };
 		let observations = self.observer.evaluate(self.executor.as_ref(), &self.viewport);
 
-		if let Some(RenderOutput { data, metadata }) = result.render_output() {
+		if let Some(RenderOutput { data, metadata, without_background }) = result.render_output() {
 			let content = match data {
-				RenderOutputType::Texture(texture) => Some(texture.clone()),
+				RenderOutputType::Texture(texture) => Some(ViewportArtwork {
+					displayed: texture.clone(),
+					without_background: without_background.clone(),
+				}),
 				_ => None,
 			};
 			if content.is_some() {
@@ -538,17 +541,18 @@ impl NodeRuntime {
 		}
 		let executor = self.editor_api.application_io.as_ref().and_then(|application_io| application_io.gpu_executor())?;
 
-		let frame = match (&self.viewport_artwork, &self.graph_ui_texture, &self.overlays_texture) {
+		let artwork = self.viewport_artwork.as_ref().map(|artwork| &artwork.displayed);
+		let frame = match (artwork, self.graph_ui_texture.as_ref(), self.overlays_texture.as_ref()) {
 			(None, None, None) => return None,
 			(Some(frame), None, None) | (None, Some(frame), None) | (None, None, Some(frame)) => frame.clone(),
 			(artwork, graph_ui, overlays) => {
 				// The node graph is drawn at the viewport's size, which artwork from before a resize doesn't have
-				let base = graph_ui.as_ref().or(artwork.as_ref()).or(overlays.as_ref())?;
+				let base = graph_ui.or(artwork).or(overlays)?;
 				let (width, height) = (base.width(), base.height());
 				let max_texture_size = executor.context().device.limits().max_texture_dimension_2d;
 
 				let mut scene = VelloSceneBuilder::new(width as u16, height as u16, kurbo::Affine::IDENTITY, max_texture_size);
-				for layer in [artwork.as_ref(), graph_ui.as_ref()].into_iter().flatten() {
+				for layer in [artwork, graph_ui].into_iter().flatten() {
 					scene.draw_texture(layer.clone(), ImageSampler::new(), kurbo::Affine::IDENTITY);
 				}
 				if let Some(overlays) = overlays {
@@ -596,8 +600,15 @@ impl NodeRuntime {
 
 		let executor = self.editor_api.application_io.as_ref().and_then(|application_io| application_io.gpu_executor());
 		let download = artwork.zip(executor).and_then(|(artwork, executor)| {
-			let region = SampledRegion::around(sample.pixel, UVec2::new(artwork.width(), artwork.height()))?;
-			Some((region, executor.download_region(artwork, region.origin, region.size)))
+			let ViewportArtwork { displayed, without_background } = artwork;
+			let size = |texture: &Texture| UVec2::new(texture.width(), texture.height());
+
+			let region = SampledRegion::around(sample.pixel, size(&displayed))?;
+			let artwork_alone = without_background.unwrap_or_else(|| displayed.clone());
+			let has_pixel = sample.pixel.cmplt(size(&artwork_alone)).all();
+			let artwork_pixel = has_pixel.then(|| executor.download_region(artwork_alone, sample.pixel, UVec2::ONE));
+
+			Some((region, executor.download_region(displayed, region.origin, region.size), artwork_pixel))
 		});
 
 		let sender = self.sender.clone();
@@ -605,15 +616,23 @@ impl NodeRuntime {
 		let runtime_wake = task_executor.wake.clone();
 		task_executor.spawner.spawn(Box::pin(async move {
 			let mut image = transparent_preview();
-			let downloaded = match download {
-				Some((region, download)) => download.await.map(|pixels| region.copy_into(&mut image, &pixels.to_flat_u8().0)),
-				None => Ok(()),
+			let downloaded = async {
+				let Some((region, displayed, artwork_pixel)) = download else { return Ok(false) };
+				region.copy_into(&mut image, &displayed.await?.to_flat_u8().0);
+
+				let Some(artwork_pixel) = artwork_pixel else { return Ok(false) };
+				Ok(artwork_pixel.await?.to_flat_u8().0.get(3).is_some_and(|&alpha| alpha > 0))
 			};
+			let downloaded: Result<bool, DownloadError> = downloaded.await;
 
 			match downloaded {
-				Ok(()) => {
+				Ok(over_artwork) => {
 					let set_color_choice = sample.set_color_choice;
-					let _ = sender.send(NodeGraphUpdate::ArtworkSample { image, set_color_choice });
+					let _ = sender.send(NodeGraphUpdate::ArtworkSample {
+						image,
+						over_artwork,
+						set_color_choice,
+					});
 					editor_wake();
 				}
 				Err(error) => log::error!("Failed to sample the artwork: {error}"),
@@ -1069,7 +1088,11 @@ mod tests {
 	}
 
 	fn rendered(data: RenderOutputType) -> TaggedValue {
-		TaggedValue::RenderOutput(RenderOutput { data, metadata: Default::default() })
+		TaggedValue::RenderOutput(RenderOutput {
+			data,
+			metadata: Default::default(),
+			without_background: None,
+		})
 	}
 
 	#[tokio::test]

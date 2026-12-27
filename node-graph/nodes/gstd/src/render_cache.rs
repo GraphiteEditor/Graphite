@@ -190,6 +190,7 @@ impl TileCacheImpl {
 					output: region.metadata.clone().map(|metadata| RenderOutput {
 						data: RenderOutputType::Texture(texture),
 						metadata,
+						without_background: None,
 					}),
 					size: region.size,
 					tiles: region.tiles.clone(),
@@ -459,6 +460,7 @@ fn render_output_cache(
 	let output = Item::new_from_element(RenderOutput {
 		data: RenderOutputType::Texture(output_texture),
 		metadata: combined_metadata,
+		without_background: None,
 	});
 	finish(output, partial, error)
 }
@@ -683,6 +685,7 @@ where
 			height: resolution.y,
 		},
 		metadata,
+		without_background: None,
 	};
 	match (partial, error) {
 		(true, _) => Poll::Partial(output),
@@ -788,6 +791,7 @@ mod tests {
 			output: Poll::Final(RenderOutput {
 				data: RenderOutputType::Texture(texture.clone()),
 				metadata: Default::default(),
+				without_background: None,
 			}),
 			size: tiles_bounds(&region.tiles).size().as_uvec2(),
 			tiles: region.tiles,

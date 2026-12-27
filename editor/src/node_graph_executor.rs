@@ -123,6 +123,8 @@ pub enum NodeGraphUpdate {
 	/// The viewport artwork's pixels around the one the Eyedropper tool sampled, with the working color to set from it, if any.
 	ArtworkSample {
 		image: EyedropperPreviewImage,
+		/// Whether there's artwork at the sampled pixel, rather than only the canvas or checkerboard behind it.
+		over_artwork: bool,
 		set_color_choice: Option<PrimarySecondary>,
 	},
 	Thumbnails {
@@ -856,11 +858,13 @@ impl NodeGraphExecutor {
 				}
 				NodeGraphUpdate::ArtworkSample {
 					image: EyedropperPreviewImage { data, width, height },
+					over_artwork,
 					set_color_choice,
 				} => responses.add(EyedropperToolMessage::PreviewImage {
 					data: data.into_vec(),
 					width,
 					height,
+					over_artwork,
 					set_color_choice,
 				}),
 				NodeGraphUpdate::Observations(mut observations) => {

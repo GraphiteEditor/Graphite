@@ -968,6 +968,9 @@ impl UpcastNode {
 pub struct RenderOutput {
 	pub data: RenderOutputType,
 	pub metadata: RenderMetadata,
+	/// The texture as it was ahead of a background being put behind it, which tells where there's artwork.
+	#[serde(skip)]
+	pub without_background: Option<graphene_application_io::Texture>,
 }
 
 #[derive(Debug, Clone, PartialEq, dyn_any::DynAny, serde::Serialize, serde::Deserialize)]

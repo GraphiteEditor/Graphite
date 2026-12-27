@@ -67,7 +67,8 @@ pub(super) fn show_eyedropper_preview(ui: &Ui, cx: &mut Cx, id: Id, style: &Docu
 
 	let props = EyedropperPreviewProps {
 		image: Some(&preview),
-		color_choice: center_color(&preview).map_or(Color32::TRANSPARENT, colors::color32),
+		// There's nothing to pick where there's no artwork
+		color_choice: center_color(&preview).filter(|_| sampling.over_artwork).map_or(Color32::TRANSPARENT, colors::color32),
 		primary_color: colors::color32_from_css(&sampling.primary_color),
 		secondary_color: colors::color32_from_css(&sampling.secondary_color),
 		position: ui.max_rect().min + vec2(sampling.mouse_position.0 as f32, sampling.mouse_position.1 as f32),

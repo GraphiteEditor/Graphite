@@ -49,6 +49,7 @@ pub(crate) struct EyedropperSampling {
 	pub mouse_position: (f64, f64),
 	pub primary_color: String,
 	pub secondary_color: String,
+	pub over_artwork: bool,
 }
 
 #[derive(Debug)]
@@ -150,6 +151,7 @@ impl DocumentStore {
 				mouse_position,
 				primary_color,
 				secondary_color,
+				over_artwork,
 				set_color_choice,
 			} => {
 				self.eyedropper_picks.extend(image.clone().zip(set_color_choice));
@@ -158,6 +160,7 @@ impl DocumentStore {
 					mouse_position: position,
 					primary_color,
 					secondary_color,
+					over_artwork,
 				});
 			}
 			FrontendMessage::UpdateGradientStopColorPickerPosition { color, position, opening } => {
@@ -267,6 +270,7 @@ mod tests {
 			mouse_position,
 			primary_color: String::new(),
 			secondary_color: String::new(),
+			over_artwork: true,
 			set_color_choice,
 		};
 		let image = EyedropperPreviewImage::default();
