@@ -292,7 +292,7 @@ impl App {
 				let app_event_scheduler = self.app_event_scheduler.clone();
 				let _ = thread::spawn(move || {
 					let mut dialog = AsyncFileDialog::new().set_title(title);
-					for filter in options.filters {
+					for filter in data_transfer::selectable_file_types(options.filters) {
 						dialog = dialog.add_filter(filter.name, &filter.extensions);
 					}
 
