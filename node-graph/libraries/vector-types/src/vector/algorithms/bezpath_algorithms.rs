@@ -360,7 +360,7 @@ fn eval_bezpath(bezpath: &BezPath, t: TValue, precomputed_segments_length: Optio
 /// Assumes that the BezPaths represents simple Bezier segments, and clips the BezPaths at the last intersection of the first BezPath, and first intersection of the last BezPath.
 pub fn clip_simple_bezpaths(bezpath1: &BezPath, bezpath2: &BezPath) -> Option<(BezPath, BezPath)> {
 	// Split the first subpath at its last intersection
-	let subpath_1_intersections = bezpath_intersections(bezpath1, bezpath2, None, None);
+	let subpath_1_intersections = bezpath_intersections(bezpath1, bezpath2, None);
 	if subpath_1_intersections.is_empty() {
 		return None;
 	}
@@ -368,7 +368,7 @@ pub fn clip_simple_bezpaths(bezpath1: &BezPath, bezpath2: &BezPath) -> Option<(B
 	let (clipped_subpath1, _) = split_bezpath_at_segment(bezpath1, segment_index, t)?;
 
 	// Split the second subpath at its first intersection
-	let subpath_2_intersections = bezpath_intersections(bezpath2, bezpath1, None, None);
+	let subpath_2_intersections = bezpath_intersections(bezpath2, bezpath1, None);
 	if subpath_2_intersections.is_empty() {
 		return None;
 	}
@@ -477,7 +477,7 @@ pub fn round_line_join(bezpath1: &BezPath, bezpath2: &BezPath, center: DVec2) ->
 
 /// Returns `true` if the `bezpath1` is completely inside the `bezpath2`.
 /// NOTE: `bezpath2` must be a closed path to get correct results.
-pub fn bezpath_is_inside_bezpath(bezpath1: &BezPath, bezpath2: &BezPath, accuracy: Option<f64>, minimum_separation: Option<f64>) -> bool {
+pub fn bezpath_is_inside_bezpath(bezpath1: &BezPath, bezpath2: &BezPath, minimum_separation: Option<f64>) -> bool {
 	// Eliminate any possibility of one being inside the other, if either of them are empty
 	if bezpath1.is_empty() || bezpath2.is_empty() {
 		return false;
@@ -500,7 +500,7 @@ pub fn bezpath_is_inside_bezpath(bezpath1: &BezPath, bezpath2: &BezPath, accurac
 	}
 
 	// Eliminate this subpath if it intersects with the other subpath.
-	if !bezpath_intersections(bezpath1, bezpath2, accuracy, minimum_separation).is_empty() {
+	if !bezpath_intersections(bezpath1, bezpath2, minimum_separation).is_empty() {
 		return false;
 	}
 
@@ -534,10 +534,10 @@ fn closed_bezpath_self_intersections(segments: &[PathSeg], accuracy: Option<f64>
 
 	// O(n²) in the number of segments, since every segment pair is compared
 	segments.iter().enumerate().for_each(|(i, &other)| {
-		intersections_vec.extend(pathseg_self_intersections(other, accuracy, minimum_separation).iter().flat_map(|value| [(i, value.0), (i, value.1)]));
+		intersections_vec.extend(pathseg_self_intersections(other, minimum_separation).iter().flat_map(|value| [(i, value.0), (i, value.1)]));
 		segments.iter().enumerate().skip(i + 1).for_each(|(j, &curve)| {
 			intersections_vec.extend(
-				filtered_all_segment_intersections(curve, other, accuracy, minimum_separation)
+				filtered_all_segment_intersections(curve, other, minimum_separation)
 					.iter()
 					.filter(|&value| (j != i + 1 || value.0 > err || (1. - value.1) > err) && (j != num_curves - 1 || i != 0 || value.1 > err || (1. - value.0) > err))
 					.flat_map(|value| [(j, value.0), (i, value.1)]),
@@ -558,7 +558,7 @@ fn closed_bezpath_self_intersections(segments: &[PathSeg], accuracy: Option<f64>
 /// It will return `None` if no segment is present. If the area is less than `error`, it will return `Some((DVec2::NAN, 0.))`.
 ///
 /// Because the calculation of area and centroid for a self-intersecting path requires finding the intersections, the following parameters are used:
-/// - `error` - For intersections with non-linear beziers, `error` defines the threshold for bounding boxes to be considered an intersection point.
+/// - `error` - The least area that has a centroid, and how near an anchor an intersection is left out.
 /// - `minimum_separation` - the minimum difference two adjacent `t`-values must have when comparing adjacent `t`-values in sorted order.
 ///
 /// If the comparison condition is not satisfied, the function takes the larger `t`-value of the two.
@@ -645,20 +645,20 @@ mod tests {
 		let mut curve_intersection = BezPath::new();
 		curve_intersection.move_to(Point::new(189., 289.));
 		curve_intersection.quad_to(Point::new(9., 286.), Point::new(45., 410.));
-		assert!(!bezpath_is_inside_bezpath(&curve_intersection, &boundary_polygon, None, None));
+		assert!(!bezpath_is_inside_bezpath(&curve_intersection, &boundary_polygon, None));
 
 		let mut curve_outside = BezPath::new();
 		curve_outside.move_to(Point::new(115., 37.));
 		curve_outside.quad_to(Point::new(51.4, 91.8), Point::new(76.5, 242.));
-		assert!(!bezpath_is_inside_bezpath(&curve_outside, &boundary_polygon, None, None));
+		assert!(!bezpath_is_inside_bezpath(&curve_outside, &boundary_polygon, None));
 
 		let mut curve_inside = BezPath::new();
 		curve_inside.move_to(Point::new(210.1, 133.5));
 		curve_inside.curve_to(Point::new(150.2, 436.9), Point::new(436., 285.), Point::new(247.6, 240.7));
-		assert!(bezpath_is_inside_bezpath(&curve_inside, &boundary_polygon, None, None));
+		assert!(bezpath_is_inside_bezpath(&curve_inside, &boundary_polygon, None));
 
 		let line_inside = Line::new(Point::new(101., 101.5), Point::new(150.2, 499.)).to_path(DEFAULT_ACCURACY);
-		assert!(bezpath_is_inside_bezpath(&line_inside, &boundary_polygon, None, None));
+		assert!(bezpath_is_inside_bezpath(&line_inside, &boundary_polygon, None));
 	}
 
 	#[test]

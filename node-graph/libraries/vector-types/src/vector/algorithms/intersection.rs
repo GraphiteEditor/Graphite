@@ -1,5 +1,5 @@
 use super::consts::MIN_SEPARATION_VALUE;
-use kurbo::{BezPath, DEFAULT_ACCURACY, ParamCurve, PathSeg, Shape};
+use kurbo::{BezPath, DEFAULT_ACCURACY, PathSeg, Shape};
 use lyon_geom::{CubicBezierSegment, Point};
 
 /// Converts a kurbo cubic bezier to a lyon_geom CubicBezierSegment
@@ -25,12 +25,12 @@ fn cubic_cubic_intersections_lyon(cubic1: kurbo::CubicBez, cubic2: kurbo::CubicB
 /// that segment where the intersection occurred.
 ///
 /// `minimum_separation` is the minimum difference that two adjacent `t`-values must have when comparing adjacent `t`-values in sorted order.
-fn bezpath_and_segment_intersections(bezpath: &BezPath, segment: PathSeg, accuracy: Option<f64>, minimum_separation: Option<f64>) -> Vec<(usize, f64)> {
+fn bezpath_and_segment_intersections(bezpath: &BezPath, segment: PathSeg, minimum_separation: Option<f64>) -> Vec<(usize, f64)> {
 	bezpath
 		.segments()
 		.enumerate()
 		.flat_map(|(index, this_segment)| {
-			filtered_segment_intersections(this_segment, segment, accuracy, minimum_separation)
+			filtered_segment_intersections(this_segment, segment, minimum_separation)
 				.into_iter()
 				.map(|t| (index, t))
 				.collect::<Vec<(usize, f64)>>()
@@ -39,59 +39,21 @@ fn bezpath_and_segment_intersections(bezpath: &BezPath, segment: PathSeg, accura
 }
 
 /// Calculates the intersection points the bezpath has with another given bezpath and returns a list of parametric `t`-values.
-pub(crate) fn bezpath_intersections(bezpath1: &BezPath, bezpath2: &BezPath, accuracy: Option<f64>, minimum_separation: Option<f64>) -> Vec<(usize, f64)> {
-	let mut intersection_t_values: Vec<(usize, f64)> = bezpath2
-		.segments()
-		.flat_map(|bezier| bezpath_and_segment_intersections(bezpath1, bezier, accuracy, minimum_separation))
-		.collect();
+pub(crate) fn bezpath_intersections(bezpath1: &BezPath, bezpath2: &BezPath, minimum_separation: Option<f64>) -> Vec<(usize, f64)> {
+	let mut intersection_t_values: Vec<(usize, f64)> = bezpath2.segments().flat_map(|bezier| bezpath_and_segment_intersections(bezpath1, bezier, minimum_separation)).collect();
 
 	intersection_t_values.sort_by(|a, b| a.partial_cmp(b).unwrap());
 	intersection_t_values
 }
 
-/// Calculates the intersection points the segment has with another given segment and returns a list of parametric `t`-values with given accuracy.
-fn segment_intersections(segment1: PathSeg, segment2: PathSeg, accuracy: Option<f64>) -> Vec<(f64, f64)> {
-	let accuracy = accuracy.unwrap_or(DEFAULT_ACCURACY);
-
+/// Calculates the intersection points the segment has with another given segment and returns a list of parametric `t`-values.
+/// Curves have none where they meet end to end, or where they're the same.
+fn segment_intersections(segment1: PathSeg, segment2: PathSeg) -> Vec<(f64, f64)> {
 	match (segment1, segment2) {
 		(PathSeg::Line(line), segment2) => segment2.intersect_line(line).iter().map(|i| (i.line_t, i.segment_t)).collect(),
 		(segment1, PathSeg::Line(line)) => segment1.intersect_line(line).iter().map(|i| (i.segment_t, i.line_t)).collect(),
-		// Fast path for cubic-cubic intersections using lyon_geom
-		(PathSeg::Cubic(cubic1), PathSeg::Cubic(cubic2)) => cubic_cubic_intersections_lyon(cubic1, cubic2),
-		(segment1, segment2) => {
-			let mut intersections = Vec::new();
-			segment_intersections_inner(segment1, 0., 1., segment2, 0., 1., accuracy, &mut intersections);
-			intersections
-		}
-	}
-}
-
-fn subsegment_intersections(segment1: PathSeg, min_t1: f64, max_t1: f64, segment2: PathSeg, min_t2: f64, max_t2: f64, accuracy: Option<f64>) -> Vec<(f64, f64)> {
-	let accuracy = accuracy.unwrap_or(DEFAULT_ACCURACY);
-
-	match (segment1, segment2) {
-		(PathSeg::Line(line), segment2) => segment2.intersect_line(line).iter().map(|i| (i.line_t, i.segment_t)).collect(),
-		(segment1, PathSeg::Line(line)) => segment1.intersect_line(line).iter().map(|i| (i.segment_t, i.line_t)).collect(),
-		// Fast path for cubic-cubic intersections using lyon_geom with subsegment parameters
-		(PathSeg::Cubic(cubic1), PathSeg::Cubic(cubic2)) => {
-			let sub_cubic1 = cubic1.subsegment(min_t1..max_t1);
-			let sub_cubic2 = cubic2.subsegment(min_t2..max_t2);
-
-			cubic_cubic_intersections_lyon(sub_cubic1, sub_cubic2)
-				.into_iter()
-				// Convert subsegment t-values back to original segment t-values
-				.map(|(t1, t2)| {
-					let original_t1 = min_t1 + t1 * (max_t1 - min_t1);
-					let original_t2 = min_t2 + t2 * (max_t2 - min_t2);
-					(original_t1, original_t2)
-				})
-				.collect()
-		}
-		(segment1, segment2) => {
-			let mut intersections = Vec::new();
-			segment_intersections_inner(segment1, min_t1, max_t1, segment2, min_t2, max_t2, accuracy, &mut intersections);
-			intersections
-		}
+		// A quadratic raised to a cubic is the same curve, with the same parameters
+		(segment1, segment2) => cubic_cubic_intersections_lyon(segment1.to_cubic(), segment2.to_cubic()),
 	}
 }
 
@@ -112,41 +74,6 @@ fn approx_bounding_box(path_seg: PathSeg) -> kurbo::Rect {
 	}
 }
 
-/// Implements [https://pomax.github.io/bezierinfo/#curveintersection] to find intersection between two Bezier segments
-/// by splitting the segment recursively until the size of the subsegment's bounding box is smaller than the accuracy.
-#[allow(clippy::too_many_arguments)]
-fn segment_intersections_inner(segment1: PathSeg, min_t1: f64, max_t1: f64, segment2: PathSeg, min_t2: f64, max_t2: f64, accuracy: f64, intersections: &mut Vec<(f64, f64)>) {
-	let bbox1 = approx_bounding_box(segment1.subsegment(min_t1..max_t1));
-	let bbox2 = approx_bounding_box(segment2.subsegment(min_t2..max_t2));
-
-	if intersections.len() > 50 {
-		return;
-	}
-
-	let mid_t1 = (min_t1 + max_t1) / 2.;
-	let mid_t2 = (min_t2 + max_t2) / 2.;
-
-	// Check if the bounding boxes overlap
-	if bbox1.overlaps(bbox2) {
-		// If bounding boxes overlap and they are small enough, we have found an intersection
-		if bbox1.width().abs() < accuracy && bbox1.height().abs() < accuracy && bbox2.width().abs() < accuracy && bbox2.height().abs() < accuracy {
-			// Use the middle `t` value, append the corresponding `t` value
-			intersections.push((mid_t1, mid_t2));
-			return;
-		}
-
-		// Split curves in half
-		let (seg11, seg12) = segment1.subdivide();
-		let (seg21, seg22) = segment2.subdivide();
-
-		// Repeat checking the intersection with the combinations of the two halves of each curve
-		segment_intersections_inner(seg11, min_t1, mid_t1, seg21, min_t2, mid_t2, accuracy, intersections);
-		segment_intersections_inner(seg11, min_t1, mid_t1, seg22, mid_t2, max_t2, accuracy, intersections);
-		segment_intersections_inner(seg12, mid_t1, max_t1, seg21, min_t2, mid_t2, accuracy, intersections);
-		segment_intersections_inner(seg12, mid_t1, max_t1, seg22, mid_t2, max_t2, accuracy, intersections);
-	}
-}
-
 // TODO: Use an `impl Iterator` return type instead of a `Vec`
 /// Returns a list of filtered parametric `t` values that correspond to intersection points between the current bezier segment and the provided one
 /// such that the difference between adjacent `t` values in sorted order is greater than some minimum separation value. If the difference
@@ -154,11 +81,9 @@ fn segment_intersections_inner(segment1: PathSeg, min_t1: f64, max_t1: f64, segm
 /// The returned `t` values are with respect to the current bezier segment, not the provided parameter.
 /// If the provided segment is linear, then zero intersection points will be returned along colinear segments.
 ///
-/// `accuracy` defines, for intersections where the provided bezier segment is non-linear, the maximum size of the bounding boxes to be considered an intersection point.
-///
 /// `minimum_separation` is the minimum difference between adjacent `t` values in sorted order.
-pub fn filtered_segment_intersections(segment1: PathSeg, segment2: PathSeg, accuracy: Option<f64>, minimum_separation: Option<f64>) -> Vec<f64> {
-	let mut intersection_t_values = segment_intersections(segment1, segment2, accuracy);
+pub fn filtered_segment_intersections(segment1: PathSeg, segment2: PathSeg, minimum_separation: Option<f64>) -> Vec<f64> {
+	let mut intersection_t_values = segment_intersections(segment1, segment2);
 	intersection_t_values.sort_by(|a, b| a.partial_cmp(b).unwrap());
 
 	intersection_t_values.iter().map(|x| x.0).fold(Vec::new(), |mut accumulator, t| {
@@ -177,11 +102,9 @@ pub fn filtered_segment_intersections(segment1: PathSeg, segment2: PathSeg, accu
 /// The first value in pair is with respect to the current bezier and the second value in pair is with respect to the provided parameter.
 /// If the provided curve is linear, then zero intersection points will be returned along colinear segments.
 ///
-/// `error`, for intersections where the provided bezier is non-linear, defines the threshold for bounding boxes to be considered an intersection point.
-///
 /// `minimum_separation` is the minimum difference between adjacent `t` values in sorted order
-pub(crate) fn filtered_all_segment_intersections(segment1: PathSeg, segment2: PathSeg, accuracy: Option<f64>, minimum_separation: Option<f64>) -> Vec<(f64, f64)> {
-	let mut intersection_t_values = segment_intersections(segment1, segment2, accuracy);
+pub(crate) fn filtered_all_segment_intersections(segment1: PathSeg, segment2: PathSeg, minimum_separation: Option<f64>) -> Vec<(f64, f64)> {
+	let mut intersection_t_values = segment_intersections(segment1, segment2);
 	intersection_t_values.sort_by(|a, b| (a.0 + a.1).partial_cmp(&(b.0 + b.1)).unwrap());
 
 	intersection_t_values.iter().fold(Vec::new(), |mut accumulator, t| {
@@ -196,21 +119,20 @@ pub(crate) fn filtered_all_segment_intersections(segment1: PathSeg, segment2: Pa
 	})
 }
 
-/// Helper function to compute intersections between lists of subcurves.
-/// This function uses the algorithm implemented in `intersections_between_subcurves`.
-fn intersections_between_vectors_of_path_segments(subcurves1: &[(f64, f64, PathSeg)], subcurves2: &[(f64, f64, PathSeg)], accuracy: Option<f64>) -> Vec<(f64, f64)> {
-	let segment_pairs = subcurves1.iter().flat_map(move |(t11, t12, curve1)| {
-		subcurves2
-			.iter()
-			.filter_map(move |(t21, t22, curve2)| curve1.bounding_box().overlaps(curve2.bounding_box()).then_some((t11, t12, curve1, t21, t22, curve2)))
-	});
+/// The intersections between the pieces of two lists, each given with the range of parameters it covers, which those returned are of.
+fn intersections_between_pieces(pieces1: &[(f64, f64, PathSeg)], pieces2: &[(f64, f64, PathSeg)]) -> Vec<(f64, f64)> {
+	let pairs = pieces1.iter().flat_map(|piece1| pieces2.iter().map(move |piece2| (piece1, piece2)));
+	let near = pairs.filter(|((.., curve1), (.., curve2))| curve1.bounding_box().overlaps(curve2.bounding_box()));
 
-	segment_pairs
-		.flat_map(|(&t11, &t12, &curve1, &t21, &t22, &curve2)| subsegment_intersections(curve1, t11, t12, curve2, t21, t22, accuracy))
-		.collect::<Vec<(f64, f64)>>()
+	let within = |t: f64, start: f64, end: f64| start + t * (end - start);
+	near.flat_map(|(&(start1, end1, curve1), &(start2, end2, curve2))| {
+		let intersections = segment_intersections(curve1, curve2).into_iter();
+		intersections.map(move |(t1, t2)| (within(t1, start1, end1), within(t2, start2, end2)))
+	})
+	.collect()
 }
 
-fn pathseg_self_intersection(segment: PathSeg, accuracy: Option<f64>) -> Vec<(f64, f64)> {
+fn pathseg_self_intersection(segment: PathSeg) -> Vec<(f64, f64)> {
 	let cubic_bez = match segment {
 		PathSeg::Line(_) | PathSeg::Quad(_) => return vec![],
 		PathSeg::Cubic(cubic_bez) => cubic_bez,
@@ -235,16 +157,15 @@ fn pathseg_self_intersection(segment: PathSeg, accuracy: Option<f64>) -> Vec<(f6
 		.iter()
 		.take(num_curves - 2)
 		.enumerate()
-		.flat_map(|(index, &subsegment)| intersections_between_vectors_of_path_segments(&[subsegment], &quads2[index + 2..], accuracy))
+		.flat_map(|(index, &subsegment)| intersections_between_pieces(&[subsegment], &quads2[index + 2..]))
 		.collect()
 }
 
-/// Returns a list of parametric `t` values that correspond to the self intersection points of the current bezier curve. For each intersection point, the returned `t` value is the smaller of the two that correspond to the point.
+/// Returns the places where the segment crosses itself, each as the two parametric `t` values that it's at there, the smaller first.
 /// If the difference between 2 adjacent `t` values is less than the minimum difference, the filtering takes the larger `t` value and discards the smaller `t` value.
-/// - `error` - For intersections with non-linear beziers, `error` defines the threshold for bounding boxes to be considered an intersection point.
 /// - `minimum_separation` - The minimum difference between adjacent `t` values in sorted order
-pub(crate) fn pathseg_self_intersections(segment: PathSeg, accuracy: Option<f64>, minimum_separation: Option<f64>) -> Vec<(f64, f64)> {
-	let mut intersection_t_values = pathseg_self_intersection(segment, accuracy);
+pub(crate) fn pathseg_self_intersections(segment: PathSeg, minimum_separation: Option<f64>) -> Vec<(f64, f64)> {
+	let mut intersection_t_values = pathseg_self_intersection(segment);
 	intersection_t_values.sort_by(|a, b| (a.0 + a.1).partial_cmp(&(b.0 + b.1)).unwrap());
 
 	intersection_t_values.iter().fold(Vec::new(), |mut accumulator, t| {
@@ -261,7 +182,7 @@ pub(crate) fn pathseg_self_intersections(segment: PathSeg, accuracy: Option<f64>
 
 #[cfg(test)]
 mod tests {
-	use super::{bezpath_and_segment_intersections, filtered_segment_intersections};
+	use super::{bezpath_and_segment_intersections, filtered_segment_intersections, pathseg_self_intersections};
 	use crate::vector::algorithms::{
 		consts::MAX_ABSOLUTE_DIFFERENCE,
 		util::{compare_points, compare_vec_of_points, dvec2_compare},
@@ -278,13 +199,13 @@ mod tests {
 		// Intersection at edge of curve
 		let bezier = PathSeg::Quad(QuadBez::new(p1, p2, p3));
 		let line1 = PathSeg::Line(Line::new(Point::new(20., 50.), Point::new(40., 50.)));
-		let intersections1 = filtered_segment_intersections(bezier, line1, None, None);
+		let intersections1 = filtered_segment_intersections(bezier, line1, None);
 		assert!(intersections1.len() == 1);
 		assert!(compare_points(bezier.eval(intersections1[0]), p1));
 
 		// Intersection in the middle of curve
 		let line2 = PathSeg::Line(Line::new(Point::new(150., 150.), Point::new(30., 30.)));
-		let intersections2 = filtered_segment_intersections(bezier, line2, None, None);
+		let intersections2 = filtered_segment_intersections(bezier, line2, None);
 		assert!(compare_points(bezier.eval(intersections2[0]), Point::new(47.77355, 47.77354)));
 	}
 
@@ -299,7 +220,7 @@ mod tests {
 		let cubic_segment = PathSeg::Cubic(CubicBez::new(p1, p2, p3, p4));
 
 		let linear_segment = PathSeg::Line(Line::new(Point::new(150., 150.), Point::new(20., 20.)));
-		let intersections = filtered_segment_intersections(cubic_segment, linear_segment, None, None);
+		let intersections = filtered_segment_intersections(cubic_segment, linear_segment, None);
 
 		assert_eq!(intersections.len(), 1);
 	}
@@ -319,13 +240,38 @@ mod tests {
 
 		let quadratic_segment = PathSeg::Quad(QuadBez::new(p0, p1, p2));
 
-		let intersections1 = filtered_segment_intersections(cubic_segment, quadratic_segment, None, None);
-		let intersections2 = filtered_segment_intersections(quadratic_segment, cubic_segment, None, None);
+		let intersections1 = filtered_segment_intersections(cubic_segment, quadratic_segment, None);
+		let intersections2 = filtered_segment_intersections(quadratic_segment, cubic_segment, None);
 
 		let intersections1_points: Vec<Point> = intersections1.iter().map(|&t| cubic_segment.eval(t)).collect();
 		let intersections2_points: Vec<Point> = intersections2.iter().map(|&t| quadratic_segment.eval(t)).rev().collect();
 
 		assert!(compare_vec_of_points(intersections1_points, intersections2_points, 2.));
+	}
+
+	#[test]
+	fn every_crossing_of_quadratics_is_found() {
+		let quadratic = |points: [(f64, f64); 3]| PathSeg::Quad(QuadBez::new(points[0], points[1], points[2]));
+		let crossings = |a: PathSeg, b: PathSeg| filtered_segment_intersections(a, b, None);
+
+		let (arch, side) = (quadratic([(100., 100.), (150., 150.), (200., 100.)]), quadratic([(140., 75.), (165., 125.), (130., 175.)]));
+		for crossing in [crossings(arch, side), crossings(side, arch)] {
+			assert!(matches!(crossing[..], [t] if (t - 0.5).abs() < 1e-6), "{crossing:?}");
+		}
+
+		// Two parabolas crossing more than once, each given as both quadratics and cubics
+		let (upright, sideways) = (quadratic([(0., 0.), (50., 200.), (100., 0.)]), quadratic([(20., 0.), (180., 50.), (20., 100.)]));
+		let expected = crossings(PathSeg::Cubic(upright.to_cubic()), PathSeg::Cubic(sideways.to_cubic()));
+		assert!(expected.len() > 1, "{expected:?}");
+		assert_eq!(crossings(upright, sideways), expected);
+	}
+
+	#[test]
+	fn a_curve_crossing_itself_is_found_to_do_so_once() {
+		let curve = PathSeg::Cubic(CubicBez::new((0., 0.), (150., 100.), (-50., 100.), (100., 0.)));
+		let crossings = pathseg_self_intersections(curve, None);
+		let [(first, last)] = crossings[..] else { panic!("{crossings:?}") };
+		assert!(last - first > 0.1 && curve.eval(first).distance(curve.eval(last)) < 1e-3, "{crossings:?}");
 	}
 
 	#[test]
@@ -355,9 +301,9 @@ mod tests {
 
 		let linear_segment = PathSeg::Line(Line::new(Point::new(150., 150.), Point::new(20., 20.)));
 
-		let cubic_intersections = filtered_segment_intersections(cubic_segment, linear_segment, None, None);
-		let quadratic_1_intersections = filtered_segment_intersections(quadratic_segment, linear_segment, None, None);
-		let bezpath_intersections = bezpath_and_segment_intersections(&bezpath, linear_segment, None, None);
+		let cubic_intersections = filtered_segment_intersections(cubic_segment, linear_segment, None);
+		let quadratic_1_intersections = filtered_segment_intersections(quadratic_segment, linear_segment, None);
+		let bezpath_intersections = bezpath_and_segment_intersections(&bezpath, linear_segment, None);
 
 		assert!(
 			dvec2_compare(
@@ -415,9 +361,9 @@ mod tests {
 
 		let line = PathSeg::Line(Line::new(Point::new(150., 150.), Point::new(20., 20.)));
 
-		let cubic_intersections = filtered_segment_intersections(cubic_segment, line, None, None);
-		let quadratic_1_intersections = filtered_segment_intersections(quadratic_segment, line, None, None);
-		let bezpath_intersections = bezpath_and_segment_intersections(&bezpath, line, None, None);
+		let cubic_intersections = filtered_segment_intersections(cubic_segment, line, None);
+		let quadratic_1_intersections = filtered_segment_intersections(quadratic_segment, line, None);
+		let bezpath_intersections = bezpath_and_segment_intersections(&bezpath, line, None);
 
 		assert!(
 			dvec2_compare(
@@ -465,9 +411,9 @@ mod tests {
 
 		let line = PathSeg::Line(Line::new(Point::new(150., 150.), Point::new(20., 20.)));
 
-		let cubic_intersections = filtered_segment_intersections(cubic_segment, line, None, None);
-		let quadratic_1_intersections = filtered_segment_intersections(quadratic_segment, line, None, None);
-		let bezpath_intersections = bezpath_and_segment_intersections(&bezpath, line, None, None);
+		let cubic_intersections = filtered_segment_intersections(cubic_segment, line, None);
+		let quadratic_1_intersections = filtered_segment_intersections(quadratic_segment, line, None);
+		let bezpath_intersections = bezpath_and_segment_intersections(&bezpath, line, None);
 
 		assert!(
 			dvec2_compare(

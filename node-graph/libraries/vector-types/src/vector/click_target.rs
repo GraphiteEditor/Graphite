@@ -390,7 +390,7 @@ impl ClickTarget {
 				let path = geometry.path();
 
 				// Outline intersection (catches strokes and both filled/unfilled shapes)
-				let outline_intersects = |path_segment: PathSeg| bezier_iter().any(|line| !filtered_segment_intersections(path_segment, line, None, None).is_empty());
+				let outline_intersects = |path_segment: PathSeg| bezier_iter().any(|line| !filtered_segment_intersections(path_segment, line, None).is_empty());
 				if path.segments().any(outline_intersects) {
 					return true;
 				}
@@ -405,7 +405,7 @@ impl ClickTarget {
 				// Build closed selection path, then check if the whole shape is entirely within it
 				let mut selection = BezPath::from_path_segments(bezier_iter());
 				selection.close_path();
-				bezpath_is_inside_bezpath(path, &selection, None, None)
+				bezpath_is_inside_bezpath(path, &selection, None)
 			}
 			TargetShape::FreePoint(point) => bezier_iter().map(|segment: PathSeg| segment.winding(dvec2_to_point(point.position))).sum::<i32>() != 0,
 		}

@@ -2581,7 +2581,7 @@ impl DocumentMessageHandler {
 			targets.iter().all(|target| match target.target_type() {
 				ClickTargetType::Path(mut path) => {
 					path.apply_affine(Affine::new(layer_transform.to_cols_array()));
-					bezpath_is_inside_bezpath(&path, &viewport_polygon, None, None)
+					bezpath_is_inside_bezpath(&path, &viewport_polygon, None)
 				}
 				ClickTargetType::FreePoint(mut point) => {
 					point.apply_transform(layer_transform);
