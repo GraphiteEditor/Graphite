@@ -81,11 +81,19 @@ impl Press {
 		Self::Layers(LayerDrag::begin(selected, Click::Selected, context, responses))
 	}
 
-	/// Follows the pointer.
-	pub fn moved(&mut self, keys: SelectToolPointerKeys, auto_panning: &mut AutoPanning, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) {
+	/// Follows the pointer. Gives what goes on, if it isn't over.
+	pub fn moved(mut self, keys: SelectToolPointerKeys, auto_panning: &mut AutoPanning, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) -> Option<Self> {
 		let held = |key: Key| context.input.keyboard.key(key);
 
-		match self {
+		// Letting go of its key finishes a polygonal lasso
+		if let Self::Area(area) = &mut self
+			&& area.is_polygonal()
+			&& !held(Key::Control)
+		{
+			return self.finished(context, responses);
+		}
+
+		match &mut self {
 			Self::Layers(drag) => drag.moved(&keys, context, responses),
 			Self::Area(area) => area.moved(context, responses),
 			Self::Pivot(drag) => drag.moved(context, responses),
@@ -100,14 +108,23 @@ impl Press {
 			}
 		}
 
-		let pans = !matches!(self, Self::Cage(drag) if !drag.is_resize());
-		if pans {
+		if self.pans() {
 			auto_panning.setup_by_mouse_position(context.input, context.viewport, &panning_messages(keys), responses);
+		}
+		Some(self)
+	}
+
+	/// Whether the view pans for as long as the pointer is past its edge.
+	pub fn pans(&self) -> bool {
+		match self {
+			Self::Layers(_) | Self::Pivot(_) => true,
+			Self::Cage(drag) => drag.is_resize(),
+			Self::Area(area) => !area.is_polygonal(),
 		}
 	}
 
-	/// Carries out what the press did, given whether the key for taking layers out of the selection is held.
-	pub fn released(self, subtract: bool, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) {
+	/// Carries out what the press did, given whether the key for taking layers out of the selection is held. Gives what goes on, if it isn't over.
+	pub fn released(self, subtract: bool, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) -> Option<Self> {
 		match self {
 			Self::Pivot(drag) => drag.released(context, responses),
 			Self::Cage(drag) => {
@@ -115,8 +132,9 @@ impl Press {
 				end_transaction(drag.is_held_still(view), drag.name_action(), responses);
 			}
 			Self::Layers(drag) => drag.released(subtract, context, responses),
-			Self::Area(area) => area.select(subtract, context, responses),
+			Self::Area(area) => return area.released(subtract, context, responses).map(Self::Area),
 		}
+		None
 	}
 
 	/// Leaves what it holds of layers that have been deselected, hidden, or locked as it is, even if they're selected again later in the drag.
@@ -125,6 +143,17 @@ impl Press {
 		match self {
 			Self::Cage(drag) => drag.let_go_of_deselected(document),
 			Self::Pivot(_) | Self::Layers(_) | Self::Area(_) => {}
+		}
+	}
+
+	/// Finishes a polygonal lasso, which leaves any other press to go on.
+	pub fn finished(self, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) -> Option<Self> {
+		match self {
+			Self::Area(area) if area.is_polygonal() => {
+				area.select(context.input.keyboard.key(Key::Alt), context, responses);
+				None
+			}
+			press => Some(press),
 		}
 	}
 

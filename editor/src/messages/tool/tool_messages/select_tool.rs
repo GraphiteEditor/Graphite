@@ -525,6 +525,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Sele
 
 		let additional = match self.tool_data.press {
 			None => actions!(SelectToolMessageDiscriminant; DragStart),
+			Some(Press::Area(_)) => actions!(SelectToolMessageDiscriminant; DragStart, DragStop),
 			Some(_) => actions!(SelectToolMessageDiscriminant; DragStop),
 		};
 		common.extend(additional);
@@ -587,8 +588,9 @@ impl SelectToolData {
 
 	/// Whether the pointer was let go somewhere that no move told of, which a press that's still a click only counts past a slip.
 	fn lacks_last_move(&self, input: &InputPreprocessorMessageHandler) -> bool {
+		let places_corners = matches!(&self.press, Some(Press::Area(area)) if area.is_polygonal());
 		let slip = if self.has_moved { 0. } else { DRAG_THRESHOLD };
-		self.press.is_some() && self.followed_to.distance(input.mouse.position) > slip
+		self.press.is_some() && !places_corners && self.followed_to.distance(input.mouse.position) > slip
 	}
 
 	/// Takes in what the control bar goes by of the selection.
@@ -683,18 +685,22 @@ impl SelectToolData {
 					deepest: held(select_deepest),
 					lasso: held(lasso_select),
 				};
-				if self.press.is_none() {
-					// The shapes, selection, or keys may have changed since the pointer last moved
-					self.hover(context);
-					let target = std::mem::take(&mut self.hovered).target;
-					self.press = Some(Press::begin(target, keys, self.nested_selection_behavior, context, responses));
-					(self.followed_to, self.has_moved) = (input.mouse.position, false);
+				match &mut self.press {
+					Some(Press::Area(area)) => area.pressed_again(context, responses),
+					Some(_) => {}
+					None => {
+						// The shapes, selection, or keys may have changed since the pointer last moved
+						self.hover(context);
+						let target = std::mem::take(&mut self.hovered).target;
+						self.press = Some(Press::begin(target, keys, self.nested_selection_behavior, context, responses));
+						(self.followed_to, self.has_moved) = (input.mouse.position, false);
+					}
 				}
 			}
 			SelectToolMessage::PointerMove { modifier_keys } => {
 				(self.followed_to, self.has_moved) = (input.mouse.position, true);
-				if let Some(press) = &mut self.press {
-					press.moved(modifier_keys, &mut self.auto_panning, context, responses);
+				if let Some(press) = self.press.take() {
+					self.press = press.moved(modifier_keys, &mut self.auto_panning, context, responses);
 				} else {
 					self.hover(context);
 					responses.add(OverlaysMessage::Draw);
@@ -702,7 +708,7 @@ impl SelectToolData {
 				self.update_cursor(responses);
 			}
 			SelectToolMessage::PointerOutsideViewport { modifier_keys } => {
-				if self.press.is_some() {
+				if self.press.as_ref().is_some_and(Press::pans) {
 					self.auto_panning.shift_viewport(input, context.viewport, responses);
 				} else {
 					self.auto_panning.stop(&panning_messages(modifier_keys), responses);
@@ -714,12 +720,12 @@ impl SelectToolData {
 			}
 			SelectToolMessage::DragStop { remove_from_selection } => {
 				if let Some(press) = self.press.take() {
-					press.released(held(remove_from_selection), context, responses);
+					self.press = press.released(held(remove_from_selection), context, responses);
 				}
 			}
 			SelectToolMessage::Enter => match self.press.take() {
-				Some(press @ (Press::Area(_) | Press::Layers(_))) => self.press = Some(press),
-				Some(press) => press.released(false, context, responses),
+				Some(press @ (Press::Area(_) | Press::Layers(_))) => self.press = press.finished(context, responses),
+				Some(press) => self.press = press.released(false, context, responses),
 				None => {
 					// With a text layer alone selected, its text is edited
 					let selected_nodes = context.document.network_interface.selected_nodes();
@@ -729,6 +735,10 @@ impl SelectToolData {
 					}
 				}
 			},
+			// A double-click finishes a polygonal lasso
+			SelectToolMessage::EditLayer if matches!(&self.press, Some(Press::Area(area)) if area.is_polygonal()) => {
+				self.press = self.press.take().and_then(|press| press.finished(context, responses));
+			}
 			SelectToolMessage::EditLayer => {
 				responses.add(DeferMessage::AfterGraphRun {
 					messages: vec![SelectToolMessage::EditLayerExec.into()],
@@ -2411,6 +2421,69 @@ mod test_select_tool {
 		assert_eq!(kinds, vec![Kind::Alignment]);
 		let landed = snap_session(&editor).shown_position().map(|position| document_to_viewport.transform_point2(position));
 		assert!(landed.is_some_and(|landed| landed.abs_diff_eq(DVec2::new(150., 400.), 1e-6)), "the pointer landed at {landed:?}");
+	}
+
+	#[tokio::test]
+	async fn a_lasso_begun_as_a_straight_line_selects_layers_between_the_corners_clicked_after_it() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let enclosed = draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(140., 140.)).await;
+		draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(340., 340.)).await;
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		editor.select_tool(ToolType::Select).await;
+
+		// The other rectangle is past the triangle's long side
+		for double_click in [false, true] {
+			editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+			editor.draw_polygonal_lasso(&[(60., 60.), (320., 60.), (60., 320.)].map(DVec2::from), double_click).await;
+
+			let document = editor.active_document();
+			let selected: Vec<_> = document.network_interface.selected_nodes().selected_layers(document.metadata()).collect();
+			assert_eq!(selected, [enclosed]);
+		}
+	}
+
+	#[tokio::test]
+	async fn the_view_stops_panning_once_a_straight_lasso_dragged_past_its_edge_waits_for_more_corners() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.set_viewport_size(DVec2::ZERO, DVec2::new(800., 600.)).await;
+		editor.select_tool(ToolType::Select).await;
+		editor.animation_frame(1000).await;
+		let control = ModifierKeys::CONTROL;
+		let shown_at = |editor: &EditorTestUtils| editor.active_document().metadata().document_to_viewport.translation;
+
+		editor.move_mouse(100., 100., control, MouseKeys::empty()).await;
+		editor.left_mousedown(100., 100., control).await;
+		editor.move_mouse(-50., 100., control, MouseKeys::LEFT).await;
+		let before = shown_at(&editor);
+		editor.animation_frame(1016).await;
+		let panned = shown_at(&editor);
+		assert_ne!(panned, before);
+
+		editor.left_mouseup(-50., 100., control).await;
+		for timestamp in [1032, 1048, 1064] {
+			editor.animation_frame(timestamp).await;
+		}
+		assert_eq!(shown_at(&editor), panned);
+	}
+
+	#[tokio::test]
+	async fn a_wobble_as_a_straight_lasso_begins_still_lets_more_corners_be_placed() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let enclosed = draw_rectangle(&mut editor, DVec2::new(110., 110.), DVec2::new(118., 118.)).await;
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		editor.select_tool(ToolType::Select).await;
+
+		let control = ModifierKeys::CONTROL;
+		let first_side = [(100., 100.), (100., 104.), (120., 100.), (140., 100.)].map(DVec2::from);
+		editor.drag_path(&first_side, control).await;
+		editor.move_mouse(100., 140., control, MouseKeys::empty()).await;
+		editor.left_mousedown(100., 140., control).await;
+		editor.left_mouseup(100., 140., control).await;
+		editor.key_up(Key::Control, ModifierKeys::empty()).await;
+		assert_eq!(editor.get_selected_layer().await, Some(enclosed));
 	}
 
 	#[tokio::test]
