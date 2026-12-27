@@ -117,6 +117,8 @@ pub enum SelectToolMessage {
 	EditLayer,
 	EditLayerExec,
 	Enter,
+	/// Leaves a copy of the dragged layers where they are now.
+	PlaceDuplicate,
 	PointerMove {
 		modifier_keys: SelectToolPointerKeys,
 	},
@@ -526,6 +528,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Sele
 		let additional = match self.tool_data.press {
 			None => actions!(SelectToolMessageDiscriminant; DragStart),
 			Some(Press::Area(_)) => actions!(SelectToolMessageDiscriminant; DragStart, DragStop),
+			Some(Press::Layers(_)) => actions!(SelectToolMessageDiscriminant; DragStop, PlaceDuplicate),
 			Some(_) => actions!(SelectToolMessageDiscriminant; DragStop),
 		};
 		common.extend(additional);
@@ -726,6 +729,13 @@ impl SelectToolData {
 			SelectToolMessage::DragStop { remove_from_selection } => {
 				if let Some(press) = self.press.take() {
 					self.press = press.released(held(remove_from_selection), &mut self.last_click, context, responses);
+				}
+			}
+			SelectToolMessage::PlaceDuplicate => {
+				if let Some(Press::Layers(drag)) = &mut self.press
+					&& !context.input.key_repeat
+				{
+					drag.place_duplicate(context.document, responses);
 				}
 			}
 			SelectToolMessage::Enter => match self.press.take() {
@@ -1151,6 +1161,38 @@ mod test_select_tool {
 		assert_bounds(&editor, copy, [DVec2::new(400., 300.), DVec2::new(460., 360.)]);
 	}
 
+	#[tokio::test]
+	async fn a_duplicate_placed_partway_through_a_drag_is_what_goes_on_following_the_pointer() {
+		// Placing one, or two without moving on in between
+		for (held, count) in [(ModifierKeys::empty(), 1), (ModifierKeys::ALT, 1), (ModifierKeys::empty(), 2)] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let first = draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(360., 360.)).await;
+
+			let grab = DVec2::new(330., 330.);
+			press_at(&mut editor, grab).await;
+			for offset in [DVec2::new(50., 20.), DVec2::new(97., 71.)] {
+				move_to(&mut editor, grab + offset, held).await;
+			}
+			let placed = editor.get_selected_layer().await.expect("one layer should be dragged");
+			assert_eq!(placed == first, held.is_empty());
+			for _ in 0..count {
+				editor.press(Key::KeyD, held).await;
+			}
+
+			// Slow enough that anything to snap to right where the duplicate began would hold it back
+			for step in 1..=3 {
+				move_to(&mut editor, grab + DVec2::new(97. + step as f64, 71.), held).await;
+			}
+			editor.left_mouseup(430., 401., held).await;
+
+			let duplicate = editor.get_selected_layer().await.expect("the duplicate should be selected");
+			assert_ne!(duplicate, placed);
+			assert_bounds(&editor, placed, [DVec2::new(397., 371.), DVec2::new(457., 431.)]);
+			assert_bounds(&editor, duplicate, [DVec2::new(400., 371.), DVec2::new(460., 431.)]);
+		}
+	}
+
 	/// Every layer of the document along with where it is in the document.
 	fn layers_in_document(editor: &EditorTestUtils) -> Vec<(LayerNodeIdentifier, [DVec2; 2])> {
 		let metadata = editor.active_document().metadata();
@@ -1196,6 +1238,86 @@ mod test_select_tool {
 				};
 				assert_bounds(&editor, dragged, [expected, expected + 60.]);
 			}
+		}
+	}
+
+	#[tokio::test]
+	async fn a_drag_and_the_duplicates_placed_along_the_way_are_one_step_of_history() {
+		for (held, count) in [(ModifierKeys::empty(), 2), (ModifierKeys::SHIFT, 2), (ModifierKeys::ALT, 3)] {
+			for escape in [true, false] {
+				let mut editor = EditorTestUtils::create();
+				editor.new_document().await;
+				draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(360., 360.)).await;
+				let before = layers_in_document(&editor);
+
+				let grab = DVec2::new(330., 330.);
+				press_at(&mut editor, grab).await;
+				for offset in [50., 100.] {
+					move_to(&mut editor, grab + DVec2::new(offset, 0.), held).await;
+				}
+				editor.press(Key::KeyD, held).await;
+				let pointer = grab + DVec2::new(150., 0.);
+				move_to(&mut editor, pointer, held).await;
+				assert_eq!(layers_in_document(&editor).len(), count);
+
+				if escape {
+					editor.press(Key::Escape, ModifierKeys::empty()).await;
+				}
+				editor.left_mouseup(pointer.x, pointer.y, held).await;
+				if !escape {
+					assert_eq!(layers_in_document(&editor).len(), count);
+					editor.handle_message(DocumentMessage::Undo).await;
+				}
+				assert_eq!(layers_in_document(&editor), before, "{held:?}, escaped {escape}");
+			}
+		}
+	}
+
+	#[tokio::test]
+	async fn a_duplicate_yet_to_render_stays_under_the_pointer_through_a_zoom() {
+		for held in [ModifierKeys::empty(), ModifierKeys::ALT] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let original = draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(360., 350.)).await;
+			editor.active_document_mut().snapping_state.snapping_enabled = false;
+			let start = layers_in_document(&editor)[0].1;
+
+			let grab = DVec2::new(330., 320.);
+			let to_document = |editor: &EditorTestUtils, position: DVec2| editor.active_document().metadata().document_to_viewport.inverse().transform_point2(position);
+			let grab_in_document = to_document(&editor, grab);
+			press_at(&mut editor, grab).await;
+			move_to(&mut editor, DVec2::new(350., 330.), ModifierKeys::empty()).await;
+
+			// Nothing from here to the release waits for a render
+			editor.dispatch(SelectToolMessage::PlaceDuplicate);
+			editor.dispatch(NavigationMessage::CanvasZoomSet { zoom_factor: 2. });
+			for (position, modifier_keys) in [(DVec2::new(360., 340.), held), (DVec2::new(370., 350.), held)] {
+				editor.dispatch(InputPreprocessorMessage::PointerMove {
+					editor_mouse_state: EditorPointerState {
+						editor_position: position,
+						mouse_keys: MouseKeys::LEFT,
+						..Default::default()
+					},
+					modifier_keys,
+					earlier: Vec::new(),
+				});
+			}
+			let moved = to_document(&editor, DVec2::new(370., 350.)) - grab_in_document;
+			editor.left_mouseup(370., 350., held).await;
+
+			// With Alt, the duplicate goes back to where the drag began and a copy of it follows the pointer
+			let placed = start.map(|corner| corner + DVec2::new(20., 10.));
+			let mut expected = vec![placed, start.map(|corner| corner + moved)];
+			if !held.is_empty() {
+				expected.push(start);
+			}
+			let layers = layers_in_document(&editor);
+			assert_eq!(layers.len(), expected.len());
+			for corners in expected {
+				let is_there = |bounds: &[DVec2; 2]| bounds.iter().zip(corners).all(|(corner, expected)| corner.distance(expected) < 1e-6);
+				assert!(layers.iter().any(|(_, bounds)| is_there(bounds)), "none of {layers:?} is at {corners:?} with {held:?}");
+			}
+			assert!(layers.iter().any(|&(layer, _)| layer == original));
 		}
 	}
 

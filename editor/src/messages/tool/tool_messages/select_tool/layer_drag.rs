@@ -36,6 +36,8 @@ pub(super) struct LayerDrag {
 	layers: Vec<LayerNodeIdentifier>,
 	/// What copies are being dragged of.
 	originals: Option<Originals>,
+	/// The layers left in place partway by going on with duplicates of them. They aren't snapped to, since each duplicate begins right on top of one.
+	placed: Vec<LayerNodeIdentifier>,
 	/// Whether the layers being dragged are copies that have yet to render.
 	copies_pending: bool,
 	/// Where the pointer took hold.
@@ -97,6 +99,7 @@ impl LayerDrag {
 		let mut drag = Self {
 			layers,
 			originals: None,
+			placed: Vec::new(),
 			copies_pending: false,
 			grip,
 			slid: DVec2::ZERO,
@@ -172,14 +175,32 @@ impl LayerDrag {
 		self.layers.retain(|layer| editable.contains(layer));
 	}
 
+	/// Leaves the layers where they are now and goes on with copies of them, as part of the drag's own step of history.
+	pub fn place_duplicate(&mut self, document: &mut DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+		self.let_go_of_deselected(document);
+		let placed = document.metadata().outermost_layers(&self.layers);
+		if placed.is_empty() {
+			return;
+		}
+		self.layers = document.duplicate_layers(placed.clone(), responses);
+		self.placed.extend(placed);
+		self.copies_pending = true;
+		self.has_dragged = true;
+
+		select_layers(&self.layers, responses);
+		responses.add(NodeGraphMessage::RunDocumentGraph);
+	}
+
 	/// Leaves the layers where they are, as a step of history if they were dragged.
 	pub fn finished(&self, pivot_gizmo: &mut PivotGizmo, responses: &mut VecDeque<Message>) {
 		responses.add(DocumentMessage::EndTransaction);
 		pivot_gizmo.pivot.settle();
 
 		if self.has_dragged {
-			let verb = if self.originals.is_some() { "Duplicated" } else { "Moved" };
-			responses.add(name_layer_action(verb, self.layers.len()));
+			let has_copies = self.originals.is_some();
+			let copies = self.placed.len() + if has_copies { self.layers.len() } else { 0 };
+			let (verb, count) = if has_copies || copies > 0 { ("Duplicated", copies) } else { ("Moved", self.layers.len()) };
+			responses.add(name_layer_action(verb, count));
 		}
 	}
 
@@ -256,7 +277,7 @@ impl LayerDrag {
 		self.layers.iter().all(|&layer| document.metadata().click_targets(layer).is_some())
 	}
 
-	/// Starts the snapping over to suit what is being dragged, as when a drag begins or Alt swaps copies in or out.
+	/// Starts the snapping over to suit what is being dragged, as when a drag begins, Alt swaps copies in or out, or a duplicate is placed.
 	fn begin_snapping_gesture(&mut self, snap_session: &mut SnapSession, view: SnapView, removed_copies: &[LayerNodeIdentifier]) {
 		let dragging_copies = self.originals.is_some();
 		self.copies_pending = dragging_copies && !self.are_rendered(view.document);
@@ -265,6 +286,7 @@ impl LayerDrag {
 		let originals = self.originals.as_ref().map(|originals| originals.layers.clone()).unwrap_or_default();
 		let mut layers = self.layers.clone();
 		layers.extend(removed_copies);
+		layers.extend(&self.placed);
 		if self.copies_pending {
 			layers.extend(&originals);
 		}
@@ -374,7 +396,7 @@ impl LayerDrag {
 	pub fn hints(&self, document: &DocumentMessageHandler) -> Option<Vec<HintGroup>> {
 		self.has_dragged.then(|| {
 			vec![
-				HintGroup(vec![HintInfo::keys([Key::Alt], "Move Duplicate")]),
+				HintGroup(vec![HintInfo::keys([Key::Alt], "Move Duplicate"), HintInfo::keys([Key::KeyD], "Place Duplicate")]),
 				HintGroup(vec![HintInfo::keys([Key::Shift], "Constrain to Axis")]),
 				snapping_hints(document),
 			]
