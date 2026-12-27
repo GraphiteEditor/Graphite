@@ -383,7 +383,7 @@
 
 	// Removes the trailing "s" from a unit if the quantity is 1, unless it's an abbreviation like "s" or "ms" rather than a plural word.
 	function unPluralize(unit: string, quantity: number): string {
-		const isWord = unit.trim().length > 3;
+		const isWord = /^[a-z]{4,}$/i.test(unit.trim());
 		if (quantity !== 1 || !isWord || !unit.endsWith("s")) return unit;
 		return unit.slice(0, -1);
 	}

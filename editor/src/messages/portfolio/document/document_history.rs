@@ -64,13 +64,14 @@ impl DocumentHistory {
 		let Some(storage) = self.storage.as_ref() else { return false };
 
 		// This peer's edits still hot are taken back, and otherwise a History panel change or a retired step is undone
-		let retired_step = if in_session {
+		if self.has_hot_edits() || self.latest_line_move().is_some() {
+			return true;
+		}
+		if in_session {
 			storage.can_change_line() && storage.session().latest_own_interaction().is_some()
 		} else {
 			storage.can_undo()
-		};
-
-		self.has_hot_edits() || self.latest_line_move().is_some() || retired_step
+		}
 	}
 
 	/// Whether there's an undone step to redo, found the way [`redo`](Self::redo) finds one.

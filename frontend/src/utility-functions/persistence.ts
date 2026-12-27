@@ -45,6 +45,7 @@ export async function readPersistedState(editor: EditorWrapper) {
 		// Those not moved yet stay in the database for the next start
 		// eslint-disable-next-line no-console
 		console.error("Moving documents to the browser's file storage failed:", error);
+		editor.keepUnusedResources();
 	}
 
 	const state = await databaseGet<PersistedState>("state");

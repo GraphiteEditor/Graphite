@@ -259,6 +259,14 @@ impl PixelGrid<Color> {
 		decode(data).ok().map(|image| (image.width(), image.height()))
 	}
 
+	/// Places an image's unit square where a viewer draws it that gave it `size` without regard for its EXIF orientation.
+	/// A photo with `pixels` turned to the other orientation is given its own proportions about the same middle, rather than being stretched.
+	pub fn upright_placement(size: DVec2, pixels: DVec2) -> DAffine2 {
+		let is_turned = (size.x - size.y) * (pixels.x - pixels.y) < 0.;
+		let upright = if is_turned { DVec2::new(size.y, size.x) } else { size };
+		DAffine2::from_translation((size - upright) / 2.) * DAffine2::from_scale(upright)
+	}
+
 	/// The image shrunk by half along each axis `times` times, averaging each block of pixels with their colors weighted by their alpha.
 	/// Blocks at the right and bottom edges average only the pixels they have. O(width × height), or O(1) borrowing the image as it is when `times` is zero.
 	pub fn halved(&self, times: u32) -> Cow<'_, Self> {
@@ -323,8 +331,11 @@ fn decode(data: &[u8]) -> Result<::image::DynamicImage, ImageError> {
 
 	let mut image = reader().decode().map_err(error)?;
 
-	// Cameras store a photo as their sensor faced, with an EXIF tag saying how to turn it upright
-	if let Ok(orientation) = reader().into_decoder().and_then(|mut decoder| decoder.orientation()) {
+	// Cameras store a photo as their sensor faced, with an EXIF tag saying how to turn it upright.
+	// WebP is left out, as its decoder allocates however much a damaged file says its tags take up.
+	if format != ::image::ImageFormat::WebP
+		&& let Ok(orientation) = reader().into_decoder().and_then(|mut decoder| decoder.orientation())
+	{
 		image.apply_orientation(orientation);
 	}
 
@@ -499,6 +510,10 @@ mod test {
 		let image = PixelGrid::from_encoded(&jpeg).unwrap();
 		let [top, bottom] = [image.data[2 * 8 + 4], image.data[13 * 8 + 4]];
 		assert!(top.r() > top.b() && bottom.b() > bottom.r(), "turning clockwise should put what was on the left on top");
+
+		// A viewer that ignores the tag gives it a wide place, so it goes in the middle of that in its own proportions
+		let placement = PixelGrid::upright_placement(DVec2::new(16., 8.), DVec2::new(8., 16.));
+		assert_eq!([DVec2::ZERO, DVec2::ONE].map(|corner| placement.transform_point2(corner)), [DVec2::new(4., -4.), DVec2::new(12., 12.)]);
 	}
 
 	#[test]

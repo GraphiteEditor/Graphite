@@ -237,19 +237,22 @@ impl NodeNetworkInterface {
 		self.document_metadata.layer_effects_frames = new_layer_effects_frames;
 	}
 
-	/// Replaces the bounds of every layer with those from a render made in document space.
-	pub fn update_bounds_from_document_render(&mut self, render: RenderMetadata) {
+	/// Gives a copied document, which starts without any layer metadata, the bounds of its layers from a render made in document space.
+	pub fn load_bounds_from_document_render(&mut self, render: RenderMetadata) {
+		self.load_structure();
+
 		let click_targets = self.keyed_by_layer(render.click_targets);
 		let group_layers = self.keyed_by_layer(render.group_layers.into_iter().map(|layer| (layer, ())).collect()).into_keys().collect();
+		let outlines = self.keyed_by_layer(render.outlines);
 		let vector_data = self.keyed_by_layer(render.vector_data);
 		let appearance_attributes = self.keyed_by_layer(render.appearance_attributes);
 		let effects_reach = self.keyed_by_layer(render.effects_reach);
 		let effects_frames = self.keyed_by_layer(render.effects_frames);
 
 		self.document_metadata.document_to_viewport = DAffine2::IDENTITY;
-		self.document_metadata.placed_layers.clear();
 		self.update_transforms(render.upstream_footprints, render.local_transforms, DAffine2::IDENTITY);
 		self.update_click_targets(click_targets, group_layers);
+		self.update_outlines(outlines);
 		self.update_vector_data(vector_data);
 		self.update_appearance_attributes(appearance_attributes);
 		self.update_effects_reach(effects_reach, effects_frames);

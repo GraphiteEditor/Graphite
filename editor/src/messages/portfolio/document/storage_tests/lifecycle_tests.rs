@@ -424,9 +424,10 @@ async fn saving_only_part_of_a_document_from_the_closing_dialog_keeps_it_open() 
 	let document_id = new_document(&mut editor, "Unsaved");
 
 	send(&mut editor, document_id, DocumentMessage::SaveDocumentThenClose);
-	send(&mut editor, document_id, DocumentMessage::KeepOpenAfterSave);
+	send(&mut editor, document_id, DocumentMessage::SaveLeftPartOut);
 	finish_save(&mut editor, document_id);
-	assert!(portfolio(&editor).document(document_id).is_some());
+	let document = portfolio(&editor).document(document_id).expect("closing would lose what the file left out");
+	assert!(!document.is_saved());
 }
 
 #[tokio::test]

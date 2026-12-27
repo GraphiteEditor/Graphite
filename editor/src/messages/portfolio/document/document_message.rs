@@ -185,8 +185,8 @@ pub enum DocumentMessage {
 	/// Saves the document and then closes it, unless the save fails, the document is edited meanwhile, or someone else is in it.
 	/// It stays open on the web, where the download may still be canceled or blocked after it starts.
 	SaveDocumentThenClose,
-	/// The file of the save underway leaves part of the document out, so the document isn't closed after it.
-	KeepOpenAfterSave,
+	/// The file of the save underway leaves part of the document out, so the document stays unsaved and open.
+	SaveLeftPartOut,
 	/// The save underway has written its file, or on the web, which gives no path, has started its download.
 	SavedDocument {
 		path: Option<PathBuf>,

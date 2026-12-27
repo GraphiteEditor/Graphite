@@ -111,9 +111,9 @@ impl MessageHandler<DialogMessage, DialogMessageContext<'_>> for DialogMessageHa
 			DialogMessage::RequestExportDialog => {
 				self.on_dismiss = Some(DialogMessage::Close.into());
 				if let Some(document) = portfolio.active_document() {
-					// Only what's drawn can be exported, so an artboard or selection without bounds (such as a hidden one) isn't offered
+					// Only what's drawn can be exported, so hidden artboards and selections aren't offered
 					self.export_dialog.artboards = document.artboard_names();
-					self.export_dialog.artboards.retain(|&(layer, _)| document.metadata().bounding_box_document(layer).is_some());
+					self.export_dialog.artboards.retain(|&(layer, _)| document.network_interface.is_layer_visible(layer));
 
 					if let ExportBounds::Artboard(layer) = self.export_dialog.bounds
 						&& !self.export_dialog.artboards.iter().any(|(artboard, _)| *artboard == layer)
@@ -122,7 +122,11 @@ impl MessageHandler<DialogMessage, DialogMessageContext<'_>> for DialogMessageHa
 						self.export_dialog.bounds_chosen = false;
 					}
 
-					self.export_dialog.has_selection = document.network_interface.selected_bounds_document_space_with_stroke_and_effects(true, &[]).is_some();
+					self.export_dialog.has_selection = document
+						.network_interface
+						.selected_nodes()
+						.selected_layers(document.metadata())
+						.any(|layer| document.network_interface.is_layer_visible(layer));
 					self.export_dialog.send_dialog_to_frontend(responses);
 				}
 			}

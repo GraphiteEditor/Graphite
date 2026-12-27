@@ -271,6 +271,11 @@ pub enum LayerSections {
 pub trait ToolEditTarget {
 	/// What the tool edits in its current state, which may change between its modes and interactions.
 	fn edit_target(&self) -> EditTarget;
+
+	/// Whether the user is typing text that the document doesn't have yet.
+	fn has_uncommitted_text(&self) -> bool {
+		false
+	}
 }
 
 pub struct ToolData {

@@ -80,12 +80,13 @@ impl AnimationMessageHandler {
 		document_id.and_then(|document_id| self.playbacks.get(&document_id)).copied().unwrap_or_default()
 	}
 
-	/// The active document's playback, made if it has none yet.
+	/// The active document's playback, made if it has none yet, or `None` while the document is still loading behind the last one's controls.
 	fn active_playback_mut(&mut self, portfolio: &PortfolioMessageHandler) -> Option<&mut Playback> {
-		let document_id = portfolio.active_document_id?;
+		let document_id = portfolio.active_document_id.filter(|id| portfolio.documents.contains_key(id))?;
 
 		// Forget the playback of documents that have since closed
-		self.playbacks.retain(|id, _| *id == document_id || portfolio.documents.contains_key(id));
+		let open_documents: HashSet<_> = portfolio.document_ids().collect();
+		self.playbacks.retain(|id, _| open_documents.contains(id));
 
 		Some(self.playbacks.entry(document_id).or_default())
 	}

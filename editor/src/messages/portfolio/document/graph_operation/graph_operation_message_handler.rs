@@ -14,7 +14,7 @@ use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId, NodeInput};
 use graph_craft::list;
 use graphene_std::choice_type::choice_from_name;
-use graphene_std::raster::BlendMode;
+use graphene_std::raster::{BlendMode, PixelGrid};
 use graphene_std::renderer::convert_usvg_path::convert_usvg_path;
 use graphene_std::text::{Font, TypesettingConfig};
 use graphene_std::vector::style::{
@@ -609,7 +609,14 @@ pub fn parse_imported_svg(svg: &str) -> Result<usvg::Tree, usvg::Error> {
 		font_database
 	});
 
-	let resolvers = usvg::Resolvers { font: &fonts, ..Default::default() };
+	let resolvers = usvg::Resolvers {
+		font: &fonts,
+		// Files the SVG only links to are left out, since their contents would end up inside the document
+		image_href: usvg::ImageHrefResolver {
+			resolve_string: Box::new(|_, _, _| None),
+			..Default::default()
+		},
+	};
 	usvg::Tree::from_str(svg, &usvg::Options::default(), &resolvers)
 }
 
@@ -909,7 +916,7 @@ fn import_usvg_node_inner(
 	group_extents_map: &mut HashMap<LayerNodeIdentifier, Vec<u32>>,
 ) -> Option<u32> {
 	if !usvg_node_makes_layer(node) {
-		warn!("An image that is hidden or holds an SVG of its own was left out of the import");
+		warn!("Hidden text or an image that is hidden or holds an SVG of its own was left out of the import");
 		return None;
 	}
 
@@ -952,13 +959,14 @@ fn import_usvg_node_inner(
 	}
 }
 
-/// Whether importing a node gives it a layer, which an image that's hidden or holds an SVG doesn't get, nor a group of nothing else (as usvg wraps each image in one).
+/// Whether importing a node gives it a layer, which hidden text and an image that's hidden or holds an SVG don't get, nor a group of nothing else (as usvg wraps each image in one).
 /// O(1) for most groups, as the search ends at the first child that gets a layer.
 fn usvg_node_makes_layer(node: &usvg::Node) -> bool {
 	match node {
 		usvg::Node::Group(group) => group.children().iter().any(usvg_node_makes_layer),
 		usvg::Node::Image(image) => image.is_visible() && usvg_raster_image_data(image).is_some(),
-		usvg::Node::Path(_) | usvg::Node::Text(_) => true,
+		usvg::Node::Text(text) => text.chunks().iter().flat_map(|chunk| chunk.spans()).any(|span| span.is_visible()),
+		usvg::Node::Path(_) => true,
 	}
 }
 
@@ -977,7 +985,8 @@ fn import_usvg_image(modify_inputs: &mut ModifyInputsContext, image: &usvg::Imag
 
 	// An image layer draws its image across the unit square, which its transform stretches to the image's size
 	let size = DVec2::new(image.size().width() as f64, image.size().height() as f64);
-	let transform = usvg_transform(image.abs_transform()) * DAffine2::from_scale(size);
+	let pixels = PixelGrid::encoded_size(data).map_or(size, |(width, height)| DVec2::new(width as f64, height as f64));
+	let transform = usvg_transform(image.abs_transform()) * PixelGrid::upright_placement(size, pixels);
 	if let Some(transform_node_id) = modify_inputs.existing_proto_node_id(graphene_std::transform_nodes::transform::IDENTIFIER, false) {
 		transform_utils::update_transform(modify_inputs.network_interface, &transform_node_id, transform);
 	}
@@ -1056,18 +1065,21 @@ fn import_usvg_path(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, 
 
 /// Helper to make a text layer in the default font from text, placed where its first chunk starts and sized and filled like its first span.
 fn import_usvg_text(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, text: &usvg::Text, layer: LayerNodeIdentifier, gradient_info: &SvgGradientInfo) {
-	let chunks = text.chunks();
-	let first_span = chunks.iter().find_map(|chunk| chunk.spans().first());
+	// Hidden parts are left out
+	let visible_spans = |chunk: &usvg::TextChunk| chunk.spans().iter().filter(|span| span.is_visible()).cloned().collect::<Vec<_>>();
+	let chunks: Vec<_> = text.chunks().iter().map(|chunk| (chunk, visible_spans(chunk))).filter(|(_, spans)| !spans.is_empty()).collect();
+	let first_span = chunks.first().and_then(|(_, spans)| spans.first());
+	let content = chunks.iter().flat_map(|(chunk, spans)| spans.iter().filter_map(|span| chunk.text().get(span.start()..span.end())));
 
 	let font = Font::new(graphene_std::consts::DEFAULT_FONT_FAMILY.to_string(), graphene_std::consts::DEFAULT_FONT_STYLE.to_string());
 	let font_size = first_span.map_or(TypesettingConfig::default().font_size, |span| span.font_size().get() as f64);
 	let typesetting = TypesettingConfig { font_size, ..Default::default() };
-	modify_inputs.insert_text(chunks.iter().map(|chunk| chunk.text()).collect(), font, typesetting, layer);
+	modify_inputs.insert_text(content.collect(), font, typesetting, layer);
 
 	// The SVG places the first baseline, which the default font puts about one em below the top of a text layer
 	let start = chunks
 		.first()
-		.map_or(DVec2::ZERO, |chunk| DVec2::new(chunk.x().unwrap_or_default() as f64, chunk.y().unwrap_or_default() as f64));
+		.map_or(DVec2::ZERO, |(chunk, _)| DVec2::new(chunk.x().unwrap_or_default() as f64, chunk.y().unwrap_or_default() as f64));
 	let text_placement = DAffine2::from_translation(start - DVec2::new(0., font_size));
 	let transform = usvg_transform(node.abs_transform()) * text_placement;
 	if let Some(transform_node_id) = modify_inputs.existing_proto_node_id(graphene_std::transform_nodes::transform::IDENTIFIER, false) {
@@ -1145,7 +1157,7 @@ fn apply_usvg_stroke(stroke: &usvg::Stroke, modify_inputs: &mut ModifyInputsCont
 		usvg::Paint::LinearGradient(_) | usvg::Paint::RadialGradient(_) => None,
 		usvg::Paint::Pattern(_) => {
 			warn!("SVG patterns are not currently supported");
-			None
+			Some(usvg_color(usvg::Color::black(), stroke.opacity().get()))
 		}
 	};
 
@@ -1391,6 +1403,23 @@ mod tests {
 			!stroke_paint_order_applicable(layer, &editor.active_document().network_interface),
 			"a node between the pair should gray the order radio out"
 		);
+	}
+
+	#[test]
+	fn hidden_text_and_linked_files_are_left_out_of_an_svg_import() {
+		let makes_layer = |content: &str| {
+			let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{content}</svg>"#);
+			let tree = parse_imported_svg(&svg).unwrap();
+			tree.root().children().iter().any(usvg_node_makes_layer)
+		};
+		let linked_file = std::env::temp_dir().join(format!("graphite-linked-from-an-svg-{}.png", std::process::id()));
+		image::RgbaImage::new(1, 1).save(&linked_file).unwrap();
+		let linked = makes_layer(&format!(r#"<image href="{}" width="10" height="10"/>"#, linked_file.display()));
+		std::fs::remove_file(&linked_file).unwrap();
+
+		assert!(!linked, "the linked file's contents would be saved in the document");
+		assert!(!makes_layer(r#"<text x="20" y="50" visibility="hidden">Hidden</text>"#));
+		assert!(makes_layer(r#"<text x="20" y="50">Shown</text>"#));
 	}
 
 	#[tokio::test]

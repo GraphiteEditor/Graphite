@@ -73,6 +73,8 @@ pub enum PortfolioMessage {
 		document_id: DocumentId,
 	},
 	DestroyAllDocuments,
+	/// Keeps resources that no document uses for the rest of the session.
+	KeepUnusedResources,
 	GarbageCollectResources,
 	ResolveResources,
 	ResolveDocumentResources {

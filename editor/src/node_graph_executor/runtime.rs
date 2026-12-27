@@ -920,7 +920,7 @@ mod tests {
 			bounds,
 			..Default::default()
 		};
-		executor.submit_document_export(document, export_config).unwrap();
+		executor.submit_document_export(document, document_id, export_config).unwrap();
 	}
 
 	/// Whether the runtime evaluated the graph since this was last called.
@@ -1625,7 +1625,8 @@ mod tests {
 
 		let mut exported_width = async |animation_time: f64| {
 			let portfolio = editor.portfolio_message_handler_mut();
-			let document = &portfolio.documents[&portfolio.active_document_id.unwrap()];
+			let document_id = portfolio.active_document_id.unwrap();
+			let document = &portfolio.documents[&document_id];
 			let export_config = ExportConfig {
 				name: "export".to_string(),
 				file_type: FileType::Svg,
@@ -1633,7 +1634,7 @@ mod tests {
 				animation_time,
 				..Default::default()
 			};
-			portfolio.executor.submit_document_export(document, export_config).unwrap();
+			portfolio.executor.submit_document_export(document, document_id, export_config).unwrap();
 
 			// The artwork is measured first, then exported
 			let mut saved = None;

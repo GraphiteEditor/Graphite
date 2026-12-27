@@ -80,6 +80,8 @@ pub struct PortfolioMessageHandler {
 	/// Documents decoded after the selected one, such as shared ones whose sessions go on.
 	queued_decodes: VecDeque<DocumentId>,
 	store_unavailable: bool,
+	/// Set when some documents are stored where they can't be listed, so the resources only they use look unused.
+	keeps_unused_resources: bool,
 	/// Files being opened into containers this tab already holds, which the store listing must not restore.
 	opening_files: HashSet<DocumentId>,
 	/// Documents another tab writes. Selecting one joins that tab's room, and it is taken over once that tab lets it go.
@@ -381,6 +383,11 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				}
 
+				// The frontend sends the text being typed only after this, so the document stays open to receive it
+				if self.active_document_id == Some(document_id) && tools.tool_state.tool_data.active_tool().has_uncommitted_text() {
+					return;
+				}
+
 				responses.add(PortfolioMessage::CloseDocument { document_id });
 			}
 			PortfolioMessage::CloseDocumentWithConfirmation { document_id } => {
@@ -418,6 +425,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 			}
 			PortfolioMessage::DeleteDocument { document_id } => {
+				self.executor.drop_measurements(document_id);
+
 				// A context menu still open may act on the document being removed
 				responses.add(ContextMenuMessage::Close);
 
@@ -477,6 +486,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(PortfolioMessage::RequestStatusBarInfoLayout);
 				responses.add(PersistentStateMessage::WriteState);
 			}
+			PortfolioMessage::KeepUnusedResources => self.keeps_unused_resources = true,
 			PortfolioMessage::GarbageCollectResources => {
 				if !self.can_collect_resources() {
 					return;
@@ -1130,7 +1140,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 							} else if let Some(info) = self.loading_documents.get_mut(&document_id) {
 								info.name = name;
 								info.path = None;
-								self.renamed_while_loading.insert(document_id);
 							}
 						}
 					}
@@ -1313,6 +1322,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			}
 			PortfolioMessage::RenameDocument { document_id, new_name } => {
 				let new_name = self.resolve_document_name(new_name, Some(document_id));
+				if self.document_details(document_id).is_none_or(|details| details.name == new_name) {
+					return;
+				}
 				self.broadcast_tabs(&TabPacket::Renamed { document_id, name: new_name.clone() });
 
 				// A document that isn't decoded yet takes its name from its details once it is
@@ -1342,8 +1354,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				artboard_name,
 				artboard_count,
 			} => {
-				let document_id = self.active_document_id.expect("Tried to render non-existent document");
-				let document = self.documents.get_mut(&document_id).expect("Tried to render non-existent document");
+				// Another window may have closed the document while the dialog was open
+				let Some(document_id) = self.active_document_id else { return };
+				let Some(document) = self.documents.get(&document_id) else { return };
 				let export_config = ExportConfig {
 					name,
 					file_type,
@@ -1354,7 +1367,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					artboard_name,
 					artboard_count,
 				};
-				let result = self.executor.submit_document_export(document, export_config);
+				let result = self.executor.submit_document_export(document, document_id, export_config);
 
 				if let Err(description) = result {
 					responses.add(DialogMessage::DisplayDialogError {
@@ -1424,7 +1437,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					document_id,
 					physical_resolution,
 					scale,
-					timing_information,
+					animation.timing_information(Some(document_id)),
 					node_to_inspect,
 					ignore_hash,
 					pointer_position,
@@ -1603,6 +1616,7 @@ impl PortfolioMessageHandler {
 			crash_log: Default::default(),
 			queued_decodes: Default::default(),
 			store_unavailable: Default::default(),
+			keeps_unused_resources: Default::default(),
 			opening_files: Default::default(),
 			written_elsewhere: Default::default(),
 			joining: Default::default(),
@@ -1906,7 +1920,7 @@ impl PortfolioMessageHandler {
 
 	/// The resources of documents that are not loaded yet are unknown, so GC waits for every load and for a successful store listing.
 	fn can_collect_resources(&self) -> bool {
-		self.persistent_state.loaded() && self.pending_opens == 0 && self.loading_documents.is_empty() && !self.store_unavailable
+		self.persistent_state.loaded() && self.pending_opens == 0 && self.loading_documents.is_empty() && !self.store_unavailable && !self.keeps_unused_resources
 	}
 
 	fn save_if_needed(&self, document_id: DocumentId, responses: &mut VecDeque<Message>) {

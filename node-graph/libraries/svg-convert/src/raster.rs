@@ -5,8 +5,11 @@ use graphic_types::Graphic;
 use graphic_types::raster_types::{Image, PixelGrid};
 
 pub fn raster_item(encoded: &[u8], size: usvg::Size) -> Option<Item<Graphic>> {
-	let mut raster = Item::new_from_element(Image::new(PixelGrid::from_encoded(encoded).ok()?));
-	let transform = DAffine2::from_scale(DVec2::new(size.width().into(), size.height().into()));
+	let pixels = PixelGrid::from_encoded(encoded).ok()?;
+	let pixels_size = DVec2::new(pixels.width.into(), pixels.height.into());
+	let transform = PixelGrid::upright_placement(DVec2::new(size.width().into(), size.height().into()), pixels_size);
+
+	let mut raster = Item::new_from_element(Image::new(pixels));
 	if transform != DAffine2::IDENTITY {
 		raster.set_attribute(ATTR_TRANSFORM, transform);
 	}

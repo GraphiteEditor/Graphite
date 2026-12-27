@@ -666,6 +666,8 @@ impl SyncMessageHandler {
 				Event::RoleChanged { role } => {
 					log::debug!("Session role is now {role:?}");
 					refresh_session_views(responses);
+					// Which steps can be undone depends on the role
+					responses.add(MenuBarMessage::SendLayout);
 				}
 				// A new peer hasn't seen the pointer yet, even if it stayed put
 				Event::PeerJoined { .. } => {

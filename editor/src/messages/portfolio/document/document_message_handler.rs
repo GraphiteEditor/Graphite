@@ -236,6 +236,8 @@ struct SaveUnderway {
 	hash: u64,
 	name: String,
 	then_close: bool,
+	/// Whether its file holds the whole document.
+	is_whole: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1287,10 +1289,11 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				self.path = None;
 				self.set_save_state(false);
 				self.set_auto_save_state(false);
-				self.stage_name_attribute();
 
 				// Renaming is a step to undo, and leaves nothing to redo
-				self.history.clear_redo();
+				if self.stage_name_attribute() {
+					self.history.clear_redo();
+				}
 				responses.add(MenuBarMessage::SendLayout);
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
@@ -1391,6 +1394,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					hash: self.current_hash(),
 					name: self.name.clone(),
 					then_close: matches!(message, DocumentMessage::SaveDocumentThenClose),
+					is_whole: true,
 				});
 				responses.add(PortfolioMessage::AutoSaveDocument { document_id });
 
@@ -1446,17 +1450,17 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					});
 
 					let to_document = |message| Message::from(PortfolioMessage::DocumentPassMessage { document_id, message });
-					let keep_open = (!is_whole).then(|| to_document(DocumentMessage::KeepOpenAfterSave));
+					let left_part_out = (!is_whole).then(|| to_document(DocumentMessage::SaveLeftPartOut));
 					// The desktop reports back once the file is written, but the web isn't told how its download went
 					let saved = is_web.then(|| to_document(DocumentMessage::SavedDocument { path: None }));
 					Message::Batched {
-						messages: keep_open.into_iter().chain([save]).chain(saved).collect(),
+						messages: left_part_out.into_iter().chain([save]).chain(saved).collect(),
 					}
 				});
 			}
-			DocumentMessage::KeepOpenAfterSave => {
+			DocumentMessage::SaveLeftPartOut => {
 				if let Some(save) = &mut self.save_underway {
-					save.then_close = false;
+					save.is_whole = false;
 				}
 			}
 			DocumentMessage::SavedDocument { path } => {
@@ -1466,7 +1470,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				// The file lacks edits made since the save began, so those leave the document unsaved
 				self.with_current_state(|document| {
 					let unchanged = document.is_unchanged_since(&save, &resource_storage.resources_mut());
-					document.set_save_state(unchanged);
+					document.set_save_state(unchanged && save.is_whole);
 				});
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 
@@ -2676,18 +2680,20 @@ impl DocumentMessageHandler {
 		}
 	}
 
-	pub fn stage_name_attribute(&mut self) {
+	/// Puts the document's name in its storage, returning whether it wasn't already there.
+	pub fn stage_name_attribute(&mut self) -> bool {
 		if self.stored_name() == Some(self.name.as_str()) {
-			return;
+			return false;
 		}
 		let delta = document_graph_storage::AttributeDelta {
 			key: DOCUMENT_NAME_ATTRIBUTE.to_string(),
 			value: Some(document_graph_storage::Value::Str(self.name.clone())),
 		};
-		let Some(gdd) = self.storage_mut() else { return };
+		let Some(gdd) = self.storage_mut() else { return true };
 		if let Err(error) = gdd.stage_ops([document_graph_storage::RegistryDelta::ChangeDocumentAttribute { delta }]) {
 			log::error!("Staging the document name failed: {error}");
 		}
+		true
 	}
 
 	pub fn adopt_name_from_storage(&mut self) -> bool {
@@ -3016,8 +3022,14 @@ impl DocumentMessageHandler {
 			return Err(EditorError::DocumentDeserialization("The file holds no node network, so it isn't a Graphite document".into()));
 		}
 
-		let mut document_message_handler = deserialize_replacing_null_floats_with_zero::<DocumentMessageHandler>(serialized_content)
-			.or_else(|e| {
+		// The current format would take one without a `network_interface` for an empty document, so only the old format can load it
+		let current_format = presence
+			.network_interface
+			.map(|_| deserialize_replacing_null_floats_with_zero::<DocumentMessageHandler>(serialized_content));
+
+		let mut document_message_handler = current_format
+			.unwrap_or_else(|| Err(serde::de::Error::missing_field("network_interface")))
+			.or_else(|e: serde_json::Error| {
 				log::warn!("Failed to directly load document with the following error: {e}. Trying old DocumentMessageHandler.");
 				// TODO: Eventually remove this document upgrade code
 				#[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -5407,6 +5419,10 @@ mod document_message_handler_tests {
 	fn json_without_a_node_network_is_not_a_document() {
 		assert!(DocumentMessageHandler::deserialize_document(r#"{"theme": "dark", "fontSize": 14}"#).is_err());
 		assert!(DocumentMessageHandler::deserialize_document("{}").is_err());
+		assert!(
+			DocumentMessageHandler::deserialize_document(r#"{"network": {"proxy": true}}"#).is_err(),
+			"the network is of another kind"
+		);
 		assert!(DocumentMessageHandler::deserialize_document(&DocumentMessageHandler::default().serialize_document()).is_ok());
 	}
 

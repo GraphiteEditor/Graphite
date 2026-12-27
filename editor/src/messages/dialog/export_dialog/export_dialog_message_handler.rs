@@ -85,6 +85,7 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 					file_type: self.file_type,
 					scale_factor: match self.file_type {
 						FileType::Pdf => self.pdf_resolution / DEFERRED_IMAGE_DPI,
+						FileType::Svg => 1.,
 						_ => self.scale_factor,
 					},
 					bounds,
@@ -204,7 +205,7 @@ impl LayoutHolder for ExportDialogMessageHandler {
 				}),
 			_ => NumberInput::new(Some(self.scale_factor))
 				.unit("")
-				.min(0.01)
+				.min(0.)
 				.increment_step(0.5)
 				.disabled(self.file_type == FileType::Svg)
 				.on_update(|number_input: &NumberInput| ExportDialogMessage::ScaleFactor { factor: number_input.value.unwrap() }.into()),

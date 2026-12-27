@@ -1064,20 +1064,8 @@ impl NodeNetworkInterface {
 	/// effects. Used for export so the output canvas captures strokes and shadows that overflow the path geometry.
 	pub fn document_bounds_document_space_with_stroke_and_effects(&self, include_artboards: bool) -> Option<[DVec2; 2]> {
 		self.document_metadata.document_bounds(include_artboards, true, || {
-			self.combined_document_bounds(include_artboards, |_, layer| self.bounding_box_document_with_descendant_strokes_and_effects(layer))
+			self.combined_document_bounds(include_artboards, |metadata, layer| metadata.bounding_box_document_with_stroke_and_effects(layer))
 		})
-	}
-
-	/// A layer's bounds in document space including its strokes and effects and, for a group, its descendants' strokes and effects, which a group's own bounds leave out.
-	/// An artboard's bounds are its own, as it clips or frames its content. O(descendants * depth), since each group's own bounds hold its descendants'.
-	fn bounding_box_document_with_descendant_strokes_and_effects(&self, layer: LayerNodeIdentifier) -> Option<[DVec2; 2]> {
-		let metadata = &self.document_metadata;
-		let descendants = (!self.is_artboard(&layer.to_node(), &[])).then(|| layer.descendants(metadata)).into_iter().flatten();
-
-		std::iter::once(layer)
-			.chain(descendants)
-			.filter_map(|layer| metadata.bounding_box_document_with_stroke_and_effects(layer))
-			.reduce(Quad::combine_bounds)
 	}
 
 	/// Calculates the selected layer bounds in document space
@@ -1103,7 +1091,7 @@ impl NodeNetworkInterface {
 		selected_nodes
 			.selected_layers(&self.document_metadata)
 			.filter(|&layer| include_artboards || !self.is_artboard(&layer.to_node(), &[]))
-			.filter_map(|layer| self.bounding_box_document_with_descendant_strokes_and_effects(layer))
+			.filter_map(|layer| self.document_metadata.bounding_box_document_with_stroke_and_effects(layer))
 			.reduce(Quad::combine_bounds)
 	}
 
@@ -1320,6 +1308,8 @@ mod tests {
 			.await;
 		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
 		let ungrouped = editor.active_document().network_interface.selected_bounds_document_space_with_stroke_and_effects(false, &[]).unwrap();
+		let size = ungrouped[1] - ungrouped[0];
+		assert!(size.abs_diff_eq(DVec2::splat(120.), 1e-6), "the stroke should add 10 on each side, giving {size}");
 
 		editor
 			.handle_message(DocumentMessage::GroupSelectedLayers {

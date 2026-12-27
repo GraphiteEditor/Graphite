@@ -82,9 +82,12 @@ impl DataType {
 				Self::Unknown => path.map_or(Self::Unknown, Self::from_path),
 				data_type => data_type,
 			},
-			// Many other formats are also JSON or zip, so a file extension naming something else rules out a Graphite document
+			// Many other formats are also JSON or zip, so file extensions that all name something else rule out a Graphite document.
+			// It may have several, like `.gdd.zip` for an exported archive or `.graphite.migrated` for a backup.
 			document @ (Self::GraphiteLegacy | Self::Gdd) => {
-				let named_otherwise = path.is_some_and(|path| path.extension().is_some() && !matches!(Self::from_path(path), Self::GraphiteLegacy | Self::Gdd));
+				let file_name = path.and_then(Path::file_name).and_then(OsStr::to_str).unwrap_or_default();
+				let mut extensions = file_name.split('.').skip(1).map(Self::from_extension);
+				let named_otherwise = Path::new(file_name).extension().is_some() && !extensions.any(|extension| matches!(extension, Self::GraphiteLegacy | Self::Gdd));
 				if named_otherwise { Self::Unknown } else { document }
 			}
 			data_type => data_type,
@@ -460,7 +463,7 @@ mod tests {
 	}
 
 	#[test]
-	fn data_type_detect_needs_a_graphite_name_for_json_and_archives() {
+	fn data_type_detect_takes_json_and_archives_named_as_something_else_for_unknown() {
 		let json = b"{\"theme\":\"dark\"}";
 		let zip = b"PK\x03\x04";
 
@@ -472,7 +475,12 @@ mod tests {
 		assert_eq!(DataType::detect(zip, None, Some(Path::new("drawing.gdd"))), DataType::Gdd);
 		assert_eq!(DataType::detect(zip, None, Some(Path::new("drawing.graphite"))), DataType::Gdd);
 		assert_eq!(DataType::detect(json, None, Some(Path::new("drawing"))), DataType::GraphiteLegacy);
+		assert_eq!(DataType::detect(json, None, Some(Path::new(".draft"))), DataType::GraphiteLegacy);
 		assert_eq!(DataType::detect(zip, None, None), DataType::Gdd);
+
+		// An exported archive, and the backup the desktop app makes of a document it migrates
+		assert_eq!(DataType::detect(zip, None, Some(Path::new("drawing.gdd.zip"))), DataType::Gdd);
+		assert_eq!(DataType::detect(json, None, Some(Path::new("1234.graphite.migrated"))), DataType::GraphiteLegacy);
 	}
 
 	#[test]
