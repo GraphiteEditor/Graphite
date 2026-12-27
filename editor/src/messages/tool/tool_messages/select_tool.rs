@@ -5,7 +5,7 @@ mod overlays;
 mod pointer_target;
 mod press;
 
-use self::choosing::{edit_layer_deepest_manipulation, edit_layer_shallowest_manipulation, shallowest_beside_selected};
+use self::choosing::{LastClick, edit_layer_deepest_manipulation, edit_layer_shallowest_manipulation, shallowest_beside_selected};
 use self::pointer_target::Hovered;
 use self::press::{Press, PressKeys, panning_messages};
 use super::tool_prelude::*;
@@ -553,6 +553,7 @@ struct SelectToolData {
 	press: Option<Press>,
 	/// What's under the pointer as of the latest move or redraw at rest.
 	hovered: Hovered,
+	last_click: Option<LastClick>,
 	/// Where the pointer was in the viewport as of the latest press or move, and whether it has moved since the press.
 	followed_to: DVec2,
 	has_moved: bool,
@@ -574,7 +575,7 @@ impl SelectToolData {
 	/// Finds what's under the pointer, unless a press has hold of something.
 	fn hover(&mut self, context: &ToolActionMessageContext) {
 		if self.press.is_none() {
-			self.hovered = Hovered::find(context);
+			self.hovered = Hovered::find(self.last_click.as_ref(), context);
 		}
 	}
 
@@ -637,8 +638,12 @@ impl SelectToolData {
 
 		let shallow = self.nested_selection_behavior == NestedSelectionBehavior::Shallowest;
 		let mut select = vec![HintInfo::mouse(MouseMotion::Lmb, "Select Object"), HintInfo::keys([Key::Shift], "Extend").prepend_plus()];
-		if shallow {
+		if self.hovered.cycles {
+			select.push(HintInfo::keys([Key::Accel], "Cycle Overlapping").prepend_plus());
+		} else if shallow {
 			select.push(HintInfo::keys([Key::Accel], "Deepest").prepend_plus());
+		}
+		if shallow {
 			select.push(HintInfo::mouse(MouseMotion::LmbDouble, "Deepen"));
 		}
 
@@ -720,12 +725,12 @@ impl SelectToolData {
 			}
 			SelectToolMessage::DragStop { remove_from_selection } => {
 				if let Some(press) = self.press.take() {
-					self.press = press.released(held(remove_from_selection), context, responses);
+					self.press = press.released(held(remove_from_selection), &mut self.last_click, context, responses);
 				}
 			}
 			SelectToolMessage::Enter => match self.press.take() {
 				Some(press @ (Press::Area(_) | Press::Layers(_))) => self.press = press.finished(context, responses),
-				Some(press) => self.press = press.released(false, context, responses),
+				Some(press) => self.press = press.released(false, &mut self.last_click, context, responses),
 				None => {
 					// With a text layer alone selected, its text is edited
 					let selected_nodes = context.document.network_interface.selected_nodes();
@@ -739,6 +744,8 @@ impl SelectToolData {
 			SelectToolMessage::EditLayer if matches!(&self.press, Some(Press::Area(area)) if area.is_polygonal()) => {
 				self.press = self.press.take().and_then(|press| press.finished(context, responses));
 			}
+			// Two clicks for the deepest layer in a row are each their own click where they go down through layers
+			SelectToolMessage::EditLayer if held(Key::Accel) && self.last_click.as_ref().is_some_and(|click| click.drilled_through) => {}
 			SelectToolMessage::EditLayer => {
 				responses.add(DeferMessage::AfterGraphRun {
 					messages: vec![SelectToolMessage::EditLayerExec.into()],
@@ -832,6 +839,93 @@ mod test_select_tool {
 			let sent = editor.dispatch(SelectToolMessage::Overlays { context: OverlayContext::default() });
 			assert!(!sent.iter().any(|message| matches!(message, FrontendMessage::UpdateMouseCursor { .. })), "at {x}");
 		}
+	}
+
+	/// Whether the status bar's hints list the label once the pointer has moved to a viewport position.
+	async fn hints_list_at(editor: &mut EditorTestUtils, position: DVec2, label: &str) -> bool {
+		use crate::messages::layout::utility_types::layout_widget::LayoutTarget;
+
+		editor.move_mouse(position.x, position.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		let hints = editor.editor.dispatcher.message_handlers.layout_message_handler.layout(LayoutTarget::StatusBarHints);
+		format!("{hints:?}").contains(&format!("\"{label}\""))
+	}
+
+	#[tokio::test]
+	async fn control_clicking_the_same_spot_again_cycles_through_the_layers_there_in_either_mode_and_a_drag_moves_the_one_reached() {
+		for mode in [NestedSelectionBehavior::Shallowest, NestedSelectionBehavior::Deepest] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let mut layers = Vec::new();
+			for inset in [0., 10., 20.] {
+				layers.push(draw_rectangle(&mut editor, DVec2::splat(100. + inset), DVec2::splat(200. - inset)).await);
+			}
+
+			// In a group, which only the shallow mode selects as a whole with a plain click
+			editor.handle_message(DocumentMessage::SelectAllLayers).await;
+			let group_folder_type = GroupFolderType::Layer;
+			editor.handle_message(DocumentMessage::GroupSelectedLayers { group_folder_type }).await;
+			editor.select_tool(ToolType::Select).await;
+			let options = SelectOptionsUpdate::NestedSelectionBehavior(mode);
+			editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
+			editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+			let [bottom, middle, top] = layers[..] else { panic!("Expected three rectangles") };
+
+			let shallow = mode == NestedSelectionBehavior::Shallowest;
+			let (here, elsewhere) = (DVec2::splat(150.), DVec2::splat(130.));
+			assert!(!hints_list_at(&mut editor, here, "Cycle Overlapping").await);
+			assert_eq!(hints_list_at(&mut editor, here, "Deepest").await, shallow);
+
+			// A few pixels of jitter still count as the same spot
+			for (jitter, expected) in [(0., top), (2., middle), (0., bottom), (3., top), (0., middle)] {
+				editor.click_tool(ToolType::Select, MouseKeys::LEFT, DVec2::splat(150. + jitter), ModifierKeys::CONTROL).await;
+				assert_eq!(editor.get_selected_layer().await, Some(expected));
+
+				// The hint is for what the next click here does
+				assert!(hints_list_at(&mut editor, here, "Cycle Overlapping").await);
+				assert!(!hints_list_at(&mut editor, here, "Deepest").await);
+			}
+
+			// Elsewhere it's the topmost again
+			assert!(!hints_list_at(&mut editor, elsewhere, "Cycle Overlapping").await);
+			assert_eq!(hints_list_at(&mut editor, elsewhere, "Deepest").await, shallow);
+			editor.click_tool(ToolType::Select, MouseKeys::LEFT, DVec2::splat(130.), ModifierKeys::CONTROL).await;
+			assert_eq!(editor.get_selected_layer().await, Some(top));
+
+			// Pressed there again, it's the one reached that's dragged, though another covers it
+			editor.click_tool(ToolType::Select, MouseKeys::LEFT, DVec2::splat(130.), ModifierKeys::CONTROL).await;
+			let left_of = |editor: &EditorTestUtils, layer| editor.active_document().metadata().bounding_box_viewport(layer).unwrap()[0].x;
+			let before = [top, middle, bottom].map(|layer| left_of(&editor, layer));
+			editor.drag_path(&[DVec2::splat(130.), DVec2::new(330., 130.)], ModifierKeys::CONTROL).await;
+			let moved = [top, middle, bottom].map(|layer| left_of(&editor, layer));
+			assert!(moved[0] == before[0] && moved[2] == before[2] && moved[1] > before[1] + 150., "{before:?} {moved:?}");
+			assert_eq!(editor.get_selected_layer().await, Some(middle));
+		}
+	}
+
+	#[tokio::test]
+	async fn cycling_counts_from_the_same_place_on_the_artwork_and_leaves_the_hints_of_a_transform() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let mut layers = Vec::new();
+		for inset in [0., 10.] {
+			layers.push(draw_rectangle(&mut editor, DVec2::splat(100. + inset), DVec2::splat(200. - inset)).await);
+		}
+		editor.select_tool(ToolType::Select).await;
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		editor.click_tool(ToolType::Select, MouseKeys::LEFT, DVec2::splat(150.), ModifierKeys::CONTROL).await;
+		assert_eq!(editor.get_selected_layer().await, Some(layers[1]));
+		assert!(hints_list_at(&mut editor, DVec2::splat(150.), "Cycle Overlapping").await);
+
+		// While it's being grabbed, the hints stay those of that
+		editor.handle_message(TransformLayerMessage::BeginGrab).await;
+		assert!(!hints_list_at(&mut editor, DVec2::splat(190.), "Select Object").await);
+		editor.handle_message(TransformLayerMessage::CancelTransformOperation).await;
+
+		// With the canvas moved, what's under the pointer is another place
+		editor.handle_message(NavigationMessage::CanvasPan { delta: DVec2::new(30., 0.) }).await;
+		assert!(!hints_list_at(&mut editor, DVec2::splat(150.), "Cycle Overlapping").await);
+		editor.click_tool(ToolType::Select, MouseKeys::LEFT, DVec2::splat(150.), ModifierKeys::CONTROL).await;
+		assert_eq!(editor.get_selected_layer().await, Some(layers[1]));
 	}
 
 	#[tokio::test]
@@ -1312,6 +1406,11 @@ mod test_select_tool {
 		assert!(!shows(&editor, LayoutTarget::ToolOptions, "Swap Fill/Stroke Colors"));
 		editor.handle_message(DocumentMessage::SelectAllLayers).await;
 		assert!(shows(&editor, LayoutTarget::ToolOptions, "Swap Fill/Stroke Colors"));
+
+		// A plain click counts as the first for cycling through those beneath it
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		editor.click_tool(ToolType::Select, MouseKeys::LEFT, DVec2::new(170., 230.), ModifierKeys::empty()).await;
+		assert!(shows(&editor, LayoutTarget::StatusBarHints, "Cycle Overlapping"));
 
 		// Canceled with the pointer over open space, a resize takes its cursor along
 		let edge = DVec2::new(320., 220.);

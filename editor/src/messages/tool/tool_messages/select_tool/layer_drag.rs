@@ -1,7 +1,7 @@
 //! Dragging the selected layers, or copies of them, and what a click on them does instead.
 
-use super::choosing::{choose_deepest, choose_shallowest, not_artboard, select_layers};
-use super::press::PressKeys;
+use super::choosing::{LastClick, choose_deepest, choose_shallowest, not_artboard, select_layers};
+use super::press::{PressKeys, put_back_pivot};
 use super::{NestedSelectionBehavior, SelectToolPointerKeys};
 use crate::consts::{COLOR_OVERLAY_GREEN, COLOR_OVERLAY_GREEN_25, COLOR_OVERLAY_RED, COLOR_OVERLAY_RED_25, SELECTION_TOLERANCE};
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
@@ -18,6 +18,8 @@ use graphene_std::renderer::{Quad, Rect};
 pub(super) enum Click {
 	/// Nothing, since the press selected the layer there.
 	Selected,
+	/// Goes down to the layer beneath the selected one.
+	DrillThrough(LayerNodeIdentifier),
 	/// Selects the layer there alone if the press reached for the deepest one, or with the keys for that, takes it out of the selection.
 	/// Otherwise what's selected stays that way.
 	Choose {
@@ -181,10 +183,11 @@ impl LayerDrag {
 		}
 	}
 
-	/// Leaves the layers where they are, or carries out the click.
-	pub fn released(self, subtract: bool, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) {
+	/// Leaves the layers where they are, or carries out the click. Gives the click for another one to go on from.
+	pub fn released(self, subtract: bool, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) -> Option<LastClick> {
 		let ToolActionMessageContext {
 			document,
+			document_id,
 			input,
 			viewport,
 			pivot_gizmo,
@@ -192,11 +195,15 @@ impl LayerDrag {
 		} = context;
 		self.finished(pivot_gizmo, responses);
 		if self.has_dragged {
-			return;
+			return None;
 		}
 
 		match self.click {
 			Click::Selected => {}
+			Click::DrillThrough(layer) => {
+				put_back_pivot(pivot_gizmo, responses);
+				select_layers(&[layer], responses);
+			}
 			Click::Choose { .. } if subtract => self.subtract_clicked(document, viewport, responses),
 			Click::Choose { keys, nesting } => {
 				if let Some(clicked) = document.find_deepest(&document.click_list(input, viewport).collect::<Vec<_>>()) {
@@ -204,6 +211,12 @@ impl LayerDrag {
 				}
 			}
 		}
+
+		Some(LastClick {
+			document_id: *document_id,
+			position: document.metadata().document_to_viewport.inverse().transform_point2(input.mouse.position),
+			drilled_through: matches!(self.click, Click::DrillThrough(_)),
+		})
 	}
 
 	/// Selects the clicked layer alone if the press reached for the deepest one, or with the key that extends a selection, takes it out.

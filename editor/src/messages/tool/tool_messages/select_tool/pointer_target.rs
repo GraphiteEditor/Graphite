@@ -1,6 +1,6 @@
 //! What's under the pointer for the Select tool, which a press takes hold of, and the cursor and hints go by.
 
-use super::choosing::not_artboard;
+use super::choosing::{LastClick, not_artboard};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::tool::common_functionality::transformation_cage::{CageGeometry, CageGrab};
 use crate::messages::tool::tool_messages::tool_prelude::*;
@@ -13,7 +13,10 @@ pub(super) enum PointerTarget {
 	/// Part of the transform cage. Turning it comes after the selected layers, unless it's by a corner.
 	Cage(CageGeometry, CageGrab),
 	/// The selected layers, by any of them.
-	Selected,
+	Selected {
+		/// The layer beneath the selected one, if the keys held have a click go down to that.
+		beneath: Option<LayerNodeIdentifier>,
+	},
 	/// The innermost layer there on top, which isn't selected.
 	Unselected(LayerNodeIdentifier),
 	#[default]
@@ -24,11 +27,13 @@ pub(super) enum PointerTarget {
 #[derive(Default)]
 pub(super) struct Hovered {
 	pub target: PointerTarget,
+	/// Whether clicking for the deepest layer goes down to the one beneath the selected layer.
+	pub cycles: bool,
 }
 
 impl Hovered {
 	/// Finds what's under the pointer.
-	pub fn find(context: &ToolActionMessageContext) -> Self {
+	pub fn find(last_click: Option<&LastClick>, context: &ToolActionMessageContext) -> Self {
 		let ToolActionMessageContext {
 			document,
 			input,
@@ -37,6 +42,7 @@ impl Hovered {
 			..
 		} = context;
 		let pointer = input.mouse.position;
+		let [extend, subtract, deepest] = [Key::Shift, Key::Alt, Key::Accel].map(|key| input.keyboard.key(key));
 
 		let on_pivot = pivot_gizmo.is_at(document, pointer);
 		let selected_nodes = document.network_interface.selected_nodes();
@@ -45,8 +51,12 @@ impl Hovered {
 		let cage_grab = transform_cage(document, &artwork).and_then(|cage| Some((cage, cage.grab_at(pointer)?)));
 		let on_cage_edge = matches!(cage_grab, Some((_, CageGrab::Resize(_) | CageGrab::Skew(_))));
 
+		let beneath = last_click.filter(|_| !on_pivot && !on_cage_edge).and_then(|last_click| last_click.layer_beneath_selected(context));
+		let cycles = beneath.is_some();
+		let beneath = beneath.filter(|_| deepest && !extend && !subtract);
+
 		// The outline of a stroke can reach past the corners of the cage, which has its box around the paths alone
-		let on_corner = cage_grab.is_some_and(|(cage, _)| cage.is_past_corner(pointer));
+		let on_corner = cage_grab.is_some_and(|(cage, _)| cage.is_past_corner(pointer)) && beneath.is_none();
 
 		let find = || {
 			if on_pivot {
@@ -62,15 +72,15 @@ impl Hovered {
 
 			let clicked = document.find_deepest(&document.click_list(input, viewport).collect::<Vec<_>>());
 			let on_artwork = clicked.is_some_and(|clicked| selected.iter().any(|&layer| clicked.starts_with(layer, document.metadata())));
-			if on_artwork {
-				return PointerTarget::Selected;
+			if on_artwork || beneath.is_some() {
+				return PointerTarget::Selected { beneath };
 			}
 			if let Some((cage, grab)) = cage_grab {
 				return PointerTarget::Cage(cage, grab);
 			}
 			clicked.map_or(PointerTarget::Open, PointerTarget::Unselected)
 		};
-		Self { target: find() }
+		Self { target: find(), cycles }
 	}
 
 	/// Whether it's a handle that a press takes hold of, ahead of any guide there.
@@ -82,7 +92,7 @@ impl Hovered {
 		match &self.target {
 			PointerTarget::Pivot => MouseCursorIcon::Move,
 			PointerTarget::Cage(cage, grab) => cage.cursor(*grab),
-			PointerTarget::Selected | PointerTarget::Unselected(_) | PointerTarget::Open => MouseCursorIcon::Default,
+			PointerTarget::Selected { .. } | PointerTarget::Unselected(_) | PointerTarget::Open => MouseCursorIcon::Default,
 		}
 	}
 }
