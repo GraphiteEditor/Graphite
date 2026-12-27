@@ -3,7 +3,7 @@ use super::chain_drag::chain_node_pointer_down;
 use super::click::click;
 use super::drag::{abort_active_drags, dragging_pointer_move, dragging_pointer_up, layer_pointer_down};
 use super::layout::ListFrame;
-use super::target::{Target, common_ancestor, contains};
+use super::target::{Target, common_ancestor, contains, middle_drag_toggle_target};
 use crate::components::editor::Cx;
 use crate::utility_functions::context_menu_areas;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Ui};
@@ -13,6 +13,8 @@ use graphite_wasm_wrapper::EditorCommand;
 pub(super) enum DragToggleGroup {
 	LayerVisibility,
 	LayerLock,
+	/// Painted by the middle button, unlike the others.
+	ChainVisibility,
 }
 
 pub(super) struct FrameInput {
@@ -21,6 +23,9 @@ pub(super) struct FrameInput {
 	pub(super) modifiers: Modifiers,
 	pub(super) time: f64,
 	pub(super) primary_down: bool,
+	pub(super) secondary_down: bool,
+	pub(super) middle_down: bool,
+	pub(super) focused: bool,
 }
 
 impl FrameInput {
@@ -36,6 +41,9 @@ impl FrameInput {
 			modifiers: input.modifiers,
 			time: input.time,
 			primary_down: input.pointer.primary_down(),
+			secondary_down: input.pointer.secondary_down(),
+			middle_down: input.pointer.middle_down(),
+			focused: input.focused,
 		})
 	}
 }
@@ -61,6 +69,20 @@ pub(super) fn process_events(state: &mut LayersState, cx: &mut Cx, frame: &ListF
 			} => pointer_up(state, cx, frame, *pos, *modifiers, input.time),
 			Event::PointerButton {
 				pos,
+				button: PointerButton::Middle,
+				pressed: true,
+				..
+			} if !input.primary_down && !input.secondary_down => middle_pointer_down(state, cx, frame, *pos),
+			Event::PointerButton {
+				button: PointerButton::Middle,
+				pressed: false,
+				..
+			} if state.middle_drag_toggling() => {
+				let engaged = state.drag_toggle.release();
+				drag_toggle_ended(cx, engaged);
+			}
+			Event::PointerButton {
+				pos,
 				button: PointerButton::Secondary,
 				pressed: true,
 				..
@@ -81,7 +103,20 @@ pub(super) fn process_events(state: &mut LayersState, cx: &mut Cx, frame: &ListF
 	}
 }
 
+fn middle_pointer_down(state: &mut LayersState, cx: &mut Cx, frame: &ListFrame, position: Pos2) {
+	let target = middle_drag_toggle_target(frame.target_at(position));
+	let Some((member, node_id)) = frame.middle_drag_toggle_member(target) else { return };
+
+	state.drag_toggle.press_engaged(target, member);
+	cx.send(EditorCommand::StartTransaction {});
+	cx.send(EditorCommand::ToggleNodeVisibilityLayerPanel { id: node_id.0 });
+}
+
 fn pointer_down(state: &mut LayersState, frame: &ListFrame, position: Pos2) {
+	if state.middle_drag_toggling() {
+		return;
+	}
+
 	let target = frame.target_at(position);
 	state.press_target = target;
 
@@ -110,12 +145,22 @@ fn pointer_down(state: &mut LayersState, frame: &ListFrame, position: Pos2) {
 pub(super) fn drag_toggle_click(cx: &mut Cx, frame: &ListFrame, target: Target) {
 	let Some((member, node_id)) = frame.drag_toggle_member(target) else { return };
 	match member.group {
-		DragToggleGroup::LayerVisibility => cx.send(EditorCommand::ToggleNodeVisibilityLayerPanel { id: node_id.0 }),
+		DragToggleGroup::LayerVisibility | DragToggleGroup::ChainVisibility => cx.send(EditorCommand::ToggleNodeVisibilityLayerPanel { id: node_id.0 }),
 		DragToggleGroup::LayerLock => cx.send(EditorCommand::ToggleLayerLock { node_id: node_id.0 }),
 	}
 }
 
 fn drag_toggle_pointer_move(state: &mut LayersState, cx: &mut Cx, frame: &ListFrame, position: Pos2) {
+	if state.middle_drag_toggling() {
+		let entered = middle_drag_toggle_target(frame.target_at(position));
+		for target in state.drag_toggle.enter(entered, |target| frame.middle_drag_toggle_member(target).map(|(member, _)| member)) {
+			if let Some((_, node_id)) = frame.middle_drag_toggle_member(target) {
+				cx.send(EditorCommand::ToggleNodeVisibilityLayerPanel { id: node_id.0 });
+			}
+		}
+		return;
+	}
+
 	let was_engaged = state.drag_toggle.engaged();
 	let clicks = state.drag_toggle.enter(frame.target_at(position), |target| frame.drag_toggle_member(target).map(|(member, _)| member));
 	if !was_engaged && state.drag_toggle.engaged() {
@@ -133,6 +178,10 @@ pub(super) fn drag_toggle_ended(cx: &mut Cx, engaged: bool) {
 }
 
 fn pointer_up(state: &mut LayersState, cx: &mut Cx, frame: &ListFrame, position: Pos2, modifiers: Modifiers, time: f64) {
+	if state.middle_drag_toggling() {
+		return;
+	}
+
 	let release_target = state.pointer_target(frame.target_at(position));
 
 	let engaged = state.drag_toggle.release();

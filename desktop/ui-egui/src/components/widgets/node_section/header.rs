@@ -4,6 +4,7 @@ use crate::components::editor::{self, Cx, TooltipExt};
 use crate::components::layout::atoms;
 use crate::components::layout::flex::{self, FlexItem};
 use crate::components::layout::place;
+use crate::components::panels::inspector::SectionHeader;
 use crate::components::widgets::buttons::icon_button;
 use crate::components::widgets::labels::{icon_label, progress_bar, text_label};
 use crate::icons::{ICON_DRAG_GRIP, ICON_DRAG_GRIP_HOVER, IconFill};
@@ -226,6 +227,18 @@ pub(super) fn show_header(
 		{
 			editor::frame(ui.ctx(), |frame| frame.section_press = Some((section.id, origin)));
 		}
+	}
+
+	if target == LayoutTarget::Inspector && !section.disabled && pointer_events(ui, target) {
+		let section_header = SectionHeader {
+			node_id: section.id,
+			rect: header.intersect(ui.clip_rect()),
+			visible: section.visible,
+		};
+		editor::frame(ui.ctx(), |frame| {
+			frame.middle_press_targets.push(section_header.rect);
+			frame.section_headers.push(section_header);
+		});
 	}
 
 	if response.clicked() && !on_disabled_button && expandable && !(target == LayoutTarget::Inspector && editor::frame(ui.ctx(), |frame| frame.section_click_suppressed)) {

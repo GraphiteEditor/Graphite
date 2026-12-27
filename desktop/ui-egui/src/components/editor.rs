@@ -1,5 +1,5 @@
 use crate::components::layout::scroll_latch::ScrollLatch;
-use crate::components::panels::inspector::ReorderableSection;
+use crate::components::panels::inspector::{ReorderableSection, SectionHeader};
 use crate::components::widgets::inputs::checkbox_input::LabelState;
 use crate::components::widgets::inputs::field_input::TextField;
 use crate::components::window::main_window;
@@ -25,6 +25,8 @@ pub(crate) struct FrameState {
 	pub floating_menu_tails: Vec<Rect>,
 	pub context_menus: Vec<Rect>,
 	pub kept_presses: Vec<Rect>,
+	/// The title bar beyond its menus, which moves and controls the window rather than anything in it.
+	pub window_frame: Option<Rect>,
 	pub kept_wheel: Vec<Rect>,
 	pub scroll_latch: ScrollLatch,
 	pub open_floating_menus: usize,
@@ -40,6 +42,9 @@ pub(crate) struct FrameState {
 	pub checkboxes: Vec<CheckboxId>,
 	pub checkbox_labels: HashMap<CheckboxId, LabelState>,
 	pub reorderable_sections: Vec<ReorderableSection>,
+	pub section_headers: Vec<SectionHeader>,
+	/// Where a middle press only toggles a node's visibility, rather than also making its panel the active one.
+	pub middle_press_targets: Vec<Rect>,
 	pub section_press: Option<(u64, Pos2)>,
 	pub section_dragging: bool,
 	pub section_click_suppressed: bool,

@@ -20,7 +20,7 @@ use crate::event::{AppEvent, AppEventScheduler};
 use crate::frame_clock::{FrameClock, FrameTick};
 use crate::input::InputState;
 use crate::persist;
-use crate::preferences::{self, Acceleration};
+use crate::preferences;
 use crate::render::{RenderError, RenderState, ViewportBounds};
 use crate::spawner::TokioSpawner;
 use crate::ui::{InputEvent, Ui, UiBackend, UiCommand};
@@ -55,7 +55,7 @@ pub(crate) struct App {
 	frame_clock: FrameClock,
 	frame_pacer: FramePacer,
 	ui: Ui,
-	ui_initialized: Option<Instant>,
+	ui_initialized: bool,
 	ui_frame_received: bool,
 	ui_startup_buffer: Vec<Vec<FrontendMessage>>,
 	preferences: preferences::DesktopPreferences,
@@ -166,7 +166,7 @@ impl App {
 			runtime_command_sender,
 			frame_clock,
 			frame_pacer: FramePacer::default(),
-			ui_initialized: None,
+			ui_initialized: false,
 			ui_startup_buffer: Vec::new(),
 			preferences,
 			launch_documents: Some(launch_documents),
@@ -192,12 +192,12 @@ impl App {
 	}
 
 	fn restart_ui(&mut self) {
-		if let Err(error) = self.ui.restart(&self.preferences) {
+		if let Err(error) = self.ui.restart() {
 			tracing::error!("Failed to restart the UI: {error}");
 			self.exit(Some(ExitReason::Shutdown));
 			return;
 		}
-		self.ui_initialized = None;
+		self.ui_initialized = false;
 
 		self.window_size = PhysicalSize { width: 0, height: 0 };
 		self.window_scale = 1.;
@@ -278,22 +278,11 @@ impl App {
 			self.process_input(&event);
 		}
 
-		if self.ui_initialized.is_some() {
+		if self.ui_initialized {
 			let timestamp = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
 			self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::AnimationFrame { timestamp });
 		}
 		self.ui.send(UiCommand::BeginFrame);
-
-		if !self.ui_frame_received
-			&& self.preferences.acceleration != Acceleration::Disabled
-			&& let Some(initialized) = self.ui_initialized
-			&& initialized.elapsed() > Duration::from_secs(3)
-		{
-			tracing::error!("UI acceleration not working, disabling it.");
-			let mut preferences = preferences::read();
-			preferences.disable_ui_acceleration = true;
-			self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::LoadPreferences { preferences });
-		}
 	}
 
 	fn handle_desktop_frontend_message(&mut self, message: DesktopFrontendMessage, responses: &mut Vec<DesktopWrapperMessage>) {
@@ -400,11 +389,6 @@ impl App {
 				if old_preferences.ui_scale != self.preferences.ui_scale {
 					self.resize();
 				}
-
-				if old_preferences.acceleration != self.preferences.acceleration {
-					tracing::info!("UI acceleration preference changed, restarting UI");
-					self.restart_ui();
-				}
 			}
 			DesktopFrontendMessage::PersistenceLoadPreferences => {
 				let preferences = preferences::read();
@@ -510,7 +494,7 @@ impl App {
 	}
 
 	fn send_or_queue_ui_message(&mut self, message: Vec<FrontendMessage>) {
-		if self.ui_initialized.is_some() {
+		if self.ui_initialized {
 			self.ui.send(UiCommand::Message(message));
 		} else {
 			self.ui_startup_buffer.push(message);
@@ -520,7 +504,7 @@ impl App {
 	fn user_event(&mut self, event_loop: &dyn ActiveEventLoop, event: AppEvent) {
 		match event {
 			AppEvent::UiInitialized => {
-				self.ui_initialized = Some(Instant::now());
+				self.ui_initialized = true;
 				self.ui_frame_received = false;
 				for message in self.ui_startup_buffer.drain(..) {
 					self.ui.send(UiCommand::Message(message));
@@ -546,7 +530,7 @@ impl App {
 				}
 				if !self.ui_frame_received {
 					self.ui_frame_received = true;
-					if self.ui_initialized.is_some()
+					if self.ui_initialized
 						&& let Some(window) = &self.window
 						&& let Some(render_state) = &self.render_state
 					{
@@ -577,7 +561,7 @@ impl App {
 				tracing::info!("Exiting main event loop");
 				event_loop.exit();
 			}
-			AppEvent::UiCrashed if self.ui_initialized.is_some() => {
+			AppEvent::UiCrashed if self.ui_initialized => {
 				tracing::error!("UI process crashed, restarting it.");
 				self.restart_ui();
 			}

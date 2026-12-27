@@ -3,7 +3,6 @@ use crate::cli::Cli;
 use crate::consts::APP_LOCK_FILE_NAME;
 use crate::event::{AppEvent, CreateAppEventSchedulerEventLoopExt};
 use clap::Parser;
-use preferences::Acceleration;
 use std::io::Write;
 use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
@@ -85,19 +84,9 @@ pub fn start() -> ExitCode {
 
 	let _socket_handle = socket::start(app_event_scheduler.clone());
 
-	let mut prefs = preferences::DesktopPreferences::from(&preferences::read());
+	let prefs = preferences::DesktopPreferences::from(&preferences::read());
 
-	if cli.disable_ui_acceleration {
-		prefs.acceleration = Acceleration::Disabled;
-		preferences::modify(|prefs| {
-			prefs.disable_ui_acceleration = true;
-		});
-	}
-	if prefs.acceleration == Acceleration::Disabled {
-		println!("UI acceleration is disabled");
-	}
-
-	let ui = match Ui::start(&prefs, &wgpu_context) {
+	let ui = match Ui::start(&wgpu_context) {
 		Ok(ui) => ui,
 		Err(error) => {
 			tracing::error!("Failed to start the UI: {error}");

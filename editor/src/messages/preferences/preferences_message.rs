@@ -33,9 +33,6 @@ pub enum PreferencesMessage {
 	UIScale {
 		scale: f64,
 	},
-	DisableUIAcceleration {
-		disable_ui_acceleration: bool,
-	},
 	SaveWithHistory {
 		enabled: bool,
 	},

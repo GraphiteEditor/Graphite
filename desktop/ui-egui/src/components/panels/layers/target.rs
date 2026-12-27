@@ -76,6 +76,19 @@ pub(super) fn common_ancestor(a: Target, b: Target) -> Target {
 	}
 }
 
+/// The parts of one button or row are a single target to a middle press, so crossing between them doesn't toggle it again.
+pub(super) fn middle_drag_toggle_target(target: Target) -> Target {
+	match target {
+		Target::Layer { row, part: LayerPart::LayerIcon } => Target::Layer { row, part: LayerPart::ChainButton },
+		Target::ChainRow { row, node_index, .. } => Target::ChainRow {
+			row,
+			node_index,
+			part: ChainRowPart::Row,
+		},
+		target => target,
+	}
+}
+
 pub(super) fn contains(rect: Rect, position: Pos2) -> bool {
 	position.x >= rect.min.x && position.x < rect.max.x && position.y >= rect.min.y && position.y < rect.max.y
 }
@@ -135,6 +148,20 @@ impl ListFrame<'_> {
 		Some((Member { group, state }, node_id))
 	}
 
+	pub(super) fn middle_drag_toggle_member(&self, target: Target) -> Option<(Member<DragToggleGroup>, NodeId)> {
+		middle_drag_toggle_member(target, self.row(target.row()?)?)
+	}
+
+	/// Where [`Self::middle_drag_toggle_member`] finds something to toggle.
+	pub(super) fn middle_press_targets(&self) -> Vec<Rect> {
+		let rows = self.rows.iter().flat_map(|row| {
+			let nodes = row.chain_items.iter().filter(|item| row.chain_fits && matches!(item.slot, Some(ChainSlot::Node { .. })));
+			let chain_rows = row.chain_rows.iter().map(|chain_row| chain_row.rect);
+			nodes.map(|item| item.rect).chain([row.chain_button]).chain(chain_rows)
+		});
+		rows.map(|rect| rect.intersect(self.list_area)).filter(|rect| rect.is_positive()).collect()
+	}
+
 	pub(super) fn context_menu_area(&self, target: Target) -> Option<ContextMenuArea> {
 		context_menu_area(target, target.row().and_then(|row| self.row(row)))
 	}
@@ -162,6 +189,28 @@ impl ListFrame<'_> {
 	pub(super) fn over_bottom_bar(&self, position: Pos2) -> bool {
 		contains(self.bottom_bar.rect, position)
 	}
+}
+
+/// What a middle press toggles: a node of a layer's chain, anywhere on its icon or row, or the layer itself by its own icon.
+fn middle_drag_toggle_member(target: Target, row: &RowLayout) -> Option<(Member<DragToggleGroup>, NodeId)> {
+	let entry = row.entry;
+	let (state, node_id) = match target {
+		Target::Layer {
+			part: LayerPart::ChainButton | LayerPart::LayerIcon,
+			..
+		} => (entry.visible, entry.id),
+		Target::Layer { part: LayerPart::ChainItem(item), .. } => match row.chain_items.get(item)?.slot {
+			Some(ChainSlot::Node { node, .. }) => (node.visible, node.id),
+			_ => return None,
+		},
+		Target::ChainRow { node_index, .. } => {
+			let node = entry.chain_nodes.get(node_index)?;
+			(node.visible, node.id)
+		}
+		_ => return None,
+	};
+	let group = DragToggleGroup::ChainVisibility;
+	Some((Member { group, state }, node_id))
 }
 
 fn context_menu_area(target: Target, row: Option<&RowLayout>) -> Option<ContextMenuArea> {
@@ -317,6 +366,26 @@ mod tests {
 		for target in [Target::Outside, Target::ListArea, Target::Scrollbar] {
 			assert_eq!(area(target), None, "{target:?}");
 		}
+	}
+
+	#[test]
+	fn a_middle_press_toggles_the_chain_node_or_layer_whose_icon_or_row_it_is_on() {
+		let entry = entry(vec![node(10), LayerPanelChainNode { visible: false, ..node(11) }], None);
+		let row = row(&entry);
+		let toggled = |target| middle_drag_toggle_member(target, &row).map(|(member, node_id)| (node_id.0, member.state));
+		let layer = |part| Target::Layer { row: 0, part };
+		let chain_row = |node_index, part| Target::ChainRow { row: 0, node_index, part };
+
+		assert_eq!(toggled(layer(LayerPart::LayerIcon)), Some((1, true)));
+		assert_eq!(toggled(layer(LayerPart::ChainButton)), Some((1, true)));
+		assert_eq!(toggled(layer(LayerPart::ChainItem(1))), Some((11, false)));
+		assert_eq!(toggled(chain_row(0, ChainRowPart::Name)), Some((10, true)));
+		assert_eq!(toggled(chain_row(0, ChainRowPart::Visibility)), Some((10, true)));
+		assert_eq!(toggled(layer(LayerPart::ChainItem(2))), None, "the ellipsis");
+		assert_eq!(toggled(layer(LayerPart::Name)), None);
+
+		assert_eq!(middle_drag_toggle_target(chain_row(0, ChainRowPart::Name)), middle_drag_toggle_target(chain_row(0, ChainRowPart::Icon)));
+		assert_eq!(middle_drag_toggle_target(layer(LayerPart::LayerIcon)), layer(LayerPart::ChainButton));
 	}
 
 	#[test]

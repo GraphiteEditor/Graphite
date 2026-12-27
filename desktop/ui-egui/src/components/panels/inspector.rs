@@ -1,16 +1,17 @@
-use crate::components::editor::{self, Cx, keep_state, take_state};
+use crate::components::editor::{self, Cx, Unmount, keep_mounted, take_state};
 use crate::components::layout::atoms;
 use crate::components::layout::scrollbar::{self, Look};
 use crate::components::widgets::node_section::NodeSectionStyle;
 use crate::components::widgets::widget_layout::{self, SpanStyle};
 use crate::components::window::panel::BODY_PADDING_BOTTOM;
+use crate::managers::drag_toggle::{DragToggle, Member};
 use crate::theme::{self, *};
 use crate::utility_functions::auto_scroll::AutoScroller;
 use egui::class::Classes;
 use egui::widget_style::{AtomLayoutStyle, StyleArgs, WidgetState, WidgetStyle};
 use egui::{
-	Align2, Atom, AtomExt, AtomKind, ContainerAtom, Direction, Frame, Id, IdSalt, IntoSizedResult, Key, Margin, Pos2, Rect, ScrollArea, Sense, SizedAtomKind, Stroke, TextWrapMode, Ui, UiBuilder,
-	Vec2, pos2, vec2,
+	Align2, Atom, AtomExt, AtomKind, ContainerAtom, Direction, Event, Frame, Id, IdSalt, IntoSizedResult, Key, Margin, PointerButton, Pos2, Rect, ScrollArea, Sense, SizedAtomKind, Stroke,
+	TextWrapMode, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use graphite_editor::messages::layout::utility_types::layout_widget::LayoutTarget;
 use graphite_wasm_wrapper::EditorCommand;
@@ -83,6 +84,7 @@ fn sections_column<'a>(style: &AtomLayoutStyle, layout: Vec2) -> ContainerAtom<'
 #[derive(Clone, Default)]
 struct State {
 	drag_state: Option<DragState>,
+	visibility_toggle: DragToggle<u64, ()>,
 	auto_scroller: AutoScroller,
 	scroll_top: f32,
 	max_scroll_top: f32,
@@ -103,6 +105,20 @@ pub(crate) struct ReorderableSection {
 	pub node_id: u64,
 	pub rect: Rect,
 	pub content_above: Option<f32>,
+}
+
+/// A section's header as drawn this frame, which a middle press or drag toggles the visibility of.
+#[derive(Clone, Copy)]
+pub(crate) struct SectionHeader {
+	pub node_id: u64,
+	pub rect: Rect,
+	pub visible: bool,
+}
+
+impl Unmount for State {
+	fn unmount(self, _: &Ui, cx: &mut Cx, _: Id) {
+		visibility_toggle_ended(cx, self.visibility_toggle.engaged());
+	}
 }
 
 pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
@@ -172,7 +188,74 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 			last_y: start.y,
 		});
 	}
-	keep_state(ui, id, state);
+	toggle_visibility(ui, cx, &mut state);
+	keep_mounted(ui, id, state);
+}
+
+/// Middle-clicking a section's header toggles its node's visibility, and dragging on across other headers does the same to theirs.
+fn toggle_visibility(ui: &Ui, cx: &mut Cx, state: &mut State) {
+	let (middle_pressed, middle_down, other_button_down, focused) = ui.input(|input| {
+		let pointer = &input.pointer;
+		(
+			pointer.button_pressed(PointerButton::Middle),
+			pointer.middle_down(),
+			pointer.primary_down() || pointer.secondary_down(),
+			input.focused,
+		)
+	});
+	if !middle_pressed && !state.visibility_toggle.engaged() {
+		return;
+	}
+
+	let headers = editor::frame(ui.ctx(), |frame| frame.section_headers.clone());
+	let member = |node_id: u64| {
+		let header = headers.iter().find(|header| header.node_id == node_id)?;
+		Some(Member { group: (), state: header.visible })
+	};
+	let header_at = |position: Pos2| {
+		let header = headers.iter().find(|header| header.rect.contains(position))?;
+		(ui.ctx().layer_id_at(position) == Some(ui.layer_id())).then_some(header.node_id)
+	};
+
+	for event in ui.input(|input| input.events.clone()) {
+		match event {
+			Event::PointerButton {
+				pos,
+				button: PointerButton::Middle,
+				pressed: true,
+				..
+			} if !other_button_down => {
+				let Some((node_id, member)) = header_at(pos).and_then(|node_id| Some((node_id, member(node_id)?))) else {
+					continue;
+				};
+				state.visibility_toggle.press_engaged(node_id, member);
+				cx.send(EditorCommand::StartTransaction {});
+				cx.send(EditorCommand::ToggleNodeVisibilityInspector { id: node_id });
+			}
+			Event::PointerMoved(position) => {
+				let Some(entered) = header_at(position) else { continue };
+				for id in state.visibility_toggle.enter(entered, member) {
+					cx.send(EditorCommand::ToggleNodeVisibilityInspector { id });
+				}
+			}
+			Event::PointerButton {
+				button: PointerButton::Middle,
+				pressed: false,
+				..
+			} => visibility_toggle_ended(cx, state.visibility_toggle.release()),
+			_ => {}
+		}
+	}
+
+	if !middle_down || !focused {
+		visibility_toggle_ended(cx, state.visibility_toggle.cancel());
+	}
+}
+
+fn visibility_toggle_ended(cx: &mut Cx, engaged: bool) {
+	if engaged {
+		cx.send(EditorCommand::EndTransaction {});
+	}
 }
 
 fn process_events(ui: &Ui, cx: &mut Cx, state: &mut State, container: Rect) {
@@ -252,6 +335,72 @@ fn insert_marker(sections: &[ReorderableSection], y: f32, top: f32, mark_height:
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::stores::Stores;
+	use egui::Modifiers;
+	use egui_kittest::Harness;
+	use graphite_editor::messages::layout::utility_types::layout_widget::{Layout, LayoutGroup};
+	use graphite_editor::messages::prelude::Message;
+
+	struct Inspector {
+		stores: Stores,
+		commands: Vec<Message>,
+	}
+
+	fn section(id: u64, visible: bool, disabled: bool) -> LayoutGroup {
+		let mut section = LayoutGroup::section("Blur", None, "", visible, false, false, id, Layout(vec![LayoutGroup::row(Vec::new())]));
+		if let LayoutGroup::NodeSection(section) = &mut section {
+			section.disabled = disabled;
+		}
+		section
+	}
+
+	fn inspector<'a>(sections: Vec<LayoutGroup>) -> Harness<'a, Inspector> {
+		let mut stores = Stores::default();
+		stores.portfolio.inspector_layout = Layout(sections);
+		let mut harness = Harness::builder()
+			.with_size(vec2(300., 300.))
+			.with_accessibility_check(false)
+			.with_context_setup(|ctx| {
+				ctx.set_fonts(theme::font_definitions());
+				theme::register(ctx);
+			})
+			.build_ui_state(
+				|ui, inspector: &mut Inspector| {
+					let mut cx = Cx {
+						stores: &mut inspector.stores,
+						commands: &mut inspector.commands,
+					};
+					show(ui, &mut cx, Id::unique("inspector"));
+				},
+				Inspector { stores, commands: Vec::new() },
+			);
+		harness.run();
+		harness
+	}
+
+	fn header(harness: &Harness<Inspector>, node_id: u64) -> Pos2 {
+		let headers = editor::frame(&harness.ctx, |frame| frame.section_headers.clone());
+		headers.iter().find(|header| header.node_id == node_id).expect("the section is shown").rect.center()
+	}
+
+	fn middle_button(harness: &mut Harness<Inspector>, pos: Pos2, pressed: bool) {
+		harness.hover_at(pos);
+		harness.event(Event::PointerButton {
+			pos,
+			button: PointerButton::Middle,
+			pressed,
+			modifiers: Modifiers::NONE,
+		});
+		harness.run();
+	}
+
+	fn toggled(ids: &[u64]) -> Vec<Message> {
+		let toggles = ids.iter().map(|&id| EditorCommand::ToggleNodeVisibilityInspector { id }.into());
+		std::iter::once(EditorCommand::StartTransaction {}.into())
+			.chain(toggles)
+			.chain([EditorCommand::EndTransaction {}.into()])
+			.collect()
+	}
 
 	#[test]
 	fn insert_marker_gaps() {
@@ -266,5 +415,33 @@ mod tests {
 		assert_eq!(gap(30.), Some((1, 54.)));
 		assert_eq!(gap(78.), Some((2, 102.)));
 		assert_eq!(insert_marker(&[], 0., 0., INSERT_MARK_HEIGHT, 8.), None);
+	}
+
+	#[test]
+	fn middle_clicking_a_section_header_toggles_its_node_once() {
+		let mut harness = inspector(vec![section(1, true, false), section(2, true, false)]);
+		let position = header(&harness, 2);
+		middle_button(&mut harness, position, true);
+		middle_button(&mut harness, position, false);
+		assert_eq!(harness.state().commands, toggled(&[2]));
+	}
+
+	#[test]
+	fn a_middle_drag_across_headers_toggles_those_that_started_alike_as_one_step() {
+		let mut harness = inspector(vec![section(1, true, false), section(2, false, false), section(3, true, false)]);
+		let positions = [1, 2, 3].map(|id| header(&harness, id));
+		middle_button(&mut harness, positions[0], true);
+		for position in [positions[1], positions[2], positions[1]] {
+			harness.hover_at(position);
+			harness.run();
+		}
+		middle_button(&mut harness, positions[1], false);
+		assert_eq!(harness.state().commands, toggled(&[1, 3]));
+	}
+
+	#[test]
+	fn a_disabled_section_offers_no_header_to_middle_click() {
+		let harness = inspector(vec![section(1, true, true)]);
+		assert!(editor::frame(&harness.ctx, |frame| frame.section_headers.is_empty()));
 	}
 }
