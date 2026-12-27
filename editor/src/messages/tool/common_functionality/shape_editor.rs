@@ -1678,7 +1678,7 @@ impl ShapeState {
 					}
 					ManipulatorPointId::PrimaryHandle(_) | ManipulatorPointId::EndHandle(_) => {
 						let Some(handle) = point.as_handle() else { continue };
-						Self::retract_handle(handle, layer, &smooth_pairs, responses);
+						Self::retract_segment_handle(&vector, handle, layer, &smooth_pairs, responses);
 					}
 				}
 			}
@@ -1716,12 +1716,16 @@ impl ShapeState {
 					handle_position.and_then(|handle| relative_position.map(|relative| handle - relative)).unwrap_or_default()
 				});
 
+				// Without a handle on either side, the joined segment is a straight line
+				let straight = handle_start == DVec2::ZERO && handle_end == DVec2::ZERO;
+				let handles = if straight { [None; 2] } else { [Some(handle_start), Some(handle_end)] };
+
 				let segment = start.0.segment;
 
 				let modification_type = VectorModificationType::InsertSegment {
 					id: segment,
 					points: [start.1, end.1],
-					handles: [Some(handle_start), Some(handle_end)],
+					handles,
 				};
 
 				responses.add(GraphOperationMessage::Vector { layer, modification_type });
@@ -1893,7 +1897,7 @@ impl ShapeState {
 					}
 					ManipulatorPointId::PrimaryHandle(_) | ManipulatorPointId::EndHandle(_) => {
 						let Some(handle) = point.as_handle() else { continue };
-						Self::retract_handle(handle, layer, &smooth_pairs, responses);
+						Self::retract_segment_handle(&vector, handle, layer, &smooth_pairs, responses);
 					}
 				}
 			}

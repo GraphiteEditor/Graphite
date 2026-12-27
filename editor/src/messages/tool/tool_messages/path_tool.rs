@@ -4507,6 +4507,46 @@ mod test_path_tool {
 	}
 
 	#[tokio::test]
+	async fn deleting_the_one_handle_of_a_quadratic_segment_makes_it_a_line() {
+		let offset = DVec2::new(40., -60.);
+		for deletion in [PathToolMessage::Delete, PathToolMessage::DeleteAndBreakPath] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let layer = draw_path(&mut editor, &[A, B]).await;
+			let segments = |editor: &EditorTestUtils| {
+				let vector = editor.active_document().network_interface.compute_modified_vector(layer).expect("the path should have a vector");
+				vector.segment_iter().map(|(id, segment, ..)| (id, segment)).collect::<Vec<_>>()
+			};
+			let segment = segments(&editor)[0].0;
+			let handles = [Some(offset), None];
+			let modification_type = VectorModificationType::SetHandles { segment, handles };
+			editor.handle_message(GraphOperationMessage::Vector { layer, modification_type }).await;
+			assert!(matches!(segments(&editor)[..], [(_, kurbo::PathSeg::Quad(_))]));
+
+			editor.click_tool(ToolType::Path, MouseKeys::LEFT, A, ModifierKeys::empty()).await;
+			editor.click_tool(ToolType::Path, MouseKeys::LEFT, A + offset, ModifierKeys::empty()).await;
+			editor.handle_message(deletion).await;
+			assert!(matches!(segments(&editor)[..], [(_, kurbo::PathSeg::Line(_))]));
+			assert_anchors(&editor, layer, &[A, B]);
+		}
+	}
+
+	#[tokio::test]
+	async fn deleting_an_anchor_between_straight_segments_joins_them_into_a_line() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_path(&mut editor, &[A, B, C]).await;
+
+		editor.click_tool(ToolType::Path, MouseKeys::LEFT, B, ModifierKeys::empty()).await;
+		editor.handle_message(PathToolMessage::Delete).await;
+
+		assert_anchors(&editor, layer, &[A, C]);
+		let vector = editor.active_document().network_interface.compute_modified_vector(layer).expect("the path should have a vector");
+		let segments: Vec<_> = vector.segment_iter().map(|(_, segment, ..)| segment).collect();
+		assert!(matches!(segments[..], [kurbo::PathSeg::Line(_)]), "{segments:?}");
+	}
+
+	#[tokio::test]
 	async fn cutting_while_only_a_handle_is_selected_leaves_the_path_whole() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
