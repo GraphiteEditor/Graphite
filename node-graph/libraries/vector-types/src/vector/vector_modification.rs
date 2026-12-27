@@ -877,7 +877,16 @@ impl VectorModification {
 				self.segments.handle_end.insert(*segment, handles[1]);
 			}
 			VectorModificationType::SetHandlePosition { handle, relative_position } => {
-				self.segments.handle_side_of(*handle).insert(handle.segment, Some(*relative_position));
+				let segments = &mut self.segments;
+
+				// An added segment's lone handle is stored relative to its start, so one at its end needs another beside it
+				let lacks_primary = handle.ty == HandleType::End && segments.handle_primary.get(&handle.segment) == Some(&None);
+				if lacks_primary && segments.add.contains(&handle.segment) {
+					let lone_handle = segments.handle_end.get(&handle.segment).copied().flatten();
+					segments.handle_primary.insert(handle.segment, Some(lone_handle.unwrap_or_default()));
+				}
+
+				segments.handle_side_of(*handle).insert(handle.segment, Some(*relative_position));
 			}
 			VectorModificationType::SetEndpoint { handle, id } => {
 				self.segments.endpoint_side_of(*handle).insert(handle.segment, *id);
@@ -1845,6 +1854,31 @@ mod tests {
 		});
 
 		assert_eq!(modification, VectorModification::default());
+	}
+
+	#[test]
+	fn a_handle_given_to_the_end_of_an_added_line_is_beside_that_end() {
+		let [start, end] = [PointId::generate(), PointId::generate()];
+		let segment = SegmentId::generate();
+		let away = DVec2::new(-3., 5.);
+		for handles in [[None, None], [None, Some(DVec2::new(2., 1.))], [Some(DVec2::new(2., 1.)), None]] {
+			let mut modification = VectorModification::default();
+			for (id, x) in [(start, 0.), (end, 100.)] {
+				modification.modify(&VectorModificationType::InsertPoint { id, position: DVec2::new(x, 0.) });
+			}
+			let points = [start, end];
+			modification.modify(&VectorModificationType::InsertSegment { id: segment, points, handles });
+			modification.modify(&VectorModificationType::SetHandlePosition {
+				handle: HandleId::end(segment),
+				relative_position: away,
+			});
+
+			let (mut vector, mut paths) = (Vector::default(), List::new());
+			modification.apply(&mut vector, &mut paths);
+			let [first, second] = [handles[0].or(handles[1]).unwrap_or_default(), DVec2::new(100., 0.) + away].map(|handle| Point::new(handle.x, handle.y));
+			let expected = PathSeg::Cubic(kurbo::CubicBez::new(Point::ORIGIN, first, second, Point::new(100., 0.)));
+			assert_eq!(vector.segment_iter(&paths).next().unwrap().1, expected, "{handles:?}");
+		}
 	}
 
 	/// A modification placing the points in a row and drawing a straight segment between each pair of them given.
