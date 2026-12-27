@@ -244,11 +244,13 @@ fn unmount_expired(ui: &Ui, cx: &mut Cx) {
 	}
 }
 
-/// A copy or cut waiting for egui to give the selected text of a label.
+/// A copy or cut waiting for egui to give the selected text.
 pub(crate) struct SelectionRead {
 	pub cut: bool,
 	/// Whether the selected layers are meant if it turns out that no text is.
 	pub or_layers: bool,
+	/// The text to take if egui gives none, for fields that draw their own.
+	pub fallback: Option<String>,
 }
 
 #[derive(Default)]

@@ -67,8 +67,7 @@ impl Instance<'_> {
 				self.set_selection(self.state.selection);
 			}
 		}
-		self.sync_focus();
-
+		// The caret moves ahead of losing focus, when what is still waiting to be typed goes in at the caret
 		if self.state.focused
 			&& let Some(range) = output.cursor_range
 			&& let Some(text) = self.rendered_text()
@@ -82,6 +81,7 @@ impl Instance<'_> {
 				self.state.last_interaction = self.now;
 			}
 		}
+		self.sync_focus();
 		self.notify_selection();
 
 		if !disabled
@@ -154,9 +154,8 @@ impl Instance<'_> {
 			.return_key(None)
 			.interactive(!self.props.disabled)
 			.show(&mut edit_ui);
-		if !self.props.tooltip_label.is_empty() {
-			output.response.response.clone().accessible_name(&self.props.tooltip_label);
-		}
+		let name = if self.props.tooltip_label.is_empty() { "Math Expression" } else { &self.props.tooltip_label };
+		output.response.response.clone().accessible_name(name);
 		output
 	}
 

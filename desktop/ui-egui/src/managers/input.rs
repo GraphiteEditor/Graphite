@@ -242,7 +242,7 @@ impl InputManager {
 			Translated::Key { name, down, repeat, modifiers } => {
 				let Some(name) = name else { return };
 				if down && frame.text_field_focused && !cfg!(target_os = "macos") && name == "Insert" && modifiers == ModifierKeys::SHIFT {
-					commands.push(ClipboardMessage::Paste.into());
+					commands.push(ClipboardMessage::PasteText.into());
 					return;
 				}
 				if repeat && NO_KEY_REPEAT_MODIFIER_KEYS.contains(&name.as_str()) {
@@ -705,9 +705,9 @@ mod tests {
 			commands
 		};
 		let shift = ModifierKeys::SHIFT;
-		assert_eq!(sent("Insert", shift, true), [ClipboardMessage::Paste.into()]);
+		assert_eq!(sent("Insert", shift, true), [ClipboardMessage::PasteText.into()]);
 		assert!(sent("Insert", ModifierKeys::empty(), true).is_empty());
-		assert!(!sent("Insert", shift, false).contains(&ClipboardMessage::Paste.into()));
+		assert!(!sent("Insert", shift, false).contains(&ClipboardMessage::PasteText.into()));
 	}
 
 	const BUTTON: Rect = Rect::from_min_max(pos2(0., 0.), pos2(32., 32.));

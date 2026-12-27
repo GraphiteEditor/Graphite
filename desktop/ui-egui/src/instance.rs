@@ -117,7 +117,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 						let first_command = editor.commands.len();
 						editor::frame(&ctx, |frame| press_hold.handle(&translated, frame));
 						editor::frame(&ctx, |frame| {
-							clipboard::handle_other_shortcuts(&translated, frame, &mut input.events, &mut editor.commands);
+							clipboard::handle_other_shortcuts(&translated, frame, &mut input.events, &mut editor.selection_read);
 						});
 						editor::frame(&ctx, |frame| capture_press(&translated, frame, &mut editor.commands));
 						editor.stores.tooltip.handle(&translated, start.elapsed().as_secs_f64());

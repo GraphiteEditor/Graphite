@@ -17,7 +17,7 @@ fn is_decimal_point(characters: &[char], index: usize) -> bool {
 /// Where the caret goes from a character index to the next or previous end of a word, and how many of egui's words that passes.
 fn step(text: &str, from: usize, backward: bool) -> (usize, usize) {
 	let characters: Vec<char> = text.chars().collect();
-	let (mut caret, mut steps) = (from, 0);
+	let (mut caret, mut steps) = (from.min(characters.len()), 0);
 	loop {
 		let cursor = CCursor::new(caret);
 		let word_end = if backward { ccursor_previous_word(text, cursor) } else { ccursor_next_word(text, cursor) };

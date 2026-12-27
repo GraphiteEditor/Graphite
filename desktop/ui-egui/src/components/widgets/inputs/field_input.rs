@@ -255,7 +255,7 @@ impl<'a> FieldInput<'a> {
 		}
 		if let Some(text) = props.set_text {
 			state.text = text.to_string();
-			put_caret_at_end(ui, edit_id, &state.text);
+			text_editing::place_caret_at_end(ui, edit_id, &state.text);
 		}
 
 		let (mut cancel, mut commit) = (false, false);
@@ -445,13 +445,6 @@ pub(crate) fn style_text_edit(ui: &mut Ui, edit_id: Id, text_color: Color32) {
 	visuals.text_cursor.stroke = if selecting { Stroke::NONE } else { style.caret };
 }
 
-fn put_caret_at_end(ui: &Ui, edit_id: Id, text: &str) {
-	let mut edit_state = TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
-	let end = CCursorRange::select_all_str(text).primary;
-	edit_state.cursor.set_char_range(Some(CCursorRange::one(end)));
-	TextEdit::store_state(ui.ctx(), edit_id, edit_state);
-}
-
 /// Moves the caret, or selects text, by a press or drag that began in the padding just as if it began at the nearest end of the text.
 pub(crate) fn select_from_padding(ui: &Ui, padding: &Response, edit_id: Id, output: &mut TextEditOutput) {
 	let Some(pointer) = padding.interact_pointer_pos() else { return };
@@ -504,7 +497,8 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 	area_ui.shrink_clip_rect(area);
 	style_text_edit(&mut area_ui, edit_id, text_color);
 
-	if state.editing {
+	let selecting_only = props.disabled && ui.memory(|memory| memory.has_focus(edit_id));
+	if state.editing || selecting_only {
 		text_editing::move_by_pages(&area_ui, area.height(), LINE_HEIGHT);
 		words::pass_decimal_points(&area_ui, edit_id, &state.text);
 	}

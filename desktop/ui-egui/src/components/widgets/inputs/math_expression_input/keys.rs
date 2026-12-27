@@ -122,6 +122,7 @@ impl Instance<'_> {
 			return;
 		}
 
+		let mut popup_open = self.state.completion_open || self.state.constant.is_some() || self.state.signature.is_some();
 		self.close_completions();
 		let focused = std::mem::replace(&mut self.state.focused, true);
 		for event in held_events {
@@ -129,6 +130,13 @@ impl Instance<'_> {
 				Event::Key { key, modifiers, .. } if moves_caret(&event) => {
 					let selection = self.moved_by_key(*key, *modifiers);
 					self.place_selection(selection);
+				}
+				Event::Key { key: Key::Escape, pressed: true, .. } => {
+					// Closing what's open comes ahead of canceling the edit
+					if !std::mem::take(&mut popup_open) {
+						self.state.text = self.props.value.clone();
+						break;
+					}
 				}
 				Event::Key { key: Key::Tab | Key::Escape, .. } => {}
 				Event::Key { key: Key::Enter, modifiers, .. } if !modifiers.shift => break,
