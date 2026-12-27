@@ -141,6 +141,7 @@ pub(crate) struct FloatingMenu {
 	window_edge_margin: f32,
 	escape_closes: bool,
 	stray_closes: bool,
+	canvas_press_closes: bool,
 	kept_open: bool,
 	hover_transfer: Option<Id>,
 	tail: bool,
@@ -170,6 +171,7 @@ impl FloatingMenu {
 			window_edge_margin: WINDOW_EDGE_MARGIN,
 			escape_closes: true,
 			stray_closes: true,
+			canvas_press_closes: true,
 			kept_open: false,
 			hover_transfer: None,
 			tail: menu_type == MenuType::Popover,
@@ -201,6 +203,11 @@ impl FloatingMenu {
 
 	pub(crate) fn stray_closes(mut self, stray_closes: bool) -> Self {
 		self.stray_closes = stray_closes;
+		self
+	}
+
+	pub(crate) fn canvas_press_closes(mut self, canvas_press_closes: bool) -> Self {
+		self.canvas_press_closes = canvas_press_closes;
 		self
 	}
 
@@ -383,7 +390,13 @@ impl FloatingMenu {
 		let on_spawner = |spawner: Id| editor::last_frame(ctx, |last| dropdown_menus::uncovered_at(&last.spawners, spawner, pointer, top_layer));
 		let in_scope = self.hover_transfer_in_scope;
 
-		if moved && self.stray_closes {
+		let (stray_closes, canvas_press_closes) = editor::frame(ctx, |frame| {
+			frame.kept_open_on_stray |= !self.stray_closes;
+			frame.kept_open_on_canvas_press |= !self.canvas_press_closes;
+			(!frame.kept_open_on_stray, !frame.kept_open_on_canvas_press)
+		});
+
+		if moved && stray_closes {
 			if transfer.pending.is_some_and(|(spawner, _)| !on_spawner(spawner)) {
 				transfer.pending = None;
 			}
@@ -420,6 +433,9 @@ impl FloatingMenu {
 			return;
 		}
 
+		if !canvas_press_closes && editor::last_frame(ctx, |last| last.targets_canvas(pointer)) {
+			return;
+		}
 		if *open && pressed && !(opened && self.spawner.contains(pointer)) && outside(&menus, pointer, 0.) {
 			*open = false;
 			if primary_pressed {

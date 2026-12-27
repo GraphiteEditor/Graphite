@@ -616,6 +616,16 @@ mod editor_commands {
 		.into()
 	}
 
+	/// Hide the color picker's sampling preview while the pointer is over the interface rather than the canvas.
+	fn hide_color_picker_eyedropper_preview() -> Message {
+		ColorPickerMessage::EyedropperHidePreview.into()
+	}
+
+	/// End the color picker's sampling from the viewport without picking a color.
+	fn cancel_color_picker_eyedropper() -> Message {
+		ColorPickerMessage::EyedropperCancel.into()
+	}
+
 	/// Tell the Rust color picker handler that the popover is closing.
 	fn close_color_picker() -> Message {
 		ColorPickerMessage::Close.into()
@@ -775,7 +785,9 @@ mod editor_commands {
 	/// A left press landed on a ruler, or on the square where they meet, to drag out a guide or the zero coordinate of the rulers.
 	/// It's sent just ahead of the press itself.
 	fn press_ruler(part: Ts<RulerPart>) -> Message {
-		GuideDragMessage::RulerPressed { part }.into()
+		// The color picker's eyedropper would otherwise take the release of the guide
+		let messages: [Message; 2] = [ColorPickerMessage::EyedropperCancel.into(), GuideDragMessage::RulerPressed { part }.into()];
+		Message::Batched { messages: messages.into() }
 	}
 
 	/// The pointer went over or left the square where the rulers meet, which shows the zero coordinate of the rulers while hovered.

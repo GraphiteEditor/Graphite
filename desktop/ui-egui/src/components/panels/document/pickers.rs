@@ -4,12 +4,10 @@ use crate::components::floating_menus::color_picker::{self, ColorPickerProps};
 use crate::components::floating_menus::eyedropper_preview::{self, EyedropperPreviewProps};
 use crate::stores::color_picker::ColorPickerEvent;
 use crate::utility_functions::colors;
-use egui::{Color32, Id, Rect, Ui, Vec2, vec2};
-use graphene_std::color::SRGBA8;
+use egui::{Id, Rect, Ui, Vec2, vec2};
 use graphene_std::vector::style::FillChoice;
 use graphite_editor::messages::frontend::utility_types::EyedropperPreviewImage;
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::MenuDirection;
-use graphite_editor::messages::tool::tool_messages::eyedropper_tool::PrimarySecondary;
 use graphite_wasm_wrapper::EditorCommand;
 
 pub(super) fn show_gradient_stop_picker(ui: &Ui, cx: &mut Cx, id: Id) {
@@ -52,23 +50,14 @@ pub(super) fn show_gradient_stop_picker(ui: &Ui, cx: &mut Cx, id: Id) {
 	}
 }
 
-pub(super) fn show_eyedropper_preview(ui: &Ui, cx: &mut Cx, id: Id, style: &DocumentStyle) {
-	for (image, choice) in std::mem::take(&mut cx.stores.document.eyedropper_picks) {
-		let Some(color) = center_color(&over_canvas(&image, style)) else { continue };
-		cx.send(match choice {
-			PrimarySecondary::Primary => EditorCommand::UpdatePrimaryColor { color },
-			PrimarySecondary::Secondary => EditorCommand::UpdateSecondaryColor { color },
-		});
-	}
-
+pub(super) fn show_eyedropper_preview(ui: &Ui, cx: &Cx, id: Id, style: &DocumentStyle) {
 	let Some(sampling) = &cx.stores.document.eyedropper else { return };
 	let Some(image) = &sampling.image else { return };
 	let preview = over_canvas(image, style);
 
 	let props = EyedropperPreviewProps {
 		image: Some(&preview),
-		// There's nothing to pick where there's no artwork
-		color_choice: center_color(&preview).filter(|_| sampling.over_artwork).map_or(Color32::TRANSPARENT, colors::color32),
+		color_choice: colors::color32_from_css(&sampling.color_choice),
 		primary_color: colors::color32_from_css(&sampling.primary_color),
 		secondary_color: colors::color32_from_css(&sampling.secondary_color),
 		position: ui.max_rect().min + vec2(sampling.mouse_position.0 as f32, sampling.mouse_position.1 as f32),
@@ -87,14 +76,4 @@ fn over_canvas(image: &EyedropperPreviewImage, style: &DocumentStyle) -> Eyedrop
 		pixel[3] = 255;
 	}
 	blended
-}
-
-fn center_color(image: &EyedropperPreviewImage) -> Option<SRGBA8> {
-	let index = ((image.height / 2 * image.width + image.width / 2) * 4) as usize;
-	image.data.get(index..index + 3).map(|rgb| SRGBA8 {
-		red: rgb[0],
-		green: rgb[1],
-		blue: rgb[2],
-		alpha: 255,
-	})
 }

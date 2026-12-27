@@ -5,7 +5,7 @@ use crate::messages::portfolio::document::utility_types::document_metadata::Laye
 use crate::messages::portfolio::document::utility_types::layers_in_view::LayersInView;
 use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, NodeNetworkInterface, RootNode};
 use crate::messages::prelude::*;
-use crate::messages::tool::tool_messages::eyedropper_tool::PrimarySecondary;
+use crate::messages::tool::tool_messages::eyedropper_tool::EyedropperTarget;
 use glam::{DAffine2, DVec2, UVec2};
 use graph_craft::application_io::resource::ResourceRegistry;
 use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
@@ -17,6 +17,7 @@ use graph_ui::GraphUiConfig;
 use graph_ui::scene::{GraphUiScene, GraphUiSceneEdit};
 use graphene_std::application_io::{ExportFormat, RenderConfig, TimingInformation};
 use graphene_std::bounds::RenderBoundingBox;
+use graphene_std::color::SRGBA8;
 use graphene_std::list::{Item, List};
 use graphene_std::math::quad::Quad;
 use graphene_std::registry::NODE_METADATA;
@@ -120,12 +121,12 @@ pub struct CompilationResponse {
 pub enum NodeGraphUpdate {
 	ExecutionResponse(Box<ExecutionResponse>),
 	CompilationResponse(CompilationResponse),
-	/// The viewport artwork's pixels around the one the Eyedropper tool sampled, with the working color to set from it, if any.
+	/// The viewport artwork's pixels around a sampled one.
 	ArtworkSample {
 		image: EyedropperPreviewImage,
-		/// Whether there's artwork at the sampled pixel, rather than only the canvas or checkerboard behind it.
-		over_artwork: bool,
-		set_color_choice: Option<PrimarySecondary>,
+		/// The color of the document at the sampled pixel, which can be transparent, or `None` beyond its artboards.
+		color: Option<SRGBA8>,
+		sample: ArtworkSample,
 	},
 	Thumbnails {
 		responses: VecDeque<FrontendMessage>,
@@ -858,15 +859,22 @@ impl NodeGraphExecutor {
 				}
 				NodeGraphUpdate::ArtworkSample {
 					image: EyedropperPreviewImage { data, width, height },
-					over_artwork,
-					set_color_choice,
-				} => responses.add(EyedropperToolMessage::PreviewImage {
-					data: data.into_vec(),
-					width,
-					height,
-					over_artwork,
-					set_color_choice,
-				}),
+					color,
+					sample: ArtworkSample { target, pick, .. },
+				} => {
+					let data = data.into_vec();
+					responses.add(match target {
+						EyedropperTarget::ColorPicker => Message::from(ColorPickerMessage::EyedropperSample { data, width, height, color, pick }),
+						EyedropperTarget::Primary | EyedropperTarget::Secondary => EyedropperToolMessage::PreviewImage {
+							data,
+							width,
+							height,
+							color,
+							set_color_choice: pick.then_some(target),
+						}
+						.into(),
+					});
+				}
 				NodeGraphUpdate::Observations(mut observations) => {
 					if let Some(inspect_result) = observations.remove(&ObservationKey::DataPanel)
 						&& inspect_result.node_path == self.previous_node_to_inspect

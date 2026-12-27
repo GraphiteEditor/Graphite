@@ -13,7 +13,6 @@ use crate::messages::portfolio::document::utility_types::nodes::{LayerPanelEntry
 use crate::messages::portfolio::ingest::utility_types::{DataTransfer, IngestAction};
 use crate::messages::portfolio::utility_types::WorkspacePanelLayout;
 use crate::messages::prelude::*;
-use crate::messages::tool::tool_messages::eyedropper_tool::PrimarySecondary;
 use graph_craft::document::NodeId;
 use graphene_std::color::SRGBA8;
 use graphene_std::vector::style::FillChoice;
@@ -160,6 +159,10 @@ pub enum FrontendMessage {
 	ColorPickerStartHistoryTransaction,
 	/// The Rust color picker handler is committing the in-flight undo transaction. The frontend `<ColorPicker />` forwards this as its `commitHistoryTransaction` event.
 	ColorPickerCommitHistoryTransaction,
+	/// Whether the color picker is sampling a color from the viewport, when using the pointer there leaves it open.
+	UpdateColorPickerEyedropper {
+		active: bool,
+	},
 	/// Whether the network shown in the graph lies inside a built-in node, whose contents are read-only until made editable.
 	UpdateNetworkReadOnly {
 		#[serde(rename = "readOnly")]
@@ -262,11 +265,9 @@ pub enum FrontendMessage {
 		primary_color: String,
 		#[serde(rename = "secondaryColor")]
 		secondary_color: String,
-		/// Whether there's artwork under the pointer to pick the color of.
-		#[serde(rename = "overArtwork")]
-		over_artwork: bool,
-		#[serde(rename = "setColorChoice")]
-		set_color_choice: Option<PrimarySecondary>,
+		/// The color that would be picked from under the pointer, if there is one.
+		#[serde(rename = "colorChoice")]
+		color_choice: String,
 	},
 	UpdateMouseCursor {
 		cursor: MouseCursorIcon,

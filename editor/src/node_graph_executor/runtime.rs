@@ -3,7 +3,7 @@ use crate::messages::frontend::utility_types::{ExportBounds, FileType};
 use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, RenderedLayers};
 use crate::task::{Spawn, Spawner, Task};
 pub use artwork_sampler::ArtworkSample;
-use artwork_sampler::{ArtworkSampler, QueuedSample, SampledRegion, ViewportArtwork, transparent_preview};
+use artwork_sampler::{ArtworkSampler, QueuedSample, SampledRegion, ViewportArtwork, center_pixel, sampled_color, transparent_preview};
 use graph_craft::application_io::resource::ResourceRegistry;
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
@@ -16,6 +16,7 @@ use graph_executor::{DocumentOverlay, GraphExecutor, GraphHandle, GraphRuntimeEx
 use graph_ui::scene::{GraphUiScene, GraphUiSceneDelta};
 use graphene_hash::CacheHash;
 use graphene_std::application_io::{ApplicationIo, Texture};
+use graphene_std::color::SRGBA8;
 use graphene_std::ops::ConvertAsync;
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
 use graphene_std::platform_application_io::canvas_utils::{Canvas, CanvasSurface, CanvasSurfaceHandle};
@@ -617,22 +618,18 @@ impl NodeRuntime {
 		task_executor.spawner.spawn(Box::pin(async move {
 			let mut image = transparent_preview();
 			let downloaded = async {
-				let Some((region, displayed, artwork_pixel)) = download else { return Ok(false) };
+				let Some((region, displayed, artwork_pixel)) = download else { return Ok(None) };
 				region.copy_into(&mut image, &displayed.await?.to_flat_u8().0);
 
-				let Some(artwork_pixel) = artwork_pixel else { return Ok(false) };
-				Ok(artwork_pixel.await?.to_flat_u8().0.get(3).is_some_and(|&alpha| alpha > 0))
+				let Some(artwork_pixel) = artwork_pixel else { return Ok(None) };
+				let artwork_pixel = artwork_pixel.await?.to_flat_u8().0;
+				Ok(artwork_pixel.first_chunk().and_then(|&pixel| sampled_color(pixel, center_pixel(&image))))
 			};
-			let downloaded: Result<bool, DownloadError> = downloaded.await;
+			let downloaded: Result<Option<SRGBA8>, DownloadError> = downloaded.await;
 
 			match downloaded {
-				Ok(over_artwork) => {
-					let set_color_choice = sample.set_color_choice;
-					let _ = sender.send(NodeGraphUpdate::ArtworkSample {
-						image,
-						over_artwork,
-						set_color_choice,
-					});
+				Ok(color) => {
+					let _ = sender.send(NodeGraphUpdate::ArtworkSample { image, color, sample });
 					editor_wake();
 				}
 				Err(error) => log::error!("Failed to sample the artwork: {error}"),

@@ -1,5 +1,7 @@
 use crate::components::editor::{self, TooltipExt};
 use crate::components::layout::flex::FlexItem;
+use crate::components::layout::place;
+use crate::components::widgets::buttons::icon_button;
 use crate::components::widgets::labels::separator;
 use crate::stores::tooltip::TooltipContent;
 use crate::theme::{self, disabled_hover_opacity, ease};
@@ -9,7 +11,8 @@ use egui::widget_style::{StyleArgs, WidgetState, WidgetStyle};
 use egui::{Color32, CornerRadius, Id, Painter, Rangef, Rect, Response, Role, Sense, Ui, Widget, WidgetInfo, pos2, vec2};
 use graphene_std::color::SRGBA8;
 use graphene_std::vector::style::FillChoice;
-use graphite_editor::messages::layout::utility_types::widgets::input_widgets::ColorPresetsInput as Props;
+use graphite_editor::messages::layout::utility_types::widgets::button_widgets::IconButton;
+use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{ColorPresetsInput as Props, ColorPresetsInputUpdate};
 
 const HEIGHT: f32 = 24.;
 const DISABLED_DESCRIPTION: &str = "Disabled (read-only).";
@@ -75,6 +78,7 @@ pub(crate) struct ColorPresetsInputStyle {
 	pub white: Color32,
 	pub none_image_height: f32,
 	pub pure_width: f32,
+	pub eyedropper_size: f32,
 	pub pure_revealed: bool,
 	pub pure_transition: f32,
 }
@@ -90,6 +94,7 @@ pub(crate) fn style(args: &StyleArgs<'_>) -> ColorPresetsInputStyle {
 		white: Color32::WHITE,
 		none_image_height: 24.,
 		pure_width: 24.,
+		eyedropper_size: 24.,
 		pure_revealed: args.state == WidgetState::Hovered && !args.classes.has_class(DISABLED),
 		pure_transition: 0.1,
 	}
@@ -117,7 +122,7 @@ pub(crate) fn height(ui: &Ui, props: &Props) -> f32 {
 
 pub(crate) struct ColorPresetsInputOutput {
 	pub response: Response,
-	pub picked: Option<FillChoice<SRGBA8>>,
+	pub update: Option<ColorPresetsInputUpdate>,
 }
 
 pub(crate) struct ColorPresetsInput<'a> {
@@ -137,8 +142,10 @@ impl<'a> ColorPresetsInput<'a> {
 		let mut picked = None;
 
 		let style = theme::style::<ColorPresetsInputStyle>(ui, &classes(props), WidgetState::Inactive);
+		let (presets, eyedropper) = rect.split_left_right_at_x(rect.max.x - style.eyedropper_size);
+		let presets = presets.with_max_x(presets.max.x - style.gap);
 		let wide_count = if props.show_none_option { 3 } else { 2 };
-		let mut cells = wide_cells(rect.x_range(), wide_count, style.pure_width, style.gap).map(|cell| Rect::from_x_y_ranges(cell, Rangef::new(rect.min.y, rect.min.y + style.height)));
+		let mut cells = wide_cells(presets.x_range(), wide_count, style.pure_width, style.gap).map(|cell| Rect::from_x_y_ranges(cell, Rangef::new(rect.min.y, rect.min.y + style.height)));
 
 		if props.show_none_option
 			&& let Some(cell) = cells.next()
@@ -148,8 +155,8 @@ impl<'a> ColorPresetsInput<'a> {
 				pick_preset(&mut picked, None);
 			}
 		}
-		let presets = [(PresetColor::Black, style.black, "Set to Black"), (PresetColor::White, style.white, "Set to White")];
-		for ((preset, color, label), cell) in presets.into_iter().zip(cells) {
+		let colors = [(PresetColor::Black, style.black, "Set to Black"), (PresetColor::White, style.white, "Set to White")];
+		for ((preset, color, label), cell) in colors.into_iter().zip(cells) {
 			if preset_button(ui, id.with(preset.name()), cell, props.disabled, label, |painter, cell| {
 				painter.rect_filled(cell, style.radius, color);
 			}) {
@@ -157,14 +164,27 @@ impl<'a> ColorPresetsInput<'a> {
 			}
 		}
 
-		let pure = Rect::from_min_size(pos2(rect.max.x - style.pure_width, rect.min.y), vec2(style.pure_width, style.height));
+		let pure = Rect::from_min_size(pos2(presets.max.x - style.pure_width, presets.min.y), vec2(style.pure_width, style.height));
 		show_pure_colors(ui, &mut picked, id, pure, props);
+		let mut update = picked.map(ColorPresetsInputUpdate::Preset);
+
+		let button = IconButton::new("Eyedropper", style.eyedropper_size as u32)
+			.disabled(props.disabled)
+			.tooltip_label("Eyedropper")
+			.tooltip_description("Sample a pixel color from the document.");
+		if place(ui, eyedropper.with_max_y(eyedropper.min.y + style.height), |ui| {
+			ui.add(icon_button::IconButton::new(id.with("eyedropper"), &button))
+		})
+		.clicked()
+		{
+			update = Some(ColorPresetsInputUpdate::ToggleEyedropper);
+		}
 
 		response.widget_info(|| WidgetInfo {
 			enabled: !props.disabled,
 			..WidgetInfo::new(Role::Group)
 		});
-		ColorPresetsInputOutput { response, picked }
+		ColorPresetsInputOutput { response, update }
 	}
 }
 

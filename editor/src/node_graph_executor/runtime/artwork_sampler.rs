@@ -1,8 +1,9 @@
 use crate::consts::EYEDROPPER_PREVIEW_AREA_RESOLUTION;
 use crate::messages::frontend::utility_types::EyedropperPreviewImage;
-use crate::messages::tool::tool_messages::eyedropper_tool::PrimarySecondary;
+use crate::messages::tool::tool_messages::eyedropper_tool::EyedropperTarget;
 use glam::{IVec2, UVec2};
 use graphene_std::application_io::Texture;
+use graphene_std::color::SRGBA8;
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
 
@@ -11,8 +12,9 @@ use std::sync::{Arc, Weak};
 pub struct ArtworkSample {
 	/// The physical pixel, counted from the viewport's top left corner.
 	pub pixel: UVec2,
-	/// The working color to set from the pixel, or `None` to only preview it.
-	pub set_color_choice: Option<PrimarySecondary>,
+	pub target: EyedropperTarget,
+	/// Whether to set the target's color from the pixel, rather than only preview it.
+	pub pick: bool,
 }
 
 /// What the viewport displays.
@@ -35,8 +37,8 @@ pub(super) struct QueuedSample {
 pub(super) struct ArtworkSampler {
 	/// Every sample waiting to set a color, and at most one preview, which a later request replaces.
 	queued: VecDeque<QueuedSample>,
-	/// The pixel being previewed, sampled again whenever the artwork changes beneath it.
-	previewed_pixel: Option<UVec2>,
+	/// The latest preview, sampled again whenever the artwork changes beneath it.
+	previewed: Option<ArtworkSample>,
 	/// Upgradable for as long as a readback is in flight.
 	in_flight: Weak<()>,
 }
@@ -46,19 +48,19 @@ impl ArtworkSampler {
 		self.drop_queued_preview();
 		self.queued.push_back(QueuedSample { sample, artwork });
 
-		if sample.set_color_choice.is_none() {
-			self.previewed_pixel = Some(sample.pixel);
+		if !sample.pick {
+			self.previewed = Some(sample);
 		}
 	}
 
 	pub fn stop_previewing(&mut self) {
 		self.drop_queued_preview();
-		self.previewed_pixel = None;
+		self.previewed = None;
 	}
 
 	pub fn artwork_changed(&mut self, artwork: Option<ViewportArtwork>) {
-		if let Some(pixel) = self.previewed_pixel {
-			self.request(ArtworkSample { pixel, set_color_choice: None }, artwork);
+		if let Some(preview) = self.previewed {
+			self.request(preview, artwork);
 		}
 	}
 
@@ -81,7 +83,7 @@ impl ArtworkSampler {
 	}
 
 	fn drop_queued_preview(&mut self) {
-		self.queued.retain(|queued| queued.sample.set_color_choice.is_some());
+		self.queued.retain(|queued| queued.sample.pick);
 	}
 }
 
@@ -129,6 +131,23 @@ pub(super) fn transparent_preview() -> EyedropperPreviewImage {
 	}
 }
 
+pub(super) fn center_pixel(preview: &EyedropperPreviewImage) -> [u8; 4] {
+	let center = (preview.height / 2 * preview.width + preview.width / 2) as usize * 4;
+	preview.data.get(center..).and_then(|pixels| pixels.first_chunk()).copied().unwrap_or_default()
+}
+
+/// The color to pick from a pixel of the artwork alone, given how the viewport displays it.
+/// Transparency displays as a checkerboard, except around artboards where there's no document, so no color either.
+pub(super) fn sampled_color(artwork: [u8; 4], displayed: [u8; 4]) -> Option<SRGBA8> {
+	let [red, green, blue, alpha] = artwork;
+	let [.., displayed_alpha] = displayed;
+	match (alpha, displayed_alpha) {
+		(0, 0) => None,
+		(0, _) => Some(SRGBA8::TRANSPARENT),
+		_ => Some(SRGBA8::new(red, green, blue, alpha)),
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -136,15 +155,13 @@ mod tests {
 	fn preview_of(x: u32) -> ArtworkSample {
 		ArtworkSample {
 			pixel: UVec2::new(x, 0),
-			set_color_choice: None,
+			target: EyedropperTarget::ColorPicker,
+			pick: false,
 		}
 	}
 
-	fn pick_of(x: u32, choice: PrimarySecondary) -> ArtworkSample {
-		ArtworkSample {
-			set_color_choice: Some(choice),
-			..preview_of(x)
-		}
+	fn pick_of(x: u32, target: EyedropperTarget) -> ArtworkSample {
+		ArtworkSample { target, pick: true, ..preview_of(x) }
 	}
 
 	/// The samples read back one after another until none is queued.
@@ -170,7 +187,7 @@ mod tests {
 
 	#[test]
 	fn picks_outlast_later_previews_and_the_end_of_previewing() {
-		let picks = [pick_of(2, PrimarySecondary::Primary), pick_of(4, PrimarySecondary::Secondary)];
+		let picks = [pick_of(2, EyedropperTarget::Primary), pick_of(4, EyedropperTarget::Secondary)];
 
 		let mut sampler = ArtworkSampler::default();
 		sampler.request(preview_of(1), None);

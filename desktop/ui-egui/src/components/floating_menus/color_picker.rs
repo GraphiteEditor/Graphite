@@ -10,7 +10,7 @@ use crate::stores::color_picker::ColorPickerEvent;
 use crate::theme;
 use egui::class::Classes;
 use egui::widget_style::{StyleArgs, WidgetState, WidgetStyle};
-use egui::{Align2, Atom, AtomExt, ContainerAtom, Direction, Id, IdSalt, Rect, Sense, TextWrapMode, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Atom, AtomExt, ContainerAtom, Direction, Id, IdSalt, Key, Modifiers, Rect, Sense, TextWrapMode, Ui, Vec2, pos2, vec2};
 use graphene_std::color::SRGBA8;
 use graphene_std::vector::style::FillChoice;
 use graphite_editor::messages::layout::utility_types::layout_widget::{Layout, LayoutTarget, Widget, WidgetInstance};
@@ -105,15 +105,38 @@ pub(crate) fn show(ui: &Ui, cx: &mut Cx, id: Id, spawner: Rect, props: &ColorPic
 		store.awaiting_layouts_since = None;
 	}
 
-	let stray_closes = !store.is_dragging;
+	let eyedropper_active = store.eyedropper_active;
+	if eyedropper_active && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+		cx.send(EditorCommand::CancelColorPickerEyedropper {});
+	}
+
+	let escape_closes = !cx.stores.color_picker.is_dragging && !eyedropper_active;
+	let stray_closes = escape_closes && !cx.stores.color_picker.awaiting_pointer_return;
 	FloatingMenu::new(menu_id(id), spawner, MenuType::Popover, props.direction.clone())
 		.stray_closes(stray_closes)
-		.escape_closes(stray_closes)
+		.escape_closes(escape_closes)
+		.canvas_press_closes(!eyedropper_active)
 		.hover_transfer(id)
 		.show(ui, open, |ui| show_contents(ui, cx));
+	follow_eyedropper_pointer(ui, cx);
 
 	handle_open_change(ui, cx, id, props, *open);
 	events
+}
+
+fn follow_eyedropper_pointer(ui: &Ui, cx: &mut Cx) {
+	let over_popover = ui.ctx().pointer_hover_pos().is_some_and(|pointer| editor::frame(ui.ctx(), |frame| frame.in_floating_menu(pointer)));
+	let store = &mut cx.stores.color_picker;
+	if over_popover && !store.eyedropper_active {
+		store.awaiting_pointer_return = false;
+	}
+
+	// The editor doesn't hear of the pointer while it's over a menu, so the preview would stay where it entered
+	let hides_preview = over_popover && store.eyedropper_active;
+	if hides_preview && !store.eyedropper_preview_hidden {
+		cx.send(EditorCommand::HideColorPickerEyedropperPreview {});
+	}
+	cx.stores.color_picker.eyedropper_preview_hidden = hides_preview;
 }
 
 fn handle_open_change(ui: &Ui, cx: &mut Cx, id: Id, props: &ColorPickerProps, is_open: bool) {

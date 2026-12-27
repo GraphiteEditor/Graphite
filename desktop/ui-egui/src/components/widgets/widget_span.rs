@@ -16,13 +16,12 @@ use crate::components::floating_menus::color_picker;
 use crate::components::floating_menus::menu_list::MenuSearch;
 use crate::components::layout::flex::{self, FlexItem};
 use crate::components::layout::place;
-use crate::stores::color_picker::ColorPickerEvent;
+use crate::stores::color_picker::{ColorPickerEvent, EYEDROPPER_CONFIRMATION_TIMEOUT};
 use crate::utility_functions::drag_out;
 use egui::{Id, Rect, Sense, Ui, pos2, vec2};
 use graphite_editor::messages::layout::utility_types::layout_widget::{LayoutTarget, Widget, WidgetId, WidgetInstance};
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::ColorInput;
-use graphite_editor::messages::layout::utility_types::widgets::input_widgets;
-use graphite_editor::messages::layout::utility_types::widgets::input_widgets::ColorPresetsInputUpdate;
+use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{self, ColorPresetsInputUpdate};
 use graphite_wasm_wrapper::EditorCommand;
 use serde_json::{Value, json};
 
@@ -326,8 +325,18 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 			send_color_input(cx, widget, props, events);
 		}
 		Widget::ColorPresetsInput(props) => {
-			if let Some(value) = place(ui, rect, |ui| inputs::color_presets_input::ColorPresetsInput::new(id, props).show(ui)).picked {
-				widget.commit_and_update(cx, serde_json::to_value(ColorPresetsInputUpdate::Preset(value)).unwrap_or(Value::Null), true);
+			if let Some(update) = place(ui, rect, |ui| inputs::color_presets_input::ColorPresetsInput::new(id, props).show(ui)).update {
+				let value = serde_json::to_value(&update).unwrap_or(Value::Null);
+				match update {
+					ColorPresetsInputUpdate::Preset(_) => widget.commit_and_update(cx, value, true),
+					ColorPresetsInputUpdate::ToggleEyedropper => {
+						if !cx.stores.color_picker.eyedropper_active {
+							cx.stores.color_picker.eyedropper_clicked_at = Some(ui.input(|input| input.time));
+							ui.ctx().request_repaint_after_secs(EYEDROPPER_CONFIRMATION_TIMEOUT);
+						}
+						widget.update(cx, value, true);
+					}
+				}
 			}
 		}
 		Widget::CornerRadiusInput(props) => {

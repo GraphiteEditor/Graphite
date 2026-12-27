@@ -49,6 +49,13 @@ pub fn input_mappings(zoom_with_scroll: bool, environment: Environment) -> Mappi
 		entry!(KeyDown(MouseMiddle); action_dispatch=NavigationMessage::EndCanvasPTZWithClick { commit_key: MouseMiddle }),
 		entry!(KeyDown(MouseRight); action_dispatch=NavigationMessage::EndCanvasPTZWithClick { commit_key: MouseRight }),
 		//
+		// ColorPickerMessage
+		entry!(PointerMove; action_dispatch=ColorPickerMessage::EyedropperPointerMove),
+		entry!(KeyDown(MouseLeft); action_dispatch=ColorPickerMessage::EyedropperPress),
+		entry!(KeyUp(MouseLeft); action_dispatch=ColorPickerMessage::EyedropperRelease),
+		entry!(KeyDown(MouseRight); action_dispatch=ColorPickerMessage::EyedropperCancel),
+		entry!(KeyDown(Escape); action_dispatch=ColorPickerMessage::EyedropperCancel),
+		//
 		// ===============
 		// NORMAL PRIORITY
 		// ===============
