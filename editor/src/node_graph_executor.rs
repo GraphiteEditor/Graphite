@@ -19,16 +19,16 @@ use graphene_std::bounds::RenderBoundingBox;
 use graphene_std::list::{Item, List};
 use graphene_std::math::quad::Quad;
 use graphene_std::raster::Image;
+use graphene_std::registry::NODE_METADATA;
 use graphene_std::renderer::{RenderMetadata, graphic_list_bounding_box};
 use graphene_std::transform::Footprint;
 use graphene_std::vector::{Vector, VectorGeometry, graphic_types, no_paths, path, paths_from_list_row_attributes};
-use graphene_std::{ATTR_TRANSFORM, Artboard, ContextOverrides, Graphic, NodeParameter, WorkStopped};
+use graphene_std::{ATTR_TRANSFORM, Artboard, ContextFeature, ContextOverrides, Graphic, NodeParameter, WorkStopped};
 use interpreted_executor::dynamic_executor::ResolvedDocumentNodeTypesDelta;
 use interpreted_executor::layer_paths::layer_content;
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Duration;
 
 #[cfg(test)]
 mod recompile_tests;
@@ -183,6 +183,8 @@ struct SentGraph {
 enum ExportTarget {
 	File(ExportConfig),
 	Clipboard(u64),
+	/// The document as it was when exported, evaluated to find how large the export has to be.
+	Measurement(Box<DocumentMessageHandler>, ExportConfig),
 }
 
 #[derive(Debug, Clone)]
@@ -557,8 +559,36 @@ impl NodeGraphExecutor {
 		Ok(DeferMessage::SetGraphSubmissionIndex { execution_id }.into())
 	}
 
-	/// Evaluates a node graph for export
-	pub fn submit_document_export(&mut self, document: &mut DocumentMessageHandler, export_config: ExportConfig) -> Result<(), String> {
+	/// Exports the document, sized to fit what it shows at the moment being exported.
+	/// The canvas may show another moment, so artwork that changes is evaluated once to be measured before it's evaluated for the export.
+	pub fn submit_document_export(&mut self, document: &DocumentMessageHandler, export_config: ExportConfig) -> Result<(), String> {
+		let interface = &document.network_interface;
+		if !changes_over_time(interface.document_network()) {
+			return self.submit_sized_export(document, export_config);
+		}
+
+		// The bounds of the layers don't depend on how many pixels are rendered
+		let viewport = Footprint {
+			resolution: UVec2::ONE,
+			transform: DAffine2::IDENTITY,
+			..Default::default()
+		};
+		let render_config = RenderConfig {
+			viewport,
+			scale: 1.,
+			time: export_config.time(),
+			export_format: ExportFormat::Raster,
+			for_export: true,
+			..Default::default()
+		};
+		let network = interface.document_network().clone();
+		let overlay = document_overlay(&interface.previewed_nodes(), &interface.layer_paths());
+		let target = ExportTarget::Measurement(Box::new(document.clone()), export_config);
+		self.queue_export(network, overlay, document.resources.registry.clone(), render_config, target)
+	}
+
+	/// Exports the document, sized to fit the bounds its layers are known to have.
+	fn submit_sized_export(&mut self, document: &DocumentMessageHandler, export_config: ExportConfig) -> Result<(), String> {
 		let network = document.network_interface.document_network().clone();
 
 		let export_format = match export_config.file_type {
@@ -593,10 +623,7 @@ impl NodeGraphExecutor {
 		let render_config = RenderConfig {
 			viewport,
 			scale: export_config.scale_factor,
-			time: TimingInformation {
-				animation_time: Duration::try_from_secs_f64(export_config.animation_time).unwrap_or_default(),
-				..Default::default()
-			},
+			time: export_config.time(),
 			pointer: DVec2::ZERO,
 			export_format,
 			render_mode: graphene_std::vector::style::RenderMode::Normal,
@@ -1190,6 +1217,19 @@ impl NodeGraphExecutor {
 						};
 						responses.add(ClipboardMessage::Rendered { id, svg });
 					}
+					ExportTarget::Measurement(mut measured, export_config) => {
+						let sized = match value {
+							TaggedValue::RenderOutput(RenderOutput { metadata, .. }) => {
+								measured.network_interface.update_bounds_from_document_render(metadata);
+								self.submit_sized_export(&measured, export_config)
+							}
+							_ => Err("The artwork could not be measured.".to_string()),
+						};
+						if let Err(description) = sized {
+							let title = "Unable to export document".to_string();
+							responses.add(DialogMessage::DisplayDialogError { title, description });
+						}
+					}
 				};
 			}
 			(ExecutionResult::Error(errors), _) => Some(errors.to_string()),
@@ -1201,7 +1241,7 @@ impl NodeGraphExecutor {
 		}
 
 		match target {
-			ExportTarget::File(_) => responses.add(DialogMessage::DisplayDialogError {
+			ExportTarget::File(_) | ExportTarget::Measurement(..) => responses.add(DialogMessage::DisplayDialogError {
 				title: "Unable to export document".to_string(),
 				description: failure.unwrap_or_else(|| "The node graph has errors that prevent it from rendering.".to_string()),
 			}),
@@ -1346,6 +1386,17 @@ fn thumbnail_sources(network: &NodeNetwork, layers: &[Vec<NodeId>]) -> Vec<(Node
 	let source = |layer: &Vec<NodeId>| Some((*layer.last()?, layer_content(layer, network)?.source(network)?));
 
 	layers.iter().filter_map(source).collect()
+}
+
+/// Whether the network reads the time or the pointer's position, which differ between the canvas and an export.
+fn changes_over_time(network: &NodeNetwork) -> bool {
+	let node_metadata = NODE_METADATA.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+	let reads_change = |feature: &ContextFeature| matches!(feature, ContextFeature::ExtractRealTime | ContextFeature::ExtractAnimationTime | ContextFeature::ExtractPointerPosition);
+
+	network.recursive_nodes().any(|(_, node, _)| match &node.implementation {
+		DocumentNodeImplementation::ProtoNode(identifier) => node_metadata.get(identifier).is_some_and(|metadata| metadata.context_features.iter().any(reads_change)),
+		_ => false,
+	})
 }
 
 fn copied_layers(interface: &NodeNetworkInterface, layers: &[LayerNodeIdentifier]) -> Option<(NodeNetwork, [DVec2; 2])> {
