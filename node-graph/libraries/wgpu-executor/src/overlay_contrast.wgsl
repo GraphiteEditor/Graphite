@@ -1,7 +1,8 @@
 // Recolors the artwork beneath an overlay's marks so the marks show over any color
 
 @group(0) @binding(0) var artwork: texture_2d<f32>;
-@group(0) @binding(1) var marks: texture_2d<f32>;
+@group(0) @binding(1) var pins: texture_2d<f32>;
+@group(0) @binding(2) var marks: texture_2d<f32>;
 
 const HALF_RANGE: f32 = 128. / 255.;
 
@@ -60,13 +61,15 @@ fn over(color: vec4<f32>, under: vec4<f32>) -> vec4<f32> {
 	return vec4<f32>((color.rgb * color.a + under.rgb * under.a * (1. - color.a)) / alpha, alpha);
 }
 
-// The artwork with straight alpha, drawn over by the marks in the colors contrasting with it
+// The artwork with straight alpha, drawn over by the pins and then by the marks in the colors contrasting with both
 @fragment
 fn recolor_beneath_marks(input: VertexOutput) -> @location(0) vec4<f32> {
-	let beneath = textureLoad(artwork, min(vec2<i32>(input.position.xy), vec2<i32>(textureDimensions(artwork)) - 1), 0);
+	let artwork_beneath = textureLoad(artwork, min(vec2<i32>(input.position.xy), vec2<i32>(textureDimensions(artwork)) - 1), 0);
 
 	// These may be drawn for a viewport of another size than the target's, as after a resize
+	let pin = textureLoad(pins, vec2<i32>(input.part * vec2<f32>(textureDimensions(pins))), 0);
 	let coverage = textureLoad(marks, vec2<i32>(input.part * vec2<f32>(textureDimensions(marks))), 0).a;
+	let beneath = over(pin, artwork_beneath);
 
 	// A mark over nothing is white, as the inverse of black
 	let mark = mix(vec3<f32>(1.), contrasting(beneath.rgb), beneath.a);

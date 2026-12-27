@@ -4,16 +4,15 @@ use super::choosing::{not_artboard, shallowest_beside_selected};
 use super::pointer_target::{PointerTarget, transform_cage};
 use super::press::Press;
 use super::{NestedSelectionBehavior, SelectToolData};
-use crate::consts::{COLOR_OVERLAY_WHITE, COLOR_OVERLAY_YELLOW};
+use crate::consts::{COLOR_OVERLAY_WHITE, PIVOT_CROSSHAIR_LENGTH, PIVOT_CROSSHAIR_LENGTH_OVERLAPPING};
 use crate::messages::portfolio::document::guides::utility_types::GuideFocus;
 use crate::messages::portfolio::document::overlays::document_view::DocumentView;
 use crate::messages::portfolio::document::overlays::utility_functions::{WIREFRAME_OPACITY, layer_wireframes};
 use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, RenderedLayers};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
-use crate::messages::tool::common_functionality::graph_modification_utils::get_viewport_origin;
-use crate::messages::tool::common_functionality::layer_origin_cross;
+use crate::messages::tool::common_functionality::layer_origin::{self, FollowedOrigin};
 use crate::messages::tool::common_functionality::measure;
-use crate::messages::tool::common_functionality::pivot::{Pivot, PivotGizmo, PivotGizmoType};
+use crate::messages::tool::common_functionality::pivot::{Pivot, PivotGizmo};
 use crate::messages::tool::common_functionality::shape_size::ShapeSize;
 use crate::messages::tool::common_functionality::transformation_cage::CageGeometry;
 use crate::messages::tool::common_functionality::utility_functions::text_bounding_box;
@@ -31,7 +30,11 @@ impl SelectToolData {
 		let selected_layers = selected_nodes.selected_visible_and_unlocked_layers(&document.network_interface);
 		let artwork: Vec<_> = selected_layers.filter(not_artboard(document)).collect();
 
-		layer_origin_cross::draw_for_selected_layers(&mut overlay_context, document);
+		// The pivot goes behind any origin it's at, so the pins there are drawn after it
+		let pivot = pivot_gizmo.shown_position(document);
+		let pivoted = pivot_gizmo.pivoted_layer(document);
+		let origins_over_pivot = pivot.map(|pivot| layer_origin::overlapping_pivot(document, pivoted, pivot)).unwrap_or_default();
+		layer_origin::draw_for_selected_layers(&mut overlay_context, document, pivoted, |layer| !origins_over_pivot.contains(&layer));
 
 		if overlay_context.visibility_settings.selection_outline() {
 			draw_outlines(&artwork, context.document, &mut overlay_context);
@@ -46,7 +49,6 @@ impl SelectToolData {
 		// The cage would get in the way of a gizmo being dragged
 		let cage = transform_cage(document, &artwork).filter(|_| !matches!(self.press, Some(Press::Gizmo { .. })));
 		let shown_cage = cage.filter(|_| overlay_context.visibility_settings.transform_cage());
-		let pivot = pivot_gizmo.shown_position(document);
 		let around_pivot = || pivot.and_then(|_| CageGeometry::around_selection(&document.network_interface));
 		let followed = shown_cage.or_else(around_pivot).map(|cage| FollowedCage::new(cage, &artwork, document));
 
@@ -65,16 +67,25 @@ impl SelectToolData {
 			});
 		}
 
-		draw_origins(pivot_gizmo, document, &mut overlay_context);
 		if let Some((position, followed)) = pivot.zip(followed) {
-			let followed_pivot = FollowedPivot::new(position, pivot_gizmo);
+			// The crosshair reaches out past whatever else is drawn where the pivot is
+			let on_cage_handle = shown_cage.is_some_and(|cage| cage.has_handle_over_pivot(position));
+			let crosshair_length = if origins_over_pivot.is_empty() && !on_cage_handle {
+				PIVOT_CROSSHAIR_LENGTH
+			} else {
+				PIVOT_CROSSHAIR_LENGTH_OVERLAPPING
+			};
+
+			let behind_pins = !origins_over_pivot.is_empty();
+			let followed_pivot = FollowedPivot::new(position, pivot_gizmo, document);
 			overlay_context.with_rendered_layers(move |overlay_context, rendered| {
 				let cage = followed.in_render(rendered);
 				let position = followed_pivot.in_render(&cage, &followed, rendered);
 
 				let quad = cage.quad();
-				overlay_context.pivot(position, (quad.top_left() - quad.top_right()).to_angle());
+				overlay_context.pivot(position, (quad.top_left() - quad.top_right()).to_angle(), crosshair_length, behind_pins);
 			});
+			layer_origin::draw_for_selected_layers(&mut overlay_context, document, pivoted, |layer| origins_over_pivot.contains(&layer));
 		}
 
 		if let Some(Press::Layers(drag)) = &self.press {
@@ -179,36 +190,6 @@ fn draw_outlines(artwork: &[LayerNodeIdentifier], document: &DocumentMessageHand
 	}
 }
 
-/// Marks the origins of the selected layers with pins if the selection pivots about those, all turned as the active layer is or as the layers are on average.
-fn draw_origins(pivot_gizmo: &PivotGizmo, document: &DocumentMessageHandler, overlay_context: &mut OverlayContext) {
-	let (network_interface, metadata) = (&document.network_interface, document.metadata());
-	if !overlay_context.visibility_settings.origin() || !pivot_gizmo.state.enabled || pivot_gizmo.state.is_pivot() {
-		return;
-	}
-
-	let selected_nodes = network_interface.selected_nodes();
-	let layers: Vec<_> = selected_nodes.selected_visible_and_unlocked_layers(network_interface).collect();
-	let active = pivot_gizmo.active_layer();
-	let is_turned_by = |layer: &&LayerNodeIdentifier| pivot_gizmo.state.gizmo_type == PivotGizmoType::Average || Some(**layer) == active;
-	let own_angle = |layer: &LayerNodeIdentifier| {
-		let to_viewport = metadata.transform_to_viewport_with_first_transform_node_if_group(*layer, network_interface);
-		to_viewport.transform_vector2(DVec2::X).to_angle()
-	};
-	let angles: Vec<f64> = layers.iter().filter(is_turned_by).map(own_angle).collect();
-	let angle = angles.iter().sum::<f64>() / angles.len().max(1) as f64;
-
-	// The active layer's goes over the others
-	let (active, others): (Vec<_>, Vec<_>) = layers.into_iter().partition(|&layer| Some(layer) == active);
-	for (layer, color) in others.into_iter().map(|layer| (layer, None)).chain(active.into_iter().map(|layer| (layer, Some(COLOR_OVERLAY_YELLOW)))) {
-		let origin = get_viewport_origin(layer, network_interface);
-		let followed = metadata.layer_to_follow(layer);
-		overlay_context.follow_layer(followed, metadata.transform_to_viewport(followed), move |overlay_context, movement| {
-			let angle = movement.transform_vector2(DVec2::from_angle(angle)).to_angle();
-			overlay_context.dowel_pin(movement.transform_point2(origin), angle, color);
-		});
-	}
-}
-
 /// The pivot of the selection, with what it takes to place it in each render it's drawn over.
 #[derive(Clone)]
 struct FollowedPivot {
@@ -216,22 +197,28 @@ struct FollowedPivot {
 	position: DVec2,
 	/// Where it is in document space, for one that was dragged somewhere. That only goes along with the layers while they're moved, not while they're resized, turned, or skewed.
 	stays_at: Option<DVec2>,
-	/// The pivot, which may be at a reference point of the box around the selection.
-	pivot: Pivot,
+	/// A custom pivot, which may be at a reference point of the box around the selection.
+	custom: Option<Pivot>,
+	/// The origins that it's at the average of.
+	origins: Vec<FollowedOrigin>,
 }
 
 impl FollowedPivot {
-	fn new(position: DVec2, pivot_gizmo: &PivotGizmo) -> Self {
+	fn new(position: DVec2, pivot_gizmo: &PivotGizmo, document: &DocumentMessageHandler) -> Self {
 		Self {
 			position,
 			stays_at: pivot_gizmo.pivot.placed_in_document().filter(|_| pivot_gizmo.stays_put()),
-			pivot: pivot_gizmo.pivot.clone(),
+			custom: pivot_gizmo.state.is_pivot().then(|| pivot_gizmo.pivot.clone()),
+			origins: pivot_gizmo.pivoted_origins(document),
 		}
 	}
 
 	/// Where it is in the viewport of the render, given the box around the selection there.
 	fn in_render(&self, cage: &CageGeometry, followed: &FollowedCage, rendered: &RenderedLayers) -> DVec2 {
-		if let Some(on_cage) = self.pivot.position_on(cage) {
+		if !self.origins.is_empty() {
+			return self.origins.iter().map(|origin| origin.in_render(rendered).translation).sum::<DVec2>() / self.origins.len() as f64;
+		}
+		if let Some(on_cage) = self.custom.as_ref().and_then(|pivot| pivot.position_on(cage)) {
 			return on_cage;
 		}
 		if let Some((stays_at, document_to_viewport)) = self.stays_at.zip(rendered.document_to_viewport()) {
@@ -316,7 +303,7 @@ mod tests {
 		let position = document.metadata().document_to_viewport.transform_point2(place);
 		let cage = CageGeometry::around_layers(&[layer], &document.network_interface).unwrap();
 		let followed = FollowedCage::new(cage, &[layer], document);
-		let followed_pivot = FollowedPivot::new(position, &pivot_gizmo);
+		let followed_pivot = FollowedPivot::new(position, &pivot_gizmo, document);
 
 		editor.handle_message(NavigationMessage::CanvasPan { delta: DVec2::new(70., 30.) }).await;
 		let rendered = rendered_layers(&editor);

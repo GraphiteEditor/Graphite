@@ -1,6 +1,7 @@
 //! Handler for the pivot overlay visible on the selected layer(s) whilst using the Select tool which controls the center of rotation/scale.
 
-use crate::consts::PIVOT_DIAMETER;
+use super::layer_origin::{self, FollowedOrigin};
+use crate::consts::{PIVOT_CROSSHAIR_LENGTH_OVERLAPPING, PIVOT_DIAMETER};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::graph_modification_utils;
@@ -96,7 +97,7 @@ pub struct PivotGizmo {
 	/// The selected layers from the least to the most recently selected, which is the active layer.
 	selected_in_order: Vec<LayerNodeIdentifier>,
 	/// The pivot as it was when a drag of it began, restored if the drag is aborted.
-	before_drag: Option<Pivot>,
+	before_drag: Option<(Pivot, PivotGizmoType)>,
 }
 
 impl PivotGizmo {
@@ -112,7 +113,7 @@ impl PivotGizmo {
 	}
 
 	/// The most recently selected layer.
-	pub fn active_layer(&self) -> Option<LayerNodeIdentifier> {
+	fn active_layer(&self) -> Option<LayerNodeIdentifier> {
 		self.selected_in_order.last().copied()
 	}
 
@@ -134,19 +135,45 @@ impl PivotGizmo {
 		position.or_else(middle).unwrap_or_default()
 	}
 
-	/// Where the crosshair of a custom pivot is in the viewport as the latest render has it, if it's shown.
+	/// Where the crosshair of the pivot is in the viewport as the latest render has it, if it's marked: the custom pivot, the average of the layers' origins, or that of the active layer.
 	pub fn shown_position(&self, document: &DocumentMessageHandler) -> Option<DVec2> {
 		let selected_nodes = document.network_interface.selected_nodes();
 		let any_selected = selected_nodes.selected_visible_and_unlocked_layers(&document.network_interface).next().is_some();
-		if !any_selected || !self.state.is_pivot() || !document.overlays_visibility_settings.pivot() {
+		if !any_selected || !self.state.enabled || !document.overlays_visibility_settings.pivot() {
 			return None;
 		}
-		self.pivot.position(document)
+
+		match self.state.gizmo_type {
+			PivotGizmoType::Pivot => self.pivot.position(document),
+			PivotGizmoType::Average | PivotGizmoType::Active => Some(self.position(document)),
+		}
 	}
 
-	/// Whether the pointer is over the crosshair of the pivot.
+	/// The active layer, if the selection pivots about its origin, which has the crosshair of the pivot in place of a pin.
+	pub fn pivoted_layer(&self, document: &DocumentMessageHandler) -> Option<LayerNodeIdentifier> {
+		let about_active = self.state.enabled && self.state.gizmo_type == PivotGizmoType::Active && document.overlays_visibility_settings.pivot();
+		self.active_layer().filter(|_| about_active)
+	}
+
+	/// The origins that the pivot is at the average of, or none if it's a custom one.
+	pub fn pivoted_origins(&self, document: &DocumentMessageHandler) -> Vec<FollowedOrigin> {
+		let selected_nodes = document.network_interface.selected_nodes();
+		let layers: Vec<_> = match self.state.gizmo_type {
+			PivotGizmoType::Pivot => Vec::new(),
+			PivotGizmoType::Average => selected_nodes.selected_visible_and_unlocked_layers(&document.network_interface).collect(),
+			PivotGizmoType::Active => self.active_layer().into_iter().collect(),
+		};
+		layers.into_iter().map(|layer| FollowedOrigin::of(document, layer)).collect()
+	}
+
+	/// Whether the pointer is over the crosshair of the pivot, or over what shows of it where it's behind the pin at a layer's origin.
 	pub fn is_at(&self, document: &DocumentMessageHandler, pointer: DVec2) -> bool {
-		self.shown_position(document).is_some_and(|pivot| pointer.distance(pivot) < PIVOT_DIAMETER / 2.)
+		let Some(pivot) = self.shown_position(document) else { return false };
+		let pivoted = self.pivoted_layer(document);
+		if layer_origin::overlapping_pivot(document, pivoted, pivot).is_empty() {
+			return pointer.distance(pivot) < PIVOT_DIAMETER / 2.;
+		}
+		pointer.distance(pivot) <= PIVOT_CROSSHAIR_LENGTH_OVERLAPPING / 2. && layer_origin::origin_at(document, pivoted, pointer).is_none()
 	}
 
 	/// Whether the pivot is a custom one that stays where it was dragged to while the layers are resized, turned, or skewed, rather than going along with them.
@@ -155,7 +182,7 @@ impl PivotGizmo {
 	}
 
 	pub fn begin_drag(&mut self) {
-		self.before_drag = Some(self.pivot.clone());
+		self.before_drag = Some((self.pivot.clone(), self.state.gizmo_type));
 	}
 
 	pub fn end_drag(&mut self) {
@@ -164,8 +191,9 @@ impl PivotGizmo {
 
 	/// Puts the pivot back where it was before the drag of it.
 	pub fn cancel_drag(&mut self) {
-		if let Some(pivot) = self.before_drag.take() {
+		if let Some((pivot, gizmo_type)) = self.before_drag.take() {
 			self.pivot = pivot;
+			self.state.gizmo_type = gizmo_type;
 		}
 	}
 }

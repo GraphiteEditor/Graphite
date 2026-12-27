@@ -1776,9 +1776,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					OverlaysType::TransformCage => visibility_settings.transform_cage = visible,
 					OverlaysType::HoverOutline => visibility_settings.hover_outline = visible,
 					OverlaysType::SelectionOutline => visibility_settings.selection_outline = visible,
-					OverlaysType::LayerOriginCross => visibility_settings.layer_origin_cross = visible,
+					OverlaysType::LayerOrigin => visibility_settings.layer_origin = visible,
 					OverlaysType::Pivot => visibility_settings.pivot = visible,
-					OverlaysType::Origin => visibility_settings.origin = visible,
 					OverlaysType::Path => visibility_settings.path = visible,
 					OverlaysType::Anchors => {
 						visibility_settings.anchors = visible;
@@ -4390,14 +4389,7 @@ impl DocumentMessageHandler {
 				OverlaysType::Pivot,
 				settings.pivot,
 				false,
-				"Shows the custom pivot point the selection rotates around, when the Select tool's pivot is set to Custom Pivot.",
-			),
-			checkbox(
-				"Transform Origin",
-				OverlaysType::Origin,
-				settings.origin,
-				false,
-				"Shows a pin at each selected layer's origin, when the Select tool's pivot is set to one of its Origin choices.",
+				"Shows the pivot the selection rotates and scales around, when it's turned on in the Select tool.",
 			),
 			checkbox(
 				"Hover Outline",
@@ -4409,10 +4401,10 @@ impl DocumentMessageHandler {
 			checkbox("Selection Outline", OverlaysType::SelectionOutline, settings.selection_outline, false, ""),
 			checkbox(
 				"Layer Origin",
-				OverlaysType::LayerOriginCross,
-				settings.layer_origin_cross,
+				OverlaysType::LayerOrigin,
+				settings.layer_origin,
 				false,
-				"Marks the local origin of each selected layer with a cross, turned to match the layer's X axis.",
+				"Marks the origin of each selected layer with a pin, which the Select tool can drag to move the selection.",
 			),
 		];
 

@@ -3,6 +3,7 @@
 use super::choosing::{LastClick, not_artboard};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::tool::common_functionality::gizmos::gizmo_manager::GizmoManager;
+use crate::messages::tool::common_functionality::layer_origin;
 use crate::messages::tool::common_functionality::transformation_cage::{CageGeometry, CageGrab};
 use crate::messages::tool::tool_messages::tool_prelude::*;
 
@@ -15,8 +16,12 @@ pub(super) enum PointerTarget {
 	Gizmo,
 	/// Part of the transform cage. Turning it comes after the selected layers, unless it's by a corner.
 	Cage(CageGeometry, CageGrab),
-	/// The selected layers, by any of them.
+	/// The selected layers, by any of them or by the pin at an origin.
 	Selected {
+		/// The layer with its origin's pin there, which something else may be over.
+		pin: Option<LayerNodeIdentifier>,
+		/// Whether any of the selected artwork is there on top.
+		on_artwork: bool,
 		/// The layer beneath the selected one, if the keys held have a click go down to that.
 		beneath: Option<LayerNodeIdentifier>,
 	},
@@ -79,14 +84,15 @@ impl Hovered {
 				return PointerTarget::Cage(cage, grab);
 			}
 
-			if let Some((cage, grab)) = cage_grab.filter(|_| on_corner) {
+			let pin = layer_origin::origin_at(document, pivot_gizmo.pivoted_layer(document), pointer);
+			if let Some((cage, grab)) = cage_grab.filter(|_| on_corner && pin.is_none()) {
 				return PointerTarget::Cage(cage, grab);
 			}
 
 			let clicked = document.find_deepest(&document.click_list(input, viewport).collect::<Vec<_>>());
 			let on_artwork = clicked.is_some_and(|clicked| selected.iter().any(|&layer| clicked.starts_with(layer, document.metadata())));
-			if on_artwork || beneath.is_some() {
-				return PointerTarget::Selected { beneath };
+			if on_artwork || pin.is_some() || beneath.is_some() {
+				return PointerTarget::Selected { pin, on_artwork, beneath };
 			}
 			if let Some((cage, grab)) = cage_grab {
 				return PointerTarget::Cage(cage, grab);
@@ -98,12 +104,15 @@ impl Hovered {
 
 	/// Whether it's a handle that a press takes hold of, ahead of any guide there.
 	pub fn is_handle(&self) -> bool {
-		matches!(self.target, PointerTarget::Pivot | PointerTarget::Gizmo | PointerTarget::Cage(..))
+		matches!(
+			self.target,
+			PointerTarget::Pivot | PointerTarget::Gizmo | PointerTarget::Cage(..) | PointerTarget::Selected { pin: Some(_), .. }
+		)
 	}
 
 	pub fn cursor(&self, gizmo_manager: &GizmoManager) -> MouseCursorIcon {
 		match &self.target {
-			PointerTarget::Pivot => MouseCursorIcon::Move,
+			PointerTarget::Pivot | PointerTarget::Selected { pin: Some(_), .. } => MouseCursorIcon::Move,
 			PointerTarget::Gizmo => gizmo_manager.cursor().filter(|cursor| *cursor != MouseCursorIcon::Default).unwrap_or(MouseCursorIcon::SelectLayers),
 			PointerTarget::Cage(cage, grab) => cage.cursor(*grab),
 			PointerTarget::Selected { .. } | PointerTarget::Unselected(_) | PointerTarget::Open => MouseCursorIcon::SelectLayers,

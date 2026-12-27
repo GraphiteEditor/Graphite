@@ -93,6 +93,8 @@ pub struct NodeRuntime {
 	overlays_texture: Option<Texture>,
 	/// The overlays' marks to be drawn in the colors contrasting with the artwork, given by their coverage.
 	contrasting_overlays_texture: Option<Texture>,
+	/// The pins drawn over the artwork and under the contrasting marks.
+	pins_texture: Option<Texture>,
 	overlays_redrawn: bool,
 
 	graph_ui_scene: GraphUiScene,
@@ -236,6 +238,7 @@ impl NodeRuntime {
 			overlays_canvas: VelloCanvas::default(),
 			overlays_texture: None,
 			contrasting_overlays_texture: None,
+			pins_texture: None,
 			overlays_redrawn: false,
 
 			graph_ui_scene: GraphUiScene::default(),
@@ -444,6 +447,7 @@ impl NodeRuntime {
 		if request.graph_ui_config.is_some() {
 			self.overlays_texture = None;
 			self.contrasting_overlays_texture = None;
+			self.pins_texture = None;
 			return;
 		}
 
@@ -454,6 +458,7 @@ impl NodeRuntime {
 
 			self.overlays_texture = Some(executor.render_vello_scene_on_canvas(&mut self.overlays_canvas, scenes.scene));
 			self.contrasting_overlays_texture = scenes.contrasting_scene.map(|scene| executor.render_vello_scene_on_canvas(&mut self.overlays_canvas, scene));
+			self.pins_texture = scenes.pins_scene.map(|scene| executor.render_vello_scene_on_canvas(&mut self.overlays_canvas, scene));
 		}
 	}
 
@@ -523,8 +528,9 @@ impl NodeRuntime {
 
 		let artwork = self.viewport_artwork.as_ref().map(|artwork| &artwork.displayed);
 
-		// The contrasting marks are drawn into a copy of the artwork, or by themselves when that isn't a texture to read
-		let marked = self.contrasting_overlays_texture.as_ref().map(|marks| executor.draw_contrasting_marks(artwork, marks));
+		// The pins and contrasting marks are drawn into a copy of the artwork, or by themselves when that isn't a texture to read
+		let (pins, marks) = (self.pins_texture.as_ref(), self.contrasting_overlays_texture.as_ref());
+		let marked = pins.or(marks).and_then(|_| executor.draw_contrasting_marks(artwork, pins, marks));
 		let (artwork, marks_alone) = if artwork.is_some() { (marked.as_ref().or(artwork), None) } else { (None, marked.as_ref()) };
 
 		let frame = match (artwork, self.graph_ui_texture.as_ref(), self.overlays_texture.as_ref(), marks_alone) {
