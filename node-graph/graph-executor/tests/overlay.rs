@@ -41,6 +41,7 @@ fn rendered(executor: &dyn GraphExecutor, graph: &graph_executor::GraphHandle) -
 	let Ok(Poll::Final(TaggedValue::RenderOutput(RenderOutput {
 		data: RenderOutputType::Svg { svg, .. },
 		metadata,
+		..
 	}))) = executor.execute(graph, RenderConfig::default().into_context())
 	else {
 		panic!("the graph should render an SVG in one evaluation");

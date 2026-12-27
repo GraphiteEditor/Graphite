@@ -227,7 +227,13 @@
 		});
 	}
 
-	export function updateEyedropperSamplingState(image: ImageData | undefined, mousePosition: [number, number] | undefined, colorPrimary: string, colorSecondary: string): SRGBA8 | undefined {
+	export function updateEyedropperSamplingState(
+		image: ImageData | undefined,
+		mousePosition: [number, number] | undefined,
+		colorPrimary: string,
+		colorSecondary: string,
+		overArtwork: boolean,
+	): SRGBA8 | undefined {
 		if (mousePosition === undefined || image === undefined) {
 			cursorEyedropper = false;
 			return undefined;
@@ -254,7 +260,8 @@
 		const hex = [centerPixel.r, centerPixel.g, centerPixel.b].map((x) => x.toString(16).padStart(2, "0")).join("");
 		const sRgba8: SRGBA8 = { red: centerPixel.r, green: centerPixel.g, blue: centerPixel.b, alpha: 255 };
 
-		cursorEyedropperPreviewColorChoice = "#" + hex;
+		// There's nothing to pick where there's no artwork
+		cursorEyedropperPreviewColorChoice = overArtwork ? "#" + hex : "transparent";
 		cursorEyedropperPreviewColorPrimary = colorPrimary;
 		cursorEyedropperPreviewColorSecondary = colorSecondary;
 		cursorEyedropperPreviewImageData = preview;
@@ -486,9 +493,9 @@
 		subscriptions.subscribeFrontendMessage("UpdateEyedropperSamplingState", async (data) => {
 			await tick();
 
-			const { image, mousePosition, primaryColor, secondaryColor, setColorChoice } = data;
+			const { image, mousePosition, primaryColor, secondaryColor, overArtwork, setColorChoice } = data;
 			const imageData = image !== undefined ? new ImageData(new Uint8ClampedArray(image.data), image.width, image.height) : undefined;
-			const sRgba8 = updateEyedropperSamplingState(imageData, mousePosition, primaryColor, secondaryColor);
+			const sRgba8 = updateEyedropperSamplingState(imageData, mousePosition, primaryColor, secondaryColor, overArtwork);
 
 			if (setColorChoice && sRgba8) {
 				if (setColorChoice === "Primary") editor.updatePrimaryColor(sRgba8);

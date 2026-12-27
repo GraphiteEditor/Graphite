@@ -1,10 +1,11 @@
-use crate::messages::frontend::utility_types::{ExportBounds, FileType, RenderStatus};
+use crate::messages::frontend::utility_types::{ExportBounds, EyedropperPreviewImage, FileType, RenderStatus};
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::document::node_graph::utility_types::{IncompleteCause, NodeEvaluationError};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::layers_in_view::LayersInView;
 use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, NodeNetworkInterface, RootNode};
 use crate::messages::prelude::*;
+use crate::messages::tool::tool_messages::eyedropper_tool::PrimarySecondary;
 use glam::{DAffine2, DVec2, UVec2};
 use graph_craft::application_io::resource::ResourceRegistry;
 use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
@@ -18,7 +19,6 @@ use graphene_std::application_io::{ExportFormat, RenderConfig, TimingInformation
 use graphene_std::bounds::RenderBoundingBox;
 use graphene_std::list::{Item, List};
 use graphene_std::math::quad::Quad;
-use graphene_std::raster::Image;
 use graphene_std::registry::NODE_METADATA;
 use graphene_std::renderer::{RenderMetadata, graphic_list_bounding_box};
 use graphene_std::transform::Footprint;
@@ -120,7 +120,13 @@ pub struct CompilationResponse {
 pub enum NodeGraphUpdate {
 	ExecutionResponse(Box<ExecutionResponse>),
 	CompilationResponse(CompilationResponse),
-	EyedropperPreview(Image),
+	/// The viewport artwork's pixels around the one the Eyedropper tool sampled, with the working color to set from it, if any.
+	ArtworkSample {
+		image: EyedropperPreviewImage,
+		/// Whether there's artwork at the sampled pixel, rather than only the canvas or checkerboard behind it.
+		over_artwork: bool,
+		set_color_choice: Option<PrimarySecondary>,
+	},
 	Thumbnails {
 		responses: VecDeque<FrontendMessage>,
 		document_id: DocumentId,
@@ -313,6 +319,13 @@ impl NodeGraphExecutor {
 		}
 	}
 
+	/// Asks for some of the viewport's artwork for the Eyedropper tool, or with `None` stops previewing it.
+	pub fn submit_artwork_sample(&self, sample: Option<ArtworkSample>) {
+		if let Err(error) = self.sender.send(GraphRuntimeRequest::SampleArtwork(sample)) {
+			log::error!("Failed to request a sample of the artwork: {error}");
+		}
+	}
+
 	pub fn submit_inspect_context_overrides(&mut self, overrides: ContextOverrides) {
 		self.inspect_context_overrides = overrides;
 		let Some(observation) = self.data_panel_observation() else { return };
@@ -472,7 +485,6 @@ impl NodeGraphExecutor {
 			export_format: graphene_std::application_io::ExportFormat::Raster,
 			render_mode: document.render_mode,
 			for_export: false,
-			for_eyedropper: false,
 			text_as_outlines: false,
 			metadata: None,
 		};
@@ -508,57 +520,6 @@ impl NodeGraphExecutor {
 	) -> Result<Message, String> {
 		self.update_node_graph(document, document_id, node_to_inspect, ignore_hash)?;
 		self.submit_current_node_graph_evaluation(document, document_id, viewport_resolution, viewport_scale, time, pointer, graph_ui_config)
-	}
-
-	#[allow(clippy::too_many_arguments)]
-	pub(crate) fn submit_eyedropper_preview(
-		&mut self,
-		document: &DocumentMessageHandler,
-		document_id: DocumentId,
-		transform: DAffine2,
-		pointer: DVec2,
-		viewport_resolution: UVec2,
-		viewport_scale: f64,
-		time: TimingInformation,
-	) -> Result<Message, String> {
-		let viewport = Footprint {
-			transform,
-			resolution: viewport_resolution,
-			..Default::default()
-		};
-
-		// SVG Preview's artwork is drawn by the browser, so the Eyedropper samples a Vello render, which looks nearly the same
-		let render_mode = match document.render_mode {
-			graphene_std::vector::style::RenderMode::SvgPreview => graphene_std::vector::style::RenderMode::Normal,
-			other => other,
-		};
-
-		let render_config = RenderConfig {
-			viewport,
-			scale: viewport_scale,
-			time,
-			pointer,
-			export_format: graphene_std::application_io::ExportFormat::Raster,
-			render_mode,
-			for_export: false,
-			for_eyedropper: true,
-			text_as_outlines: false,
-			metadata: None,
-		};
-
-		// Execute the node graph
-		let execution_id = self.queue_execution(render_config, None);
-
-		self.futures.push_back((
-			execution_id,
-			ExecutionContext {
-				document_id,
-				document_to_viewport: viewport.transform,
-				measure_fill: None,
-			},
-		));
-
-		Ok(DeferMessage::SetGraphSubmissionIndex { execution_id }.into())
 	}
 
 	/// Exports the document, sized to fit what it shows at the moment being exported.
@@ -638,7 +599,6 @@ impl NodeGraphExecutor {
 			export_format,
 			render_mode: graphene_std::vector::style::RenderMode::Normal,
 			for_export: true,
-			for_eyedropper: false,
 			text_as_outlines: export_config.text_as_outlines,
 			metadata: Some(graphene_std::application_io::ExportMetadata {
 				title: export_config.name.clone(),
@@ -896,10 +856,17 @@ impl NodeGraphExecutor {
 						responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
 					}
 				}
-				NodeGraphUpdate::EyedropperPreview(raster) => {
-					let (data, width, height) = raster.to_flat_u8();
-					responses.add(EyedropperToolMessage::PreviewImage { data, width, height });
-				}
+				NodeGraphUpdate::ArtworkSample {
+					image: EyedropperPreviewImage { data, width, height },
+					over_artwork,
+					set_color_choice,
+				} => responses.add(EyedropperToolMessage::PreviewImage {
+					data: data.into_vec(),
+					width,
+					height,
+					over_artwork,
+					set_color_choice,
+				}),
 				NodeGraphUpdate::Observations(mut observations) => {
 					if let Some(inspect_result) = observations.remove(&ObservationKey::DataPanel)
 						&& inspect_result.node_path == self.previous_node_to_inspect
@@ -1063,7 +1030,6 @@ impl NodeGraphExecutor {
 			export_format: ExportFormat::Svg,
 			render_mode: document.render_mode,
 			for_export: false,
-			for_eyedropper: false,
 			text_as_outlines: false,
 			metadata: None,
 		};

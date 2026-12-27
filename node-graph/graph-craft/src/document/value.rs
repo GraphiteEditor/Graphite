@@ -968,6 +968,9 @@ impl UpcastNode {
 pub struct RenderOutput {
 	pub data: RenderOutputType,
 	pub metadata: RenderMetadata,
+	/// The texture as it was ahead of a background being put behind it, which tells where there's artwork.
+	#[serde(skip)]
+	pub without_background: Option<graphene_application_io::Texture>,
 }
 
 #[derive(Debug, Clone, PartialEq, dyn_any::DynAny, serde::Serialize, serde::Deserialize)]
@@ -978,7 +981,7 @@ pub enum RenderOutputType {
 	Buffer { data: Vec<u8>, width: u32, height: u32 },
 	Svg {
 		svg: String,
-		/// The images the SVG draws to canvases, by the canvas ID their placeholders name.
+		/// The images the SVG references rather than embeds, by the ID each `href` names.
 		image_data: Vec<(u64, CanvasImage)>,
 	},
 	/// A PDF document's file contents.

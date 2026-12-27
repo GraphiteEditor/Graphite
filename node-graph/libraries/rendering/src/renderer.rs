@@ -700,7 +700,7 @@ impl ItemCompositing<'_> {
 				false => (EffectLayers::plan(&run, BlendMode::Normal, run_fill, false), 1.),
 			};
 
-			// The screen pixels a length in the filter's user space spans, by the canvas images' scale
+			// The screen pixels a length in the filter's user space spans, by the referenced images' scale
 			let space_to_document = if transformed { render.transform * *space } else { render.transform };
 			let pixels_per_length = render_params.canvas_image_scale * space_to_document.matrix2.determinant().abs().sqrt();
 
@@ -2772,7 +2772,7 @@ pub struct SvgRender {
 	pub svg_defs: String,
 	/// Maps the user space of the content being rendered into the document's space.
 	pub transform: DAffine2,
-	/// The images drawn to canvases rather than embedded, by the canvas ID their placeholders name.
+	/// The images referenced rather than embedded, by the ID each `href` names.
 	pub image_data: HashMap<u64, CanvasImage>,
 	/// The maps of effects' coverages the filters take, for the GPU to render.
 	pub effect_maps: Vec<EffectMap>,
@@ -2983,8 +2983,8 @@ pub struct RenderParams {
 	pub artboard_background: Option<Color>,
 	/// Viewport zoom level (document-space scale). Used to compute constant viewport-pixel stroke widths in Outline mode.
 	pub viewport_zoom: Option<f64>,
-	/// Screen pixels per document unit for sizing the images drawn to canvases, rounded up to a power of two so the render reruns only when it doubles or halves.
-	/// Zero sends them at full resolution.
+	/// Screen pixels per document unit for sizing the images referenced by ID, rounded up to a power of two so the render reruns only when it doubles or halves.
+	/// Zero keeps them at full resolution.
 	pub canvas_image_scale: f64,
 	/// Images are named by their ID in `image_data` instead of embedded, for a renderer that resolves them itself, as SVG Preview's resvg does.
 	pub references_images: bool,
@@ -5793,13 +5793,13 @@ fn extend_free_point_targets<'a>(vector: &'a Vector, geometry_paths: &List<Path>
 	})
 }
 
-/// The most times an image drawn to a canvas is halved, which is when 4096 of its pixels fit on one screen pixel.
+/// The most times a referenced image is halved, which is when 4096 of its pixels fit on one screen pixel.
 const MAX_CANVAS_HALVINGS: u32 = 12;
 
 /// The most pixels an image may have for its adjustments to be carried out on a copy of its texture, past which an effects group carries them out at the render's resolution.
 const MAX_ADJUSTED_TEXTURE_PIXELS: u64 = 4096 * 4096;
 
-/// An image the frontend draws to a canvas rather than an SVG embedding it, at a resolution to suit how large it appears.
+/// An image an SVG references by its ID rather than embedding it, at a resolution to suit how large it appears.
 #[derive(Clone, Debug, PartialEq, CacheHash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CanvasImage {
@@ -5808,7 +5808,7 @@ pub struct CanvasImage {
 	pub halvings: u32,
 }
 
-/// Names the canvas for one resolution of an image's pixels, staying the same while the pixels do.
+/// Identifies one resolution of an image's pixels, staying the same while the pixels do.
 fn canvas_image_id(buffer_id: u64, halvings: u32) -> u64 {
 	(buffer_id << 4) | halvings as u64
 }
@@ -5818,7 +5818,7 @@ pub const IMAGE_REFERENCE_PREFIX: &str = "image-";
 
 /// Adds the image to `image_data` at a resolution suiting `canvas_image_scale`, returning its ID.
 fn add_canvas_image(image: &Image, transform: DAffine2, render: &mut SvgRender, render_params: &RenderParams) -> u64 {
-	// An image drawn smaller than its pixels is sent at a resolution halved enough times to still cover each screen pixel
+	// An image drawn smaller than its pixels is given at a resolution halved enough times to still cover each screen pixel
 	let document_to_screen = DAffine2::from_scale(DVec2::splat(render_params.canvas_image_scale));
 	let image_to_screen = document_to_screen * render.transform * transform * DAffine2::from_scale(1. / DVec2::new(image.width as f64, image.height as f64));
 	let (largest_scale, _) = singular_values(image_to_screen);
@@ -10592,12 +10592,12 @@ mod tests {
 			render.image_data
 		};
 
-		// The canvas shows gray pixels, and a second render reuses them rather than sending another image
+		// The referenced image has gray pixels, and a second render references the same one rather than another
 		let first = render_canvas_images();
-		let [canvas] = first.values().collect::<Vec<_>>()[..] else {
-			panic!("expected one canvas, got {}", first.len())
+		let [canvas_image] = first.values().collect::<Vec<_>>()[..] else {
+			panic!("expected one image, got {}", first.len())
 		};
-		let [red, green, blue, _] = canvas.raster.data[0].to_gamma_srgb_channels();
+		let [red, green, blue, _] = canvas_image.raster.data[0].to_gamma_srgb_channels();
 		assert!((red - green).abs() < 1e-3 && (green - blue).abs() < 1e-3, "expected gray, got {:?}", [red, green, blue]);
 		assert_eq!(render_canvas_images().keys().collect::<Vec<_>>(), first.keys().collect::<Vec<_>>());
 	}

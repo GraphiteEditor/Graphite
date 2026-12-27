@@ -262,6 +262,9 @@ pub enum FrontendMessage {
 		primary_color: String,
 		#[serde(rename = "secondaryColor")]
 		secondary_color: String,
+		/// Whether there's artwork under the pointer to pick the color of.
+		#[serde(rename = "overArtwork")]
+		over_artwork: bool,
 		#[serde(rename = "setColorChoice")]
 		set_color_choice: Option<PrimarySecondary>,
 	},
@@ -319,7 +322,7 @@ pub enum FrontendMessage {
 		scale: f64,
 	},
 
-	/// Wakes the desktop's graph runtime so it draws the new overlays.
+	/// Wakes the desktop's graph runtime so it draws the new overlays or samples the artwork.
 	#[cfg(not(target_family = "wasm"))]
 	WakeNodeRuntime,
 

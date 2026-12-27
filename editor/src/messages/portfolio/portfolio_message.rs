@@ -6,6 +6,7 @@ use super::sync::SyncMessage;
 use crate::messages::frontend::utility_types::{ExportBounds, FileType, PersistedState};
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 use crate::messages::prelude::*;
+use crate::node_graph_executor::ArtworkSample;
 use document_container::AnyContainer;
 use std::path::PathBuf;
 
@@ -228,7 +229,10 @@ pub enum PortfolioMessage {
 		document_id: DocumentId,
 		ignore_hash: bool,
 	},
-	SubmitEyedropperPreviewRender,
+	/// Samples the viewport's artwork for the Eyedropper tool, or with `None` stops previewing it.
+	SampleArtwork {
+		sample: Option<ArtworkSample>,
+	},
 	SubmitThumbnailsInView,
 	SubmitClipboardSvg {
 		id: u64,

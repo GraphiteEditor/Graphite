@@ -132,6 +132,7 @@ fn rendered(rendered: Poll<TaggedValue>) -> Option<Rendered> {
 	let Poll::Final(TaggedValue::RenderOutput(RenderOutput {
 		data: RenderOutputType::Svg { svg, .. },
 		metadata,
+		..
 	})) = rendered
 	else {
 		return None;

@@ -200,7 +200,13 @@ fn render(
 		_ => unreachable!("Render node did not receive its requested data type"),
 	};
 
-	data.map(|data| Item::new_from_element(RenderOutput { data, metadata }))
+	data.map(|data| {
+		Item::new_from_element(RenderOutput {
+			data,
+			metadata,
+			without_background: None,
+		})
+	})
 }
 
 #[node_macro::node(transient)]

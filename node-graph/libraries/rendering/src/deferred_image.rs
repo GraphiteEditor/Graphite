@@ -296,7 +296,7 @@ pub struct DeferredImageLayout {
 pub(crate) const DEFERRED_IMAGE_OPENING: &str = "<!--deferred-image-";
 pub(crate) const DEFERRED_IMAGE_CLOSING: &str = "<!--/deferred-image-";
 
-/// The starts of the markers around a copy of that markup in a Blend If mask, followed by its ID, a hyphen and the key color's hex (for the opening), and `-->`.
+/// The starts of the markers around a copy of that markup in a mask, which its ID and `-->` follow.
 pub(crate) const DEFERRED_COVER_OPENING: &str = "<!--deferred-cover-";
 pub(crate) const DEFERRED_COVER_CLOSING: &str = "<!--/deferred-cover-";
 

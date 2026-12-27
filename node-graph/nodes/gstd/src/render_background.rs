@@ -25,11 +25,11 @@ fn render_background(
 		return Ok(data);
 	}
 
-	let RenderOutput { data: foreground_data, metadata } = data.into_element();
+	let RenderOutput { data: foreground_data, metadata, .. } = data.into_element();
 	let mut render_params = render_params.clone();
 	render_params.footprint = *footprint;
 
-	let data = match foreground_data {
+	let (data, without_background) = match foreground_data {
 		RenderOutputType::Texture(foreground_texture) => {
 			let doc_to_screen = render_params.footprint.transform.as_affine2();
 			let blended = pipeline
@@ -43,14 +43,14 @@ fn render_background(
 				})
 				.map_err(NodeError::from)?;
 
-			RenderOutputType::Texture(blended)
+			(RenderOutputType::Texture(blended), Some(foreground_texture))
 		}
 		// TODO(Timon): Remove once the gradient migration is gone
-		svg @ RenderOutputType::Svg { .. } => svg,
+		svg @ RenderOutputType::Svg { .. } => (svg, None),
 		_ => unreachable!("Render background node received unsupported render output type"),
 	};
 
-	Ok(Item::new_from_element(RenderOutput { data, metadata }))
+	Ok(Item::new_from_element(RenderOutput { data, metadata, without_background }))
 }
 
 #[node_macro::node(transient, inject_scope)]
