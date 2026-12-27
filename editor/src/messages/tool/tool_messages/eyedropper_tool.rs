@@ -32,7 +32,7 @@ pub enum EyedropperToolMessage {
 		data: Vec<u8>,
 		width: u32,
 		height: u32,
-		over_artwork: bool,
+		color: Option<SRGBA8>,
 		set_color_choice: Option<PrimarySecondary>,
 	},
 }
@@ -79,25 +79,23 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Eyed
 			data,
 			width,
 			height,
-			over_artwork,
+			color,
 			set_color_choice,
 		}) = message
 		{
+			if let Some(choice) = set_color_choice {
+				if let Some(color) = color {
+					let primary = choice == PrimarySecondary::Primary;
+					responses.add(ToolMessage::SelectWorkingColor { color: color.into(), primary });
+				}
+				return;
+			}
+
 			// A preview can arrive after the sampling it was for has ended
-			if !self.data.preview && set_color_choice.is_none() {
-				return;
-			}
-			// Only the canvas or checkerboard is there, which isn't a color to pick
-			if set_color_choice.is_some() && !over_artwork {
-				return;
-			}
-
-			let image = EyedropperPreviewImage { data: data.into(), width, height };
-			let pointer = self.data.pointer_in_viewport(context.viewport);
-			show_cursor_preview(responses, image, over_artwork, pointer, context.global_tool_data, set_color_choice);
-
-			if !self.data.preview {
-				disable_cursor_preview(responses, &mut self.data);
+			if self.data.preview {
+				let image = EyedropperPreviewImage { data: data.into(), width, height };
+				let pointer = self.data.pointer_in_viewport(context.viewport);
+				show_cursor_preview(responses, image, color, pointer, context.global_tool_data);
 			}
 			return;
 		}
@@ -260,8 +258,7 @@ fn disable_cursor_preview(responses: &mut VecDeque<Message>, tool_data: &mut Eye
 		mouse_position: None,
 		primary_color: "".into(),
 		secondary_color: "".into(),
-		over_artwork: false,
-		set_color_choice: None,
+		color_choice: "".into(),
 	});
 }
 
@@ -285,38 +282,30 @@ fn pixel_under_pointer(position: DVec2, viewport: &ViewportMessageHandler) -> UV
 	(position * viewport.scale() + ROUNDING).floor().clamp(DVec2::ZERO, last_pixel).as_uvec2()
 }
 
-fn show_cursor_preview(
-	responses: &mut VecDeque<Message>,
-	image: EyedropperPreviewImage,
-	over_artwork: bool,
-	pointer: DVec2,
-	global_tool_data: &DocumentToolData,
-	set_color_choice: Option<PrimarySecondary>,
-) {
+fn show_cursor_preview(responses: &mut VecDeque<Message>, image: EyedropperPreviewImage, color: Option<SRGBA8>, pointer: DVec2, global_tool_data: &DocumentToolData) {
 	responses.add(FrontendMessage::UpdateEyedropperSamplingState {
 		image: Some(image),
 		mouse_position: Some(pointer.into()),
 		primary_color: SRGBA8::from(global_tool_data.primary_color).to_css_hex(),
 		secondary_color: SRGBA8::from(global_tool_data.secondary_color).to_css_hex(),
-		over_artwork,
-		set_color_choice,
+		color_choice: color.unwrap_or(SRGBA8::TRANSPARENT).to_css_hex(),
 	});
 }
 
 #[cfg(test)]
 mod test_eyedropper {
-	use super::{PrimarySecondary, pixel_under_pointer};
+	use super::pixel_under_pointer;
 	use crate::messages::frontend::utility_types::EyedropperPreviewImage;
 	use crate::messages::input_mapper::utility_types::pointer::EditorPointerState;
 	use crate::test_utils::QueuedSpawner;
 	pub use crate::test_utils::test_prelude::*;
 	use document_container::store::MemoryStore;
+	use graphene_std::color::SRGBA8;
 	use graphene_std::vector::style::RenderMode;
 	use std::sync::Arc;
 	use std::time::{Duration, Instant};
 
 	const BLUE: [u8; 4] = [0, 0, 255, 255];
-	const RED: [u8; 4] = [255, 0, 0, 255];
 	const TRANSPARENT: [u8; 4] = [0; 4];
 
 	/// Whether the color is one of the checkerboard's, which shows wherever there's no artwork.
@@ -324,8 +313,19 @@ mod test_eyedropper {
 		[[255; 4], [204, 204, 204, 255]].contains(&color)
 	}
 
-	/// A sampled image, with the working color it sets.
-	type Sample = (EyedropperPreviewImage, Option<PrimarySecondary>);
+	/// The working colors from before any is picked.
+	const UNPICKED: SRGBA8 = SRGBA8::new(1, 2, 3, 255);
+
+	/// The primary and secondary working colors.
+	fn working_colors(editor: &EditorTestUtils) -> [SRGBA8; 2] {
+		let colors = &editor.editor.dispatcher.message_handlers.tool_message_handler.tool_state.document_tool_data;
+		[colors.primary_color, colors.secondary_color].map(SRGBA8::from)
+	}
+
+	async fn reset_working_colors(editor: &mut EditorTestUtils) {
+		editor.select_primary_color(UNPICKED.into()).await;
+		editor.select_secondary_color(UNPICKED.into()).await;
+	}
 
 	/// The Eyedropper tool over a viewport of 100 by 100 logical pixels, `scale` physical pixels each, showing a blue rectangle from (20, 20) to (60, 60).
 	/// Pixel Preview is zoomed in, which it needs to show the document's pixels.
@@ -350,6 +350,7 @@ mod test_eyedropper {
 		editor.select_primary_color(blue).await;
 		editor.select_secondary_color(blue).await;
 		editor.draw_rect(20., 20., 60., 60.).await;
+		reset_working_colors(&mut editor).await;
 		editor.select_tool(ToolType::Eyedropper).await;
 
 		render_viewport(&mut editor, &spawner).await;
@@ -357,7 +358,7 @@ mod test_eyedropper {
 	}
 
 	/// Renders the viewport at its physical size until no more renders are asked for, giving back the samples read back along the way.
-	async fn render_viewport(editor: &mut EditorTestUtils, spawner: &QueuedSpawner) -> Vec<Sample> {
+	async fn render_viewport(editor: &mut EditorTestUtils, spawner: &QueuedSpawner) -> Vec<EyedropperPreviewImage> {
 		const MAX_RENDERS: usize = 16;
 
 		let mut samples = Vec::new();
@@ -374,7 +375,7 @@ mod test_eyedropper {
 
 	/// Runs the runtime and the tasks it spawns until every requested sample is read back, giving them back.
 	/// Other tasks can stay pending, like the one waiting for as long as the window is open to hear from other windows.
-	async fn finish_sampling(editor: &mut EditorTestUtils, spawner: &QueuedSpawner) -> Vec<Sample> {
+	async fn finish_sampling(editor: &mut EditorTestUtils, spawner: &QueuedSpawner) -> Vec<EyedropperPreviewImage> {
 		const TIME_LIMIT: Duration = Duration::from_secs(20);
 		let start = Instant::now();
 
@@ -398,7 +399,7 @@ mod test_eyedropper {
 		messages
 			.into_iter()
 			.filter_map(|message| match message {
-				FrontendMessage::UpdateEyedropperSamplingState { image, set_color_choice, .. } => Some((image?, set_color_choice)),
+				FrontendMessage::UpdateEyedropperSamplingState { image, .. } => image,
 				_ => None,
 			})
 			.collect()
@@ -456,7 +457,7 @@ mod test_eyedropper {
 		editor.dispatch(EyedropperToolMessage::Abort);
 		release(editor, x, y, ModifierKeys::empty());
 
-		let [(image, None)] = &samples[..] else { panic!("expected one preview, got {}", samples.len()) };
+		let [image] = &samples[..] else { panic!("expected one preview, got {}", samples.len()) };
 		image.clone()
 	}
 
@@ -511,36 +512,67 @@ mod test_eyedropper {
 		release(&mut editor, 80., 80., ModifierKeys::SHIFT);
 		press(&mut editor, 40., 40., ModifierKeys::empty());
 
-		let picks: Vec<_> = finish_sampling(&mut editor, &spawner)
-			.await
-			.iter()
-			.filter_map(|(image, choice)| Some((center(image), (*choice)?)))
-			.collect();
-		let [(first, PrimarySecondary::Primary), (second, PrimarySecondary::Secondary)] = picks[..] else {
-			panic!("expected two picks, got {picks:?}")
-		};
-		assert_eq!([first, second], [BLUE, RED]);
+		finish_sampling(&mut editor, &spawner).await;
+		assert_eq!(working_colors(&editor), [SRGBA8::new(0, 0, 255, 255), SRGBA8::new(255, 0, 0, 255)]);
+	}
+
+	/// The color picked at each position, or `None` where a click does nothing.
+	async fn picked_at<const N: usize>(editor: &mut EditorTestUtils, spawner: &QueuedSpawner, positions: [f64; N]) -> [Option<SRGBA8>; N] {
+		let mut picked = [None; N];
+		for (picked, position) in picked.iter_mut().zip(positions) {
+			reset_working_colors(editor).await;
+			press(editor, position, position, ModifierKeys::empty());
+			release(editor, position, position, ModifierKeys::empty());
+			finish_sampling(editor, spawner).await;
+
+			let [primary, secondary] = working_colors(editor);
+			assert_eq!(secondary, UNPICKED);
+			*picked = (primary != UNPICKED).then_some(primary);
+		}
+		picked
 	}
 
 	#[tokio::test]
-	async fn only_artwork_and_an_artboards_background_have_a_color_to_pick() {
-		for on_artboard in [false, true] {
-			let (mut editor, spawner) = eyedropper_over_rectangle(1., RenderMode::Normal).await;
-			if on_artboard {
-				editor.drag_tool(ToolType::Artboard, 10., 10., 80., 80., ModifierKeys::empty()).await;
-				editor.select_tool(ToolType::Eyedropper).await;
-				render_viewport(&mut editor, &spawner).await;
-			}
+	async fn transparency_is_picked_everywhere_but_around_artboards() {
+		let (mut editor, spawner) = eyedropper_over_rectangle(1., RenderMode::Normal).await;
+		let blue = Some(SRGBA8::new(0, 0, 255, 255));
+		assert_eq!(picked_at(&mut editor, &spawner, [40., 80.]).await, [blue, Some(SRGBA8::TRANSPARENT)], "without artboards");
 
-			// The rectangle, then around it within the artboard, then past the artboard
-			for (position, has_color) in [(40., true), (70., on_artboard), (90., false)] {
-				press(&mut editor, position, position, ModifierKeys::empty());
-				finish_sampling(&mut editor, &spawner).await;
-				release(&mut editor, position, position, ModifierKeys::empty());
-				let picks = finish_sampling(&mut editor, &spawner).await;
-				assert_eq!(picks.iter().any(|(_, choice)| choice.is_some()), has_color, "at {position}, on an artboard: {on_artboard}");
-			}
+		// The artboard spans from (10, 10) to (80, 80)
+		for background in [Color::TRANSPARENT, Color::WHITE] {
+			let (mut editor, spawner) = eyedropper_over_rectangle(1., RenderMode::Normal).await;
+			let document_to_viewport = editor.active_document().metadata().document_to_viewport;
+			editor
+				.handle_message(GraphOperationMessage::NewArtboard {
+					id: NodeId::new(),
+					location: document_to_viewport.inverse().transform_point2(DVec2::splat(10.)),
+					dimensions: DVec2::splat(70.),
+					background,
+					clip: false,
+				})
+				.await;
+			editor.select_tool(ToolType::Eyedropper).await;
+			render_viewport(&mut editor, &spawner).await;
+			assert_eq!(picked_at(&mut editor, &spawner, [70., 90.]).await, [Some(background.into()), None], "on a {background:?} artboard");
 		}
+	}
+
+	#[tokio::test]
+	async fn partly_transparent_artwork_is_picked_with_its_own_color_and_transparency() {
+		let (mut editor, spawner) = eyedropper_over_rectangle(1., RenderMode::Normal).await;
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		let faint_red = SRGBA8::new(255, 0, 0, 64);
+		editor.select_primary_color(faint_red.into()).await;
+		editor.select_secondary_color(faint_red.into()).await;
+		editor.draw_rect(70., 70., 90., 90.).await;
+		editor.select_tool(ToolType::Eyedropper).await;
+		render_viewport(&mut editor, &spawner).await;
+
+		// Drawing with so little alpha rounds the color a little
+		let [Some(picked)] = picked_at(&mut editor, &spawner, [80.]).await else {
+			panic!("no color was picked")
+		};
+		assert!(picked.red > 250 && picked.green < 5 && picked.blue < 5 && picked.alpha.abs_diff(64) <= 1, "{picked:?}");
 	}
 
 	#[tokio::test]
@@ -606,7 +638,7 @@ mod test_eyedropper {
 			assert_eq!(spawner.pending(), pending, "only one readback is in flight");
 		}
 		let previews = finish_sampling(&mut editor, &spawner).await;
-		let previewed: Vec<_> = previews.iter().map(|(image, _)| center(image)).collect();
+		let previewed: Vec<_> = previews.iter().map(center).collect();
 		assert!(is_checkerboard(previewed[0]) && previewed[1..] == [BLUE], "the first position, then the latest: {previewed:?}");
 
 		// Released over the rectangle while a sample of the empty canvas is still being read back
@@ -615,11 +647,8 @@ mod test_eyedropper {
 		editor.runtime.run().await;
 		release(&mut editor, 40., 40., ModifierKeys::empty());
 
-		let samples = finish_sampling(&mut editor, &spawner).await;
-		let [(image, Some(PrimarySecondary::Primary))] = &samples[..] else {
-			panic!("expected only the pick, got {}", samples.len())
-		};
-		assert_eq!(center(image), BLUE);
+		assert!(finish_sampling(&mut editor, &spawner).await.is_empty(), "nothing is previewed after the release");
+		assert_eq!(working_colors(&editor), [SRGBA8::new(0, 0, 255, 255), UNPICKED]);
 	}
 
 	#[tokio::test]
@@ -634,12 +663,8 @@ mod test_eyedropper {
 
 		// The rectangle leaves the released position before the first readback finishes
 		editor.dispatch(NavigationMessage::CanvasPan { delta: DVec2::splat(50.) });
-		let samples = render_viewport(&mut editor, &spawner).await;
-
-		let [(image, Some(PrimarySecondary::Primary))] = &samples[..] else {
-			panic!("expected only the pick, got {}", samples.len())
-		};
-		assert_eq!(center(image), BLUE);
+		assert!(render_viewport(&mut editor, &spawner).await.is_empty(), "nothing is previewed after the release");
+		assert_eq!(working_colors(&editor), [SRGBA8::new(0, 0, 255, 255), UNPICKED]);
 	}
 
 	#[tokio::test]
@@ -650,11 +675,8 @@ mod test_eyedropper {
 		release(&mut editor, 40., 40., ModifierKeys::empty());
 		editor.dispatch(ToolMessage::ActivateToolSelect);
 
-		let samples = finish_sampling(&mut editor, &spawner).await;
-		let [(image, Some(PrimarySecondary::Primary))] = &samples[..] else {
-			panic!("expected only the pick, got {}", samples.len())
-		};
-		assert_eq!(center(image), BLUE);
+		assert!(finish_sampling(&mut editor, &spawner).await.is_empty(), "nothing is previewed after the release");
+		assert_eq!(working_colors(&editor), [SRGBA8::new(0, 0, 255, 255), UNPICKED]);
 	}
 
 	#[tokio::test]
@@ -666,7 +688,7 @@ mod test_eyedropper {
 
 		editor.dispatch(NavigationMessage::CanvasPan { delta: DVec2::splat(50.) });
 		let samples = render_viewport(&mut editor, &spawner).await;
-		assert!(samples.last().is_some_and(|(image, _)| is_checkerboard(center(image))));
+		assert!(samples.last().is_some_and(|image| is_checkerboard(center(image))));
 
 		release(&mut editor, 40., 40., ModifierKeys::empty());
 		finish_sampling(&mut editor, &spawner).await;
@@ -690,7 +712,7 @@ mod test_eyedropper {
 			inset: (30., 0.),
 		});
 		let samples = render_viewport(&mut editor, &spawner).await;
-		assert_eq!(samples.last().map(|(image, _)| center(image)), Some(BLUE));
+		assert_eq!(samples.last().map(center), Some(BLUE));
 	}
 
 	#[tokio::test]

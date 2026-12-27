@@ -227,16 +227,10 @@
 		});
 	}
 
-	export function updateEyedropperSamplingState(
-		image: ImageData | undefined,
-		mousePosition: [number, number] | undefined,
-		colorPrimary: string,
-		colorSecondary: string,
-		overArtwork: boolean,
-	): SRGBA8 | undefined {
+	export function updateEyedropperSamplingState(image: ImageData | undefined, mousePosition: [number, number] | undefined, colorPrimary: string, colorSecondary: string, colorChoice: string) {
 		if (mousePosition === undefined || image === undefined) {
 			cursorEyedropper = false;
-			return undefined;
+			return;
 		}
 		cursorEyedropper = true;
 
@@ -244,29 +238,11 @@
 		cursorTop = mousePosition[1];
 
 		outsideArtboardsBackground ||= sRgba8FromCSS(getComputedStyle(window.document.documentElement).getPropertyValue("--color-2-mildblack"));
-		const preview = outsideArtboardsBackground ? withBackgroundColor(image, outsideArtboardsBackground) : image;
 
-		const centerPixel = (() => {
-			const { width, height, data } = preview;
-			const x = Math.floor(width / 2);
-			const y = Math.floor(height / 2);
-			const index = (y * width + x) * 4;
-			return {
-				r: data[index],
-				g: data[index + 1],
-				b: data[index + 2],
-			};
-		})();
-		const hex = [centerPixel.r, centerPixel.g, centerPixel.b].map((x) => x.toString(16).padStart(2, "0")).join("");
-		const sRgba8: SRGBA8 = { red: centerPixel.r, green: centerPixel.g, blue: centerPixel.b, alpha: 255 };
-
-		// There's nothing to pick where there's no artwork
-		cursorEyedropperPreviewColorChoice = overArtwork ? "#" + hex : "transparent";
+		cursorEyedropperPreviewColorChoice = colorChoice;
 		cursorEyedropperPreviewColorPrimary = colorPrimary;
 		cursorEyedropperPreviewColorSecondary = colorSecondary;
-		cursorEyedropperPreviewImageData = preview;
-
-		return sRgba8;
+		cursorEyedropperPreviewImageData = outsideArtboardsBackground ? withBackgroundColor(image, outsideArtboardsBackground) : image;
 	}
 
 	// Puts a color behind an image's transparency, like the canvas a Vello render leaves transparent around artboards
@@ -493,14 +469,9 @@
 		subscriptions.subscribeFrontendMessage("UpdateEyedropperSamplingState", async (data) => {
 			await tick();
 
-			const { image, mousePosition, primaryColor, secondaryColor, overArtwork, setColorChoice } = data;
+			const { image, mousePosition, primaryColor, secondaryColor, colorChoice } = data;
 			const imageData = image !== undefined ? new ImageData(new Uint8ClampedArray(image.data), image.width, image.height) : undefined;
-			const sRgba8 = updateEyedropperSamplingState(imageData, mousePosition, primaryColor, secondaryColor, overArtwork);
-
-			if (setColorChoice && sRgba8) {
-				if (setColorChoice === "Primary") editor.updatePrimaryColor(sRgba8);
-				if (setColorChoice === "Secondary") editor.updateSecondaryColor(sRgba8);
-			}
+			updateEyedropperSamplingState(imageData, mousePosition, primaryColor, secondaryColor, colorChoice);
 		});
 
 		// Gradient stop color picker

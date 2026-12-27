@@ -3,6 +3,7 @@ use crate::messages::frontend::utility_types::EyedropperPreviewImage;
 use crate::messages::tool::tool_messages::eyedropper_tool::PrimarySecondary;
 use glam::{IVec2, UVec2};
 use graphene_std::application_io::Texture;
+use graphene_std::color::SRGBA8;
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
 
@@ -126,6 +127,23 @@ pub(super) fn transparent_preview() -> EyedropperPreviewImage {
 		data: vec![0; (EYEDROPPER_PREVIEW_AREA_RESOLUTION * EYEDROPPER_PREVIEW_AREA_RESOLUTION * 4) as usize].into(),
 		width: EYEDROPPER_PREVIEW_AREA_RESOLUTION,
 		height: EYEDROPPER_PREVIEW_AREA_RESOLUTION,
+	}
+}
+
+pub(super) fn center_pixel(preview: &EyedropperPreviewImage) -> [u8; 4] {
+	let center = (preview.height / 2 * preview.width + preview.width / 2) as usize * 4;
+	preview.data.get(center..).and_then(|pixels| pixels.first_chunk()).copied().unwrap_or_default()
+}
+
+/// The color to pick from a pixel of the artwork alone, given how the viewport displays it.
+/// Transparency displays as a checkerboard, except around artboards where there's no document, so no color either.
+pub(super) fn sampled_color(artwork: [u8; 4], displayed: [u8; 4]) -> Option<SRGBA8> {
+	let [red, green, blue, alpha] = artwork;
+	let [.., displayed_alpha] = displayed;
+	match (alpha, displayed_alpha) {
+		(0, 0) => None,
+		(0, _) => Some(SRGBA8::TRANSPARENT),
+		_ => Some(SRGBA8::new(red, green, blue, alpha)),
 	}
 }
 

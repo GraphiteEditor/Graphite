@@ -17,6 +17,7 @@ use graph_ui::GraphUiConfig;
 use graph_ui::scene::{GraphUiScene, GraphUiSceneEdit};
 use graphene_std::application_io::{ExportFormat, RenderConfig, TimingInformation};
 use graphene_std::bounds::RenderBoundingBox;
+use graphene_std::color::SRGBA8;
 use graphene_std::list::{Item, List};
 use graphene_std::math::quad::Quad;
 use graphene_std::registry::NODE_METADATA;
@@ -123,8 +124,8 @@ pub enum NodeGraphUpdate {
 	/// The viewport artwork's pixels around the one the Eyedropper tool sampled, with the working color to set from it, if any.
 	ArtworkSample {
 		image: EyedropperPreviewImage,
-		/// Whether there's artwork at the sampled pixel, rather than only the canvas or checkerboard behind it.
-		over_artwork: bool,
+		/// The color of the document at the sampled pixel, which can be transparent, or `None` beyond its artboards.
+		color: Option<SRGBA8>,
 		set_color_choice: Option<PrimarySecondary>,
 	},
 	Thumbnails {
@@ -858,13 +859,13 @@ impl NodeGraphExecutor {
 				}
 				NodeGraphUpdate::ArtworkSample {
 					image: EyedropperPreviewImage { data, width, height },
-					over_artwork,
+					color,
 					set_color_choice,
 				} => responses.add(EyedropperToolMessage::PreviewImage {
 					data: data.into_vec(),
 					width,
 					height,
-					over_artwork,
+					color,
 					set_color_choice,
 				}),
 				NodeGraphUpdate::Observations(mut observations) => {

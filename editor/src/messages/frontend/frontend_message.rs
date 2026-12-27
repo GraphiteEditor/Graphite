@@ -13,7 +13,6 @@ use crate::messages::portfolio::document::utility_types::nodes::{LayerPanelEntry
 use crate::messages::portfolio::ingest::utility_types::{DataTransfer, IngestAction};
 use crate::messages::portfolio::utility_types::WorkspacePanelLayout;
 use crate::messages::prelude::*;
-use crate::messages::tool::tool_messages::eyedropper_tool::PrimarySecondary;
 use graph_craft::document::NodeId;
 use graphene_std::color::SRGBA8;
 use graphene_std::vector::style::FillChoice;
@@ -262,11 +261,9 @@ pub enum FrontendMessage {
 		primary_color: String,
 		#[serde(rename = "secondaryColor")]
 		secondary_color: String,
-		/// Whether there's artwork under the pointer to pick the color of.
-		#[serde(rename = "overArtwork")]
-		over_artwork: bool,
-		#[serde(rename = "setColorChoice")]
-		set_color_choice: Option<PrimarySecondary>,
+		/// The color that would be picked from under the pointer, if there is one.
+		#[serde(rename = "colorChoice")]
+		color_choice: String,
 	},
 	UpdateMouseCursor {
 		cursor: MouseCursorIcon,
