@@ -17,8 +17,9 @@
 	import type { TooltipStore } from "/src/stores/tooltip";
 	import type { SubscriptionsRouter } from "/src/subscriptions-router";
 	import { fillChoiceColor, createSRgba8, sRgba8FromCSS } from "/src/utility-functions/colors";
+	import { operatingSystem } from "/src/utility-functions/platform";
 	import { setupViewportResizeObserver, hasFirstArtworkBeenReceived, markFirstArtworkReceived } from "/src/utility-functions/viewports";
-	import type { EditorWrapper, FrontendRuler, MenuDirection, MouseCursorIcon, SRGBA8 } from "/wrapper/pkg/graphite_wasm_wrapper";
+	import type { CursorAppearance, EditorWrapper, FrontendRuler, MenuDirection, SRGBA8 } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	let rulerHorizontal: RulerInput | undefined;
 	let rulerVertical: RulerInput | undefined;
@@ -82,6 +83,7 @@
 
 	// Cursor icon to display while hovering over the canvas
 	let toolCursor = "default";
+	let customCursorImage: { cursor: string; image: HTMLImageElement } | undefined;
 	let openHandCursor = false;
 	$: canvasCursor = openHandCursor ? "grab" : toolCursor;
 
@@ -278,40 +280,29 @@
 	}
 
 	// Update mouse cursor icon
-	export function updateMouseCursor(cursor: MouseCursorIcon) {
-		const mouseCursorIconCSSNames: Record<MouseCursorIcon, string> = {
-			Default: "default",
-			None: "none",
-			ZoomIn: "zoom-in",
-			ZoomOut: "zoom-out",
-			Grabbing: "grabbing",
-			Crosshair: "crosshair",
-			Text: "text",
-			Move: "move",
-			NSResize: "ns-resize",
-			EWResize: "ew-resize",
-			NESWResize: "nesw-resize",
-			NWSEResize: "nwse-resize",
-			Rotate: "custom-rotate",
-		};
-		let cursorString = mouseCursorIconCSSNames[cursor] || "alias";
-
-		// This isn't very clean but it's good enough for now until we need more icons, then we can build something more robust (consider blob URLs)
-		if (cursor === "Rotate") {
-			const svg = `
-				<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" width="20" height="20">
-					<path fill="none" stroke="black" stroke-width="2" d="M10,15.8c-3.2,0-5.8-2.6-5.8-5.8S6.8,4.2,10,4.2c0.999,0,1.999,0.273,2.877,0.771L11.7,7h5.8l-2.9-5l-1.013,1.746C12.5,3.125,11.271,2.8,10,2.8C6,2.8,2.8,6,2.8,10S6,17.2,10,17.2s7.2-3.2,7.2-7.2h-1.4C15.8,13.2,13.2,15.8,10,15.8z" />
-					<path fill="white" d="M10,15.8c-3.2,0-5.8-2.6-5.8-5.8S6.8,4.2,10,4.2c0.999,0,1.999,0.273,2.877,0.771L11.7,7h5.8l-2.9-5l-1.013,1.746C12.5,3.125,11.271,2.8,10,2.8C6,2.8,2.8,6,2.8,10S6,17.2,10,17.2s7.2-3.2,7.2-7.2h-1.4C15.8,13.2,13.2,15.8,10,15.8z" />
-				</svg>
-				`
-				.split("\n")
-				.map((line) => line.trim())
-				.join("");
-
-			cursorString = `url('data:image/svg+xml;utf8,${svg}') 8 8, alias`;
+	export function updateMouseCursor({ drawing, platformCursor }: CursorAppearance) {
+		if (!drawing) {
+			customCursorImage = undefined;
+			toolCursor = platformCursor;
+			return;
 		}
 
-		toolCursor = cursorString;
+		const svg = (operatingSystem() === "Mac" && drawing.svgMac) || drawing.svg;
+		const url = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+		const cursor = `url("${url}") ${drawing.hotspot.join(" ")}, ${platformCursor}`;
+		if (customCursorImage?.cursor === cursor) return;
+
+		// Held onto while it's in use so the browser finds the image already loaded
+		const image = new Image();
+		customCursorImage = { cursor, image };
+
+		// Switched to once it has loaded, since a browser given one that's still loading may not show it until the pointer next moves
+		const show = () => {
+			if (customCursorImage?.image === image) toolCursor = cursor;
+		};
+		image.onload = show;
+		image.onerror = show;
+		image.src = url;
 	}
 
 	function updateViewportInfo() {

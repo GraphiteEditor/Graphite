@@ -136,7 +136,7 @@ impl GizmoHandle {
 		Self {
 			id,
 			position: center,
-			cursor: MouseCursorIcon::EWResize,
+			cursor: MouseCursorIcon::Resize { degrees: 0 },
 			has_room: true,
 			kind: HandleKind::Dial { spokes, shown },
 		}

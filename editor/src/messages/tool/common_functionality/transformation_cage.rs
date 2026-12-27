@@ -333,6 +333,10 @@ impl SelectedEdges {
 /// A turn of the cage under way, with what it snaps by built once as it begins so that an engaged snap holds from move to move.
 #[derive(Clone, Debug)]
 struct Turning {
+	/// The direction the cage faced as the turn began, as [`CageGrab::Turn`] gives it.
+	facing: f64,
+	/// How far it's been turned, in radians as seen in the viewport.
+	angle: f64,
 	features: Vec<FeatureMap>,
 }
 
@@ -355,7 +359,10 @@ struct Skewing {
 pub enum CageGrab {
 	Resize(EdgeBool),
 	Skew(EdgeBool),
-	Turn,
+	Turn {
+		/// The direction from the cage's center out through the handle it's turned by, as degrees clockwise from pointing right in the viewport.
+		facing: f64,
+	},
 }
 
 #[derive(Clone, Debug)]
@@ -421,12 +428,12 @@ impl CageDrag {
 				edges.anchors = anchors.into_iter().map(|anchor| document_to_cage.transform_point2(anchor)).collect();
 				CageGesture::Resize(edges)
 			}
-			CageGrab::Turn => {
+			CageGrab::Turn { facing } => {
 				let mut starts = SnappingBox::new((cage_to_document * Quad::from_box(cage.bounds)).0, grip).points;
 				push_nearest_anchors(&mut starts, document, selected, grip);
 
 				let features = turning_features(&starts, grip, center);
-				CageGesture::Turn(Turning { features })
+				CageGesture::Turn(Turning { facing, angle: 0., features })
 			}
 			CageGrab::Skew(edge) => CageGesture::Skew(Skewing::begin(SelectedEdges::new(edge, cage.bounds, cage_to_document), selected, grip, center, document)),
 		};
@@ -494,6 +501,7 @@ impl CageDrag {
 					warn!("Unable to rotate bounds due to zero offset");
 					return;
 				};
+				turning.angle = angle;
 
 				let turn = DAffine2::from_translation(seen_center) * DAffine2::from_angle(angle) * DAffine2::from_translation(-seen_center);
 				document_to_viewport.inverse() * turn * document_to_viewport
@@ -530,6 +538,13 @@ impl CageDrag {
 	/// Whether everything is as it was, with the pointer just where it took hold.
 	pub fn is_held_still(&self, view: SnapView) -> bool {
 		!self.has_let_go && view.document.metadata().document_to_viewport.inverse().transform_point2(view.input.mouse.position) == self.grip
+	}
+
+	/// The cursor facing out through the handle that the cage is turned by, which other drags leave as it was.
+	pub fn cursor(&self) -> Option<MouseCursorIcon> {
+		let CageGesture::Turn(turning) = &self.gesture else { return None };
+		let degrees = (turning.facing + turning.angle.to_degrees()).round() as i32;
+		Some(MouseCursorIcon::Rotate { degrees })
 	}
 
 	pub fn is_resize(&self) -> bool {
@@ -668,7 +683,7 @@ impl CageGeometry {
 			let skews = self.check_skew_handle(cursor, closest_edge);
 			return Some(if skews { CageGrab::Skew(closest_edge) } else { CageGrab::Resize(edges) });
 		}
-		self.check_rotate(cursor).then_some(CageGrab::Turn)
+		self.rotation_facing(cursor).map(|facing| CageGrab::Turn { facing })
 	}
 
 	/// Whether the position is out past a corner, beyond both of the sides that meet there. A side with no length has only its ends to be past.
@@ -688,8 +703,8 @@ impl CageGeometry {
 				let toward = |negative: bool, positive: bool| if negative { -1. } else { f64::from(positive) };
 				MouseCursorIcon::resize_along(across * toward(left, right) + down * toward(top, bottom))
 			}
-			CageGrab::Skew((top, bottom, ..)) => MouseCursorIcon::resize_along(if top || bottom { across } else { down }),
-			CageGrab::Turn => MouseCursorIcon::Rotate,
+			CageGrab::Skew((top, bottom, ..)) => MouseCursorIcon::shear_along(if top || bottom { across } else { down }),
+			CageGrab::Turn { facing } => MouseCursorIcon::Rotate { degrees: facing.round() as i32 },
 		}
 	}
 
@@ -1133,22 +1148,38 @@ impl CageGeometry {
 		None
 	}
 
-	/// Whether the cursor is by a handle that a turn of the cage would be held by.
-	fn check_rotate(&self, cursor: DVec2) -> bool {
+	/// The direction a turn of the cage from the cursor faces out from the cage's center, through the handle it's near, as degrees clockwise from pointing right in the viewport.
+	/// Measured in the viewport, it follows the canvas however it's tilted or flipped.
+	pub fn rotation_facing(&self, cursor: DVec2) -> Option<f64> {
+		self.handle_facing(self.rotation_handle(cursor)?)
+	}
+
+	/// The handle nearest the cursor that a turn of the cage would be held by, as its place among [`Self::evaluate_transform_handle_positions`].
+	fn rotation_handle(&self, cursor: DVec2) -> Option<usize> {
 		if self.is_contained_in_bounds(cursor) || self.is_bounds_point() {
-			return false;
+			return None;
 		}
 		let [threshold_x, threshold_y] = self.compute_viewport_threshold(BOUNDS_ROTATE_THRESHOLD);
 		let local = self.transform.inverse().transform_point2(cursor);
 		let handles = self.evaluate_transform_handle_positions();
-		let near = |handle: &DVec2| (*handle - local).abs().cmplt(DVec2::new(threshold_x, threshold_y)).all();
+		let near = |&index: &usize| (handles[index] - local).abs().cmplt(DVec2::new(threshold_x, threshold_y)).all();
+		let viewport_distance_squared = |index: usize| self.transform.transform_vector2(handles[index] - local).length_squared();
 
 		// A flat cage is turned only by its ends, the first and last handles
-		if self.is_bounds_flat() {
-			[handles[0], handles[7]].iter().any(near)
-		} else {
-			handles.iter().any(near)
-		}
+		let candidates: &[usize] = if self.is_bounds_flat() { &[0, 7] } else { &[0, 1, 2, 3, 4, 5, 6, 7] };
+		candidates
+			.iter()
+			.copied()
+			.filter(near)
+			.min_by(|&a, &b| viewport_distance_squared(a).total_cmp(&viewport_distance_squared(b)))
+	}
+
+	/// The direction the handle faces out from the cage's center, as degrees clockwise from pointing right in the viewport.
+	fn handle_facing(&self, handle: usize) -> Option<f64> {
+		let handle = *self.evaluate_transform_handle_positions().get(handle)?;
+		let center = (self.bounds[0] + self.bounds[1]) / 2.;
+		let facing = self.transform.transform_point2(handle) - self.transform.transform_point2(center);
+		facing.try_normalize().map(|direction| direction.y.atan2(direction.x).to_degrees())
 	}
 }
 
@@ -1206,6 +1237,54 @@ fn corners_and_middles(corners: [DVec2; 4]) -> Vec<DVec2> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn resize_and_shear_cursors_turn_with_the_cage() {
+		let cursor_at = |transform: DAffine2, x: f64, y: f64| {
+			let bounds = [DVec2::ZERO, DVec2::new(200., 100.)];
+			let cage = CageGeometry {
+				bounds,
+				transform,
+				..Default::default()
+			};
+			let grab = cage.grab_at(transform.transform_point2(DVec2::new(x, y)));
+			cage.cursor(grab.expect("the cage should be under the pointer"))
+		};
+		let resize = |degrees: i32| MouseCursorIcon::Resize { degrees };
+		let shear = |degrees: i32| MouseCursorIcon::Shear { degrees };
+
+		// Resizing is across an edge or diagonal at a corner, and shearing is along an edge, by the triangles beside its middle
+		let upright = DAffine2::IDENTITY;
+		assert_eq!([cursor_at(upright, 200., 50.), cursor_at(upright, 100., 0.)], [resize(0), resize(90)]);
+		assert_eq!([cursor_at(upright, 200., 100.), cursor_at(upright, 200., 0.)], [resize(45), resize(135)]);
+		assert_eq!([cursor_at(upright, 110., 0.), cursor_at(upright, 0., 60.)], [shear(0), shear(90)]);
+
+		let turned = DAffine2::from_angle(30_f64.to_radians());
+		assert_eq!([cursor_at(turned, 200., 50.), cursor_at(turned, 100., 100.)], [resize(30), resize(120)]);
+		assert_eq!([cursor_at(turned, 0., 0.), cursor_at(turned, 0., 100.)], [resize(75), resize(165)]);
+		assert_eq!([cursor_at(turned, 90., 100.), cursor_at(turned, 200., 40.)], [shear(30), shear(120)]);
+
+		let mirrored = DAffine2::from_scale(DVec2::new(-1., 1.)) * turned;
+		assert_eq!([cursor_at(mirrored, 200., 50.), cursor_at(mirrored, 110., 0.)], [resize(150), shear(150)]);
+
+		// With its sides leaning 60 degrees, the top still slides level, but is resized along the sides
+		let leaning = DAffine2::from_mat2(DMat2::from_cols(DVec2::X, DVec2::new(1., 3_f64.sqrt())));
+		assert_eq!([cursor_at(leaning, 100., 0.), cursor_at(leaning, 200., 100.)], [resize(60), resize(30)]);
+		assert_eq!([cursor_at(leaning, 110., 0.), cursor_at(leaning, 0., 55.)], [shear(0), shear(60)]);
+	}
+
+	#[test]
+	fn rotate_cursor_faces_out_from_the_nearest_handle_of_a_small_cage() {
+		let cage = CageGeometry {
+			bounds: [DVec2::ZERO, DVec2::splat(12.)],
+			transform: DAffine2::IDENTITY,
+			..Default::default()
+		};
+		let facing_at = |x: f64, y: f64| cage.handle_facing(cage.rotation_handle(DVec2::new(x, y)).expect("a handle should be within reach")).map(f64::round);
+
+		assert_eq!([facing_at(18., 18.), facing_at(18., 6.), facing_at(18., -6.)], [Some(45.), Some(0.), Some(-45.)]);
+		assert_eq!([facing_at(-6., -6.), facing_at(-6., 18.), facing_at(6., 18.)], [Some(-135.), Some(135.), Some(90.)]);
+	}
 
 	/// Each edge of a box alone, with the transform of the box to the document.
 	fn each_edge(to_document: DAffine2) -> [SelectedEdges; 4] {
