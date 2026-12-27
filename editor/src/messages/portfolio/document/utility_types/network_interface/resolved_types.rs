@@ -516,6 +516,19 @@ impl NodeNetworkInterface {
 		self.possible_output_types(output_connector, network_path)
 	}
 
+	pub fn can_preview_node(&self, node_id: NodeId, network_path: &[NodeId]) -> bool {
+		let output = OutputConnector::primary_output(node_id);
+		let types = self.potential_output_types(&output, network_path);
+		let render_node = graphene_std::render_node::render_intermediate::IDENTIFIER;
+		let Some(implementations) = NODE_REGISTRY.get(&render_node) else {
+			return false;
+		};
+		let conversions = input_conversions(&render_node).first().copied().flatten();
+		types
+			.iter()
+			.any(|source| implementations.keys().filter_map(|io| io.inputs.first()).any(|target| type_feeds_input(source, target, conversions)))
+	}
+
 	/// Every type an output could produce given its node's current inputs, regardless of the one it was compiled with. An import can carry whatever its
 	/// subgraph node's input accepts. Only the primary output of a proto node is known, since a node's other outputs are fields of its return value.
 	pub fn possible_output_types(&self, output_connector: &OutputConnector, network_path: &[NodeId]) -> Vec<Type> {

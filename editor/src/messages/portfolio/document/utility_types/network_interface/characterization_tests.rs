@@ -4341,3 +4341,52 @@ async fn adding_nodes_to_a_groups_chain_moves_its_layers_one_chain_width_left_ea
 		assert_invariants(&editor, &format!("after adding {added} nodes to the group's chain"));
 	}
 }
+
+#[tokio::test]
+async fn experimental_preview_type_guard() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let boolean = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::bool_value::IDENTIFIER)).await;
+	let rectangle = editor.create_node_by_name(rectangle_definition()).await;
+	let network_interface = &editor.active_document().network_interface;
+	assert!(!network_interface.can_preview_node(boolean, &[]), "bool should be rejected");
+	assert!(network_interface.can_preview_node(rectangle, &[]), "disconnected rectangle should be accepted");
+	editor.handle_message(NodeGraphMessage::TogglePreview { node_id: boolean }).await;
+	assert!(!editor.active_document().network_interface.previewing(&[]).previews(boolean));
+	editor.handle_message(NodeGraphMessage::TogglePreview { node_id: rectangle }).await;
+	assert!(editor.active_document().network_interface.previewing(&[]).previews(rectangle));
+	editor.handle_message(NodeGraphMessage::TogglePreview { node_id: rectangle }).await;
+	assert!(!editor.active_document().network_interface.previewing(&[]).previews(rectangle));
+}
+
+#[tokio::test]
+async fn experimental_canvas_output_error_badge() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let boolean = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::bool_value::IDENTIFIER)).await;
+	let number = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number_value::IDENTIFIER)).await;
+	let rectangle = editor.create_node_by_name(rectangle_definition()).await;
+
+	for node in [boolean, number] {
+		editor
+			.active_document_mut()
+			.network_interface
+			.create_wire(&OutputConnector::primary_output(node), &InputConnector::Export(0), &[]);
+		assert!(editor.eval_graph_until_finished().await.is_err(), "an unsupported output should fail to render");
+		let document = editor.active_document();
+		let errors = document.node_graph_handler.node_graph_errors(&document.network_interface, &[]);
+		assert!(
+			errors.iter().any(|(id, message)| *id == node && message.contains("Canvas cannot render this output")),
+			"expected a visible diagnostic on the output node, got {errors:?}; raw errors: {:?}",
+			document.network_interface.resolved_types.node_graph_errors
+		);
+	}
+
+	editor
+		.active_document_mut()
+		.network_interface
+		.create_wire(&OutputConnector::primary_output(rectangle), &InputConnector::Export(0), &[]);
+	assert!(editor.eval_graph_until_finished().await.is_ok(), "compatible output should render again");
+	let document = editor.active_document();
+	assert!(document.node_graph_handler.node_graph_errors(&document.network_interface, &[]).is_empty());
+}

@@ -2281,6 +2281,14 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					return;
 				}
 
+				let ending_preview = network_interface.previewing(selection_network_path).previews(node_id)
+					|| network_interface
+						.root_node(selection_network_path)
+						.is_some_and(|root| root.node_id == node_id && root.output_index == 0);
+				if !ending_preview && !network_interface.can_preview_node(node_id, selection_network_path) {
+					return;
+				}
+
 				responses.add(DocumentMessage::AddTransaction);
 				responses.add(NodeGraphMessage::TogglePreviewImpl { node_id });
 				responses.add(NodeGraphMessage::UpdateActionButtons);
@@ -3346,7 +3354,7 @@ impl NodeGraphMessageHandler {
 				.iter()
 				.any(|export| matches!(export, NodeInput::Node { node_id: export_node_id, .. } if *export_node_id == node_id));
 			let has_outputs = network_interface.number_of_outputs(&node_id, breadcrumb_network_path) > 0;
-			if selection_is_not_already_the_output && no_other_selections && has_outputs && !read_only {
+			if selection_is_not_already_the_output && no_other_selections && has_outputs && !read_only && network_interface.can_preview_node(node_id, breadcrumb_network_path) {
 				let button = TextButton::new("Preview")
 					.icon("FrameAll")
 					.tooltip_label("Preview")
@@ -3633,10 +3641,28 @@ impl NodeGraphMessageHandler {
 			.resolved_types
 			.node_graph_errors
 			.iter()
-			.filter(|error| inside(&error.node_path))
-			.map(|error| match error.node_path.len() == depth + 1 {
-				true => (error.node_path[depth], format!("{:?}", error.error)),
-				false => (error.node_path[depth], "Node graph type error within this node".to_string()),
+			.filter_map(|error| {
+				if error.identifier.as_ref() == graphene_std::render_node::render_intermediate::IDENTIFIER.as_str() && (error.node_path.is_empty() || error.node_path == [NodeId(0)]) {
+					if !breadcrumb_network_path.is_empty() {
+						return None;
+					}
+					let output = network_interface.previewing(&[]).previewed().or_else(|| network_interface.root_node(&[]))?;
+					let message = match &error.error {
+						graph_craft::proto::GraphErrorType::InvalidImplementations { inputs, .. } => {
+							format!("Canvas cannot render this output:\n{inputs}\nConnect a supported render type to Canvas.")
+						}
+						other => format!("Canvas cannot render this output:\n{other:?}"),
+					};
+					return Some((output.node_id, message));
+				}
+
+				if !inside(&error.node_path) {
+					return None;
+				}
+				Some(match error.node_path.len() == depth + 1 {
+					true => (error.node_path[depth], format!("{:?}", error.error)),
+					false => (error.node_path[depth], "Node graph type error within this node".to_string()),
+				})
 			})
 			.collect();
 		// Evaluation errors come from the last graph that compiled, so a type error hides them
