@@ -19,13 +19,15 @@ use graphene_std::bounds::RenderBoundingBox;
 use graphene_std::list::{Item, List};
 use graphene_std::math::quad::Quad;
 use graphene_std::raster::Image;
+use graphene_std::registry::NODE_METADATA;
 use graphene_std::renderer::{RenderMetadata, graphic_list_bounding_box};
 use graphene_std::transform::Footprint;
 use graphene_std::vector::{Vector, VectorGeometry, graphic_types, no_paths, path, paths_from_list_row_attributes};
-use graphene_std::{ATTR_TRANSFORM, Artboard, ContextOverrides, Graphic, NodeParameter, WorkStopped};
+use graphene_std::{ATTR_TRANSFORM, Artboard, ContextFeature, ContextOverrides, Graphic, NodeParameter, WorkStopped};
 use interpreted_executor::dynamic_executor::ResolvedDocumentNodeTypesDelta;
 use interpreted_executor::layer_paths::layer_content;
 use std::any::Any;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -180,8 +182,11 @@ struct SentGraph {
 
 #[derive(Debug)]
 enum ExportTarget {
-	File(ExportConfig),
+	/// Saved to a file, starting in the folder of the document's own file if it has one.
+	File(ExportConfig, Option<PathBuf>),
 	Clipboard(u64),
+	/// The document as it was when exported, evaluated to find how large the export has to be.
+	Measurement(DocumentId, Box<DocumentMessageHandler>, ExportConfig),
 }
 
 #[derive(Debug, Clone)]
@@ -556,8 +561,41 @@ impl NodeGraphExecutor {
 		Ok(DeferMessage::SetGraphSubmissionIndex { execution_id }.into())
 	}
 
-	/// Evaluates a node graph for export
-	pub fn submit_document_export(&mut self, document: &mut DocumentMessageHandler, export_config: ExportConfig) -> Result<(), String> {
+	/// Exports the document, sized to fit what it shows at the moment being exported.
+	/// The canvas may show another moment, so artwork that changes is evaluated once to be measured before it's evaluated for the export.
+	pub fn submit_document_export(&mut self, document: &DocumentMessageHandler, document_id: DocumentId, export_config: ExportConfig) -> Result<(), String> {
+		let interface = &document.network_interface;
+		if !changes_over_time(interface.document_network()) {
+			return self.submit_sized_export(document, export_config);
+		}
+
+		// The bounds of the layers don't depend on how many pixels are rendered
+		let viewport = Footprint {
+			resolution: UVec2::ONE,
+			transform: DAffine2::IDENTITY,
+			..Default::default()
+		};
+		let render_config = RenderConfig {
+			viewport,
+			scale: 1.,
+			time: export_config.time(),
+			export_format: ExportFormat::Raster,
+			for_export: true,
+			..Default::default()
+		};
+		let network = interface.document_network().clone();
+		let overlay = document_overlay(&interface.previewed_nodes(), &interface.layer_paths());
+		let target = ExportTarget::Measurement(document_id, Box::new(document.clone()), export_config);
+		self.queue_export(network, overlay, document.resources.registry.clone(), render_config, target)
+	}
+
+	/// Gives up on the exports of a closed document that are still being measured, each of which holds a copy of it.
+	pub fn drop_measurements(&mut self, document_id: DocumentId) {
+		self.exports.retain(|_, target| !matches!(target, ExportTarget::Measurement(id, ..) if *id == document_id));
+	}
+
+	/// Exports the document, sized to fit the bounds its layers are known to have.
+	fn submit_sized_export(&mut self, document: &DocumentMessageHandler, export_config: ExportConfig) -> Result<(), String> {
 		let network = document.network_interface.document_network().clone();
 
 		let export_format = match export_config.file_type {
@@ -578,9 +616,13 @@ impl NodeGraphExecutor {
 		}
 		.ok_or_else(|| "No bounding box".to_string())?;
 
+		// The render divides by the scale, so it can't be zero
+		let scale = export_config.scale_factor.max(f64::EPSILON);
+
 		let resolution_in_document_space = bounds[1] - bounds[0];
-		let export_resolution = resolution_in_document_space * export_config.scale_factor;
-		let resolution = export_resolution.round().as_uvec2();
+		let export_resolution = resolution_in_document_space * scale;
+		// At least one pixel each way, since an empty image can't be encoded
+		let resolution = export_resolution.round().max(DVec2::ONE).as_uvec2();
 		let transform = DAffine2::from_translation(bounds[0]).inverse();
 		let viewport = Footprint {
 			resolution,
@@ -590,8 +632,8 @@ impl NodeGraphExecutor {
 
 		let render_config = RenderConfig {
 			viewport,
-			scale: export_config.scale_factor,
-			time: Default::default(),
+			scale,
+			time: export_config.time(),
 			pointer: DVec2::ZERO,
 			export_format,
 			render_mode: graphene_std::vector::style::RenderMode::Normal,
@@ -608,7 +650,9 @@ impl NodeGraphExecutor {
 		let interface = &document.network_interface;
 		let overlay = document_overlay(&interface.previewed_nodes(), &interface.layer_paths());
 
-		self.queue_export(network, overlay, document.resources.registry.clone(), render_config, ExportTarget::File(export_config))
+		let folder = document.path.as_ref().and_then(|path| path.parent()).map(|parent| parent.to_path_buf());
+
+		self.queue_export(network, overlay, document.resources.registry.clone(), render_config, ExportTarget::File(export_config, folder))
 	}
 
 	pub(crate) fn last_rendered_document(&self) -> Option<DocumentId> {
@@ -870,7 +914,7 @@ impl NodeGraphExecutor {
 						Self::receive_thumbnails(document, thumbnails, responses);
 					}
 				}
-				NodeGraphUpdate::Export { id: export_id, result } => self.receive_export(export_id, *result, document, responses),
+				NodeGraphUpdate::Export { id: export_id, result } => self.receive_export(export_id, *result, responses),
 			}
 		}
 
@@ -1168,13 +1212,13 @@ impl NodeGraphExecutor {
 		responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Rendering });
 	}
 
-	fn receive_export(&mut self, export_id: u64, result: ExecutionResult, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+	fn receive_export(&mut self, export_id: u64, result: ExecutionResult, responses: &mut VecDeque<Message>) {
 		let Some(target) = self.exports.remove(&export_id) else { return };
 
 		let failure = match (result, &target) {
 			(ExecutionResult::Value(value) | ExecutionResult::Fallback(value, _), _) => {
 				return match target {
-					ExportTarget::File(export_config) => self.process_export(value, export_config, document, responses),
+					ExportTarget::File(export_config, folder) => self.process_export(value, export_config, folder, responses),
 					ExportTarget::Clipboard(id) => {
 						let svg = match value {
 							TaggedValue::RenderOutput(RenderOutput {
@@ -1184,6 +1228,19 @@ impl NodeGraphExecutor {
 							_ => None,
 						};
 						responses.add(ClipboardMessage::Rendered { id, svg });
+					}
+					ExportTarget::Measurement(_, mut measured, export_config) => {
+						let sized = match value {
+							TaggedValue::RenderOutput(RenderOutput { metadata, .. }) => {
+								measured.network_interface.load_bounds_from_document_render(metadata);
+								self.submit_sized_export(&measured, export_config)
+							}
+							_ => Err("The artwork could not be measured.".to_string()),
+						};
+						if let Err(description) = sized {
+							let title = "Unable to export document".to_string();
+							responses.add(DialogMessage::DisplayDialogError { title, description });
+						}
 					}
 				};
 			}
@@ -1196,7 +1253,7 @@ impl NodeGraphExecutor {
 		}
 
 		match target {
-			ExportTarget::File(_) => responses.add(DialogMessage::DisplayDialogError {
+			ExportTarget::File(..) | ExportTarget::Measurement(..) => responses.add(DialogMessage::DisplayDialogError {
 				title: "Unable to export document".to_string(),
 				description: failure.unwrap_or_else(|| "The node graph has errors that prevent it from rendering.".to_string()),
 			}),
@@ -1210,7 +1267,7 @@ impl NodeGraphExecutor {
 		}
 	}
 
-	fn process_export(&self, node_graph_output: TaggedValue, export_config: ExportConfig, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+	fn process_export(&self, node_graph_output: TaggedValue, export_config: ExportConfig, folder: Option<PathBuf>, responses: &mut VecDeque<Message>) {
 		let ExportConfig {
 			file_type,
 			name,
@@ -1224,7 +1281,6 @@ impl NodeGraphExecutor {
 			_ => name,
 		};
 		let name = format!("{base_name}.{}", file_type.extension());
-		let folder = document.path.as_ref().and_then(|path| path.parent()).map(|parent| parent.to_path_buf());
 		let filters = vec![file_type.file_filter()];
 
 		match node_graph_output {
@@ -1341,6 +1397,22 @@ fn thumbnail_sources(network: &NodeNetwork, layers: &[Vec<NodeId>]) -> Vec<(Node
 	let source = |layer: &Vec<NodeId>| Some((*layer.last()?, layer_content(layer, network)?.source(network)?));
 
 	layers.iter().filter_map(source).collect()
+}
+
+/// Whether the network reads the time or the pointer's position, which differ between the canvas and an export.
+fn changes_over_time(network: &NodeNetwork) -> bool {
+	let node_metadata = NODE_METADATA.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+	let reads_change = |feature: &ContextFeature| matches!(feature, ContextFeature::ExtractRealTime | ContextFeature::ExtractAnimationTime | ContextFeature::ExtractPointerPosition);
+
+	network.recursive_nodes().any(|(_, node, _)| {
+		// Compiling the network puts a node that reads the time ahead of each input with an animation curve
+		let is_animated = node.inputs.iter().any(|input| matches!(input.as_value(), Some(TaggedValue::AnimationCurve(_))));
+		let reads_change = match &node.implementation {
+			DocumentNodeImplementation::ProtoNode(identifier) => node_metadata.get(identifier).is_some_and(|metadata| metadata.context_features.iter().any(reads_change)),
+			_ => false,
+		};
+		is_animated || reads_change
+	})
 }
 
 fn copied_layers(interface: &NodeNetworkInterface, layers: &[LayerNodeIdentifier]) -> Option<(NodeNetwork, [DVec2; 2])> {

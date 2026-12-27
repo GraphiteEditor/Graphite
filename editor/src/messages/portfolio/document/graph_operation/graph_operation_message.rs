@@ -209,6 +209,8 @@ pub enum GraphOperationMessage {
 	NewSvg {
 		id: NodeId,
 		svg: String,
+		/// Given to the new layer only once the SVG parses, so a failed import touches nothing.
+		name: Option<String>,
 		transform: DAffine2,
 		parent: LayerNodeIdentifier,
 		insert_index: usize,

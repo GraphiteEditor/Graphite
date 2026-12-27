@@ -359,7 +359,6 @@ pub enum NodeGraphMessage {
 	SendLayerPanelDetails {
 		layers: Vec<NodeId>,
 	},
-	UpdateNewNodeGraph,
 	UpdateTypes {
 		#[serde(skip)]
 		resolved_types: ResolvedDocumentNodeTypesDelta,
@@ -481,7 +480,6 @@ impl NodeGraphMessage {
 			| Self::UpdateImportsExports
 			| Self::UpdateLayerPanel
 			| Self::SendLayerPanelDetails { .. }
-			| Self::UpdateNewNodeGraph
 			| Self::UpdateTypes { .. }
 			| Self::UpdateEvaluationErrors { .. }
 			| Self::UpdateActionButtons

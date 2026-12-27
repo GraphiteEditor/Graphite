@@ -441,17 +441,28 @@ impl DocumentMetadata {
 	/// Get the bounding box of the specified layer in document space, expanded to include the actual rendered
 	/// stroke geometry when the layer is a vector with a stroke style, the frames its effects paint anywhere in, and how far they paint past it. Only the first item of a
 	/// layer's vector data is recorded, so the others count through the click-target-based bounds, without their strokes.
+	/// A group holds its child layers expanded the same way. O(descendants * depth), as the click-target-based bounds of a group hold its descendants' too.
 	pub fn bounding_box_document_with_stroke_and_effects(&self, layer: LayerNodeIdentifier) -> Option<[DVec2; 2]> {
+		let [min, max] = self.bounding_box_document_with_stroke(layer)?;
+
+		// How far the effects of a group reach already counts those inside of it
+		let reach = self.layer_effects_reach.get(&layer).copied().unwrap_or_default();
+		Some([min - reach, max + reach])
+	}
+
+	fn bounding_box_document_with_stroke(&self, layer: LayerNodeIdentifier) -> Option<[DVec2; 2]> {
 		let stroked = self.layer_vector_data.get(&layer).and_then(|item| {
 			let stroke = self.layer_appearance_attributes.get(&layer).and_then(|appearance| appearance.first_stroke_params());
 			let paths = paths_from_item_attributes(item.as_ref()).unwrap_or_else(|| no_paths());
 			item.element().stroke_inclusive_bounding_box_with_transform(paths, self.transform_to_document(layer), stroke.as_ref())
 		});
 		let frames = self.layer_effects_frames.get(&layer).copied();
-		let [min, max] = [stroked, self.bounding_box_document(layer), frames].into_iter().flatten().reduce(Quad::combine_bounds)?;
 
-		let reach = self.layer_effects_reach.get(&layer).copied().unwrap_or_default();
-		Some([min - reach, max + reach])
+		let is_group = self.group_layers.contains(&layer);
+		let children = is_group.then(|| layer.children(self)).into_iter().flatten();
+		let children = children.filter_map(|child| self.bounding_box_document_with_stroke(child));
+
+		[stroked, self.bounding_box_document(layer), frames].into_iter().flatten().chain(children).reduce(Quad::combine_bounds)
 	}
 
 	/// Get the bounding box of the click target of the specified layer in viewport space

@@ -122,7 +122,7 @@ fn step_real_time<T>(
 	value: impl Node<Context<'static>, Output = T>,
 	/// The interval between steps, in seconds. An interval of 0 leaves the clock unstepped.
 	#[default(1)]
-	#[unit(" sec")]
+	#[unit(" s")]
 	interval: Item<f64>,
 ) -> Result<T, Interrupt> {
 	let time = ctx.try_real_time().unwrap_or_default();
@@ -172,7 +172,7 @@ fn step_animation_time<T>(
 	value: impl Node<Context<'static>, Output = T>,
 	/// The interval between steps, in seconds of playback time. For example, 1/12 steps at 12 frames per second. An interval of 0 leaves the time unstepped.
 	#[default(1)]
-	#[unit(" sec")]
+	#[unit(" s")]
 	interval: Item<f64>,
 ) -> Result<T, Interrupt> {
 	let time = ctx.try_animation_time().unwrap_or_default();

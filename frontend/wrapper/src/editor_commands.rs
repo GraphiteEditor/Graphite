@@ -208,13 +208,21 @@ mod editor_commands {
 		PreferencesMessage::Load { preferences }.into()
 	}
 
+	/// Keeps the images and fonts that no open document uses, since some documents couldn't be opened to see what they use.
+	fn keep_unused_resources() -> Message {
+		PortfolioMessage::KeepUnusedResources.into()
+	}
+
 	fn select_document(document_id: u64) -> Message {
 		PortfolioMessage::SelectDocument { document_id: DocumentId(document_id) }.into()
 	}
 
-	/// Rename the currently active document.
-	fn rename_document(new_name: String) -> Message {
-		PortfolioMessage::RenameDocument { new_name }.into()
+	fn rename_document(document_id: u64, new_name: String) -> Message {
+		PortfolioMessage::RenameDocument {
+			document_id: DocumentId(document_id),
+			new_name,
+		}
+		.into()
 	}
 
 	fn new_document_dialog() -> Message {

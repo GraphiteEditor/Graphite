@@ -9,6 +9,7 @@ pub enum ExportDialogMessage {
 	PdfResolution { dots_per_inch: f64 },
 	ExportBounds { bounds: ExportBounds },
 	TextAsOutlines { outlines: bool },
+	AnimationTime { seconds: f64 },
 	ToggleAdvanced,
 
 	Submit,

@@ -25,6 +25,7 @@ pub use observer::{InspectResult, InspectedContext, Observation, ObservedConnect
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
+use std::time::Duration;
 use thumbnails::Thumbnails;
 use vello_gpu::peniko::ImageSampler;
 use wgpu_executor::{VelloCanvas, VelloSceneBuilder};
@@ -178,8 +179,20 @@ pub struct ExportConfig {
 	pub bounds: ExportBounds,
 	/// Exports text as the outlines of its glyphs, rather than as text that stays editable with its fonts embedded.
 	pub text_as_outlines: bool,
+	/// The moment of the animation to export, in seconds from its start.
+	pub animation_time: f64,
 	pub artboard_name: Option<String>,
 	pub artboard_count: usize,
+}
+
+impl ExportConfig {
+	pub fn time(&self) -> TimingInformation {
+		TimingInformation {
+			// A time past what a duration can hold is the longest one rather than an error
+			animation_time: Duration::try_from_secs_f64(self.animation_time.max(0.)).unwrap_or(Duration::MAX),
+			..Default::default()
+		}
+	}
 }
 
 impl NodeRuntime {
@@ -907,7 +920,7 @@ mod tests {
 			bounds,
 			..Default::default()
 		};
-		executor.submit_document_export(document, export_config).unwrap();
+		executor.submit_document_export(document, document_id, export_config).unwrap();
 	}
 
 	/// Whether the runtime evaluated the graph since this was last called.
@@ -1582,6 +1595,66 @@ mod tests {
 		});
 		assert!(exported.is_some_and(|svg| !svg.contains("<path")), "the export should leave out the rectangle hidden when it was sent");
 		assert!(drawn(&messages) && shows_the_layer(&editor), "the update sent after the export should be drawn");
+	}
+
+	#[tokio::test]
+	async fn an_export_is_sized_for_the_moment_exported_rather_than_the_one_on_the_canvas() {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, resolve_proto_node_type};
+		use graphene_std::animation::animation_time;
+		use graphene_std::vector::generator_nodes::rectangle;
+
+		// The rectangle is as many units wide as the animation is seconds in
+		let mut editor = editor().await;
+		let interface = &mut editor.active_document_mut().network_interface;
+		let rectangle_reference = Some(DefinitionIdentifier::ProtoNode(rectangle::IDENTIFIER));
+		let rectangle_node = interface
+			.document_network()
+			.nodes
+			.keys()
+			.copied()
+			.find(|node_id| interface.reference(node_id, &[]) == rectangle_reference)
+			.unwrap();
+		let time_node = NodeId::new();
+		let template = resolve_proto_node_type(animation_time::IDENTIFIER).unwrap().default_node_template();
+		interface.insert_node(time_node, template, &[]);
+		interface.set_input(&InputConnector::node(rectangle_node, rectangle::WidthInput), NodeInput::node(time_node, 0), &[]);
+
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+
+		let mut exported_width = async |animation_time: f64| {
+			let portfolio = editor.portfolio_message_handler_mut();
+			let document_id = portfolio.active_document_id.unwrap();
+			let document = &portfolio.documents[&document_id];
+			let export_config = ExportConfig {
+				name: "export".to_string(),
+				file_type: FileType::Svg,
+				scale_factor: 1.,
+				animation_time,
+				..Default::default()
+			};
+			portfolio.executor.submit_document_export(document, document_id, export_config).unwrap();
+
+			// The artwork is measured first, then exported
+			let mut saved = None;
+			for _ in 0..100 {
+				run(&mut editor).await;
+				saved = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+					FrontendMessage::TriggerSaveFile { content, .. } => Some(String::from_utf8(content.into_vec()).unwrap()),
+					_ => None,
+				});
+				if saved.is_some() {
+					break;
+				}
+			}
+			let svg = saved.expect("the export should save a file");
+			let width = svg.split_once(" width=\"").and_then(|(_, rest)| rest.split_once('"')).unwrap().0;
+			width.parse::<f64>().unwrap()
+		};
+
+		let (early, late) = (exported_width(100.).await, exported_width(400.).await);
+		assert!((late - early - 300.).abs() < 1.5, "{early} units wide after 100 seconds and {late} after 400");
 	}
 
 	#[tokio::test]

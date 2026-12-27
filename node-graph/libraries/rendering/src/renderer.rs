@@ -1,6 +1,6 @@
 use crate::backend::{EffectsGroup, GlyphPaintMode, GlyphRun, GradientPaint, GroupBounds, Paint, PixelSurface, RenderBackend, StrokedPath};
 use crate::deferred_image::{self, DeferredContent, DeferredImage, EffectMap};
-use crate::render_ext::{PaintTarget, RenderExt};
+use crate::render_ext::{PaintTarget, RenderExt, graphite_gradient_settings_attributes};
 use crate::svg_backdrop::{self, OpenGroup, OpenGroups};
 use crate::svg_blend_if;
 use crate::svg_layer_blend::{self, SvgLayerBlend};
@@ -2982,8 +2982,6 @@ pub struct RenderParams {
 	/// Are we generating a mask for alignment? Used to prevent unnecessary transforms in masks
 	pub alignment_parent_transform: Option<DAffine2>,
 	pub aligned_strokes: bool,
-	/// Paint the stroke below the fill within the same SVG path element
-	pub stroke_below: bool,
 	/// Are we rendering for a pattern content
 	pub inside_pattern: bool,
 	pub artboard_background: Option<Color>,
@@ -5062,7 +5060,6 @@ fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, opacity: 
 
 		let mut render_params = render_params.clone();
 		render_params.aligned_strokes = can_draw_aligned_stroke;
-		render_params.stroke_below = override_paint_order || wants_stroke_below;
 
 		let stroke_shape_attribute = stroke_params
 			.as_ref()
@@ -5141,8 +5138,16 @@ fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, opacity: 
 			attributes.push("opacity", opacity.to_string());
 		}
 
+		// The element takes one `style` attribute, holding both the stroke's paint order and the blend mode
+		let mut style = String::new();
+		if stroke_visible && (override_paint_order || wants_stroke_below) {
+			style.push_str("paint-order: stroke;");
+		}
 		if blend_mode != BlendMode::default() {
-			attributes.push("style", blend_mode.render());
+			style.push_str(&blend_mode.render());
+		}
+		if !style.is_empty() {
+			attributes.push("style", style);
 		}
 	});
 
@@ -6913,7 +6918,8 @@ fn render_gradient_shape_svg(item: ItemRef<'_, Gradient>, gradient: &Gradient, s
 	// The unit gradient line is the +X unit vector in local space, before the item's transform is applied
 	let area = format!(r#"polyline points="{ENDLESS_EXTENT},{ENDLESS_EXTENT} -{ENDLESS_EXTENT},{ENDLESS_EXTENT} -{ENDLESS_EXTENT},-{ENDLESS_EXTENT} {ENDLESS_EXTENT},-{ENDLESS_EXTENT}""#);
 	let defs = &mut render.svg_defs;
-	let layers = write_svg_gradient_paint(defs, shape, &samples, &stop_string, &gradient_spread_attribute, gradient_transform, &area);
+	let gradient_attributes = format!("{gradient_spread_attribute}{}", graphite_gradient_settings_attributes(&samples, settings));
+	let layers = write_svg_gradient_paint(defs, shape, &samples, &stop_string, &gradient_attributes, gradient_transform, &area);
 
 	let emit = |render: &mut SvgRender, fill: u64, mask: Option<u64>, opacity: f32, blend_mode: BlendMode| {
 		render.leaf_tag("polyline", |attributes| {
@@ -7778,13 +7784,14 @@ fn render_text_item_as_svg_text(item: ItemRef<'_, String>, render: &mut SvgRende
 			if let Some(local_stroke) = paints.local_stroke()
 				&& stroke_paint.is_some()
 			{
-				let stroke_render_params = RenderParams {
-					stroke_below: paints.stroke_below,
-					..render_params.clone()
-				};
-				let shape = local_stroke.render(render, item_transform, item_transform, DAffine2::IDENTITY, bounds, &stroke_render_params, PaintTarget::Stroke);
+				let shape = local_stroke.render(render, item_transform, item_transform, DAffine2::IDENTITY, bounds, render_params, PaintTarget::Stroke);
 				paint_attributes.push_str(&shape);
-				paint_attributes.push_str(&paint(stroke_paint, render, &stroke_render_params, PaintTarget::Stroke));
+				paint_attributes.push_str(&paint(stroke_paint, render, render_params, PaintTarget::Stroke));
+
+				// The blend mode goes on the group around the text, so this is the only style its elements get
+				if paints.stroke_below {
+					paint_attributes.push_str(r#" style="paint-order: stroke;""#);
+				}
 			}
 
 			render.parent_tag(
@@ -8745,6 +8752,14 @@ mod tests {
 				assert_eq!(by_curvatures, expected_defs, "{form:?} curvatures, {model:?} model");
 			}
 		}
+	}
+
+	#[test]
+	fn endless_gradients_record_their_settings_in_svg_with_their_tagged_stops() {
+		let gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE])).with_attribute(ATTR_GRADIENT_SPACE, GradientSpace::OkLab);
+		let markup = gradient_svg(gradient);
+		assert!(markup.contains("graphite:midpoint="), "{markup}");
+		assert!(markup.contains(r#"graphite:space="OkLab""#), "{markup}");
 	}
 
 	#[test]
@@ -13287,6 +13302,48 @@ mod tests {
 		for graphic in [gradient(&pixelate), Graphic::VectorList(square_covered_by(Coverage::new_fill(), gradient(&pixelate)))] {
 			let images = render_of(graphic).deferred_images;
 			assert_eq!(images.len(), 1);
+		}
+	}
+
+	#[test]
+	fn a_path_gets_one_style_holding_its_stroke_order_and_blend_mode() {
+		use graphic_types::CoverPlacement;
+		use graphic_types::vector_types::vector::style::{Stroke, StrokeAlign};
+
+		// An Outside stroke over an opaque fill is drawn below the fill by paint order
+		let outside = Stroke {
+			align: StrokeAlign::Outside,
+			..Stroke::new(10.)
+		};
+		let mut list = square_covered_by(Coverage::new_fill(), Graphic::Color(Item::new_from_element(Color::BLACK)));
+		let mut appearance = list.attribute::<Appearance>(ATTR_APPEARANCE, 0).unwrap().clone();
+		let red = Graphic::Color(Item::new_from_element(Color::RED));
+		appearance.replace_or_insert(Coverage::new_stroke(&outside), red, DAffine2::IDENTITY, CoverPlacement::Above);
+		list.set_attribute(ATTR_APPEARANCE, 0, appearance);
+		list.set_attribute(ATTR_BLEND_MODE, 0, BlendMode::Multiply);
+
+		let mut render = SvgRender::new();
+		list.render_svg(&mut render, &RenderParams::default());
+		let svg = render.svg.to_svg_string();
+
+		assert!(svg.contains(r#"style="paint-order: stroke; mix-blend-mode: multiply;""#), "{svg}");
+		assert_eq!(svg.matches("style=").count(), 1, "{svg}");
+	}
+
+	#[test]
+	fn exported_text_draws_a_stroke_below_its_fill_by_paint_order() {
+		use graphic_types::CoverPlacement;
+		use graphic_types::vector_types::vector::style::Stroke;
+
+		for (placement, below) in [(CoverPlacement::Below, true), (CoverPlacement::Above, false)] {
+			let mut appearance = black_fill();
+			let red = Graphic::Color(Item::new_from_element(Color::RED));
+			appearance.replace_or_insert(Coverage::new_stroke(&Stroke::new(4.)), red, DAffine2::IDENTITY, placement);
+			let text = Item::new_from_element("Text".to_string()).with_attribute(ATTR_APPEARANCE, appearance);
+
+			let svg = text_svg_document(&List::new_from_item(text), true);
+			assert!(svg.contains("<text ") && svg.contains("stroke-width"), "{svg}");
+			assert_eq!(svg.contains(r#"style="paint-order: stroke;""#), below, "{svg}");
 		}
 	}
 

@@ -32,7 +32,8 @@ pub(super) fn intercept_frontend_message(dispatcher: &mut DesktopWrapperMessageD
 		} => {
 			let content = content.into_vec();
 			if let Some(path) = path {
-				dispatcher.respond(DesktopFrontendMessage::WriteFile { path, content });
+				let document_id = Some(document_id);
+				dispatcher.respond(DesktopFrontendMessage::WriteFile { path, content, document_id });
 			} else {
 				dispatcher.respond(DesktopFrontendMessage::SaveFileDialog {
 					title: "Save Document".to_string(),

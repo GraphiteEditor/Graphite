@@ -413,7 +413,7 @@ pub(crate) fn select_all_text(ui: &Ui, edit_id: Id, text: &str) {
 
 fn name(response: Response, props: &FieldInputProps) {
 	let name = [props.label, Some(props.tooltip.label.as_str()), props.placeholder].into_iter().flatten().find(|name| !name.is_empty());
-	if let Some(name) = name {
+	if let Some(name) = name.or(props.rename.then_some("Name")) {
 		response.accessible_name(name);
 	}
 }

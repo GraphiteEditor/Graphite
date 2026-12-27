@@ -22,6 +22,8 @@ pub struct ExportDialogMessageHandler {
 	pub bounds_chosen: bool,
 	/// Exports text as the outlines of its glyphs, rather than as text that stays editable with its fonts embedded.
 	pub text_as_outlines: bool,
+	/// The moment of the animation to export, in seconds from its start.
+	pub animation_time: f64,
 	/// Whether the advanced options are shown.
 	pub advanced_expanded: bool,
 	/// Each artboard with its name, from the top of the Layers panel down.
@@ -38,6 +40,7 @@ impl Default for ExportDialogMessageHandler {
 			bounds: Default::default(),
 			bounds_chosen: false,
 			text_as_outlines: false,
+			animation_time: 0.,
 			advanced_expanded: false,
 			artboards: Default::default(),
 			has_selection: false,
@@ -64,6 +67,7 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 				self.bounds_chosen = true;
 			}
 			ExportDialogMessage::TextAsOutlines { outlines } => self.text_as_outlines = outlines,
+			ExportDialogMessage::AnimationTime { seconds } => self.animation_time = seconds,
 			ExportDialogMessage::ToggleAdvanced => self.advanced_expanded = !self.advanced_expanded,
 
 			ExportDialogMessage::Submit => {
@@ -73,18 +77,25 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 					ExportBounds::Artboard(layer) => self.artboards.iter().find(|(artboard, _)| *artboard == layer).map(|(_, name)| name.clone()),
 					_ => None,
 				};
-				responses.add_front(PortfolioMessage::SubmitDocumentExport {
+
+				// The dialog closes before the export runs, so a dialog reporting that the export failed stays open
+				responses.add(DialogMessage::Close);
+				responses.add(PortfolioMessage::SubmitDocumentExport {
 					name: portfolio.active_document().map(|document| document.name.clone()).unwrap_or_default(),
 					file_type: self.file_type,
 					scale_factor: match self.file_type {
 						FileType::Pdf => self.pdf_resolution / DEFERRED_IMAGE_DPI,
+						FileType::Svg => 1.,
 						_ => self.scale_factor,
 					},
 					bounds,
 					text_as_outlines: self.text_as_outlines,
+					animation_time: self.animation_time,
 					artboard_name,
-					artboard_count: self.artboards.len(),
-				})
+					// Counting the artboards that aren't offered too, so which are hidden doesn't change the file's name
+					artboard_count: portfolio.active_document().map_or(0, |document| document.artboard_names().len()),
+				});
+				return;
 			}
 		}
 
@@ -118,15 +129,7 @@ impl DialogLayoutHolder for ExportDialogMessageHandler {
 
 	fn layout_buttons(&self) -> Layout {
 		let widgets = vec![
-			TextButton::new("Export")
-				.emphasized(true)
-				.on_update(|_| {
-					DialogMessage::CloseAndThen {
-						followups: vec![ExportDialogMessage::Submit.into()],
-					}
-					.into()
-				})
-				.widget_instance(),
+			TextButton::new("Export").emphasized(true).on_update(|_| ExportDialogMessage::Submit.into()).widget_instance(),
 			TextButton::new("Cancel").on_update(|_| DialogMessage::Close.into()).widget_instance(),
 		];
 
@@ -307,9 +310,34 @@ impl LayoutHolder for ExportDialogMessageHandler {
 				.widget_instance(),
 		];
 
+		let time_description = "The moment of the animation to export, counted from its start. This only matters for artwork that changes as the animation plays.";
+		let time = vec![
+			TextLabel::new("Time")
+				.tooltip_label("Time")
+				.tooltip_description(time_description)
+				.table_align(true)
+				.sizing(WidgetSizing::fixed(100))
+				.widget_instance(),
+			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+			NumberInput::new(Some(self.animation_time))
+				.unit(" s")
+				.min(0.)
+				.tooltip_label("Time")
+				.tooltip_description(time_description)
+				.on_update(|number_input: &NumberInput| {
+					ExportDialogMessage::AnimationTime {
+						seconds: number_input.value.unwrap_or_default(),
+					}
+					.into()
+				})
+				.sizing(WidgetSizing::default().min_width(200))
+				.widget_instance(),
+		];
+
 		let mut rows = vec![LayoutGroup::row(export_type), LayoutGroup::row(resolution), LayoutGroup::row(export_area), LayoutGroup::row(advanced)];
 		if self.advanced_expanded {
 			rows.push(LayoutGroup::row(outline_text));
+			rows.push(LayoutGroup::row(time));
 		}
 
 		Layout(rows)
@@ -346,6 +374,27 @@ mod tests {
 	}
 
 	#[test]
+	fn an_export_is_of_the_start_of_the_animation_unless_a_time_is_chosen() {
+		let editor = EditorTestUtils::create();
+		let portfolio = editor.portfolio_message_handler();
+		let mut dialog = ExportDialogMessageHandler::default();
+
+		let mut exported_time = |messages: Vec<ExportDialogMessage>| {
+			let mut responses = VecDeque::new();
+			for message in messages.into_iter().chain([ExportDialogMessage::Submit]) {
+				dialog.process_message(message, &mut responses, ExportDialogMessageContext { portfolio });
+			}
+			responses.into_iter().find_map(|message| match message {
+				Message::Portfolio(PortfolioMessage::SubmitDocumentExport { animation_time, .. }) => Some(animation_time),
+				_ => None,
+			})
+		};
+
+		assert_eq!(exported_time(vec![]), Some(0.));
+		assert_eq!(exported_time(vec![ExportDialogMessage::AnimationTime { seconds: 2.5 }]), Some(2.5));
+	}
+
+	#[test]
 	fn a_pdf_defaults_to_every_artboard_as_a_page() {
 		let editor = EditorTestUtils::create();
 		let portfolio = editor.portfolio_message_handler();
@@ -377,5 +426,38 @@ mod tests {
 		send(&mut dialog, ExportDialogMessage::ExportBounds { bounds: ExportBounds::AllArtboards });
 		dialog.artboards.clear();
 		assert_eq!(dialog.current_bounds(), ExportBounds::AllArtwork);
+	}
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+	use crate::test_utils::test_prelude::*;
+
+	#[tokio::test]
+	async fn exporting_nothing_leaves_the_message_saying_so_open() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		// Click the dialog's Export button
+		let Layout(groups) = ExportDialogMessageHandler::default().layout_buttons();
+		let export_button = groups
+			.iter()
+			.find_map(|group| match group {
+				LayoutGroup::Row(row) => row.widgets.iter().find_map(|instance| match instance.widget.as_ref() {
+					Widget::TextButton(button) if button.label == "Export" => Some(button.clone()),
+					_ => None,
+				}),
+				_ => None,
+			})
+			.expect("the export dialog should have an Export button");
+		let messages = editor.handle_message((export_button.on_update.callback)(&export_button)).await;
+
+		let Some(error) = messages.iter().position(|message| format!("{message:?}").contains("Unable to export document")) else {
+			panic!("exporting an empty document should report it can't")
+		};
+		let displayed = messages[error..].iter().any(|message| matches!(message, FrontendMessage::DisplayDialog { .. }));
+		let closed = messages[error..].iter().any(|message| matches!(message, FrontendMessage::DialogClose));
+		assert!(displayed && !closed, "the error dialog should open after the export dialog closes, rather than being closed with it");
 	}
 }

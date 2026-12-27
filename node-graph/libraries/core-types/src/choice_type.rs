@@ -24,3 +24,17 @@ pub struct VariantMetadata {
 	/// Name of icon to display in radio buttons and such.
 	pub icon: Option<&'static str>,
 }
+
+/// The name a choice's variant is declared with, for saving it in formats read back with [`choice_from_name`].
+pub fn choice_name<T: ChoiceTypeStatic + PartialEq + 'static>(value: T) -> Option<&'static str> {
+	T::list()
+		.iter()
+		.flat_map(|group| group.iter())
+		.find(|(variant, _)| *variant == value)
+		.map(|(_, metadata)| metadata.name)
+}
+
+/// The variant of a choice declared with this name, as written by [`choice_name`].
+pub fn choice_from_name<T: ChoiceTypeStatic + 'static>(name: &str) -> Option<T> {
+	T::list().iter().flat_map(|group| group.iter()).find(|(_, metadata)| metadata.name == name).map(|(variant, _)| *variant)
+}

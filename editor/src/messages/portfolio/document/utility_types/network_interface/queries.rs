@@ -1280,3 +1280,47 @@ impl NodeNetworkInterface {
 		Self::from_trees(node_network, network_metadata)
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
+	use crate::test_utils::test_prelude::*;
+	use graphene_std::vector::style::Stroke;
+
+	#[tokio::test]
+	async fn a_group_is_exported_with_its_shapes_strokes() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+
+		let layer = editor
+			.active_document()
+			.metadata()
+			.all_layers()
+			.find(|layer| !editor.active_document().network_interface.is_artboard(&layer.to_node(), &[]))
+			.unwrap();
+		editor
+			.handle_message(GraphOperationMessage::StrokeSet {
+				layer,
+				color: Some(Color::BLACK),
+				stroke: Stroke::new(20.),
+			})
+			.await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+		let ungrouped = editor.active_document().network_interface.selected_bounds_document_space_with_stroke_and_effects(false, &[]).unwrap();
+		let size = ungrouped[1] - ungrouped[0];
+		assert!(size.abs_diff_eq(DVec2::splat(120.), 1e-6), "the stroke should add 10 on each side, giving {size}");
+
+		editor
+			.handle_message(DocumentMessage::GroupSelectedLayers {
+				group_folder_type: GroupFolderType::Layer,
+			})
+			.await;
+		let grouped = editor.active_document().network_interface.selected_bounds_document_space_with_stroke_and_effects(false, &[]).unwrap();
+
+		assert!(
+			ungrouped[0].abs_diff_eq(grouped[0], 1e-6) && ungrouped[1].abs_diff_eq(grouped[1], 1e-6),
+			"the group spans {grouped:?} rather than {ungrouped:?}"
+		);
+	}
+}

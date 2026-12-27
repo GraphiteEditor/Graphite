@@ -259,6 +259,7 @@ fn show_group(ui: &mut Ui, cx: &mut Cx, group: u64, state: &PanelGroupState, rec
 		let tab_labels = documents
 			.iter()
 			.map(|document| TabLabel {
+				id: Some(document.id.0),
 				name: document.name.clone(),
 				unsaved: !document.is_saved,
 				session: document.session,
@@ -329,8 +330,7 @@ fn show_group(ui: &mut Ui, cx: &mut Cx, group: u64, state: &PanelGroupState, rec
 		if let Some((index, new_name)) = output.renamed.clone()
 			&& let Some(document) = documents.get(index)
 		{
-			cx.send(EditorCommand::SelectDocument { document_id: document.id.0 });
-			cx.send(EditorCommand::RenameDocument { new_name });
+			cx.send(EditorCommand::RenameDocument { document_id: document.id.0, new_name });
 		}
 		if let Some(index) = output.session_clicked
 			&& let Some(document) = documents.get(index)
@@ -568,5 +568,34 @@ mod tests {
 		harness.key_press(Key::Escape);
 		harness.run();
 		assert!(harness.query_by_role(Role::TextInput).is_none());
+	}
+
+	#[test]
+	fn a_rename_follows_its_tab_to_a_new_place_and_ends_if_it_closes() {
+		let renaming_second = || {
+			let mut harness = window();
+			harness.state_mut().stores.portfolio.apply(FrontendMessage::TriggerDocumentTabRename { document_id: DocumentId(2) });
+			harness.run();
+			harness
+		};
+
+		let mut moved = renaming_second();
+		moved.get_by_role(Role::TextInput).type_text("Typed");
+		moved.run();
+		moved.state_mut().stores.portfolio.documents.reverse();
+		moved.run();
+		moved.key_press(Key::Enter);
+		moved.run();
+		let rename = Message::from(EditorCommand::RenameDocument {
+			document_id: 2,
+			new_name: "Typed".to_string(),
+		});
+		assert!(moved.state().commands.contains(&rename));
+		assert_eq!(selections(&moved, 2), 0, "renaming leaves the active document alone");
+
+		let mut closed = renaming_second();
+		closed.state_mut().stores.portfolio.documents.pop();
+		closed.run();
+		assert!(closed.query_by_role(Role::TextInput).is_none());
 	}
 }

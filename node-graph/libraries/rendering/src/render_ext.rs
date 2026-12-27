@@ -5,6 +5,7 @@ use crate::renderer::{
 };
 use crate::{Render, RenderSvgSegmentList, SvgRender};
 use core_types::blending::BlendMode;
+use core_types::choice_type::choice_name;
 use core_types::color::SRGBA8;
 use core_types::list::List;
 use core_types::uuid::generate_uuid;
@@ -15,7 +16,7 @@ use graphic_types::resampling::frame_of_bounds;
 use graphic_types::vector_types::vector::style::{Stroke, StrokeAlign, StrokeCap, StrokeJoin};
 use std::fmt::Write;
 use vector_types::Gradient;
-use vector_types::gradient::GradientSpread;
+use vector_types::gradient::{GradientSettings, GradientSpread};
 
 #[derive(Copy, Clone, PartialEq)]
 pub enum PaintTarget {
@@ -107,6 +108,8 @@ fn render_gradient_paint(
 	let mut samples = spread_adjusted_samples(&stops, settings, shape.reaches_before_start());
 	with_two_stops_at_least(shape, &mut samples);
 
+	let graphite_settings = graphite_gradient_settings_attributes(&samples, settings);
+
 	if paint_opacity < 1. {
 		for (_, color, _) in &mut samples {
 			*color = color.with_alpha(color.a() * paint_opacity);
@@ -174,7 +177,7 @@ fn render_gradient_paint(
 	};
 	let area = pattern_area.map_or(String::new(), |(min, size)| format!(r#"rect x="{}" y="{}" width="{}" height="{}""#, min.x, min.y, size.x, size.y));
 
-	let layers = write_svg_gradient_paint(svg_defs, shape, &samples, &stop, &gradient_spread, gradient_transform, &area);
+	let layers = write_svg_gradient_paint(svg_defs, shape, &samples, &stop, &format!("{gradient_spread}{graphite_settings}"), gradient_transform, &area);
 	if let [SvgGradientLayer { paint, mask: None }] = layers.as_slice() {
 		return Some(*paint);
 	}
@@ -193,6 +196,39 @@ fn render_gradient_paint(
 	svg_defs.push_str("</pattern>");
 
 	Some(pattern_id)
+}
+
+/// The `graphite:` attributes recording a gradient's settings for an import to restore: always the color space, since imports otherwise follow SVG's,
+/// and the rest when not their defaults. Of the spreads, only `Clear` is written, as `spreadMethod` carries the others.
+pub(crate) fn graphite_gradient_settings_attributes(samples: &[(f64, Color, Option<f64>)], settings: GradientSettings) -> String {
+	let mut attributes = String::new();
+
+	// An import keeps only the stops tagged with a midpoint, dropping the ones between that stand in for the settings
+	if samples.iter().all(|(_, _, midpoint)| midpoint.is_none()) {
+		return attributes;
+	}
+
+	if let Some(space) = choice_name(settings.space) {
+		let _ = write!(attributes, r#" graphite:space="{space}""#);
+	}
+	if !settings.interpolation.is_default()
+		&& let Some(interpolation) = choice_name(settings.interpolation)
+	{
+		let _ = write!(attributes, r#" graphite:interpolation="{interpolation}""#);
+	}
+	if !settings.hue_direction.is_default()
+		&& let Some(hue_direction) = choice_name(settings.hue_direction)
+	{
+		let _ = write!(attributes, r#" graphite:hue-direction="{hue_direction}""#);
+	}
+	if settings.cyclic {
+		attributes.push_str(r#" graphite:cyclic="true""#);
+	}
+	if settings.spread == GradientSpread::Clear {
+		attributes.push_str(r#" graphite:spread="Clear""#);
+	}
+
+	attributes
 }
 
 impl RenderExt for List<Gradient> {
@@ -273,9 +309,6 @@ impl RenderExt for Stroke {
 		}
 		if let Some(stroke_join_miter_limit) = stroke_join_miter_limit {
 			let _ = write!(&mut attributes, r#" stroke-miterlimit="{stroke_join_miter_limit}""#);
-		}
-		if render_params.stroke_below {
-			let _ = write!(&mut attributes, r#" style="paint-order: stroke;" "#);
 		}
 		attributes
 	}

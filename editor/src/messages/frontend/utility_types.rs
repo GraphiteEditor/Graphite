@@ -189,6 +189,9 @@ impl FileType {
 
 			let image: RgbImage = image.convert();
 			image.write_to(&mut cursor, format)
+		} else if self == FileType::Tga {
+			// Left uncompressed because the image crate's compressed runs continue from one row into the next, which many readers reject
+			image.write_with_encoder(image::codecs::tga::TgaEncoder::new(&mut cursor).disable_rle())
 		} else {
 			image.write_to(&mut cursor, format)
 		};
@@ -256,6 +259,15 @@ mod tests {
 				assert_eq!(transparent[3], 0, "{file_type:?}");
 			}
 		}
+	}
+
+	#[test]
+	fn tga_is_written_uncompressed() {
+		// One color throughout, which a compressing encoder would write as a single run across the row break
+		let encoded = FileType::Tga.encode(2, 2, [255, 0, 0, 255].repeat(4)).unwrap();
+
+		// The header's third byte is the image type: 2 for uncompressed true-color, 10 for its compressed form
+		assert_eq!(encoded[2], 2);
 	}
 
 	#[test]

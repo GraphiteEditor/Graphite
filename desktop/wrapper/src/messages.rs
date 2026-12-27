@@ -29,6 +29,8 @@ pub enum DesktopFrontendMessage {
 	WriteFile {
 		path: PathBuf,
 		content: Vec<u8>,
+		/// The document this file saves, which is told how the write went.
+		document_id: Option<DocumentId>,
 	},
 	OpenUrl(String),
 	UpdateViewportPhysicalBounds {
@@ -74,7 +76,8 @@ pub enum DesktopWrapperMessage {
 	AnimationFrame { timestamp: u64 },
 	Input(InputMessage),
 	Ingest { content: DataTransfer, action: IngestAction },
-	SaveFileDialogResult { path: PathBuf, context: SaveFileDialogContext },
+	SaveFileDialogResult { path: Option<PathBuf>, context: SaveFileDialogContext },
+	DocumentWriteResult { document_id: DocumentId, result: Result<PathBuf, String> },
 	UpdateMaximized { maximized: bool },
 	UpdateFullscreen { fullscreen: bool },
 	LoadPersistedState { state: PersistedState },

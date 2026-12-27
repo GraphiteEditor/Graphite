@@ -55,6 +55,12 @@ pub enum PortfolioMessage {
 	CloseDocumentWithConfirmation {
 		document_id: DocumentId,
 	},
+	/// Closes the document if it's saved and nobody else is in it, without asking otherwise.
+	CloseSavedDocument {
+		document_id: DocumentId,
+		/// Whether the tool was already told to finish its work in the document.
+		tool_finished: bool,
+	},
 	/// Closes every document but this one, discarding unsaved changes.
 	CloseOtherDocuments {
 		document_id: DocumentId,
@@ -67,6 +73,8 @@ pub enum PortfolioMessage {
 		document_id: DocumentId,
 	},
 	DestroyAllDocuments,
+	/// Keeps resources that no document uses for the rest of the session.
+	KeepUnusedResources,
 	GarbageCollectResources,
 	ResolveResources,
 	ResolveDocumentResources {
@@ -156,6 +164,8 @@ pub enum PortfolioMessage {
 		document_id: DocumentId,
 		document_name: Option<String>,
 		document_path: Option<PathBuf>,
+		/// False when the store couldn't hold the document, which then lives only in memory.
+		is_stored: bool,
 		#[serde(skip, default)]
 		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
 		document: Option<Box<DocumentMessageHandler>>,
@@ -168,6 +178,8 @@ pub enum PortfolioMessage {
 	},
 	StorageAttached {
 		document_id: DocumentId,
+		/// False when the store couldn't hold the document, which then lives only in memory.
+		is_stored: bool,
 		#[serde(skip, default)]
 		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
 		container: Option<AnyContainer>,
@@ -180,6 +192,7 @@ pub enum PortfolioMessage {
 	},
 	NextDocument,
 	PrevDocument,
+	/// Moves layers that are entirely out of view into the middle of it, within the undo step of the paste that added them.
 	CenterLayers {
 		layers: Vec<LayerNodeIdentifier>,
 	},
@@ -193,6 +206,7 @@ pub enum PortfolioMessage {
 		document_id: DocumentId,
 	},
 	RenameDocument {
+		document_id: DocumentId,
 		new_name: String,
 	},
 	SubmitDocumentExport {
@@ -201,6 +215,8 @@ pub enum PortfolioMessage {
 		scale_factor: f64,
 		bounds: ExportBounds,
 		text_as_outlines: bool,
+		/// In seconds from the start of the animation.
+		animation_time: f64,
 		artboard_name: Option<String>,
 		artboard_count: usize,
 	},

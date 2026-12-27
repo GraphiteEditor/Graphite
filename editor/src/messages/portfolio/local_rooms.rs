@@ -86,7 +86,8 @@ mod browser {
 
 	/// A broadcast channel, with each endpoint holding a lock that the browser releases when its window goes away.
 	struct BroadcastMedium {
-		channel: BroadcastChannel,
+		/// `None` where the browser refuses it, which leaves this window alone in the room.
+		channel: Option<BroadcastChannel>,
 		_on_message: Closure<dyn FnMut(MessageEvent)>,
 		state: Rc<RefCell<MediumState>>,
 		mailbox: Mailbox,
@@ -98,14 +99,16 @@ mod browser {
 
 	impl BroadcastMedium {
 		fn open(room: &str, id: u128, mailbox: Mailbox) -> Self {
-			let channel = BroadcastChannel::new(room).expect("broadcast channels are available where Web Locks are");
+			let channel = BroadcastChannel::new(room).inspect_err(|error| log::warn!("Other windows can't be reached: {error:?}")).ok();
 			let delivered = mailbox.clone();
 			let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
 				if let Ok(bytes) = event.data().dyn_into::<Uint8Array>() {
 					delivered.deliver(bytes.to_vec());
 				}
 			});
-			channel.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+			if let Some(channel) = &channel {
+				channel.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+			}
 
 			let state = Rc::new(RefCell::new(MediumState {
 				queued: Some(Vec::new()),
@@ -146,7 +149,8 @@ mod browser {
 		}
 	}
 
-	fn post_bytes(channel: &BroadcastChannel, envelope: &[u8]) {
+	fn post_bytes(channel: &Option<BroadcastChannel>, envelope: &[u8]) {
+		let Some(channel) = channel else { return };
 		if let Err(error) = channel.post_message(&Uint8Array::from(envelope)) {
 			log::error!("Posting to the local room failed: {error:?}");
 		}
@@ -179,8 +183,10 @@ mod browser {
 			if let Some(release) = state.release_own_lock.take() {
 				let _ = release.call0(&JsValue::UNDEFINED);
 			}
-			self.channel.set_onmessage(None);
-			self.channel.close();
+			if let Some(channel) = &self.channel {
+				channel.set_onmessage(None);
+				channel.close();
+			}
 		}
 	}
 }

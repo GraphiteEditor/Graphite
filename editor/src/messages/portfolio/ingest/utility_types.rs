@@ -82,6 +82,14 @@ impl DataType {
 				Self::Unknown => path.map_or(Self::Unknown, Self::from_path),
 				data_type => data_type,
 			},
+			// Many other formats are also JSON or zip, so file extensions that all name something else rule out a Graphite document.
+			// It may have several, like `.gdd.zip` for an exported archive or `.graphite.migrated` for a backup.
+			document @ (Self::GraphiteLegacy | Self::Gdd) => {
+				let file_name = path.and_then(Path::file_name).and_then(OsStr::to_str).unwrap_or_default();
+				let mut extensions = file_name.split('.').skip(1).map(Self::from_extension);
+				let named_otherwise = Path::new(file_name).extension().is_some() && !extensions.any(|extension| matches!(extension, Self::GraphiteLegacy | Self::Gdd));
+				if named_otherwise { Self::Unknown } else { document }
+			}
 			data_type => data_type,
 		}
 	}
@@ -321,7 +329,7 @@ impl DataTransferItem {
 	pub fn into_raw(self) -> Option<(DataType, RawData)> {
 		match self.data {
 			TransferData::Text(text) => Some((DataType::Text, RawData::Text(text))),
-			TransferData::ApplicationData(items) => match serde_json::to_string(&items) {
+			TransferData::ApplicationData(items) => match serde_json::to_string(&document_graph_storage::FiniteFloats(&items)) {
 				Ok(json) => Some((DataType::Text, RawData::Text(format!("{GRAPHITE_PREFIX}{json}")))),
 				Err(error) => {
 					log::error!("Failed to serialize application data: {error}");
@@ -452,6 +460,27 @@ mod tests {
 
 		let png = PixelGrid::new(1, 1, Color::WHITE).to_png();
 		assert_eq!(DataType::detect(&png, Some("image/svg+xml"), Some(Path::new("drawing.svg"))), DataType::Raster(ImageFormat::Png));
+	}
+
+	#[test]
+	fn data_type_detect_takes_json_and_archives_named_as_something_else_for_unknown() {
+		let json = b"{\"theme\":\"dark\"}";
+		let zip = b"PK\x03\x04";
+
+		assert_eq!(DataType::detect(json, Some("application/json"), Some(Path::new("settings.json"))), DataType::Unknown);
+		assert_eq!(DataType::detect(zip, Some("application/zip"), Some(Path::new("archive.zip"))), DataType::Unknown);
+		assert_eq!(DataType::detect(zip, None, Some(Path::new("report.docx"))), DataType::Unknown);
+
+		assert_eq!(DataType::detect(json, None, Some(Path::new("drawing.graphite"))), DataType::GraphiteLegacy);
+		assert_eq!(DataType::detect(zip, None, Some(Path::new("drawing.gdd"))), DataType::Gdd);
+		assert_eq!(DataType::detect(zip, None, Some(Path::new("drawing.graphite"))), DataType::Gdd);
+		assert_eq!(DataType::detect(json, None, Some(Path::new("drawing"))), DataType::GraphiteLegacy);
+		assert_eq!(DataType::detect(json, None, Some(Path::new(".draft"))), DataType::GraphiteLegacy);
+		assert_eq!(DataType::detect(zip, None, None), DataType::Gdd);
+
+		// An exported archive, and the backup the desktop app makes of a document it migrates
+		assert_eq!(DataType::detect(zip, None, Some(Path::new("drawing.gdd.zip"))), DataType::Gdd);
+		assert_eq!(DataType::detect(json, None, Some(Path::new("1234.graphite.migrated"))), DataType::GraphiteLegacy);
 	}
 
 	#[test]

@@ -117,6 +117,10 @@ impl ToolEditTarget for TextTool {
 			TextToolFsmState::Dragging => EditTarget::transform(),
 		}
 	}
+
+	fn has_uncommitted_text(&self) -> bool {
+		self.fsm_state == TextToolFsmState::Editing
+	}
 }
 
 impl ToolGuideGrabbing for TextTool {}

@@ -2626,16 +2626,6 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					responses,
 				);
 			}
-			NodeGraphMessage::UpdateNewNodeGraph => {
-				let Some(selected_nodes) = network_interface.selected_nodes_mut(selection_network_path) else {
-					log::error!("Could not get selected nodes in NodeGraphMessage::UpdateNewNodeGraph");
-					return;
-				};
-				selected_nodes.clear_selected_nodes();
-				responses.add(EventMessage::SelectionChanged);
-
-				responses.add(NodeGraphMessage::SendGraph);
-			}
 			NodeGraphMessage::UpdateTypes {
 				resolved_types,
 				node_graph_errors,
