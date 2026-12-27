@@ -58,7 +58,7 @@ fn render_intermediate<T: 'static + Render + WasmNotSend + Send + Sync>(
 
 	let footprint = Footprint::default();
 	let mut metadata = RenderMetadata::default();
-	data.collect_metadata(&mut metadata, footprint, None, None);
+	data.collect_metadata(&mut metadata, footprint, None);
 	let intermediate = match &render_params.render_output_type {
 		RenderOutputTypeRequest::Vello => RenderIntermediate {
 			ty: RenderIntermediateType::Vello(Arc::new(data)),

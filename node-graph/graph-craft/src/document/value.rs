@@ -557,6 +557,7 @@ tagged_value! {
 	GlowSource(graphic_types::GlowSource),
 	MaskMode(graphic_types::MaskMode),
 	MinimumMaximumMode(graphic_types::MinimumMaximumMode),
+	Protection(graphic_types::Protection),
 	BevelStyle(graphic_types::BevelStyle),
 	BevelDirection(graphic_types::BevelDirection),
 	BevelTechnique(graphic_types::BevelTechnique),

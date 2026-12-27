@@ -343,6 +343,7 @@ import NodePolarCoordinates from "/../branding/assets/16x16-nodes/node-polar-coo
 import NodePostRequest from "/../branding/assets/16x16-nodes/node-post-request.svg";
 import NodePosterize from "/../branding/assets/16x16-nodes/node-posterize.svg";
 import NodeProduct from "/../branding/assets/16x16-nodes/node-product.svg";
+import NodeProtectAppearance from "/../branding/assets/16x16-nodes/node-protect-appearance.svg";
 import NodeQrCode from "/../branding/assets/16x16-nodes/node-qr-code.svg";
 import NodeQueryJsonAll from "/../branding/assets/16x16-nodes/node-query-json-all.svg";
 import NodeQueryJson from "/../branding/assets/16x16-nodes/node-query-json.svg";
@@ -666,6 +667,7 @@ export const ICON_16X16_NODES = {
 	NodePosterize: { svg: NodePosterize, size: 16 },
 	NodePostRequest: { svg: NodePostRequest, size: 16 },
 	NodeProduct: { svg: NodeProduct, size: 16 },
+	NodeProtectAppearance: { svg: NodeProtectAppearance, size: 16 },
 	NodeQrCode: { svg: NodeQrCode, size: 16 },
 	NodeQueryJson: { svg: NodeQueryJson, size: 16 },
 	NodeQueryJsonAll: { svg: NodeQueryJsonAll, size: 16 },

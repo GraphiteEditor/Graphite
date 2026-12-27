@@ -42,7 +42,7 @@ use graphene_std::vector::style::{
 	StrokeCap, StrokeJoin, build_transform_with_y_preservation,
 };
 use graphene_std::vector::{QRCodeErrorCorrectionLevel, VectorModification};
-use graphene_std::{Artboard, BevelDirection, BevelStyle, BevelTechnique, BlendIfChannel, GlowSource, GlowTechnique, Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution, Vector};
+use graphene_std::{Artboard, BevelDirection, BevelStyle, BevelTechnique, BlendIfChannel, GlowSource, GlowTechnique, Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution, Protection, Vector};
 use graphene_std::{DisplaceMode, RadialBlurMethod, WaveType};
 use graphene_std::{NodeParameter, ParameterRef};
 use math_parser::parser::{MessagePart, ParseError};
@@ -470,6 +470,7 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 				Some(x) if id_is::<GlowSource>(x) => enum_choice::<GlowSource>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<MaskMode>(x) => enum_choice::<MaskMode>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<MinimumMaximumMode>(x) => enum_choice::<MinimumMaximumMode>().for_socket(default_info).inspector_row(),
+				Some(x) if id_is::<Protection>(x) => enum_choice::<Protection>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<BevelStyle>(x) => enum_choice::<BevelStyle>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<RadialBlurMethod>(x) => enum_choice::<RadialBlurMethod>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<WarpStyle>(x) => enum_choice::<WarpStyle>().for_socket(default_info).inspector_row(),
@@ -1144,11 +1145,7 @@ pub fn progression_widget(parameter_widgets_info: ParameterWidgetsInfo, number_p
 /// Opacity node's toggles, so the caller passes `blank_assist = false`. Given a `slider`, a range slider spanning it sits between them.
 pub fn optional_f64_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_input_index: usize, number_props: NumberInput, slider: Option<SliderRange>) -> Vec<WidgetInstance> {
 	let node_id = parameter_widgets_info.node_id;
-	let enabled = parameter_widgets_info
-		.document_node
-		.and_then(|document_node| document_node.inputs.get(bool_input_index))
-		.and_then(|input| input.as_non_exposed_value())
-		.and_then(|value| if let TaggedValue::Bool(enabled) = value { Some(*enabled) } else { None });
+	let enabled = optional_parameter_enabled(&parameter_widgets_info, bool_input_index);
 	let label_count = start_widgets(&parameter_widgets_info).len();
 	let exposed = parameter_widgets_info.is_exposed();
 
@@ -1170,11 +1167,7 @@ pub fn optional_f64_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_in
 /// Opacity node's toggles, so the caller passes `blank_assist = false`. An exposed color shows neither, as in that node.
 pub fn optional_color_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_input_index: usize, color_button: ColorInput) -> LayoutGroup {
 	let node_id = parameter_widgets_info.node_id;
-	let enabled = parameter_widgets_info
-		.document_node
-		.and_then(|document_node| document_node.inputs.get(bool_input_index))
-		.and_then(|input| input.as_non_exposed_value())
-		.and_then(|value| if let TaggedValue::Bool(enabled) = value { Some(*enabled) } else { None });
+	let enabled = optional_parameter_enabled(&parameter_widgets_info, bool_input_index);
 	let label_count = start_widgets(&parameter_widgets_info).len();
 	let exposed = parameter_widgets_info.is_exposed();
 
@@ -1199,6 +1192,31 @@ pub fn optional_color_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_
 	}
 
 	LayoutGroup::Row(row)
+}
+
+/// A Protect/Unprotect row gated by the bool input at `bool_input_index`, whose checkbox takes the assist slot after the label like the
+/// Opacity node's toggles, so the caller passes `blank_assist = false`.
+pub fn optional_protection_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_input_index: usize) -> LayoutGroup {
+	let node_id = parameter_widgets_info.node_id;
+	let enabled = optional_parameter_enabled(&parameter_widgets_info, bool_input_index);
+	let label_count = start_widgets(&parameter_widgets_info).len();
+	let exposed = parameter_widgets_info.is_exposed();
+
+	let mut row = enum_choice::<Protection>().for_socket(parameter_widgets_info).disabled(enabled == Some(false)).inspector_row();
+
+	if !exposed && let LayoutGroup::Row(row) = &mut row {
+		row.widgets.splice(label_count..label_count, optional_parameter_assist(enabled, node_id, bool_input_index));
+	}
+
+	row
+}
+
+/// The value of the bool input gating an optional parameter, or `None` while that bool is exposed.
+fn optional_parameter_enabled(parameter_widgets_info: &ParameterWidgetsInfo, bool_input_index: usize) -> Option<bool> {
+	match parameter_widgets_info.document_node?.inputs.get(bool_input_index)?.as_non_exposed_value()? {
+		TaggedValue::Bool(enabled) => Some(*enabled),
+		_ => None,
+	}
 }
 
 /// The assist slot of an optional parameter's row: the checkbox of its gating bool input, or a blank while that bool is exposed with a row of its own.

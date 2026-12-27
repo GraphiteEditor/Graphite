@@ -891,6 +891,16 @@ fn static_input_inspector() -> InputInspector {
 		}),
 	);
 	map.insert(
+		// As with `optional_f64`, the bool input must be at the input index directly before the `Protection` input.
+		"optional_protection".to_string(),
+		Box::new(|node_id, index, context| {
+			Ok(vec![node_inspector::optional_protection_widget(
+				ParameterWidgetsInfo::at_index(node_id, index, false, context),
+				index - 1,
+			)])
+		}),
+	);
+	map.insert(
 		// A slider for a periodic number like an angle, whose soft bounds span one period, wrapping a typed number past either end back into them
 		"wrapping_slider".to_string(),
 		Box::new(|node_id, index, context| {
