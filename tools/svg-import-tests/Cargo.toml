@@ -1,0 +1,33 @@
+[package]
+name = "svg-import-tests"
+description = "Tool to test SVG imports"
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+readme.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+clap = { workspace = true, features = ["cargo", "derive"] }
+tokio = { workspace = true }
+image = { workspace = true }
+glam = { workspace = true }
+log = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+base64 = { workspace = true }
+resvg = { workspace = true, features = ["text", "system-fonts", "raster-images"] }
+minijinja = { version = "3.1", features = ["serde"] }
+
+graphite-editor = { workspace = true }
+graph-craft = { workspace = true }
+graph-executor = { workspace = true }
+graphene-std = { workspace = true }

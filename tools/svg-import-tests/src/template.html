@@ -1,0 +1,151 @@
+<!--JINJA template for SVG import results-->
+<!DOCTYPE html>
+<html>
+<head>
+	<title>SVG import tests</title>
+	<style>
+		:root {
+			--background: #131215;
+			--card: oklch(from var(--background) calc(l + .1) c h);
+			--text: oklch(from var(--background) calc(l + .7) c h);
+		}
+		body {
+			margin: 0;
+			width: 100%;
+			background: var(--background);
+			color: var(--text);
+		}
+		nav {
+			padding: 1em;
+			display: grid;
+			grid-auto-flow: column;
+			fieldset {
+				justify-self: end;
+			}
+		}
+		h1 {
+			display: inline-block;
+		}
+		test-result[data-visible="false"] {
+			display: none;
+		}
+		test-result {
+			display: block;
+			background: var(--card);
+			border-radius: 1em;
+			padding: 1em;
+			margin: 1em;
+			img {
+				background: repeating-conic-gradient(#808080 0 25%, #0000 0 50%) 50% / 20px 20px;
+				max-width: 100%;
+				max-height: 40vh;
+			}
+		}
+		test-result[data-result="passed"] {
+			border-left: 0.5em solid green;
+		}
+		test-result[data-result="failed"] {
+			border-left: 0.5em solid red;
+		}
+		render-results {
+			display: flex;
+			gap: 1em;
+		}
+		h1, h2, h3 {
+			margin: 0;
+		}
+	</style>
+	<script>
+		function updateFilters() {
+			const passFilter = document.querySelector('input[name="passFilter"]:checked').id;
+			const searchQuery = document.querySelector('#search-filter').value;
+			for (element of document.querySelectorAll("test-result")) {
+				const matchesPassFilter = passFilter === "all"
+					|| passFilter === element.dataset.result;
+				const matchesSearch = !searchQuery || element.dataset.name.includes(searchQuery);
+				element.dataset.visible = matchesPassFilter && matchesSearch;
+			}
+
+		}
+	</script>
+</head>
+<body>
+	<nav>
+		<h1>SVG import tests</h1>
+
+		<fieldset>
+			<input type="radio" id="all" name="passFilter" onchange="updateFilters()" checked />
+			<label for="all">All ({{ all_count }})</label>
+			
+			<input type="radio" id="passed" name="passFilter" onchange="updateFilters()"/>
+			<label for="passed">Passed ({{ passed_count }})</label>
+			
+			<input type="radio" id="failed" name="passFilter" onchange="updateFilters()"/>
+			<label for="failed">Failed ({{ failed_count }})</label>
+			<input type="search" placeholder="Filter by name" id="search-filter" oninput="updateFilters()"/>
+		</fieldset>
+	</nav>
+	<article>
+		{% for result in results %}
+			<test-result data-name="{{result.name}}" data-result="{% if result.pass %}passed{% else %}failed{% endif %}"">
+				<h2>
+					{% if result.pass %}Pass:{% else %}Fail:{% endif %}
+					{{ result.name }}
+				</h2>
+				{% if result.difference.maximum_error is defined %}
+				Maximum error: {{result.difference.maximum_error}} Root mean square error: {{result.difference.root_mean_square}}
+				{% endif %}
+				<render-results>
+					<render-item>
+						<h3>Graphite</h3>
+						{% if result.graphite.Ok is defined %}
+						<img src="data:image/png;base64,{{ result.graphite.Ok }}" />
+						{% elif result.graphite.Err is defined %}
+						{{result.graphite.Err}}
+						{% endif %}
+					</render-item>
+					<render-item>
+						<h3>Resvg</h3>
+						{% if result.resvg.Ok is defined %}
+						<img src="data:image/png;base64,{{ result.resvg.Ok }}" />
+						{% elif result.resvg.Err is defined %}
+						{{result.resvg.Err}}
+						{% endif %}
+					</render-item>
+					{% if result.difference.visual is defined %}
+					<render-item>
+						<h3>Difference</h3>
+						<img src="data:image/png;base64,{{ result.difference.visual }}" />
+					</render-item>
+					{% endif %}
+				</render-results>
+				{% if result.graphite_logs != "" %}
+				<details>
+					<summary>Graphite logs</summary>
+					<pre>{{result.graphite_logs}}</pre>
+				</details>
+				{% endif %}
+				{% if result.resvg_logs != "" %}
+				<details>
+					<summary>Resvg logs</summary>
+					<pre>{{result.resvg_logs}}</pre>
+				</details>
+				{% endif %}
+				<details>
+					<summary>SVG content</summary>
+					<render-results>
+						<render-item>
+							<h3>Browser render</h3>
+							<img src="data:image/svg+xml;base64,{{ result.content_base64 }}" />
+						</render-item>
+						<render-item>
+							<h3>Raw</h3>
+							<pre>{{result.content}}</pre>
+						</render-item>
+					</render-results>
+				</details>
+			</test-result>
+		{% endfor %}
+	</article>
+</body>
+</html>
