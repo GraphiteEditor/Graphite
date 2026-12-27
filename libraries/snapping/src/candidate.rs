@@ -32,6 +32,8 @@ pub enum Kind {
 	AngleStep,
 	Spacing,
 	EqualSize,
+	/// As wide as it is tall.
+	EvenRatio,
 	EqualRadius,
 	WholeValue,
 }

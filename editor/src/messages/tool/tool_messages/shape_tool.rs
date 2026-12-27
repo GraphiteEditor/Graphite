@@ -1291,7 +1291,7 @@ impl Fsm for ShapeToolFsmState {
 					ShapeType::Heart => Heart::update_shape(view, snap_session, layer, tool_data, modifier, responses),
 					ShapeType::Circle => Circle::update_shape(view, snap_session, layer, tool_data, modifier, responses),
 					ShapeType::Arc => Arc::update_shape(view, snap_session, layer, tool_data, modifier, responses),
-					ShapeType::Spiral => Spiral::update_shape(view, snap_session, layer, tool_data, responses),
+					ShapeType::Spiral => Spiral::update_shape(view, snap_session, layer, tool_data, modifier, responses),
 					ShapeType::Grid => Grid::update_shape(view, snap_session, layer, tool_options.grid_type, tool_data, modifier, responses),
 					ShapeType::Arrow => Arrow::update_shape(view, snap_session, layer, tool_data, modifier, responses),
 					ShapeType::Line => Line::update_shape(view, snap_session, layer, tool_data, modifier, responses),
@@ -1562,7 +1562,11 @@ fn update_dynamic_hints(state: &ShapeToolFsmState, responses: &mut VecDeque<Mess
 					HintInfo::keys([Key::Alt], "From Center").prepend_plus(),
 				])],
 				ShapeType::Spiral => vec![
-					HintGroup(vec![HintInfo::mouse(MouseMotion::LmbDrag, "Draw Spiral")]),
+					HintGroup(vec![
+						HintInfo::mouse(MouseMotion::LmbDrag, "Draw Spiral"),
+						HintInfo::keys([Key::Shift], "Constrain Regular").prepend_plus(),
+						HintInfo::keys([Key::Alt], "From Center").prepend_plus(),
+					]),
 					HintGroup(vec![HintInfo::multi_keys([[Key::BracketLeft], [Key::BracketRight]], "Decrease/Increase Turns")]),
 				],
 				ShapeType::Grid => vec![HintGroup(vec![
@@ -1599,12 +1603,10 @@ fn update_dynamic_hints(state: &ShapeToolFsmState, responses: &mut VecDeque<Mess
 		ShapeToolFsmState::Drawing(shape) => {
 			let mut common_hint_group = vec![HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()])];
 			let tool_hint_group = match shape {
-				ShapeType::Polygon | ShapeType::Star | ShapeType::Heart | ShapeType::Arc => {
+				ShapeType::Polygon | ShapeType::Star | ShapeType::Heart | ShapeType::Arc | ShapeType::Spiral | ShapeType::Grid => {
 					HintGroup(vec![HintInfo::keys([Key::Shift], "Constrain Regular"), HintInfo::keys([Key::Alt], "From Center")])
 				}
 				ShapeType::Circle => HintGroup(vec![HintInfo::keys([Key::Alt], "From Center")]),
-				ShapeType::Spiral => HintGroup(vec![]),
-				ShapeType::Grid => HintGroup(vec![HintInfo::keys([Key::Shift], "Constrain Regular"), HintInfo::keys([Key::Alt], "From Center")]),
 				ShapeType::Arrow => HintGroup(vec![
 					HintInfo::keys([Key::Shift], "15° Increments"),
 					HintInfo::keys([Key::Alt], "From Center"),
@@ -2030,7 +2032,7 @@ mod test_shape_tool {
 	async fn a_spiral_with_its_end_turned_to_just_short_of_a_whole_number_of_turns_lands_on_it() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(300., 300.), DVec2::new(360., 300.)).await;
+		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(240., 240.), DVec2::new(360., 360.)).await;
 
 		let document = editor.active_document();
 		let turns_of = |document: &DocumentMessageHandler| extract_spiral_parameters(layer, document).expect("the spiral should have its parameters").4;
@@ -2074,7 +2076,7 @@ mod test_shape_tool {
 	async fn a_spiral_with_its_start_turned_well_short_of_a_half_turn_keeps_the_turns_it_was_turned_to() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(300., 300.), DVec2::new(360., 300.)).await;
+		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(240., 240.), DVec2::new(360., 360.)).await;
 		let turns_of = |document: &DocumentMessageHandler| extract_spiral_parameters(layer, document).expect("the spiral should have its parameters").4;
 		let turns = turns_of(editor.active_document());
 
@@ -2093,7 +2095,7 @@ mod test_shape_tool {
 	async fn a_spiral_with_its_start_turned_to_just_past_a_whole_number_of_turns_lands_on_it_and_marks_the_start_where_it_went() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(300., 300.), DVec2::new(360., 300.)).await;
+		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(240., 240.), DVec2::new(360., 360.)).await;
 		let turns_of = |document: &DocumentMessageHandler| extract_spiral_parameters(layer, document).expect("the spiral should have its parameters").4;
 		let turns = turns_of(editor.active_document());
 
@@ -2241,7 +2243,7 @@ mod test_shape_tool {
 				options: ShapeOptionsUpdate::SpiralType(SpiralType::Logarithmic),
 			})
 			.await;
-		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(300., 300.), DVec2::new(360., 300.)).await;
+		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(240., 240.), DVec2::new(360., 360.)).await;
 
 		let turns_and_growth_factor_of = |document: &DocumentMessageHandler| {
 			let (spiral_type, start_angle, inner_radius, outer_radius, turns, _) = extract_spiral_parameters(layer, document).expect("the spiral should have its parameters");
@@ -2269,6 +2271,44 @@ mod test_shape_tool {
 		assert!(dragged_end.distance(end) < 1e-6, "the far end moved from {end} to {dragged_end}");
 
 		editor.left_mouseup(last.x, last.y, ModifierKeys::empty()).await;
+	}
+
+	#[tokio::test]
+	async fn grids_and_spirals_fill_the_box_they_are_dragged_out_to_which_snaps_to_even_proportions() {
+		let (none, regular, center) = (ModifierKeys::empty(), ModifierKeys::SHIFT, ModifierKeys::ALT);
+		let from = DVec2::new(300., 300.);
+		let drags = [
+			((400., 350.), none, [(300., 300.), (400., 350.)]),
+			((200., 250.), none, [(200., 250.), (300., 300.)]),
+			((400., 394.), none, [(300., 300.), (397., 397.)]),
+			((400., 350.), regular, [(300., 300.), (400., 400.)]),
+			((400., 350.), center, [(200., 250.), (400., 350.)]),
+			((400., 394.), center, [(203., 203.), (397., 397.)]),
+		];
+
+		for shape in [ShapeType::Grid, ShapeType::Spiral] {
+			for (to, modifier_keys, expected) in drags {
+				let mut editor = EditorTestUtils::create();
+				editor.new_document().await;
+				press_drawing(&mut editor, shape, from, modifier_keys).await;
+				editor.move_mouse(to.0, to.1, modifier_keys, MouseKeys::LEFT).await;
+				editor.left_mouseup(to.0, to.1, modifier_keys).await;
+				let layer = editor.get_selected_layer().await.expect("the shape drawn should be selected");
+
+				// A spiral only winds out to the ellipse in the box, so that's measured by its radius
+				let document = editor.active_document();
+				let [min, max] = if shape == ShapeType::Spiral {
+					let to_viewport = document.metadata().transform_to_viewport(layer);
+					let radius = extract_spiral_parameters(layer, document).expect("the spiral should have its parameters").3;
+					[-radius, radius].map(|radius| to_viewport.transform_point2(DVec2::splat(radius)))
+				} else {
+					document.metadata().bounding_box_viewport(layer).expect("the grid should have a bounding box")
+				};
+				let [expected_min, expected_max] = expected.map(DVec2::from);
+				let matches = min.distance(expected_min) < 1. && max.distance(expected_max) < 1.;
+				assert!(matches, "a {shape:?} dragged to {to:?} with {modifier_keys:?} spans {min} to {max}");
+			}
+		}
 	}
 
 	#[tokio::test]

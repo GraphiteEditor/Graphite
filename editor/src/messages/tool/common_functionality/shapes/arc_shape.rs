@@ -163,18 +163,7 @@ impl Arc {
 				return;
 			};
 
-			let dimensions = (start - end).abs();
-			let mut aspect = DVec2::ONE;
-
-			// We keep the smaller dimension's scale at 1 and scale the other dimension accordingly
-			let radius = if dimensions.x > dimensions.y {
-				aspect.x = dimensions.x / dimensions.y;
-				dimensions.y / 2.
-			} else {
-				aspect.y = dimensions.y / dimensions.x;
-				dimensions.x / 2.
-			};
-
+			let (radius, aspect) = radius_and_aspect((start - end).abs());
 			let radius = radius / viewport_zoom(document);
 
 			responses.add(NodeGraphMessage::SetInput {
