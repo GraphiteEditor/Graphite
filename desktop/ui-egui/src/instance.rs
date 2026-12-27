@@ -1,8 +1,8 @@
 use crate::components::editor::{self, Editor};
 use crate::components::floating_menus::context_menu;
 use crate::input::InputTranslator;
-use crate::managers::clipboard;
 use crate::managers::clicks::{self, ClickRules};
+use crate::managers::clipboard;
 use crate::managers::font_previews;
 use crate::managers::input::{InputManager, capture_press};
 use crate::managers::press_hold::PressHold;
