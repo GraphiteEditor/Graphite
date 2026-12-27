@@ -162,15 +162,15 @@ pub const BRUSH_FLOW_DEFAULT: f64 = 100.;
 pub const EYEDROPPER_PREVIEW_AREA_RESOLUTION: u32 = 11;
 
 // GIZMOS
-pub const SPIRAL_END_HOVER_RADIUS: f64 = 8.;
-pub const POINT_RADIUS_HANDLE_SEGMENT_THRESHOLD: f64 = 7.9;
+/// How far inside a grid's sides its handles are, in viewport pixels, which leaves the transform cage around it free.
+pub const GIZMO_INSET: f64 = 12.;
 pub const NUMBER_OF_POINTS_DIAL_SPOKE_EXTENSION: f64 = 1.2;
-pub const NUMBER_OF_POINTS_DIAL_SPOKE_LENGTH: f64 = 10.;
+pub const NUMBER_OF_POINTS_DIAL_SPOKE_LENGTH: f64 = 20.;
+/// How far from the dial's center its spokes begin, which leaves room for the origin and pivot.
+pub const NUMBER_OF_POINTS_DIAL_INNER_RADIUS: f64 = 10.;
 pub const ARC_SWEEP_GIZMO_RADIUS: f64 = 14.;
 pub const ARC_SWEEP_GIZMO_TEXT_HEIGHT: f64 = 12.;
 pub const GIZMO_HIDE_THRESHOLD: f64 = 20.;
-pub const GRID_ROW_COLUMN_GIZMO_OFFSET: f64 = 15.;
-pub const HEART_HANDLE_HOVER_RADIUS: f64 = 8.;
 /// How far the handles for the cleft's and tip's angles sit out along those tangents, in viewport pixels.
 pub const HEART_ANGLE_HANDLE_DISTANCE: f64 = 24.;
 /// How far a heart's Lobe Lean or Side Fullness handle is dragged to cross its whole range, in viewport pixels.

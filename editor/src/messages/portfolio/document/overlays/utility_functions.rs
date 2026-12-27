@@ -1,14 +1,14 @@
 use super::utility_types::{DrawHandles, LayerVectorSource, OverlayContext, Pivot, TurnedAnchor};
 use crate::consts::{
-	COLOR_OVERLAY_BLUE, COLOR_OVERLAY_BLUE_50, COLOR_OVERLAY_MAGENTA, COLOR_OVERLAY_WHITE, CURVATURE_COMB_MAX_TEETH_PER_SEGMENT, CURVATURE_COMB_MAX_TOOTH_LENGTH, CURVATURE_COMB_TOOTH_SPACING,
-	HIDE_HANDLE_DISTANCE, INDEX_LABEL_GAP, PATH_DIRECTION_ARC_LENGTH_ACCURACY, PATH_DIRECTION_ARROW_SPACING, PATH_DIRECTION_CHEVRON_SIZE, PATH_DIRECTION_HARPOON_OFFSET, PATH_END_MARKER_DISTANCE,
-	PATH_END_MARKER_SIZE, PATH_FLOW_JOIN_TICK_LENGTH, PATH_FLOW_JOIN_TICK_THICKNESS, PATH_INDEX_LABEL_OFFSET, PATH_MARKERS_MIN_LENGTH, POINT_INDEX_LABEL_OFFSET,
+	COLOR_OVERLAY_BLACK_75, COLOR_OVERLAY_BLUE, COLOR_OVERLAY_BLUE_50, COLOR_OVERLAY_MAGENTA, COLOR_OVERLAY_WHITE, CURVATURE_COMB_MAX_TEETH_PER_SEGMENT, CURVATURE_COMB_MAX_TOOTH_LENGTH,
+	CURVATURE_COMB_TOOTH_SPACING, HIDE_HANDLE_DISTANCE, INDEX_LABEL_GAP, PATH_DIRECTION_ARC_LENGTH_ACCURACY, PATH_DIRECTION_ARROW_SPACING, PATH_DIRECTION_CHEVRON_SIZE, PATH_DIRECTION_HARPOON_OFFSET,
+	PATH_END_MARKER_DISTANCE, PATH_END_MARKER_SIZE, PATH_FLOW_JOIN_TICK_LENGTH, PATH_FLOW_JOIN_TICK_THICKNESS, PATH_INDEX_LABEL_OFFSET, PATH_MARKERS_MIN_LENGTH, POINT_INDEX_LABEL_OFFSET,
 };
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::{NodeNetworkInterface, vector_outline_targets};
 pub use crate::messages::portfolio::document::utility_types::text_metrics::text_width;
 use crate::messages::tool::common_functionality::shape_editor::{SelectedLayerState, ShapeState};
-use crate::messages::tool::tool_messages::tool_prelude::DocumentMessageHandler;
+use crate::messages::tool::tool_messages::tool_prelude::{DocumentMessageHandler, InputPreprocessorMessageHandler};
 use glam::{DAffine2, DVec2};
 use graphene_std::vector::algorithms::util::pathseg_tangent;
 use graphene_std::vector::click_target::ClickTargetType;
@@ -18,6 +18,12 @@ use kurbo::{Affine, BezPath, ParamCurve, ParamCurveArclen, ParamCurveArea, Param
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+/// Writes what a drag does beneath the pointer.
+pub fn pointer_label(label: &str, input: &InputPreprocessorMessageHandler, overlay_context: &mut OverlayContext) {
+	let beneath = DAffine2::from_translation(input.mouse.position + DVec2::new(0., 20.));
+	overlay_context.text(label, COLOR_OVERLAY_WHITE, Some(COLOR_OVERLAY_BLACK_75), beneath, 4., [Pivot::Start, Pivot::Start]);
+}
 
 pub fn selected_segments(network_interface: &NodeNetworkInterface, shape_editor: &ShapeState) -> HashMap<LayerNodeIdentifier, Vec<SegmentId>> {
 	let mut map = HashMap::new();

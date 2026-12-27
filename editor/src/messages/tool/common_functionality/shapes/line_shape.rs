@@ -1,8 +1,6 @@
 use super::shape_utility::ShapeToolModifierKey;
-use crate::consts::{BOUNDS_SELECT_THRESHOLD, COLOR_OVERLAY_WHITE};
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, resolve_document_node_type};
-use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, NodeTemplate};
 use crate::messages::tool::common_functionality::graph_modification_utils;
@@ -15,24 +13,6 @@ use graph_craft::document::NodeInput;
 use graph_craft::document::value::TaggedValue;
 use std::collections::VecDeque;
 
-#[derive(Clone, PartialEq, Debug, Default)]
-pub enum LineEnd {
-	#[default]
-	Start,
-	End,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct LineToolData {
-	pub drag_start: DVec2,
-	pub drag_current: DVec2,
-	pub angle: f64,
-	pub weight: f64,
-	pub selected_layers_with_position: HashMap<LayerNodeIdentifier, [DVec2; 2]>,
-	pub editing_layer: Option<LayerNodeIdentifier>,
-	pub dragging_endpoint: Option<LineEnd>,
-}
-
 #[derive(Default)]
 pub struct Line;
 
@@ -41,6 +21,16 @@ impl Line {
 		let identifier = DefinitionIdentifier::ProtoNode(graphene_std::vector::generator_nodes::line::IDENTIFIER);
 		let node_type = resolve_document_node_type(&identifier).expect("Line node can't be found");
 		node_type.node_template_input_override([None, Some(NodeInput::value(TaggedValue::DVec2(DVec2::ZERO), false))])
+	}
+
+	/// The start and end of the layer's line in document space, unless another node drives where it goes.
+	#[cfg(test)]
+	pub fn ends_in_document(layer: LayerNodeIdentifier, document: &DocumentMessageHandler) -> Option<[DVec2; 2]> {
+		let identifier = DefinitionIdentifier::ProtoNode(graphene_std::vector::generator_nodes::line::IDENTIFIER);
+		let inputs = NodeGraphLayer::new(layer, &document.network_interface).find_node_inputs(&identifier)?;
+		let &TaggedValue::DVec2(line_to) = inputs.get(1)?.as_value()? else { return None };
+		let to_document = document.metadata().transform_to_document_if_feeds(layer, &document.network_interface);
+		Some([DVec2::ZERO, line_to].map(|end| to_document.transform_point2(end)))
 	}
 
 	pub fn update_shape(
@@ -54,83 +44,49 @@ impl Line {
 		let SnapView { document, input: ipp, .. } = view;
 		let [center, snap_angle, lock_angle] = modifier;
 
-		shape_tool_data.line_data.drag_current = ipp.mouse.position;
-
 		let keyboard = &ipp.keyboard;
-		let mut document_points = generate_line(shape_tool_data, snap_session, view, keyboard.key(lock_angle), keyboard.key(snap_angle), keyboard.key(center));
+		let [lock_angle, snap_angle, center] = [lock_angle, snap_angle, center].map(|key| keyboard.key(key));
+		let start = shape_tool_data.data.drag_start;
+		let ends = generate_line(start, ipp.mouse.position, &mut shape_tool_data.line_angle, snap_session, view, lock_angle, snap_angle, center);
+		Self::set_ends(layer, ends, document, responses);
+	}
 
-		if shape_tool_data.line_data.dragging_endpoint == Some(LineEnd::Start) {
-			document_points.swap(0, 1);
-		}
-
+	/// Moves the ends of the layer's line to those in document space, unless it's inside something squashed flat.
+	pub fn set_ends(layer: LayerNodeIdentifier, [start, end]: [DVec2; 2], document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 		let Some(node_id) = graph_modification_utils::get_line_id(layer, &document.network_interface) else {
 			return;
 		};
-
-		// Compute line_to in document space
-		let line_to = document_points[1] - document_points[0];
+		let Some(scope) = document.metadata().document_to_parent(layer) else { return };
 
 		responses.add(NodeGraphMessage::SetInput {
 			input_connector: InputConnector::node(node_id, graphene_std::vector::generator_nodes::line::LineToInput),
-			input: NodeInput::value(TaggedValue::DVec2(line_to), false),
+			input: NodeInput::value(TaggedValue::DVec2(end - start), false),
 		});
-		let document_to_viewport = document.metadata().document_to_viewport;
-		let downstream = document.metadata().downstream_transform_to_viewport(layer);
-		let scope = downstream.inverse() * document_to_viewport;
 		responses.add(GraphOperationMessage::TransformSet {
 			layer,
-			transform: DAffine2::from_translation(document_points[0]),
+			transform: DAffine2::from_translation(start),
 			transform_in: TransformIn::Scope { scope },
 			skip_rerender: false,
 		});
 	}
-
-	pub fn overlays(document: &DocumentMessageHandler, shape_tool_data: &mut ShapeToolData, mouse_position: DVec2, overlay_context: &mut OverlayContext) {
-		shape_tool_data.line_data.selected_layers_with_position = document
-			.network_interface
-			.selected_nodes()
-			.selected_visible_and_unlocked_layers(&document.network_interface)
-			.filter_map(|layer| {
-				let node_inputs =
-					NodeGraphLayer::new(layer, &document.network_interface).find_node_inputs(&DefinitionIdentifier::ProtoNode(graphene_std::vector::generator_nodes::line::IDENTIFIER))?;
-
-				let Some(&TaggedValue::DVec2(line_to)) = node_inputs[1].as_value() else {
-					return None;
-				};
-
-				// Line goes from local origin (0,0) to line_to, positioned by the Transform node
-				let transform = document.metadata().transform_to_viewport(layer);
-				let viewport_start = transform.transform_point2(DVec2::ZERO);
-				let viewport_end = transform.transform_point2(line_to);
-				if !line_to.abs_diff_eq(DVec2::ZERO, f64::EPSILON * 1000.) {
-					overlay_context.line(viewport_start, viewport_end, None, None);
-					let is_editing = shape_tool_data.line_data.editing_layer == Some(layer);
-					for (i, pos) in [viewport_start, viewport_end].into_iter().enumerate() {
-						let is_dragged = is_editing && matches!((i, &shape_tool_data.line_data.dragging_endpoint), (0, Some(LineEnd::Start)) | (1, Some(LineEnd::End)));
-						if is_dragged || (pos - mouse_position).length_squared() < BOUNDS_SELECT_THRESHOLD.powi(2) {
-							overlay_context.hover_manipulator_anchor(pos, is_dragged);
-						} else {
-							overlay_context.square(pos, Some(6.), Some(COLOR_OVERLAY_WHITE), None);
-						}
-					}
-				}
-
-				// Store local-space positions for endpoint editing
-				Some((layer, [DVec2::ZERO, line_to]))
-			})
-			.collect::<HashMap<LayerNodeIdentifier, [DVec2; 2]>>();
-	}
 }
 
-/// The two ends of the line being drawn, in document space, with the end the pointer carries given last.
-pub fn generate_line(tool_data: &mut ShapeToolData, snap_session: &mut SnapSession, view: SnapView, lock_angle: bool, snap_angle: bool, center: bool) -> [DVec2; 2] {
+/// Where the end of a line or arrow is from its start, unless it has no length, given the value of its node's parameter for that.
+pub fn line_end(value: &TaggedValue) -> Option<DVec2> {
+	let &TaggedValue::DVec2(end) = value else { return None };
+	(!end.abs_diff_eq(DVec2::ZERO, f64::EPSILON * 1000.)).then_some(end)
+}
+
+/// The two ends of the line from the start in document space to the pointer in viewport space, both given in document space.
+/// The angle, which locking it keeps, is updated to the line's.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_line(start: DVec2, pointer: DVec2, angle: &mut f64, snap_session: &mut SnapSession, view: SnapView, lock_angle: bool, snap_angle: bool, center: bool) -> [DVec2; 2] {
 	let document_to_viewport = view.document.metadata().document_to_viewport;
-	let start = tool_data.data.drag_start;
-	let pointer = document_to_viewport.inverse().transform_point2(tool_data.line_data.drag_current);
+	let pointer = document_to_viewport.inverse().transform_point2(pointer);
 
 	// Locking keeps the angle the line had, and snapping the angle turns it to the nearest step, and either way the end stays on that line
 	let direction = if lock_angle {
-		Some(DVec2::from_angle(tool_data.line_data.angle))
+		Some(DVec2::from_angle(*angle))
 	} else if snap_angle {
 		let step = view.document.snapping_state.angle_step_radians();
 		Some(DVec2::from_angle(((pointer - start).to_angle() / step).round() * step))
@@ -155,7 +111,7 @@ pub fn generate_line(tool_data: &mut ShapeToolData, snap_session: &mut SnapSessi
 	};
 
 	if !lock_angle && let Some(drawn) = (end - start).try_normalize() {
-		tool_data.line_data.angle = drawn.to_angle();
+		*angle = drawn.to_angle();
 	}
 
 	if center { [start * 2. - end, end] } else { [start, end] }
@@ -164,7 +120,6 @@ pub fn generate_line(tool_data: &mut ShapeToolData, snap_session: &mut SnapSessi
 #[cfg(test)]
 mod test_line_tool {
 	use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
-	use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 	use crate::messages::tool::common_functionality::graph_modification_utils::NodeGraphLayer;
 	use crate::test_utils::test_prelude::*;
 	use glam::DAffine2;
@@ -351,43 +306,30 @@ mod test_line_tool {
 	}
 
 	#[tokio::test]
-	async fn holding_control_over_an_end_of_the_selected_line_shows_where_a_new_line_would_start() {
+	async fn over_an_end_of_the_selected_line_the_start_of_a_new_line_shows_there() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		editor.drag_tool(ToolType::Line, 100., 100., 300., 200., ModifierKeys::empty()).await;
 		let (_, end) = get_line_endpoints_document(&mut editor).await.expect("a line should have been drawn");
 
-		// Drawing the overlays finds where the selected line's ends are, and the pointer is brought a couple of pixels to the side of one
-		editor.handle_message(ShapeToolMessage::Overlays { context: OverlayContext::default() }).await;
+		// The pointer is brought a couple of pixels to the side of an end
 		let beside_end = editor.active_document().metadata().document_to_viewport.transform_point2(end) + DVec2::new(-1., 2.);
-		let shown = |editor: &EditorTestUtils| editor.editor.dispatcher.message_handlers.tool_message_handler.snap_session.shown_position();
-
-		// A press here would drag that end, so no start is shown
 		editor.move_mouse(beside_end.x, beside_end.y, ModifierKeys::empty(), MouseKeys::empty()).await;
-		assert_eq!(shown(&editor), None);
-
-		// With Control, a press here starts a new line instead, so its start is shown on that end
-		editor.move_mouse(beside_end.x, beside_end.y, ModifierKeys::CONTROL, MouseKeys::empty()).await;
-		let start = shown(&editor).expect("the start of a new line should be shown");
+		let shown = editor.editor.dispatcher.message_handlers.tool_message_handler.snap_session.shown_position();
+		let start = shown.expect("the start of a new line should be shown");
 		assert!(start.abs_diff_eq(end, 1e-6), "the new line would start at {start} rather than {end}");
 	}
 
 	#[tokio::test]
-	async fn holding_control_over_the_cage_of_a_selected_rectangle_shows_where_a_line_would_start() {
+	async fn over_the_side_of_a_selected_rectangle_the_start_of_a_line_shows() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		editor.draw_rect(100., 100., 200., 180.).await;
 		editor.select_tool(ToolType::Line).await;
 		let shown = |editor: &EditorTestUtils| editor.editor.dispatcher.message_handlers.tool_message_handler.snap_session.shown_position();
 
-		// Drawing the overlays lays the cage around the rectangle, and a press on its right edge would resize it rather than start a line
-		editor.handle_message(ShapeToolMessage::Overlays { context: OverlayContext::default() }).await;
 		let on_the_right_edge = DVec2::new(200., 130.);
 		editor.move_mouse(on_the_right_edge.x, on_the_right_edge.y, ModifierKeys::empty(), MouseKeys::empty()).await;
-		assert_eq!(shown(&editor), None);
-
-		// With Control, a press there draws a line instead, so where it would start is shown
-		editor.move_mouse(on_the_right_edge.x, on_the_right_edge.y, ModifierKeys::CONTROL, MouseKeys::empty()).await;
 		assert!(shown(&editor).is_some(), "where a new line would start should be shown");
 	}
 
