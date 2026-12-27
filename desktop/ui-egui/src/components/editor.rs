@@ -32,6 +32,9 @@ pub(crate) struct FrameState {
 	pub kept_wheel: Vec<Rect>,
 	pub scroll_latch: ScrollLatch,
 	pub open_floating_menus: usize,
+	/// Whether an open menu stays open when the pointer strays from it, or presses the canvas, which leaves the menus it's nested in open too.
+	pub kept_open_on_stray: bool,
+	pub kept_open_on_canvas_press: bool,
 	pub tooltip: Option<TooltipContent>,
 	pub text_field_selection: Option<String>,
 	pub text_field_focused: bool,

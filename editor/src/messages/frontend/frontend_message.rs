@@ -159,6 +159,10 @@ pub enum FrontendMessage {
 	ColorPickerStartHistoryTransaction,
 	/// The Rust color picker handler is committing the in-flight undo transaction. The frontend `<ColorPicker />` forwards this as its `commitHistoryTransaction` event.
 	ColorPickerCommitHistoryTransaction,
+	/// Whether the color picker is sampling a color from the viewport, when using the pointer there leaves it open.
+	UpdateColorPickerEyedropper {
+		active: bool,
+	},
 	/// Whether the network shown in the graph lies inside a built-in node, whose contents are read-only until made editable.
 	UpdateNetworkReadOnly {
 		#[serde(rename = "readOnly")]

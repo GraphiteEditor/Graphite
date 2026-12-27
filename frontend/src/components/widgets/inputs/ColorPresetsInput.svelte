@@ -29,7 +29,7 @@
 
 	const dispatch = createEventDispatcher<{
 		preset: SRGBA8 | "None";
-		eyedropperColorCode: string;
+		toggleEyedropper: undefined;
 	}>();
 
 	export let disabled = false;
@@ -38,25 +38,6 @@
 	function pickPreset(preset: PresetColor | "None") {
 		if (disabled) return;
 		dispatch("preset", preset === "None" ? "None" : createSRgba8(...PURE_COLORS[preset], 255));
-	}
-
-	// TODO: Replace this temporary usage of the browser eyedropper API, that only works in Chromium-based browsers, with the custom color sampler system used by the Eyedropper tool
-	function eyedropperSupported(): boolean {
-		// TODO: Implement support in the desktop app for OS-level color picking
-		if (import.meta.env.MODE === "native") return false;
-
-		return window.EyeDropper !== undefined;
-	}
-
-	async function activateEyedropperSample() {
-		if (!eyedropperSupported()) return;
-
-		try {
-			const result = await new EyeDropper().open();
-			dispatch("eyedropperColorCode", result.sRGBHex);
-		} catch {
-			// Do nothing
-		}
 	}
 </script>
 
@@ -81,10 +62,8 @@
 			></div>
 		{/each}
 	</button>
-	{#if eyedropperSupported()}
-		<Separator style="Related" />
-		<IconButton icon="Eyedropper" size={24} {disabled} action={activateEyedropperSample} tooltipLabel="Eyedropper" tooltipDescription="Sample a pixel color from the document." />
-	{/if}
+	<Separator style="Related" />
+	<IconButton icon="Eyedropper" size={24} {disabled} action={() => dispatch("toggleEyedropper")} tooltipLabel="Eyedropper" tooltipDescription="Sample a pixel color from the document." />
 </LayoutRow>
 
 <style lang="scss">

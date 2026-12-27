@@ -726,7 +726,7 @@ pub struct ColorPresetsInput {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ColorPresetsInputUpdate {
 	Preset(FillChoice<SRGBA8>),
-	EyedropperColorCode(String),
+	ToggleEyedropper,
 }
 
 /// Four corner radii in pixels.

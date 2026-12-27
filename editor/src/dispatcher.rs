@@ -28,7 +28,7 @@ pub struct DispatcherMessageHandlers {
 	pub(crate) future_message_handler: FutureMessageHandler,
 	broadcast_message_handler: BroadcastMessageHandler,
 	clipboard_message_handler: ClipboardMessageHandler,
-	color_picker_message_handler: ColorPickerMessageHandler,
+	pub(crate) color_picker_message_handler: ColorPickerMessageHandler,
 	context_menu_message_handler: ContextMenuMessageHandler,
 	debug_message_handler: DebugMessageHandler,
 	defer_message_handler: DeferMessageHandler,
@@ -222,7 +222,13 @@ impl Dispatcher {
 					};
 					self.message_handlers.clipboard_message_handler.process_message(message, &mut queue, context);
 				}
-				Message::ColorPicker(message) => self.message_handlers.color_picker_message_handler.process_message(message, &mut queue, ()),
+				Message::ColorPicker(message) => {
+					let context = ColorPickerMessageContext {
+						input: &self.message_handlers.input_preprocessor_message_handler,
+						viewport: &self.message_handlers.viewport_message_handler,
+					};
+					self.message_handlers.color_picker_message_handler.process_message(message, &mut queue, context);
+				}
 				Message::ContextMenu(message) => {
 					let context = ContextMenuMessageContext {
 						portfolio: &mut self.message_handlers.portfolio_message_handler,
@@ -399,12 +405,28 @@ impl Dispatcher {
 		list.extend(self.message_handlers.input_preprocessor_message_handler.actions());
 		list.extend(self.message_handlers.key_mapping_message_handler.actions());
 		list.extend(self.message_handlers.debug_message_handler.actions());
-		if let Some(document) = self.message_handlers.portfolio_message_handler.active_document()
+		if self.message_handlers.color_picker_message_handler.is_sampling() {
+			list.extend(self.message_handlers.color_picker_message_handler.actions());
+		} else if let Some(document) = self.message_handlers.portfolio_message_handler.active_document()
 			&& !document.graph_view_overlay_open
 		{
 			list.extend(self.message_handlers.tool_message_handler.actions_with_preferences(&self.message_handlers.preferences_message_handler));
 		}
 		list.extend(self.message_handlers.portfolio_message_handler.actions());
+
+		// Sampling a color also takes the pointer from the graph laid over the viewport
+		if self.message_handlers.color_picker_message_handler.is_sampling() {
+			let of_graph = |action: &MessageDiscriminant| {
+				matches!(
+					action,
+					MessageDiscriminant::Portfolio(PortfolioMessageDiscriminant::Document(DocumentMessageDiscriminant::NodeGraph(_)))
+				)
+			};
+			for actions in &mut list {
+				actions.retain(|action| !of_graph(action));
+			}
+		}
+
 		list
 	}
 

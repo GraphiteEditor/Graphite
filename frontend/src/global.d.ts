@@ -31,15 +31,6 @@ interface KeyboardLayoutMap {
 	readonly size: number;
 }
 
-// Experimental EyeDropper API: https://developer.mozilla.org/en-US/docs/Web/API/EyeDropper
-interface Window {
-	EyeDropper?: typeof EyeDropper;
-}
-declare class EyeDropper {
-	constructor();
-	open(options?: { signal?: AbortSignal }): Promise<{ sRGBHex: string }>;
-}
-
 // Experimental "clipboard-read" Permission: https://developer.mozilla.org/en-US/docs/Web/API/Permissions
 interface Permissions {
 	query(permissionDesc: { name: "clipboard-read" }): Promise<PermissionStatus>;

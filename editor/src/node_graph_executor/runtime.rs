@@ -629,8 +629,7 @@ impl NodeRuntime {
 
 			match downloaded {
 				Ok(color) => {
-					let set_color_choice = sample.set_color_choice;
-					let _ = sender.send(NodeGraphUpdate::ArtworkSample { image, color, set_color_choice });
+					let _ = sender.send(NodeGraphUpdate::ArtworkSample { image, color, sample });
 					editor_wake();
 				}
 				Err(error) => log::error!("Failed to sample the artwork: {error}"),

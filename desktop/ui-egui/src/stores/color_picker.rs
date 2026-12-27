@@ -17,6 +17,11 @@ pub(crate) struct ColorPickerStore {
 	pub pickers_and_gradient: Layout,
 	pub details: Layout,
 	pub is_dragging: bool,
+	/// Whether the eyedropper is sampling a color from the viewport, when using the pointer there leaves the popover open.
+	pub eyedropper_active: bool,
+	/// Whether the pointer hasn't been back over the popover since it went to sample, so being far from it doesn't count as straying.
+	pub awaiting_pointer_return: bool,
+	pub eyedropper_preview_hidden: bool,
 	pub events: Vec<ColorPickerEvent>,
 	pub owner: Option<Id>,
 	pub awaiting_layouts_since: Option<f64>,
@@ -29,6 +34,11 @@ impl ColorPickerStore {
 			FrontendMessage::ColorPickerColorChanged { value } => ColorPickerEvent::ColorChanged(value),
 			FrontendMessage::ColorPickerStartHistoryTransaction => ColorPickerEvent::StartHistoryTransaction,
 			FrontendMessage::ColorPickerCommitHistoryTransaction => ColorPickerEvent::CommitHistoryTransaction,
+			FrontendMessage::UpdateColorPickerEyedropper { active } => {
+				self.eyedropper_active = active;
+				self.awaiting_pointer_return |= active;
+				return None;
+			}
 			message => return Some(message),
 		};
 		if self.owner.is_some() {
@@ -57,6 +67,7 @@ impl ColorPickerStore {
 
 	pub(crate) fn clear_callbacks(&mut self, expected: Id) {
 		self.is_dragging = false;
+		self.awaiting_pointer_return = false;
 		if self.owner == Some(expected) {
 			self.owner = None;
 			self.awaiting_layouts_since = None;

@@ -17,6 +17,8 @@ export type ColorPickerStoreState = {
 	callbacks: ColorPickerCallbacks;
 	// True while the user is actively dragging one of the visual H/S/V/A pickers, so the popover knows to suppress its stray-pointer-close behavior until the drag ends.
 	isDragging: boolean;
+	// True while the eyedropper is sampling a color from the viewport, when using the pointer there leaves the popover open.
+	eyedropperActive: boolean;
 };
 
 const initialState: ColorPickerStoreState = {
@@ -24,6 +26,7 @@ const initialState: ColorPickerStoreState = {
 	details: createLayout(),
 	callbacks: {},
 	isDragging: false,
+	eyedropperActive: false,
 };
 
 let subscriptionsRouter: SubscriptionsRouter | undefined = undefined;
@@ -65,6 +68,13 @@ export function createColorPickerStore(subscriptions: SubscriptionsRouter): Colo
 	subscriptions.subscribeFrontendMessage("ColorPickerCommitHistoryTransaction", () => {
 		update((state) => {
 			state.callbacks.onCommitTransaction?.();
+			return state;
+		});
+	});
+
+	subscriptions.subscribeFrontendMessage("UpdateColorPickerEyedropper", (data) => {
+		update((state) => {
+			state.eyedropperActive = data.active;
 			return state;
 		});
 	});
@@ -115,6 +125,7 @@ export function destroyColorPickerStore() {
 	subscriptions.unsubscribeFrontendMessage("ColorPickerColorChanged");
 	subscriptions.unsubscribeFrontendMessage("ColorPickerStartHistoryTransaction");
 	subscriptions.unsubscribeFrontendMessage("ColorPickerCommitHistoryTransaction");
+	subscriptions.unsubscribeFrontendMessage("UpdateColorPickerEyedropper");
 	subscriptions.unsubscribeLayoutUpdate("ColorPickerPickersAndGradient");
 	subscriptions.unsubscribeLayoutUpdate("ColorPickerDetails");
 }

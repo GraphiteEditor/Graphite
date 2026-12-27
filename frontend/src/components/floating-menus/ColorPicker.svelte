@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { createEventDispatcher, getContext, onDestroy } from "svelte";
-	import FloatingMenu from "/src/components/layout/FloatingMenu.svelte";
+	import FloatingMenu, { preventEscapeClosingParentFloatingMenu } from "/src/components/layout/FloatingMenu.svelte";
 	import LayoutCol from "/src/components/layout/LayoutCol.svelte";
 	import LayoutRow from "/src/components/layout/LayoutRow.svelte";
 	import WidgetLayout from "/src/components/widgets/WidgetLayout.svelte";
@@ -20,8 +20,16 @@
 	// TODO: See if this should be made to follow the pattern of DropdownInput.svelte so this could be removed
 	export let open: boolean;
 
-	// Suppress the FloatingMenu's stray-close while the user is dragging one of the visual H/S/V/A pickers.
-	$: strayCloses = !$colorPickerStore.isDragging;
+	$: eyedropperActive = open && $colorPickerStore.eyedropperActive;
+	// Sampling leaves the pointer far from the popover, so it doesn't count as straying until it has been back
+	let awaitingPointerReturn = false;
+	let pointerInside = false;
+	$: if (eyedropperActive) awaitingPointerReturn = true;
+	else if (pointerInside) awaitingPointerReturn = false;
+	// Suppress the FloatingMenu's stray-close while the user is dragging one of the visual H/S/V/A pickers or sampling a color from the viewport.
+	$: escapeCloses = !$colorPickerStore.isDragging && !eyedropperActive;
+	$: strayCloses = escapeCloses && !awaitingPointerReturn;
+	$: listenForEyedropperCancel(eyedropperActive);
 	let self: FloatingMenu | undefined;
 
 	// Open/close lifecycle: when `open` flips, register/clear the global callbacks (so events route to *this* instance)
@@ -33,6 +41,8 @@
 
 	function handleOpenChange(isOpen: boolean) {
 		if (isOpen && !lastOpen) {
+			awaitingPointerReturn = false;
+			pointerInside = false;
 			installedCallbacks = {
 				onColorChanged: (value) => dispatch("colorOrGradient", value),
 				onStartTransaction: () => dispatch("startHistoryTransaction"),
@@ -53,11 +63,40 @@
 		lastOpen = isOpen;
 	}
 
+	// The editor doesn't hear of keys pressed while a floating menu is open
+	function listenForEyedropperCancel(active: boolean) {
+		if (active) {
+			window.addEventListener("keydown", cancelEyedropperOnEscape);
+			window.addEventListener("blur", cancelEyedropper);
+		} else {
+			window.removeEventListener("keydown", cancelEyedropperOnEscape);
+			window.removeEventListener("blur", cancelEyedropper);
+		}
+	}
+
+	function cancelEyedropperOnEscape(e: KeyboardEvent) {
+		if (e.key !== "Escape") return;
+
+		cancelEyedropper();
+		const element = self?.div();
+		if (element) preventEscapeClosingParentFloatingMenu(element);
+	}
+
+	function cancelEyedropper() {
+		editor.cancelColorPickerEyedropper();
+	}
+
+	function onPointerEnter() {
+		pointerInside = true;
+		if (eyedropperActive) editor.hideColorPickerEyedropperPreview();
+	}
+
 	export function div(): HTMLDivElement | undefined {
 		return self?.div();
 	}
 
 	onDestroy(() => {
+		listenForEyedropperCancel(false);
 		if (!lastOpen) return;
 		if (installedCallbacks) colorPickerStore.clearCallbacks(installedCallbacks);
 		installedCallbacks = undefined;
@@ -65,8 +104,8 @@
 	});
 </script>
 
-<FloatingMenu class="color-picker" classes={{ disabled }} {open} on:open {strayCloses} escapeCloses={strayCloses} {direction} type="Popover" bind:this={self}>
-	<LayoutRow>
+<FloatingMenu class="color-picker" classes={{ disabled }} {open} on:open {strayCloses} {escapeCloses} canvasPressCloses={!eyedropperActive} {direction} type="Popover" bind:this={self}>
+	<LayoutRow on:pointerenter={onPointerEnter} on:pointerleave={() => (pointerInside = false)}>
 		<LayoutCol class="pickers-and-gradient">
 			<WidgetLayout layout={$colorPickerStore.pickersAndGradient} layoutTarget="ColorPickerPickersAndGradient" />
 		</LayoutCol>
