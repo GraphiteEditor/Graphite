@@ -10,6 +10,7 @@ use linesweeper::topology::Topology;
 use linesweeper::{BinaryOp, FillRule, binary_op};
 use sparse_winding::SparseWinding;
 use vector_types::kurbo::{Affine, BezPath, CubicBez, Line, PathEl, PathSeg, Point, QuadBez, Shape};
+use vector_types::vector::algorithms::winding_rows;
 pub use vector_types::vector::misc::BooleanOperation;
 
 /// Why a boolean operation gives no result.
@@ -77,9 +78,11 @@ fn boolean_operation(
 	Ok(pieces)
 }
 
-mod arrangement;
+pub mod arrangement;
+
 #[cfg(test)]
 mod boolean_tests;
+pub mod bounds_grid;
 mod intersection_points;
 mod pieces;
 mod planar_cells;
