@@ -54,6 +54,15 @@ const ZOOM_OUT: Drawing = Drawing {
 	fallback: CursorIcon::ZoomOut,
 };
 
+/// Matches the one in `Layers.svelte`.
+const CLIP: Drawing = Drawing {
+	name: "clip",
+	markup: r#"<path fill="black" stroke="black" stroke-width="2" stroke-linejoin="round" d="M3,14H11V17H3zM14,3V5H9C8.4,5,8,5.4,8,6V8H11L7,12L3,8H6V6C6,4.3,7.3,3,9,3z" /><path fill="white" d="M3,14H11V17H3zM14,3V5H9C8.4,5,8,5.4,8,6V8H11L7,12L3,8H6V6C6,4.3,7.3,3,9,3z" />"#,
+	size: 20.,
+	hotspot: vec2(7., 12.),
+	fallback: CursorIcon::Alias,
+};
+
 pub(crate) fn cursor_for(ctx: &Context, egui_cursor: EguiCursor, editor: &Editor) -> Cursor {
 	let pressed_at = ctx.input(|input| input.pointer.press_origin());
 	let over_canvas = ctx
@@ -85,7 +94,8 @@ pub(crate) fn cursor_for(ctx: &Context, egui_cursor: EguiCursor, editor: &Editor
 		EguiCursor::Grab => return drawn_on_windows(ctx, &GRAB),
 		EguiCursor::Grabbing => return drawn_on_windows(ctx, &GRABBING),
 		EguiCursor::NotAllowed => CursorIcon::NotAllowed,
-		EguiCursor::Alias => CursorIcon::Alias,
+		// Set by only the Layers panel, where a click would clip a layer
+		EguiCursor::Alias => return drawn(ctx, &CLIP),
 		_ => CursorIcon::Default,
 	}
 	.into()
@@ -158,7 +168,7 @@ mod tests {
 	#[test]
 	fn every_drawing_is_valid() {
 		let ctx = Context::default();
-		for drawing in [ROTATE, GRAB, GRABBING, ZOOM_IN, ZOOM_OUT] {
+		for drawing in [ROTATE, GRAB, GRABBING, ZOOM_IN, ZOOM_OUT, CLIP] {
 			assert!(matches!(drawn(&ctx, &drawing), Cursor::Custom { rgba, .. } if rgba.iter().any(|&value| value != 0)), "{}", drawing.name);
 		}
 	}
