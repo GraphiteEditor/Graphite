@@ -373,7 +373,13 @@ impl DocumentMetadata {
 			targets.iter().any(|target| hit(target, layer_to_document))
 		});
 
-		own_hit || (self.group_layers.contains(&layer) && layer.children(self).any(|child| self.any_click_target_hit(child, hit)))
+		own_hit || self.hit_through(layer).any(|child| self.any_click_target_hit(child, hit))
+	}
+
+	/// The layers directly inside this one that it's also hit through, which are all of a group's and none of any other layer's.
+	pub fn hit_through(&self, layer: LayerNodeIdentifier) -> impl Iterator<Item = LayerNodeIdentifier> + '_ {
+		let group = Some(layer).filter(|layer| self.group_layers.contains(layer));
+		group.into_iter().flat_map(|group| group.children(self))
 	}
 
 	/// Whether to treat this layer as a text layer for tool UI. Checks the surfaced `editor:text_frame`

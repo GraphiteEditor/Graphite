@@ -73,6 +73,7 @@ use graphene_std::vector::{Vector, VectorModificationType};
 use kurbo::BezPath;
 use memo_network::MemoNetwork;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::ops::Deref;
@@ -90,6 +91,9 @@ pub struct NodeNetworkInterface {
 	/// Stores the document network's structural topology. Should automatically kept in sync by the setter methods when changes to the document network are made.
 	#[serde(skip)]
 	document_metadata: DocumentMetadata,
+	/// The answers last given by [`Self::is_point_on`] and [`Self::is_point_within`].
+	#[serde(skip)]
+	point_hits: RefCell<PointHits>,
 	/// All input/output types based on the compiled network.
 	#[serde(skip)]
 	pub resolved_types: ResolvedDocumentNodeTypes,
@@ -121,12 +125,26 @@ pub struct NodeNetworkInterface {
 	carried_definitions: HashMap<NetworkId, CopiedDefinition>,
 }
 
+/// Which layers one point is on, whether or not they're shown, for as long as those stay where they are in the same view.
+#[derive(Debug, Default)]
+struct PointHits {
+	/// The point in document space, the generation of the metadata with the click targets and transforms, and the view that places what has yet to render.
+	asked_with: (DVec2, u64, DAffine2),
+	/// Whether it's on the layer's own click targets, for the layers with bounds that it's within.
+	own: HashMap<LayerNodeIdentifier, bool>,
+	/// Whether it's on the group, by its own click targets or those of any descendant.
+	groups: HashMap<LayerNodeIdentifier, bool>,
+	/// Whether it's on the layer with children or on anything inside.
+	within: HashMap<LayerNodeIdentifier, bool>,
+}
+
 impl Clone for NodeNetworkInterface {
 	fn clone(&self) -> Self {
 		Self {
 			network: self.network.clone(),
 			network_metadata: self.network_metadata.clone(),
 			document_metadata: Default::default(),
+			point_hits: Default::default(),
 			resolved_types: Default::default(),
 			transaction_status: TransactionStatus::Finished,
 			deltas: store::DeltaLog::default(),

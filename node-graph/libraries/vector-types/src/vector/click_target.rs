@@ -1,12 +1,16 @@
 use std::sync::{Arc, OnceLock, RwLock};
 
-use super::algorithms::{bezpath_algorithms::bezpath_is_inside_bezpath, intersection::filtered_segment_intersections};
+use super::algorithms::{
+	bezpath_algorithms::bezpath_is_inside_bezpath,
+	intersection::{control_box, filtered_segment_intersections},
+	winding_rows::WindingRows,
+};
 use super::misc::dvec2_to_point;
 use crate::math::QuadExt;
 use crate::vector::PointId;
 use core_types::math::quad::Quad;
 use glam::{DAffine2, DMat2, DVec2};
-use kurbo::{Affine, BezPath, ParamCurve, PathEl, PathSeg, Shape};
+use kurbo::{Affine, BezPath, ParamCurve, PathEl, PathSeg, Point, Rect, Shape};
 
 type BoundingBox = Option<[DVec2; 2]>;
 
@@ -266,6 +270,54 @@ impl PartialEq for TargetShape {
 	}
 }
 
+/// An area to look for click targets in, indexed so that each is only measured against the sides near it.
+#[derive(Clone, Debug)]
+pub struct TargetArea {
+	path: BezPath,
+	sides: WindingRows,
+	bounds: Rect,
+	/// Whether every contour ends where it began, so that whatever no side reaches into is all inside or all outside.
+	is_closed: bool,
+}
+
+impl TargetArea {
+	pub fn new(path: BezPath) -> Self {
+		// Where the contour under way began and has come to
+		let mut contour: Option<[Point; 2]> = None;
+		let ends_where_it_began = |contour: &Option<[Point; 2]>| contour.is_none_or(|[start, end]| start == end);
+		let mut is_closed = true;
+		for segment in path.segments() {
+			match &mut contour {
+				Some([_, end]) if *end == segment.start() => *end = segment.end(),
+				_ => {
+					is_closed &= ends_where_it_began(&contour);
+					contour = Some([segment.start(), segment.end()]);
+				}
+			}
+		}
+		is_closed &= ends_where_it_began(&contour);
+
+		Self {
+			sides: WindingRows::new(path.segments()),
+			bounds: path.control_box(),
+			path,
+			is_closed,
+		}
+	}
+
+	pub fn path(&self) -> &BezPath {
+		&self.path
+	}
+
+	/// Whether the box is inside the area rather than outside it, or `None` if a side may reach into the box.
+	fn holds(&self, [min, max]: [DVec2; 2]) -> Option<bool> {
+		let bounds = Rect::new(min.x, min.y, max.x, max.y);
+		let rounding = bounds.union(self.bounds).size().max_side() * 1e-6;
+		let is_apart = self.is_closed && self.sides.near(bounds.inflate(rounding, rounding)).next().is_none();
+		is_apart.then(|| self.sides.winding(bounds.center()) != 0)
+	}
+}
+
 /// Represents a clickable target for the layer
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -361,6 +413,36 @@ impl ClickTarget {
 		Some((transform * Quad::from_box(bounds)).bounding_box())
 	}
 
+	/// Whether the area reaches the click target, as [`Self::intersect_path`] tells of the path around it.
+	pub fn intersect_area(&self, area: &TargetArea, layer_transform: DAffine2) -> bool {
+		let by_bounds = self.is_within_by_bounds(area, layer_transform);
+		by_bounds.unwrap_or_else(|| self.intersect_path(|| area.path.segments(), layer_transform))
+	}
+
+	/// Whether the click target is all within the area.
+	pub fn is_within_area(&self, area: &TargetArea, layer_transform: DAffine2) -> bool {
+		if let Some(is_within) = self.is_within_by_bounds(area, layer_transform) {
+			return is_within;
+		}
+		match self.target_type() {
+			ClickTargetType::Path(path) => bezpath_is_inside_bezpath(&(Affine::new(layer_transform.to_cols_array()) * path), &area.path, None),
+			ClickTargetType::FreePoint(point) => area.path.contains(dvec2_to_point(layer_transform.transform_point2(point.position))),
+		}
+	}
+
+	/// Whether a path target is within the area rather than nowhere in it, if its bounds are enough to tell, as they are unless a side reaches into them.
+	fn is_within_by_bounds(&self, area: &TargetArea, layer_transform: DAffine2) -> Option<bool> {
+		let TargetShape::Path { geometry, transform } = &self.shape else { return None };
+
+		// One squashed flat is measured as if it weren't quite, and one without any segments has no real bounds
+		let to_document = layer_transform * *transform;
+		let is_flat = |transform: DAffine2| transform.matrix2.determinant().abs() <= f64::EPSILON;
+		if is_flat(*transform) || is_flat(to_document) || geometry.path().segments().next().is_none() {
+			return None;
+		}
+		area.holds((to_document * Quad::from_box(geometry.control_bounds?)).bounding_box())
+	}
+
 	/// Does the click target intersect the path
 	pub fn intersect_path<It: Iterator<Item = PathSeg>>(&self, mut bezier_iter: impl FnMut() -> It, layer_transform: DAffine2) -> bool {
 		// A collapsed placement has no inverse, so its placed copy is tested under the layer transform alone
@@ -382,15 +464,34 @@ impl ClickTarget {
 			layer_transform.matrix2 += DMat2::IDENTITY * 1e-4; // TODO: Is this the cleanest way to handle this?
 		}
 
-		let inverse = layer_transform.inverse();
-		let mut bezier_iter = || bezier_iter().map(|bezier| Affine::new(inverse.to_cols_array()) * bezier);
+		let inverse = Affine::new(layer_transform.inverse().to_cols_array());
+		let mut bezier_iter = || bezier_iter().map(|bezier| inverse * bezier);
 
 		match &self.shape {
 			TargetShape::Path { geometry, .. } => {
 				let path = geometry.path();
 
-				// Outline intersection (catches strokes and both filled/unfilled shapes)
-				let outline_intersects = |path_segment: PathSeg| bezier_iter().any(|line| !filtered_segment_intersections(path_segment, line, None).is_empty());
+				// Whatever is outside a box around the query, grown past any rounding, can't meet it
+				let Some([min, max]) = geometry.control_bounds else { return false };
+				let bounds = Rect::new(min.x, min.y, max.x, max.y);
+				let sides: Vec<PathSeg> = bezier_iter().collect();
+				let Some(query) = sides.iter().map(|&side| control_box(side)).reduce(|a, b| a.union(b)) else {
+					return false;
+				};
+				let rounding = query.union(bounds).size().max_side() * 1e-6;
+				let query = query.inflate(rounding, rounding);
+				if !bounds.overlaps(query) {
+					return false;
+				}
+
+				// Outline intersection (catches strokes and both filled/unfilled shapes).
+				// A lasso has many sides, of which each segment is only measured against those with boxes that reach its own.
+				let rows = WindingRows::new(sides.iter().copied());
+				let outline_intersects = |segment: PathSeg| {
+					let segment_box = control_box(segment);
+					let near = || rows.near(segment_box.inflate(rounding, rounding));
+					segment_box.overlaps(query) && near().any(|side| !filtered_segment_intersections(segment, side, None).is_empty())
+				};
 				if path.segments().any(outline_intersects) {
 					return true;
 				}
@@ -398,14 +499,21 @@ impl ClickTarget {
 				// Selection point inside the fill (nonzero rule).
 				// Only closed contours contribute to the fill region; open segments would otherwise produce spurious winding on one side of the segment.
 				let fill_region = geometry.closed_contours();
-				if !fill_region.is_empty() && bezier_iter().next().is_some_and(|segment| fill_region.contains(segment.start())) {
+				if !fill_region.is_empty() && sides.first().is_some_and(|side| fill_region.contains(side.start())) {
 					return true;
 				}
 
-				// Build closed selection path, then check if the whole shape is entirely within it
-				let mut selection = BezPath::from_path_segments(bezier_iter());
+				// The whole shape is within the area if its anchors are and nothing crosses its outline, which none of the sides do
+				let mut selection = BezPath::from_path_segments(sides.iter().copied());
 				selection.close_path();
-				bezpath_is_inside_bezpath(path, &selection, None)
+				let closing: BezPath = selection.segments().skip(sides.len()).flat_map(|side| [PathEl::MoveTo(side.start()), side.as_path_el()]).collect();
+				let is_within = |point: Point| rows.winding(point) + closing.winding(point) != 0;
+				if path.is_empty() || !path.elements().iter().filter_map(|element| element.end_point()).all(is_within) {
+					return false;
+				}
+				let crosses_closing = |segment: PathSeg| closing.segments().any(|side| !filtered_segment_intersections(segment, side, None).is_empty());
+				let (outer, inner) = (selection.bounding_box(), path.bounding_box());
+				!path.segments().any(crosses_closing) && (outer.contains_rect(inner) || !outer.intersect(inner).is_zero_area())
 			}
 			TargetShape::FreePoint(point) => bezier_iter().map(|segment: PathSeg| segment.winding(dvec2_to_point(point.position))).sum::<i32>() != 0,
 		}
@@ -413,20 +521,29 @@ impl ClickTarget {
 
 	/// Does the click target intersect the point (accounting for stroke size)
 	pub fn intersect_point(&self, point: DVec2, layer_transform: DAffine2) -> bool {
-		let target_bounds = [point - DVec2::splat(self.stroke_width / 2.), point + DVec2::splat(self.stroke_width / 2.)];
-		let intersects = |a: [DVec2; 2], b: [DVec2; 2]| a[0].x <= b[1].x && a[1].x >= b[0].x && a[0].y <= b[1].y && a[1].y >= b[0].y;
-		// This bounding box is not very accurate as it is the axis aligned version of the transformed bounding box. However it is fast.
-		if !self
-			.bounding_box
-			.is_some_and(|loose| (loose[0] - loose[1]).abs().cmpgt(DVec2::splat(1e-4)).any() && intersects((layer_transform * Quad::from_box(loose)).bounding_box(), target_bounds))
-		{
+		if !self.may_intersect_point(point, layer_transform) {
 			return false;
 		}
 
 		// Allows for selecting lines
 		// TODO: actual intersection of stroke
-		let inflated_quad = Quad::from_box(target_bounds);
+		let inflated_quad = Quad::from_box(self.box_around_point(point));
 		self.intersect_path(|| inflated_quad.to_lines(), layer_transform)
+	}
+
+	/// Whether the click target's bounds let it intersect the point (accounting for stroke size), which is much faster to tell than whether it does.
+	pub fn may_intersect_point(&self, point: DVec2, layer_transform: DAffine2) -> bool {
+		let target_bounds = self.box_around_point(point);
+		let intersects = |a: [DVec2; 2], b: [DVec2; 2]| a[0].x <= b[1].x && a[1].x >= b[0].x && a[0].y <= b[1].y && a[1].y >= b[0].y;
+
+		// This bounding box is not very accurate as it is the axis aligned version of the transformed bounding box. However it is fast.
+		self.bounding_box
+			.is_some_and(|loose| (loose[0] - loose[1]).abs().cmpgt(DVec2::splat(1e-4)).any() && intersects((layer_transform * Quad::from_box(loose)).bounding_box(), target_bounds))
+	}
+
+	/// The point grown by the stroke size.
+	fn box_around_point(&self, point: DVec2) -> [DVec2; 2] {
+		[point - DVec2::splat(self.stroke_width / 2.), point + DVec2::splat(self.stroke_width / 2.)]
 	}
 
 	/// Does the click target intersect the point (not accounting for stroke size)
@@ -462,6 +579,83 @@ mod tests {
 
 	fn rectangle_path(corner1: DVec2, corner2: DVec2) -> BezPath {
 		Rect::new(corner1.x, corner1.y, corner2.x, corner2.y).to_path(DEFAULT_ACCURACY)
+	}
+
+	/// A wavy lasso with many sides around the center.
+	fn lasso_path(center: DVec2, radius: f64) -> BezPath {
+		let corner = |index: usize| {
+			let around = DVec2::from_angle(index as f64 * std::f64::consts::TAU / 40.);
+			dvec2_to_point(center + around * radius * if index.is_multiple_of(2) { 1. } else { 0.8 })
+		};
+		let sides = (0..40).map(|index| if index == 0 { PathEl::MoveTo(corner(index)) } else { PathEl::LineTo(corner(index)) });
+		BezPath::from_vec(sides.chain([PathEl::ClosePath]).collect())
+	}
+
+	/// Whether the path is all within the area, measuring each of its segments against every side.
+	fn plainly_within(path: &BezPath, area: &BezPath) -> bool {
+		let mut pairs = path.segments().flat_map(|segment| area.segments().map(move |side| (segment, side)));
+		let mut anchors = path.elements().iter().filter_map(|element| element.end_point());
+		let (outer, inner) = (area.bounding_box(), path.bounding_box());
+		(outer.contains_rect(inner) || !outer.intersect(inner).is_zero_area())
+			&& anchors.all(|anchor| area.contains(anchor))
+			&& pairs.all(|(segment, side)| filtered_segment_intersections(segment, side, None).is_empty())
+	}
+
+	#[test]
+	fn a_path_meets_what_it_would_without_its_bounds_being_checked_first() {
+		let paths = [
+			"M0 0L40 0L40 30L0 30Z",
+			"M0 0C20 -20 50 10 40 30Q10 50 0 0Z M5 5L10 5L10 10Z",
+			"M0 0L30 10C40 20 20 40 0 25",
+			"M10 0L10 40",
+		];
+		let transforms = [
+			DAffine2::IDENTITY,
+			DAffine2::from_scale_angle_translation(DVec2::new(1.5, -0.7), 0.6, DVec2::new(12., 9.)),
+			DAffine2::from_scale_angle_translation(DVec2::new(0.02, 3.), 0., DVec2::splat(5.)),
+		];
+
+		let mut within = 0;
+		for path in paths.map(|path| BezPath::from_svg(path).unwrap()) {
+			let target = ClickTarget::new_with_path(path.clone(), 0.);
+			for transform in transforms {
+				let to_path = Affine::new(transform.inverse().to_cols_array());
+				let mut met = 0;
+				let boxes = |corner: DVec2| [0.5, 5., 200.].map(|size| rectangle_path(corner, corner + DVec2::new(size, size * 0.6)));
+				let queries = |corner: DVec2| boxes(corner).into_iter().chain([3., 14., 60.].map(|radius| lasso_path(corner, radius)));
+				let corners = (0..15).flat_map(|x| (0..15).map(move |y| DVec2::new(x as f64, y as f64) * 5. - 10.));
+				for query in corners.flat_map(queries) {
+					let in_path = to_path * query.clone();
+
+					let crosses = path
+						.segments()
+						.any(|segment| in_path.segments().any(|line| !filtered_segment_intersections(segment, line, None).is_empty()));
+					let holds = closed_contours(&path).contains(in_path.segments().next().unwrap().start());
+					let expected = crosses || holds || plainly_within(&path, &in_path);
+					assert_eq!(target.intersect_path(|| query.segments(), transform), expected, "{path:?}, {transform:?}, {query:?}");
+					met += usize::from(expected);
+
+					let area = TargetArea::new(query.clone());
+					assert_eq!(target.intersect_area(&area, transform), expected, "{path:?}, {transform:?}, {query:?}");
+					let is_within = plainly_within(&(Affine::new(transform.to_cols_array()) * path.clone()), &query);
+					assert_eq!(target.is_within_area(&area, transform), is_within, "{path:?}, {transform:?}, {query:?}");
+					within += usize::from(is_within);
+
+					// Without its last sides, it's closed by a line across to where it began
+					let open = || query.segments().take(3);
+					let mut closed = BezPath::from_path_segments(open());
+					closed.close_path();
+					let in_path = to_path * closed;
+					let mut sides = in_path.segments().take(3);
+					let crosses = sides.any(|line| path.segments().any(|segment| !filtered_segment_intersections(segment, line, None).is_empty()));
+					let expected = crosses || holds || plainly_within(&path, &in_path);
+					assert_eq!(target.intersect_path(open, transform), expected, "{path:?}, {transform:?}, part of {query:?}");
+					assert!(!TargetArea::new(BezPath::from_path_segments(open())).is_closed);
+				}
+				assert!((1..15 * 15 * 6).contains(&met), "some should meet it and others not");
+			}
+		}
+		assert!(within > 100, "some should hold all of it");
 	}
 
 	fn assert_bounds_eq(actual: BoundingBox, expected: BoundingBox) {

@@ -53,12 +53,11 @@ use graphene_std::color::SRGBA8;
 use graphene_std::math::quad::Quad;
 use graphene_std::path_bool_nodes::boolean_intersect;
 use graphene_std::raster::{BlendMode, Color};
-use graphene_std::vector::algorithms::bezpath_algorithms::bezpath_is_inside_bezpath;
-use graphene_std::vector::click_target::{ClickTarget, ClickTargetType};
+use graphene_std::vector::click_target::{ClickTarget, TargetArea};
 use graphene_std::vector::graphic_types;
 use graphene_std::vector::misc::dvec2_to_point;
 use graphene_std::vector::style::{FillChoice, GradientStops, RenderMode};
-use kurbo::{Affine, BezPath, Line, PathSeg, Shape};
+use kurbo::{Affine, BezPath, Line, PathSeg};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -2546,7 +2545,7 @@ impl DocumentMessageHandler {
 		let document_to_viewport = self.navigation_handler.calculate_offset_transform(viewport.center_in_viewport_space().into(), &self.document_ptz);
 		let document_quad = document_to_viewport.inverse() * viewport_quad;
 
-		ClickXRayIter::new(&self.network_interface, XRayTarget::Quad(document_quad))
+		ClickXRayIter::new(&self.network_interface, XRayTarget::area(quad_to_kurbo(document_quad)))
 	}
 
 	/// Runs an intersection test with all layers and a viewport space quad; ignoring artboards
@@ -2559,7 +2558,7 @@ impl DocumentMessageHandler {
 		let document_to_viewport = self.navigation_handler.calculate_offset_transform(viewport.center_in_viewport_space().into(), &self.document_ptz);
 		viewport_polygon.apply_affine(Affine::new(document_to_viewport.inverse().to_cols_array()));
 
-		ClickXRayIter::new(&self.network_interface, XRayTarget::Path(viewport_polygon))
+		ClickXRayIter::new(&self.network_interface, XRayTarget::area(viewport_polygon))
 	}
 
 	/// Runs an intersection test with all layers and a viewport space polygon path; ignoring artboards
@@ -2591,25 +2590,20 @@ impl DocumentMessageHandler {
 		layer_left >= quad_left && layer_right <= quad_right && layer_top <= quad_top && layer_bottom >= quad_bottom
 	}
 
-	pub fn is_layer_fully_inside_polygon(&self, layer: &LayerNodeIdentifier, viewport: &ViewportMessageHandler, mut viewport_polygon: BezPath) -> bool {
+	/// Those of the layers that are all inside a viewport space polygon path.
+	pub fn layers_fully_inside_polygon(&self, layers: Vec<LayerNodeIdentifier>, viewport: &ViewportMessageHandler, mut viewport_polygon: BezPath) -> Vec<LayerNodeIdentifier> {
 		let document_to_viewport = self.navigation_handler.calculate_offset_transform(viewport.center_in_viewport_space().into(), &self.document_ptz);
 		viewport_polygon.apply_affine(Affine::new(document_to_viewport.inverse().to_cols_array()));
+		let area = TargetArea::new(viewport_polygon);
 
-		let layer_click_targets = self.network_interface.document_metadata().click_targets(*layer);
-		let layer_transform = self.network_interface.document_metadata().transform_to_document(*layer);
-
-		layer_click_targets.is_some_and(|targets| {
-			targets.iter().all(|target| match target.target_type() {
-				ClickTargetType::Path(mut path) => {
-					path.apply_affine(Affine::new(layer_transform.to_cols_array()));
-					bezpath_is_inside_bezpath(&path, &viewport_polygon, None)
-				}
-				ClickTargetType::FreePoint(mut point) => {
-					point.apply_transform(layer_transform);
-					viewport_polygon.contains(dvec2_to_point(point.position))
-				}
-			})
-		})
+		let metadata = self.metadata();
+		let is_inside = |&layer: &LayerNodeIdentifier| {
+			let layer_transform = metadata.transform_to_document(layer);
+			metadata
+				.click_targets(layer)
+				.is_some_and(|targets| targets.iter().all(|target| target.is_within_area(&area, layer_transform)))
+		};
+		layers.into_iter().filter(is_inside).collect()
 	}
 
 	/// Find all of the layers that were clicked on from a viewport space location
@@ -5062,8 +5056,18 @@ fn indented_ratio_slider(value: f64, [min, max]: [f64; 2], default: f64, disable
 #[derive(Clone)]
 enum XRayTarget {
 	Point(DVec2),
-	Quad(Quad),
-	Path(BezPath),
+	Area {
+		area: TargetArea,
+		/// Whether the area reaches each layer asked about so far, which every group around the layer goes by as well.
+		reached: HashMap<LayerNodeIdentifier, bool>,
+	},
+}
+
+impl XRayTarget {
+	fn area(path: BezPath) -> Self {
+		let (area, reached) = (TargetArea::new(path), HashMap::new());
+		Self::Area { area, reached }
+	}
 }
 
 /// The result for the [`ClickXRayIter`] on the layer
@@ -5108,56 +5112,77 @@ impl<'a> ClickXRayIter<'a> {
 		}
 	}
 
-	/// Handles the checking of the layer where the target is a rect or path
-	fn check_layer_area_target(&mut self, clip: bool, layer: LayerNodeIdentifier, path: BezPath) -> XRayResult {
-		let metadata = self.network_interface.document_metadata();
-		let intersects = metadata.any_click_target_hit(layer, &mut |target, transform| target.intersect_path(|| path.segments(), transform));
-		let clicked = intersects;
-		let mut use_children = !clip || intersects;
-
-		// In the case of a clip path where the area partially intersects, it is necessary to do a boolean operation.
-		// We do this on this using the target area to reduce computation (as the target area is usually very simple).
-		if clip && intersects {
-			let click_targets = metadata.click_targets(layer);
-			let clip_path = click_targets_to_kurbo(click_targets.iter().flat_map(|x| x.iter()).map(|x| x.as_ref()), metadata.transform_to_document(layer));
-			let intersection = boolean_intersect(&path, &clip_path);
-			let subtracted = BezPath::from_path_segments(intersection.iter().flat_map(|p| p.segments()));
-			if subtracted.is_empty() {
-				use_children = false;
-			} else {
-				// All child layers will use the new clipped target area
-				self.parent_targets.push((layer, XRayTarget::Path(subtracted)));
-			}
-		}
-		XRayResult { clicked, use_children }
-	}
-
 	/// Handles the checking of the layer to find if it has been clicked
 	fn check_layer(&mut self, layer: LayerNodeIdentifier) -> XRayResult {
-		let selected_layers = self.network_interface.selected_nodes();
-		// Discard invisible and locked layers
-		if !selected_layers.layer_visible(layer, self.network_interface) || selected_layers.layer_locked(layer, self.network_interface) {
+		let metadata = self.network_interface.document_metadata();
+		let target = &mut self.parent_targets.last_mut().expect("In `check_layer()`: there should be a `target`").1;
+
+		// Nothing inside a hidden or locked group needs to be looked at
+		let is_shut = || !self.network_interface.is_visible(&layer.to_node(), &[]) || self.network_interface.is_locked(&layer.to_node(), &[]);
+		if layer.has_children(metadata) && is_shut() {
 			return XRayResult { clicked: false, use_children: false };
 		}
 
-		let metadata = self.network_interface.document_metadata();
-		let target = &self.parent_targets.last().expect("In `check_layer()`: there should be a `target`").1;
+		// Most layers have nothing near a point, themselves or inside them, which is quicker to tell than whether they're visible and unlocked
+		if matches!(target, XRayTarget::Point(point) if !self.network_interface.is_point_within(layer, *point)) {
+			return XRayResult { clicked: false, use_children: false };
+		}
+
+		// Discard invisible and locked layers
+		if !self.network_interface.is_layer_visible(layer) || self.network_interface.is_layer_locked(layer) {
+			return XRayResult { clicked: false, use_children: false };
+		}
+
 		let clip = metadata.is_clip(layer.to_node());
 
 		// A group is hit through its own or any descendant's targets, each tested in its own layer's space
 		match target {
 			// Single points are much cheaper than paths so have their own special case
 			XRayTarget::Point(point) => {
-				let intersects = metadata.any_click_target_hit(layer, &mut |target, transform| target.intersect_point(*point, transform));
+				let intersects = self.network_interface.is_point_on(layer, *point);
 				XRayResult {
 					clicked: intersects,
 					use_children: !clip || intersects,
 				}
 			}
-			XRayTarget::Quad(quad) => self.check_layer_area_target(clip, layer, quad_to_kurbo(*quad)),
-			XRayTarget::Path(path) => self.check_layer_area_target(clip, layer, path.clone()),
+			XRayTarget::Area { area, reached } => {
+				let intersects = area_reaches(area, layer, metadata, reached);
+				let mut use_children = !clip || intersects;
+
+				// In the case of a clip path where the area partially intersects, it is necessary to do a boolean operation.
+				// We do this on this using the target area to reduce computation (as the target area is usually very simple).
+				if clip && intersects {
+					let click_targets = metadata.click_targets(layer);
+					let clip_path = click_targets_to_kurbo(click_targets.iter().flat_map(|x| x.iter()).map(|x| x.as_ref()), metadata.transform_to_document(layer));
+					let intersection = boolean_intersect(area.path(), &clip_path);
+					let subtracted = BezPath::from_path_segments(intersection.iter().flat_map(|p| p.segments()));
+					if subtracted.is_empty() {
+						use_children = false;
+					} else {
+						// All child layers will use the new clipped target area
+						self.parent_targets.push((layer, XRayTarget::area(subtracted)));
+					}
+				}
+				XRayResult { clicked: intersects, use_children }
+			}
 		}
 	}
+}
+
+/// Whether the area reaches a click target of the layer or, for a group, of any descendant, as [`DocumentMetadata::any_click_target_hit`] tells.
+/// Each layer is measured once, however many of the groups around it ask.
+fn area_reaches(area: &TargetArea, layer: LayerNodeIdentifier, metadata: &DocumentMetadata, reached: &mut HashMap<LayerNodeIdentifier, bool>) -> bool {
+	if let Some(&is_reached) = reached.get(&layer) {
+		return is_reached;
+	}
+
+	let own_reached = metadata.click_targets.get(&layer).is_some_and(|targets| {
+		let layer_to_document = metadata.transform_to_document(layer);
+		targets.iter().any(|target| target.intersect_area(area, layer_to_document))
+	});
+	let is_reached = own_reached || metadata.hit_through(layer).any(|child| area_reaches(area, child, metadata, reached));
+	reached.insert(layer, is_reached);
+	is_reached
 }
 
 /// The zoom field and a popover of the other view controls.
@@ -5368,6 +5393,291 @@ mod document_message_handler_tests {
 	use crate::messages::frontend::utility_types::RenderStatus;
 	use crate::messages::portfolio::document::utility_types::misc::GridType;
 	use crate::test_utils::test_prelude::*;
+	use graphene_std::vector::algorithms::bezpath_algorithms::bezpath_is_inside_bezpath;
+	use graphene_std::vector::click_target::ClickTargetType;
+	use graphene_std::vector::misc::BooleanOperation;
+	use kurbo::Shape;
+
+	/// Shapes in nested groups, a Boolean operation, a group clipped by an artboard, and layers hidden and locked by themselves or by a group around them.
+	async fn nested_scene() -> EditorTestUtils {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.set_viewport_size(DVec2::ZERO, DVec2::new(400., 400.)).await;
+		editor.handle_message(NavigationMessage::CanvasPan { delta: DVec2::splat(-200.) }).await;
+
+		// The rows go down the canvas, and each column has one more group around its shape than the last, turned a little for each
+		let mut shapes = String::new();
+		for (row, column) in (0..5).flat_map(|row| (0..4).map(move |column| (row, column))) {
+			let (x, y) = (column * 70 + 20, row * 70 + 20);
+			let groups: String = (0..column)
+				.map(|depth| format!(r#"<g id="g{row}{column}{depth}" opacity="0.9" transform="rotate(4 {x} {y})">"#))
+				.collect();
+			let shape = match (row + column) % 3 {
+				0 => format!(r#"<rect id="s{row}{column}" x="{x}" y="{y}" width="50" height="40"/>"#),
+				1 => format!(r#"<circle id="s{row}{column}" cx="{}" cy="{}" r="30"/>"#, x + 30, y + 25),
+				_ => format!(r#"<path id="s{row}{column}" d="M{x} {y}l50 10l-20 30" fill="none" stroke="black" stroke-width="4"/>"#),
+			};
+			let beside = format!(r#"<rect id="b{row}{column}" x="{}" y="{}" width="25" height="25"/>"#, x + 35, y + 30);
+			shapes += &format!("{groups}{shape}{beside}{}", "</g>".repeat(column));
+		}
+
+		// All of them are there twice, within a small artboard that cuts them off and a large one that doesn't
+		for (location, size, clip) in [(230., 90., true), (0., 300., false)] {
+			let id = NodeId::new();
+			let artboard = GraphOperationMessage::NewArtboard {
+				id,
+				location: DVec2::splat(location),
+				dimensions: DVec2::splat(size),
+				background: Color::WHITE,
+				clip,
+			};
+			editor.handle_message(artboard).await;
+			let import = GraphOperationMessage::NewSvg {
+				name: None,
+				id: NodeId::new(),
+				svg: format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">{shapes}</svg>"#),
+				transform: DAffine2::IDENTITY,
+				parent: LayerNodeIdentifier::new(id, &editor.active_document().network_interface),
+				insert_index: 0,
+				center: false,
+			};
+			editor.handle_message(import).await;
+		}
+
+		// Subtracted from one another, two squares leave parts of theirs where the result has nothing
+		editor.draw_rect(120., 120., 220., 220.).await;
+		let back = editor.get_selected_layer().await.unwrap();
+		editor.draw_rect(170., 170., 270., 270.).await;
+		let front = editor.get_selected_layer().await.unwrap();
+		editor
+			.handle_message(NodeGraphMessage::SelectedNodesSet {
+				nodes: vec![back.to_node(), front.to_node()],
+			})
+			.await;
+		let group_folder_type = GroupFolderType::BooleanOperation(BooleanOperation::SubtractFront);
+		editor.handle_message(DocumentMessage::GroupSelectedLayers { group_folder_type }).await;
+
+		// Among the shapes and the innermost groups, a few of each are hidden or locked
+		let metadata = editor.active_document().metadata();
+		let (groups, leaves): (Vec<_>, Vec<_>) = metadata.all_layers().partition(|layer| layer.has_children(metadata));
+		assert!(groups.len() > 15 && leaves.len() > 40);
+		assert!(!metadata.clip_targets.is_empty() && groups.iter().any(|group| !metadata.group_layers.contains(group)));
+		let deep_groups = groups.iter().filter(|group| group.ancestors(metadata).count() > 4);
+		let changed: Vec<LayerNodeIdentifier> = leaves.iter().step_by(9).chain(deep_groups.step_by(5)).copied().collect();
+		for (index, layer) in changed.into_iter().enumerate() {
+			let (node_id, network_path) = (layer.to_node(), Vec::new());
+			editor
+				.handle_message(if index % 2 == 0 {
+					NodeGraphMessage::ToggleVisibility { node_id, network_path }
+				} else {
+					NodeGraphMessage::ToggleLocked { node_id, network_path }
+				})
+				.await;
+		}
+		editor
+	}
+
+	/// What [`ClickXRayIter`] finds in an area, asking about each layer apart from all others.
+	fn plainly_reached(document: &DocumentMessageHandler, layer: LayerNodeIdentifier, area: &BezPath, found: &mut Vec<LayerNodeIdentifier>) {
+		let (network_interface, metadata) = (&document.network_interface, document.metadata());
+		for layer in layer.children(metadata) {
+			if !network_interface.is_layer_visible(layer) || network_interface.is_layer_locked(layer) {
+				continue;
+			}
+
+			let is_reached = metadata.any_click_target_hit(layer, &mut |target, transform| target.intersect_path(|| area.segments(), transform));
+			found.extend(is_reached.then_some(layer));
+			if !metadata.is_clip(layer.to_node()) {
+				plainly_reached(document, layer, area, found);
+			} else if is_reached {
+				let targets = metadata.click_targets(layer).unwrap();
+				let clip_path = click_targets_to_kurbo(targets.iter().map(AsRef::as_ref), metadata.transform_to_document(layer));
+				let clipped = BezPath::from_path_segments(boolean_intersect(area, &clip_path).iter().flat_map(|path| path.segments()));
+				if !clipped.is_empty() {
+					plainly_reached(document, layer, &clipped, found);
+				}
+			}
+		}
+	}
+
+	#[tokio::test]
+	async fn an_area_takes_the_layers_it_reaches_however_they_are_nested() {
+		let mut editor = nested_scene().await;
+
+		for tilted in [false, true] {
+			if tilted {
+				editor.handle_message(NavigationMessage::CanvasTiltSet { angle_radians: 0.4 }).await;
+			}
+			let document = editor.active_document();
+			let to_document = document.metadata().document_to_viewport.inverse();
+
+			let mut counts = HashSet::new();
+			for (x, y, size) in (0..9).flat_map(|x| (0..9).flat_map(move |y| [4., 45., 160.].map(|size| (x as f64 * 40., y as f64 * 40., size)))) {
+				let center = DVec2::new(x, y);
+				let corner = |index: usize| center + DVec2::from_angle(index as f64 * std::f64::consts::TAU / 30.) * size * if index.is_multiple_of(2) { 1. } else { 0.85 };
+				let lasso = graphene_std::vector::algorithms::shapes::polyline_bezpath((0..30).map(corner), true);
+				let quad = Quad::from_box([center - size, center + size / 2.]);
+
+				let of_lasso: Vec<_> = document.intersect_polygon(lasso.clone(), editor.viewport()).collect();
+
+				let area = Affine::new(to_document.to_cols_array()) * lasso.clone();
+				let metadata = document.metadata();
+				let is_within = |&layer: &LayerNodeIdentifier| {
+					let to_document = Affine::new(metadata.transform_to_document(layer).to_cols_array());
+					let is_target_within = |target: &Arc<ClickTarget>| match target.target_type() {
+						ClickTargetType::Path(path) => bezpath_is_inside_bezpath(&(to_document * path), &area, None),
+						ClickTargetType::FreePoint(point) => area.contains(to_document * dvec2_to_point(point.position)),
+					};
+					metadata.click_targets(layer).is_some_and(|targets| targets.iter().all(is_target_within))
+				};
+				let expected: Vec<_> = of_lasso.iter().copied().filter(is_within).collect();
+				assert_eq!(
+					document.layers_fully_inside_polygon(of_lasso.clone(), editor.viewport(), lasso.clone()),
+					expected,
+					"at {center} with size {size}"
+				);
+
+				let of_box: Vec<_> = document.intersect_quad(quad, editor.viewport()).collect();
+				for (taken, area) in [(of_lasso, lasso), (of_box, quad_to_kurbo(quad))] {
+					let mut expected = Vec::new();
+					plainly_reached(document, LayerNodeIdentifier::ROOT_PARENT, &(Affine::new(to_document.to_cols_array()) * area), &mut expected);
+					assert_eq!(taken, expected, "at {center} with size {size}");
+					counts.insert(taken.len());
+				}
+			}
+			assert!(
+				counts.contains(&0) && counts.iter().max() > Some(&30),
+				"the areas should take in from nothing to a lot, but took {counts:?}"
+			);
+		}
+	}
+
+	/// What [`ClickXRayIter`] finds at a point in document space, asking about each layer apart from all others.
+	fn plainly_clicked(document: &DocumentMessageHandler, layer: LayerNodeIdentifier, point: DVec2, found: &mut Vec<LayerNodeIdentifier>) {
+		let (network_interface, metadata) = (&document.network_interface, document.metadata());
+		for layer in layer.children(metadata) {
+			if !network_interface.is_layer_visible(layer) || network_interface.is_layer_locked(layer) {
+				continue;
+			}
+
+			let is_hit = metadata.any_click_target_hit(layer, &mut |target, transform| target.intersect_point(point, transform));
+			found.extend(is_hit.then_some(layer));
+			if is_hit || !metadata.is_clip(layer.to_node()) {
+				plainly_clicked(document, layer, point, found);
+			}
+		}
+	}
+
+	fn test_points() -> impl Iterator<Item = DVec2> {
+		(0..32).flat_map(|x| (0..34).map(move |y| DVec2::new(x as f64, y as f64) * 11. + 3.))
+	}
+
+	/// Checks what's found at points all over [`nested_scene`], twice in a row for the second to go by what's kept. Gives all of it.
+	fn check_points(editor: &EditorTestUtils) -> Vec<Vec<LayerNodeIdentifier>> {
+		let document = editor.active_document();
+		let found_at = |point: DVec2| {
+			let mut expected = Vec::new();
+			plainly_clicked(document, LayerNodeIdentifier::ROOT_PARENT, point, &mut expected);
+			for _ in 0..2 {
+				let found: Vec<_> = ClickXRayIter::new(&document.network_interface, XRayTarget::Point(point)).collect();
+				assert_eq!(found, expected, "at {point}");
+			}
+			expected
+		};
+		test_points().map(found_at).collect()
+	}
+
+	#[tokio::test]
+	async fn a_point_finds_the_layers_there_however_they_are_nested() {
+		let editor = nested_scene().await;
+		let metadata = editor.active_document().metadata();
+		let found = check_points(&editor);
+
+		let deepest = |layers: &Vec<LayerNodeIdentifier>| layers.iter().map(|layer| layer.ancestors(metadata).count()).max().unwrap_or(0);
+		assert!(
+			found.iter().any(Vec::is_empty) && found.iter().map(deepest).max() >= Some(5),
+			"points should find from nothing to deep inside of groups, but found {found:?}"
+		);
+
+		// Where a square was subtracted, only the operand is found
+		let is_operand = |layer: &LayerNodeIdentifier| layer.parent(metadata).is_some_and(|parent| metadata.layer_vector_data.contains_key(&parent));
+		assert!(found.iter().flatten().any(is_operand), "some points should only be on part of a Boolean operation");
+	}
+
+	#[tokio::test]
+	async fn what_is_kept_of_a_point_goes_with_any_change_to_what_is_there() {
+		let mut editor = nested_scene().await;
+
+		// Somewhere on a shape inside of a group
+		let metadata = editor.active_document().metadata();
+		let in_group = |layer: &LayerNodeIdentifier| {
+			!layer.has_children(metadata)
+				&& layer
+					.parent(metadata)
+					.is_some_and(|parent| parent.ancestors(metadata).count() > 4 && metadata.group_layers.contains(&parent))
+		};
+		let found = check_points(&editor);
+		let index = found.iter().position(|layers| layers.last().is_some_and(in_group)).expect("a shape should be deep in a group");
+		let leaf = *found[index].last().unwrap();
+		let group = leaf.parent(metadata).unwrap();
+		let point = test_points().nth(index).unwrap();
+
+		let find = |editor: &EditorTestUtils| {
+			let document = editor.active_document();
+			let mut expected = Vec::new();
+			plainly_clicked(document, LayerNodeIdentifier::ROOT_PARENT, point, &mut expected);
+			let found: Vec<_> = ClickXRayIter::new(&document.network_interface, XRayTarget::Point(point)).collect();
+			assert_eq!(found, expected);
+			found
+		};
+		assert!(find(&editor).contains(&group));
+
+		// None of these wait for a render
+		for layer in [leaf, group] {
+			let (node_id, network_path) = (layer.to_node(), Vec::new());
+			for message in [
+				NodeGraphMessage::ToggleVisibility {
+					node_id,
+					network_path: network_path.clone(),
+				},
+				NodeGraphMessage::ToggleLocked { node_id, network_path },
+			] {
+				editor.dispatch(message.clone());
+				assert!(!find(&editor).contains(&layer), "hidden or locked");
+				editor.dispatch(message);
+				assert!(find(&editor).contains(&layer), "back again");
+			}
+		}
+		editor.dispatch(NavigationMessage::CanvasPan { delta: DVec2::new(90., 0.) });
+		find(&editor);
+		check_points(&editor);
+		editor.dispatch(NavigationMessage::CanvasZoomSet { zoom_factor: 2. });
+		find(&editor);
+		check_points(&editor);
+
+		// Moved away, it's found where it was until a render has it elsewhere
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![leaf.to_node()] }).await;
+		assert!(find(&editor).contains(&leaf));
+		let transform_change = GraphOperationMessage::TransformChange {
+			layer: leaf,
+			transform: DAffine2::from_translation(DVec2::new(500., 0.)),
+			transform_in: TransformIn::Local,
+			skip_rerender: false,
+		};
+		editor.dispatch(DocumentMessage::AddTransaction);
+		editor.dispatch(transform_change);
+		find(&editor);
+		check_points(&editor);
+		editor.handle_message(NodeGraphMessage::RunDocumentGraph).await;
+		assert!(!find(&editor).contains(&leaf));
+
+		editor.dispatch(DocumentMessage::DeleteSelectedLayers);
+		find(&editor);
+		editor.handle_message(DocumentMessage::Undo).await;
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert!(find(&editor).contains(&leaf));
+		check_points(&editor);
+	}
 
 	#[tokio::test]
 	async fn zooming_to_fit_nothing_centers_the_origin_at_100_percent() {

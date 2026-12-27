@@ -818,12 +818,20 @@ impl SelectToolData {
 		document.intersect_polygon_no_artboards(polygon, viewport).collect()
 	}
 
-	pub fn is_layer_inside_lasso_polygon(&self, layer: &LayerNodeIdentifier, document: &DocumentMessageHandler, viewport: &ViewportMessageHandler) -> bool {
-		if self.lasso_polygon.len() < 2 {
-			return false;
+	/// Those of the layers that are all inside the box or lasso.
+	fn layers_fully_inside(
+		&self,
+		layers: Vec<LayerNodeIdentifier>,
+		selection_shape: SelectionShapeType,
+		quad: Quad,
+		document: &DocumentMessageHandler,
+		viewport: &ViewportMessageHandler,
+	) -> Vec<LayerNodeIdentifier> {
+		match selection_shape {
+			SelectionShapeType::Box => layers.into_iter().filter(|layer| document.is_layer_fully_inside(layer, quad)).collect(),
+			SelectionShapeType::Lasso if self.lasso_polygon.len() < 2 => Vec::new(),
+			SelectionShapeType::Lasso => document.layers_fully_inside_polygon(layers, viewport, polyline_bezpath(self.lasso_polygon.iter().copied(), true)),
 		}
-		let polygon = polyline_bezpath(self.lasso_polygon.iter().copied(), true);
-		document.is_layer_fully_inside_polygon(layer, viewport, polygon)
 	}
 
 	/// Duplicates the currently dragging layers. Called when Alt is pressed and the layers have not yet been duplicated.
@@ -1396,21 +1404,16 @@ impl Fsm for SelectToolFsmState {
 					};
 
 					// Draw outline visualizations on the layers to be selected
-					let intersected_layers = match selection_shape {
+					let mut layers_to_outline = match selection_shape {
 						SelectionShapeType::Box => document.intersect_quad_no_artboards(quad, viewport).collect(),
 						SelectionShapeType::Lasso => tool_data.intersect_lasso_no_artboards(document, viewport),
 					};
-					let layers_to_outline = intersected_layers.into_iter().filter(|layer| match current_selection_mode {
-						SelectionMode::Enclosed => match selection_shape {
-							SelectionShapeType::Box => document.is_layer_fully_inside(layer, quad),
-							SelectionShapeType::Lasso => tool_data.is_layer_inside_lasso_polygon(layer, document, viewport),
-						},
-						SelectionMode::Touched => match tool_data.nested_selection_behavior {
-							NestedSelectionBehavior::Deepest => !layer.has_children(document.metadata()),
-							NestedSelectionBehavior::Shallowest => true,
-						},
+					match current_selection_mode {
+						SelectionMode::Enclosed => layers_to_outline = tool_data.layers_fully_inside(layers_to_outline, selection_shape, quad, document, viewport),
+						SelectionMode::Touched if tool_data.nested_selection_behavior == NestedSelectionBehavior::Deepest => layers_to_outline.retain(|layer| !layer.has_children(document.metadata())),
+						SelectionMode::Touched => {}
 						SelectionMode::Directional => unreachable!(),
-					});
+					}
 
 					if overlay_context.visibility_settings.selection_outline() {
 						// Draws a temporary outline on the layers that will be selected by the current box/lasso area
@@ -2024,11 +2027,7 @@ impl Fsm for SelectToolFsmState {
 					SelectionShapeType::Lasso => tool_data.intersect_lasso_no_artboards(document, viewport),
 				};
 				let new_selected: HashSet<_> = if selection_mode == SelectionMode::Enclosed {
-					let is_inside = |layer: &LayerNodeIdentifier| match selection_shape {
-						SelectionShapeType::Box => document.is_layer_fully_inside(layer, quad),
-						SelectionShapeType::Lasso => tool_data.is_layer_inside_lasso_polygon(layer, document, viewport),
-					};
-					intersection.into_iter().filter(is_inside).collect()
+					tool_data.layers_fully_inside(intersection, selection_shape, quad, document, viewport).into_iter().collect()
 				} else {
 					intersection.into_iter().collect()
 				};
