@@ -3,6 +3,7 @@ use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
+use glam::DVec2;
 use graphene_std::raster::color::Color;
 
 #[impl_message(Message, Tool)]
@@ -83,6 +84,10 @@ pub enum ToolMessage {
 		context: OverlayContext,
 	},
 	InitTools,
+	/// Carries a pivot that was dragged somewhere along with the layers, by a distance in document space.
+	MovePivotWithLayers {
+		offset: DVec2,
+	},
 	RefreshToolOptions,
 	RefreshToolShelf,
 	/// Opens the active tool's context menu after a right-click in the viewport, if the tool is at rest.

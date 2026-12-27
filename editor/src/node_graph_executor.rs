@@ -279,6 +279,11 @@ impl NodeGraphExecutor {
 		self.work_in_progress == Some(document_id)
 	}
 
+	/// Whether a render of the document has been asked for and has yet to come back.
+	pub fn is_rendering(&self, document_id: DocumentId) -> bool {
+		self.futures.iter().any(|(_, context)| context.document_id == document_id)
+	}
+
 	/// Cancels the work in progress of the node at this full path from the root network.
 	pub fn cancel_node_work(&self, node_path: Vec<NodeId>) {
 		self.sender.send(GraphRuntimeRequest::Cancel(node_path)).expect("Failed to send the cancellation");

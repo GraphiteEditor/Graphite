@@ -70,14 +70,6 @@ pub const PIVOT_CROSSHAIR_LENGTH: f64 = 9.;
 pub const PIVOT_DIAMETER: f64 = 5.;
 pub const DOWEL_PIN_RADIUS: f64 = 4.;
 
-// COMPASS ROSE
-pub const COMPASS_ROSE_RING_INNER_DIAMETER: f64 = 13.;
-pub const COMPASS_ROSE_MAIN_RING_DIAMETER: f64 = 15.;
-pub const COMPASS_ROSE_HOVER_RING_DIAMETER: f64 = 23.;
-pub const COMPASS_ROSE_ARROW_SIZE: f64 = 5.;
-// Angle to either side of the compass arrows where they are targetted by the cursor (in degrees, must be less than 45°)
-pub const COMPASS_ROSE_ARROW_CLICK_TARGET_ANGLE: f64 = 20.;
-
 // TRANSFORM OVERLAY
 pub const ANGLE_MEASURE_RADIUS_FACTOR: f64 = 0.04;
 pub const ARC_MEASURE_RADIUS_FACTOR_RANGE: (f64, f64) = (0.05, 0.15);
@@ -192,7 +184,6 @@ pub const SCALE_EFFECT: f64 = 0.5;
 pub const COLOR_OVERLAY_BLUE: &str = "#00a8ff";
 pub const COLOR_OVERLAY_BLUE_50: &str = "#00a8ff80";
 pub const COLOR_OVERLAY_BLUE_40: &str = "#00a8ff66";
-pub const COLOR_OVERLAY_BLUE_25: &str = "#00a8ff40";
 pub const COLOR_OVERLAY_BLUE_05: &str = "#00a8ff0d";
 pub const COLOR_OVERLAY_YELLOW: &str = "#ffc848";
 pub const COLOR_OVERLAY_YELLOW_DULL: &str = "#d7ba8b";

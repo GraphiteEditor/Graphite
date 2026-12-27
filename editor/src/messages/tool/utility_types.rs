@@ -1,5 +1,6 @@
 #![allow(clippy::too_many_arguments)]
 
+use super::common_functionality::pivot::PivotGizmo;
 use super::common_functionality::shape_editor::ShapeState;
 use super::common_functionality::snap_session::SnapSession;
 use super::tool_messages::*;
@@ -33,9 +34,12 @@ pub struct ToolActionMessageContext<'a> {
 	pub environment: Environment,
 	pub shape_editor: &'a mut ShapeState,
 	pub snap_session: &'a mut SnapSession,
+	pub pivot_gizmo: &'a mut PivotGizmo,
 	pub node_graph: &'a NodeGraphExecutor,
 	pub preferences: &'a PreferencesMessageHandler,
 	pub viewport: &'a ViewportMessageHandler,
+	/// Whether the pointer is grabbing, rotating, or scaling the selection, or dragging a guide or the rulers' origin, which show a cursor and hints of their own.
+	pub gives_way: bool,
 }
 
 pub trait ToolCommon:

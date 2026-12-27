@@ -6,14 +6,13 @@ use crate::messages::portfolio::document::utility_types::document_metadata::Laye
 use crate::messages::portfolio::document::utility_types::misc::PTZ;
 use crate::messages::portfolio::document::utility_types::transformation::{Axis, OriginalTransforms, Selected, TransformOperation, TransformType, Typing};
 use crate::messages::prelude::*;
-use crate::messages::tool::common_functionality::pivot::{PivotGizmo, PivotGizmoType};
+use crate::messages::tool::common_functionality::pivot::{self, PivotGizmo};
 use crate::messages::tool::common_functionality::shape_editor::ShapeState;
 use crate::messages::tool::common_functionality::shapes::shape_utility::format_rounded;
 use crate::messages::tool::common_functionality::snap_session::{BoxFeatures, FeatureMap, Locus, Moving, PointOptions, SnapSession, SnapView};
-use crate::messages::tool::common_functionality::transformation_cage::MIN_FEATURE_TRAVEL;
+use crate::messages::tool::common_functionality::transformation_cage::{SnappingBox, frame_of_layers, own_axes, snap_turn, stretching_feature, turning_features};
 use crate::messages::tool::common_functionality::utility_functions::{is_almost_smooth, name_layer_action, push_nearest_anchors};
 use crate::messages::tool::tool_messages::path_tool::MAX_SNAPPING_POINTS;
-use crate::messages::tool::tool_messages::select_tool;
 use crate::messages::tool::tool_messages::tool_prelude::Key;
 use crate::messages::tool::utility_types::{ToolData, ToolType};
 use glam::{DAffine2, DVec2};
@@ -37,6 +36,7 @@ pub struct TransformLayerMessageContext<'a> {
 	pub tool_data: &'a ToolData,
 	pub shape_editor: &'a mut ShapeState,
 	pub snap_session: &'a mut SnapSession,
+	pub pivot_gizmo: &'a mut PivotGizmo,
 	pub viewport: &'a ViewportMessageHandler,
 }
 
@@ -44,7 +44,7 @@ pub struct TransformLayerMessageContext<'a> {
 pub struct TransformationState {
 	pub is_rounded_to_intervals: bool,
 	pub is_transforming_in_local_space: bool,
-	/// Whether the transform snaps, which the Pen's handle transforms don't.
+	/// Whether the transform began a snapping gesture, which the Pen's handle transforms don't.
 	pub is_snapping: bool,
 	pub local_transform_axes: [DVec2; 2],
 	pub document_space_pivot: DocumentPosition,
@@ -86,14 +86,15 @@ pub struct TransformLayerMessageHandler {
 	mouse_position: ViewportPosition,
 	start_mouse: ViewportPosition,
 	original_transforms: OriginalTransforms,
-	pivot_gizmo: PivotGizmo,
 	pivot: ViewportPosition,
-	path_bounds: Option<[DVec2; 2]>,
 	local_mouse_start: DocumentPosition,
 	grab_target: DocumentPosition,
 	ptz: PTZ,
 	initial_transform: DAffine2,
+	/// How many transforms the chain has, each a step of history that canceling them takes back.
 	operation_count: usize,
+	/// The pivot as it was before the first of a chain of transforms, which canceling them goes back to.
+	pivot_before: Option<pivot::Pivot>,
 	was_grabbing: bool,
 	/// What the transform under way snaps by, if it began a snapping gesture.
 	snapping: Option<Snapping>,
@@ -117,6 +118,7 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 			tool_data,
 			shape_editor,
 			snap_session,
+			pivot_gizmo,
 			viewport,
 		} = context;
 		let view = SnapView::new(document, document_id, input);
@@ -130,8 +132,7 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 		let selected_layers = document
 			.network_interface
 			.selected_nodes()
-			.selected_layers(document.metadata())
-			.filter(|&layer| document.network_interface.is_visible(&layer.to_node(), &[]) && !document.network_interface.is_locked(&layer.to_node(), &[]))
+			.selected_visible_and_unlocked_layers(&document.network_interface)
 			.collect::<Vec<_>>();
 
 		let mut selected = Selected::new(
@@ -162,39 +163,22 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 			}
 
 			if !using_path_tool {
-				self.pivot_gizmo.recalculate_transform(document);
-				*selected.pivot = self.pivot_gizmo.position(document);
-				self.state.document_space_pivot = document.metadata().document_to_viewport.inverse().transform_point2(*selected.pivot);
+				self.state.document_space_pivot = pivot_gizmo.position_in_document(document);
+				*selected.pivot = document_to_viewport.transform_point2(self.state.document_space_pivot);
 				self.grab_target = self.state.document_space_pivot;
 			}
 			// TODO: Here vector data from all layers is not considered which can be a problem in pivot calculation
 			else if let Some(vector) = selected_layers.first().and_then(|&layer| document.network_interface.compute_modified_vector(layer)) {
 				*selected.original_transforms = OriginalTransforms::default();
 
-				let viewspace = document.metadata().transform_to_viewport(selected_layers[0]);
+				let viewspace = document_to_viewport * document.metadata().transform_to_document_as_rendered(selected_layers[0]);
 				let selected_segments = shape_editor.selected_segments().collect::<HashSet<_>>();
-				let mut affected_points = shape_editor.selected_points().copied().collect::<Vec<_>>();
+				let segments = vector.segment_iter().filter(|(segment_id, ..)| selected_segments.contains(segment_id));
+				let segment_ends: Vec<_> = segments.flat_map(|(_, _, start, end)| [start, end].map(ManipulatorPointId::Anchor)).collect();
+				let affected_points: Vec<_> = shape_editor.selected_points().chain(&segment_ends).collect();
 
-				for (segment_id, _, start, end) in vector.segment_iter() {
-					if selected_segments.contains(&segment_id) {
-						affected_points.push(ManipulatorPointId::Anchor(start));
-						affected_points.push(ManipulatorPointId::Anchor(end));
-					}
-				}
-
-				let affected_point_refs = affected_points.iter().collect();
-
-				let get_location = |point: &&ManipulatorPointId| vector.position_of(**point).map(|position| viewspace.transform_point2(position));
-				if let (Some((new_pivot, grab_target)), bounds) = calculate_pivot(
-					document,
-					&affected_point_refs,
-					&vector,
-					viewspace,
-					|point: &ManipulatorPointId| get_location(&point),
-					&mut self.pivot_gizmo,
-				) {
+				if let Some((new_pivot, grab_target)) = calculate_pivot(&affected_points, &vector, viewspace) {
 					*selected.pivot = new_pivot;
-					self.path_bounds = bounds;
 
 					self.state.document_space_pivot = document_to_viewport.inverse().transform_point2(*selected.pivot);
 					self.grab_target = document_to_viewport.inverse().transform_point2(grab_target);
@@ -208,10 +192,12 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 			*transform = document_to_viewport;
 			self.local_mouse_start = document.metadata().document_to_viewport.inverse().transform_point2(input.mouse.position);
 
-			selected.original_transforms.clear();
+			selected.take_hold();
 
 			selected.responses.add(DocumentMessage::StartTransaction);
 		};
+
+		let applying = matches!(message, TransformLayerMessage::ApplyTransformOperation { .. });
 
 		match message {
 			// Overlays
@@ -249,11 +235,6 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 						let translation_viewport = self.state.local_to_viewport_transform().matrix2 * translation.to_dvec(&self.state, document);
 						let pivot = document_to_viewport.transform_point2(self.grab_target);
 						let quad = Quad::from_box([pivot, pivot + translation_viewport]);
-
-						responses.add(SelectToolMessage::PivotShift {
-							offset: Some(translation_viewport),
-							flush: false,
-						});
 
 						let typed_string = (!self.typing.digits.is_empty() && self.transform_operation.can_begin_typing()).then(|| self.typing.string.clone());
 						overlay_context.translation_box(translation_viewport / document_to_viewport.matrix2.y_axis.length(), quad, typed_string);
@@ -320,6 +301,7 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 			}
 
 			// Messages
+			TransformLayerMessage::ApplyTransformOperation { .. } | TransformLayerMessage::CancelTransformOperation if self.transform_operation == TransformOperation::None => {}
 			TransformLayerMessage::ApplyTransformOperation { final_transform } => {
 				let verb = match self.transform_operation {
 					TransformOperation::Grabbing(_) => Some("Moved"),
@@ -327,26 +309,20 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 					TransformOperation::Scaling(_) => Some("Scaled"),
 					TransformOperation::None => None,
 				};
+				let held = selected.held();
 				selected.original_transforms.clear();
 				self.typing.clear();
-				if final_transform {
-					self.transform_operation = TransformOperation::None;
-					self.operation_count = 0;
-				}
 
 				if using_pen_tool {
-					self.last_point = DVec2::ZERO;
-					self.grs_pen_handle = false;
-
 					selected.pen_handle = None;
 					selected.responses.add(PenToolMessage::Confirm);
 				} else {
-					break_handles_no_longer_smooth(&selected_layers, document, responses);
+					break_handles_no_longer_smooth(&held, document, responses);
 					responses.add(DocumentMessage::EndTransaction);
 					if let Some(verb) = verb {
 						responses.add(match using_path_tool {
 							true => DocumentMessage::NameInteraction { action: format!("{verb} Points") },
-							false => name_layer_action(verb, selected_layers.len()),
+							false => name_layer_action(verb, held.len()),
 						});
 					}
 					responses.add(ToolMessage::UpdateHints);
@@ -357,14 +333,10 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 					self.ghost_outline.clear();
 				}
 
-				responses.add(SelectToolMessage::PivotShift { offset: None, flush: true });
+				pivot_gizmo.pivot.settle();
 
 				if final_transform {
-					self.was_grabbing = false;
-					responses.add(OverlaysMessage::RemoveProvider {
-						provider: TRANSFORM_GRS_OVERLAY_PROVIDER,
-					});
-					self.end_snapping(snap_session, responses);
+					self.end(snap_session, responses);
 				}
 			}
 			TransformLayerMessage::BeginTransformOperation { operation } => {
@@ -375,8 +347,10 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 					TransformType::Scale => TransformOperation::Scaling(Default::default()),
 				};
 				self.layer_bounding_box = selected.bounding_box();
-				let bounding_box = select_tool::create_bounding_box_transform(document);
-				self.state.local_transform_axes = [bounding_box.x_axis, bounding_box.y_axis].map(|axis| axis.normalize_or_zero());
+				let selected_nodes = document.network_interface.selected_nodes();
+				let frame = frame_of_layers(selected_nodes.selected_visible_and_unlocked_layers(&document.network_interface), &document.network_interface);
+				let own_axes = own_axes(frame.matrix2);
+				self.state.local_transform_axes = [own_axes.x_axis, own_axes.y_axis];
 
 				// The Pen's handle is left unsnapped, since the Pen snaps the anchor it previews through the same session
 				let grip = self.local_mouse_start;
@@ -443,15 +417,17 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 					increments_key: INCREMENTS_KEY,
 				});
 			}
+			TransformLayerMessage::BeginGRS { .. } if selected_layers.is_empty() && !using_pen_tool => {}
+			// A key that's held counts as one press
+			TransformLayerMessage::BeginGRS { .. } if !using_pen_tool && input.key_repeat => {}
 			TransformLayerMessage::BeginGRS { operation: transform_type } => {
 				let selected_points: Vec<&ManipulatorPointId> = shape_editor.selected_points().collect();
+
 				let selected_segments = shape_editor.selected_segments().collect::<Vec<_>>();
 
 				if using_path_tool {
-					Self::set_ghost_outline(&mut self.ghost_outline, shape_editor, document);
 					if (selected_points.is_empty() && selected_segments.is_empty())
 						|| (!using_path_tool && !using_select_tool && !using_pen_tool && !using_shape_tool)
-						|| selected_layers.is_empty()
 						|| (transform_type.equivalent_to(self.transform_operation) && !self.was_grabbing)
 					{
 						return;
@@ -499,7 +475,6 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 							if (handle1_length == 0. && handle2_length == 0. && !using_select_tool) || (handle1_length == f64::MAX && handle2_length == f64::MAX && !using_select_tool) {
 								// G should work for this point but not R and S
 								if matches!(transform_type, TransformType::Rotate | TransformType::Scale) {
-									selected.original_transforms.clear();
 									return;
 								}
 							}
@@ -508,10 +483,13 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 						let handle_length = point.as_handle().map(|handle| vector.handle_length(handle));
 
 						if handle_length == Some(0.) {
-							selected.original_transforms.clear();
 							return;
 						}
 					}
+				}
+
+				if using_path_tool {
+					Self::set_ghost_outline(&mut self.ghost_outline, shape_editor, document);
 				}
 
 				self.state.is_transforming_in_local_space = false;
@@ -521,6 +499,7 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 				if chain_operation {
 					responses.add(TransformLayerMessage::ApplyTransformOperation { final_transform: false });
 				} else {
+					self.pivot_before = Some(pivot_gizmo.pivot.clone());
 					responses.add(OverlaysMessage::AddProvider {
 						provider: TRANSFORM_GRS_OVERLAY_PROVIDER,
 					});
@@ -535,35 +514,24 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 			TransformLayerMessage::BeginRotate => responses.add_front(TransformLayerMessage::BeginGRS { operation: TransformType::Rotate }),
 			TransformLayerMessage::BeginScale => responses.add_front(TransformLayerMessage::BeginGRS { operation: TransformType::Scale }),
 			TransformLayerMessage::CancelTransformOperation => {
-				if using_path_tool {
-					self.ghost_outline.clear();
-					self.was_grabbing = false;
-				}
-
-				if using_pen_tool {
-					self.typing.clear();
-
-					self.last_point = DVec2::ZERO;
-					self.transform_operation = TransformOperation::None;
-					self.handle = DVec2::ZERO;
-
-					responses.add(PenToolMessage::Abort);
-					responses.add(ToolMessage::UpdateHints);
+				responses.add(if using_pen_tool {
+					PenToolMessage::Abort.into()
 				} else {
-					selected.original_transforms.clear();
-					self.typing.clear();
-					self.transform_operation = TransformOperation::None;
-
-					responses.add(DocumentMessage::RepeatedAbortTransaction { undo_count: self.operation_count });
-					self.operation_count = 0;
-					responses.add(ToolMessage::UpdateHints);
-				}
-
-				responses.add(SelectToolMessage::PivotShift { offset: None, flush: false });
-				responses.add(OverlaysMessage::RemoveProvider {
-					provider: TRANSFORM_GRS_OVERLAY_PROVIDER,
+					let undo_count = self.operation_count;
+					Message::from(DocumentMessage::RepeatedAbortTransaction { undo_count })
 				});
-				self.end_snapping(snap_session, responses);
+				responses.add(ToolMessage::UpdateHints);
+
+				// A reference point chosen or a pin toggled partway through stays so
+				let pivot = &mut pivot_gizmo.pivot;
+				match self.pivot_before.take() {
+					Some(mut before) if before.reference_point() == pivot.reference_point() => {
+						before.pinned = pivot.pinned;
+						*pivot = before;
+					}
+					_ => pivot.carried = None,
+				}
+				self.end(snap_session, responses);
 			}
 			TransformLayerMessage::ConstrainX | TransformLayerMessage::ConstrainY => {
 				let axis = if matches!(message, TransformLayerMessage::ConstrainX) { Axis::X } else { Axis::Y };
@@ -644,6 +612,7 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 			TransformLayerMessage::SelectionChanged => {
 				let target_layers = document.network_interface.selected_nodes().selected_visible_and_unlocked_layers(&document.network_interface).collect();
 				shape_editor.set_selected_layers(target_layers);
+				pivot_gizmo.follow_selection(document);
 			}
 			TransformLayerMessage::TypeBackspace => {
 				if self.typing.digits.is_empty() && self.typing.negative {
@@ -672,9 +641,16 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 				self.transform_operation.grs_typed(self.typing.type_negate(), &mut selected, &self.state, document);
 				snap_again(&mut self.transform_operation, self.snapping.as_ref(), &self.state, view, snap_session, &mut selected);
 			}
-			TransformLayerMessage::SetPivotGizmo { pivot_gizmo } => {
-				self.pivot_gizmo = pivot_gizmo;
-			}
+		}
+
+		// Layers being grabbed carry along a pivot that was dragged somewhere, until applying the grab leaves it where they are
+		if !applying
+			&& !using_path_tool
+			&& !using_pen_tool
+			&& let TransformOperation::Grabbing(translation) = self.transform_operation
+		{
+			let grabbed = self.state.local_to_viewport_transform().transform_vector2(translation.to_dvec(&self.state, document));
+			pivot_gizmo.pivot.carried = Some(document_to_viewport.inverse().transform_vector2(grabbed));
 		}
 	}
 
@@ -711,6 +687,21 @@ impl TransformLayerMessageHandler {
 
 	pub fn hints(&self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 		self.transform_operation.hints(document, responses, self.state.is_transforming_in_local_space, self.state.is_snapping);
+	}
+
+	/// Lets go of all that a chain of transforms kept, however it ended, for nothing of it to be left for the next.
+	fn end(&mut self, snap_session: &mut SnapSession, responses: &mut VecDeque<Message>) {
+		self.end_snapping(snap_session, responses);
+		responses.add(OverlaysMessage::RemoveProvider {
+			provider: TRANSFORM_GRS_OVERLAY_PROVIDER,
+		});
+
+		self.original_transforms.clear();
+		*self = Self {
+			original_transforms: std::mem::take(&mut self.original_transforms),
+			ptz: self.ptz,
+			..Default::default()
+		};
 	}
 
 	/// Ends the snapping gesture of the transform, if it began one, and takes down what it showed.
@@ -765,22 +756,10 @@ impl Snapping {
 		// The box is measured in the view the latest render was made with, which can lag a zoom or tilt
 		if layers.iter().any(|&layer| metadata.bounding_box_viewport(layer).is_some()) {
 			let corners = (metadata.rendered_document_to_viewport.inverse() * viewport_box).0;
-			let middles = [0, 1, 2, 3].map(|i| (corners[i] + corners[(i + 1) % 4]) / 2.);
-			snapping.starts.extend(corners.into_iter().chain(middles));
-			snapping.starts.push(corners.iter().sum::<DVec2>() / 4.);
-
-			// Along each document axis, the corner furthest toward either end carries that side of the box
-			let side = |axis: usize, toward_high: bool| {
-				let along = |&index: &usize| if toward_high { corners[index][axis] } else { -corners[index][axis] };
-				(0..4).max_by(|a, b| along(a).total_cmp(&along(b)))
-			};
-			snapping.box_features = Some(BoxFeatures {
-				corners: [0, 1, 2, 3],
-				sides: [0, 1].map(|axis| [side(axis, false), side(axis, true)]),
-			});
-
-			let distance_to_grip = |index: &usize| corners[*index].distance_squared(grip);
-			snapping.nearest = (0..4).min_by(|a, b| distance_to_grip(a).total_cmp(&distance_to_grip(b))).unwrap_or_default();
+			let SnappingBox { points, features, nearest_corner } = SnappingBox::new(corners, grip);
+			snapping.starts = points;
+			snapping.box_features = Some(features);
+			snapping.nearest = nearest_corner;
 		}
 
 		push_nearest_anchors(&mut snapping.starts, document, layers, grip);
@@ -842,9 +821,7 @@ impl Snapping {
 				self.options.box_features = self.box_features;
 			}
 			TransformOperation::Rotating(_) => {
-				let moves = |start: &DVec2| start.distance(pivot) > MIN_FEATURE_TRAVEL * grip.distance(pivot);
-				let turned = |start: DVec2| FeatureMap::turning_about(start, grip, pivot);
-				self.features = self.starts.iter().copied().filter(moves).chain([grip]).filter_map(turned).collect();
+				self.features = turning_features(&self.starts, grip, pivot);
 			}
 			TransformOperation::Scaling(scale) => {
 				// The axes the scale is applied along, in document space
@@ -854,31 +831,16 @@ impl Snapping {
 				};
 				let axes = [x_axis, y_axis];
 
-				// A scale held at 1 by a constraint gets a direction of its own, so features level with the pivot along that axis can still snap
-				let held = match scale.constraint {
-					Axis::Both => None,
-					Axis::X => Some(1),
-					Axis::Y => Some(0),
-				};
-				let stretched = |start: DVec2| {
-					let mut feature = FeatureMap::stretching(start, pivot, axes);
-					if let Some(axis) = held {
-						let column = feature.matrix.col_mut(axis);
-						feature.offset += *column - axes[axis];
-						*column = axes[axis];
-					}
-					feature
-				};
+				// A constraint holds the scale along the other axis at 1
+				let held = [scale.constraint == Axis::Y, scale.constraint == Axis::X];
+				let stretched = |start: DVec2| stretching_feature(start, pivot, axes, held);
 
+				// The scale is carried by the grip, which comes last and only follows
 				self.features = self.starts.iter().copied().chain([grip]).map(stretched).collect();
+				self.lead = self.starts.len();
+				self.options.snapping = Some(self.lead);
+				self.options.ignores_grid = true;
 			}
-		}
-
-		// A turn or a scale is carried by the grip, which comes last and only follows
-		if matches!(operation, TransformOperation::Rotating(_) | TransformOperation::Scaling(_)) && !self.features.is_empty() {
-			self.lead = self.features.len() - 1;
-			self.options.snapping = Some(self.lead);
-			self.options.ignores_grid = true;
 		}
 	}
 
@@ -916,8 +878,7 @@ impl Snapping {
 				let (pivot, grip) = (state.document_space_pivot, self.grip);
 				let free = seen(pivot) + DVec2::from_angle(rotation.dragged_angle).rotate(seen(grip) - seen(pivot));
 
-				let turned = snap(viewport_to_document.transform_point2(free), Locus::circle(pivot, pivot.distance(grip)));
-				let Some(angle) = (seen(grip) - seen(pivot)).try_angle_to(seen(turned) - seen(pivot)) else {
+				let Some(angle) = snap_turn(&self.features, grip, pivot, viewport_to_document.transform_point2(free), view, snap_session) else {
 					return;
 				};
 
@@ -958,66 +919,18 @@ fn snap_again(operation: &mut TransformOperation, snapping: Option<&Snapping>, s
 	}
 }
 
-fn calculate_pivot(
-	document: &DocumentMessageHandler,
-	selected_points: &Vec<&ManipulatorPointId>,
-	vector: &VectorGeometry,
-	viewspace: DAffine2,
-	get_location: impl Fn(&ManipulatorPointId) -> Option<DVec2>,
-	gizmo: &mut PivotGizmo,
-) -> (Option<(DVec2, DVec2)>, Option<[DVec2; 2]>) {
-	let average_position = || {
-		let mut point_count = 0_usize;
-		selected_points.iter().filter_map(|p| get_location(p)).inspect(|_| point_count += 1).sum::<DVec2>() / point_count as f64
-	};
-	let bounds = selected_points.iter().filter_map(|p| get_location(p)).fold(None, |acc: Option<[DVec2; 2]>, point| {
-		if let Some([mut min, mut max]) = acc {
-			min.x = min.x.min(point.x);
-			min.y = min.y.min(point.y);
-			max.x = max.x.max(point.x);
-			max.y = max.y.max(point.y);
-			Some([min, max])
-		} else {
-			Some([point, point])
-		}
-	});
-	gizmo.pivot.recalculate_pivot_for_layer(document, bounds);
-	let position = || {
-		(if gizmo.state.enabled {
-			match gizmo.state.gizmo_type {
-				PivotGizmoType::Average => None,
-				PivotGizmoType::Active => gizmo.point.and_then(|p| get_location(&p)),
-				PivotGizmoType::Pivot => gizmo.pivot.pivot,
-			}
-		} else {
-			None
-		})
-		.unwrap_or_else(average_position)
-	};
-	let [point] = selected_points.as_slice() else {
-		// Handle the case where there are multiple points
-		let position = position();
-		return (Some((position, position)), bounds);
-	};
+/// Where the points turn and scale about, and what's grabbed to move them: their average, or for a handle by itself, its anchor and the handle.
+fn calculate_pivot(selected_points: &[&ManipulatorPointId], vector: &VectorGeometry, to_viewport: DAffine2) -> Option<(DVec2, DVec2)> {
+	let position_of = |point: &ManipulatorPointId| vector.position_of(*point).map(|position| to_viewport.transform_point2(position));
 
-	match point {
-		ManipulatorPointId::PrimaryHandle(_) | ManipulatorPointId::EndHandle(_) => {
-			// Get the anchor position and transform it to the pivot
-			let (Some(pivot_position), Some(position)) = (
-				vector.anchor_position_of(**point).map(|anchor_position| viewspace.transform_point2(anchor_position)),
-				vector.position_of(**point),
-			) else {
-				return (None, None);
-			};
-			let target = viewspace.transform_point2(position);
-			(Some((pivot_position, target)), None)
-		}
-		_ => {
-			// Calculate the average position of all selected points
-			let position = position();
-			(Some((position, position)), bounds)
-		}
+	if let [point @ (ManipulatorPointId::PrimaryHandle(_) | ManipulatorPointId::EndHandle(_))] = selected_points {
+		let anchor = vector.anchor_position_of(**point)?;
+		return Some((to_viewport.transform_point2(anchor), position_of(point)?));
 	}
+
+	let positions: Vec<DVec2> = selected_points.iter().filter_map(|point| position_of(point)).collect();
+	let average = positions.iter().sum::<DVec2>() / positions.len() as f64;
+	Some((average, average))
 }
 
 fn break_handles_no_longer_smooth(selected_layers: &[LayerNodeIdentifier], document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
@@ -1053,9 +966,10 @@ mod test_transform_layer {
 	use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
 	use crate::messages::portfolio::document::utility_types::transformation::TransformOperation;
 	use crate::messages::prelude::Message;
+	use crate::messages::tool::common_functionality::transformation_cage::own_axes;
 	use crate::messages::tool::transform_layer::transform_layer_message_handler::{TransformLayerMessageHandler, VectorModificationType};
 	use crate::test_utils::test_prelude::*;
-	use glam::DAffine2;
+	use glam::{DAffine2, DMat2};
 	use graphene_std::vector::PointId;
 	use graphene_std::vector::misc::pathseg_points;
 	use std::collections::VecDeque;
@@ -1953,5 +1867,161 @@ mod test_transform_layer {
 		editor.handle_message(TransformLayerMessage::ConstrainX).await;
 		move_pointer(&mut editor, grip + DVec2::new(30., 50.), ModifierKeys::empty()).await;
 		assert_bounds(&editor, layer, [DVec2::new(130., 120.), DVec2::new(170., 220.)]);
+	}
+
+	/// The corners of the rectangle that [`grab_rectangle`] draws, once moved by an offset.
+	fn moved(by: DVec2) -> [DVec2; 2] {
+		[DVec2::new(100., 100.) + by, DVec2::new(200., 180.) + by]
+	}
+
+	/// Draws a rectangle and grabs it to 40 px on.
+	async fn grab_rectangle(tool: ToolType) -> (EditorTestUtils, LayerNodeIdentifier) {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_rectangle(&mut editor, moved(DVec2::ZERO)[0], moved(DVec2::ZERO)[1]).await;
+		editor.select_tool(tool).await;
+
+		begin_at(&mut editor, TransformLayerMessage::BeginGrab, DVec2::new(150., 140.)).await;
+		move_pointer(&mut editor, DVec2::new(190., 140.), ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, moved(DVec2::new(40., 0.)));
+		(editor, layer)
+	}
+
+	#[tokio::test]
+	async fn a_key_held_down_during_its_own_transform_counts_as_one_press() {
+		let (mut editor, layer) = grab_rectangle(ToolType::Select).await;
+
+		for x in [200., 210., 220.] {
+			let held = InputPreprocessorMessage::KeyDown {
+				key: Key::KeyG,
+				modifier_keys: ModifierKeys::empty(),
+				key_repeat: true,
+				time: None,
+			};
+			editor.handle_message(held).await;
+			move_pointer(&mut editor, DVec2::new(x, 140.), ModifierKeys::empty()).await;
+		}
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, moved(DVec2::new(70., 0.)));
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_bounds(&editor, layer, moved(DVec2::ZERO));
+	}
+
+	#[tokio::test]
+	async fn a_grab_takes_on_nothing_selected_partway_and_leaves_what_is_deselected_where_it_is() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.active_document_mut().snapping_state.snapping_enabled = false;
+		let other = [DVec2::new(100., 400.), DVec2::new(200., 480.)];
+		let other_layer = draw_rectangle(&mut editor, other[0], other[1]).await;
+		let layer = draw_rectangle(&mut editor, moved(DVec2::ZERO)[0], moved(DVec2::ZERO)[1]).await;
+		editor.select_tool(ToolType::Select).await;
+		begin_at(&mut editor, TransformLayerMessage::BeginGrab, DVec2::new(150., 140.)).await;
+		move_pointer(&mut editor, DVec2::new(173., 157.), ModifierKeys::empty()).await;
+
+		editor.handle_message(DocumentMessage::SelectAllLayers).await;
+		move_pointer(&mut editor, DVec2::new(187., 163.), ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, moved(DVec2::new(37., 23.)));
+		assert_bounds(&editor, other_layer, other);
+
+		// It isn't taken up again once let go of
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![other_layer.to_node()] }).await;
+		editor.handle_message(DocumentMessage::SelectAllLayers).await;
+		move_pointer(&mut editor, DVec2::new(250., 240.), ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, moved(DVec2::new(37., 23.)));
+		assert_bounds(&editor, other_layer, other);
+
+		editor.press(Key::Escape, ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, moved(DVec2::ZERO));
+	}
+
+	#[tokio::test]
+	async fn switching_between_the_shapes_to_draw_cancels_a_grab() {
+		for switch in [ToolMessage::ActivateToolShapeEllipse, ToolMessage::ActivateToolShape] {
+			let (mut editor, layer) = grab_rectangle(ToolType::Rectangle).await;
+			editor.handle_message(switch).await;
+			assert!(!transform_layer_handler(&editor).is_transforming());
+			assert_bounds(&editor, layer, moved(DVec2::ZERO));
+		}
+	}
+
+	#[tokio::test]
+	async fn switching_tools_during_a_chain_cancels_it_and_leaves_a_later_escape_only_its_own_steps() {
+		for tool in [ToolType::Pen, ToolType::Path, ToolType::Shape, ToolType::Freehand] {
+			let (mut editor, layer) = grab_rectangle(ToolType::Select).await;
+			editor.handle_message(TransformLayerMessage::BeginRotate).await;
+			editor.select_tool(tool).await;
+			assert!(!transform_layer_handler(&editor).is_transforming());
+			assert_bounds(&editor, layer, moved(DVec2::ZERO));
+
+			editor.select_tool(ToolType::Select).await;
+			editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+			editor.press(Key::ArrowRight, ModifierKeys::empty()).await;
+			begin_at(&mut editor, TransformLayerMessage::BeginGrab, DVec2::new(150., 140.)).await;
+			move_pointer(&mut editor, DVec2::new(190., 140.), ModifierKeys::empty()).await;
+			editor.press(Key::Escape, ModifierKeys::empty()).await;
+			assert_bounds(&editor, layer, moved(DVec2::X));
+
+			editor.handle_message(DocumentMessage::Undo).await;
+			assert_bounds(&editor, layer, moved(DVec2::ZERO));
+		}
+	}
+
+	#[test]
+	fn a_layer_flat_up_to_rounding_has_no_axes_of_its_own() {
+		// Squashed in a view turned by 10 degrees
+		let frame = DMat2::from_cols(DVec2::new(0., 0.17364817766693028), DVec2::new(-6.4e-16, 0.984807753012208));
+		assert_eq!(own_axes(frame), DMat2::IDENTITY);
+	}
+
+	#[tokio::test]
+	async fn a_flat_layer_held_to_its_own_axis_goes_along_that_of_the_viewport() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_rectangle(&mut editor, moved(DVec2::ZERO)[0], moved(DVec2::ZERO)[1]).await;
+		editor.active_document_mut().snapping_state.snapping_enabled = false;
+		editor.select_tool(ToolType::Select).await;
+		begin_at(&mut editor, TransformLayerMessage::BeginScale, DVec2::new(180., 170.)).await;
+		editor.handle_message(TransformLayerMessage::ConstrainX).await;
+		editor.handle_message(TransformLayerMessage::TypeDigit { digit: 0 }).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+		begin_at(&mut editor, TransformLayerMessage::BeginGrab, DVec2::new(150., 140.)).await;
+		editor.handle_message(TransformLayerMessage::ConstrainX).await;
+		editor.handle_message(TransformLayerMessage::ConstrainX).await;
+		move_pointer(&mut editor, DVec2::new(180., 190.), ModifierKeys::empty()).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, [DVec2::new(180., 100.), DVec2::new(180., 180.)]);
+	}
+
+	#[tokio::test]
+	async fn a_turn_that_cannot_be_made_leaves_the_grab_of_an_anchor_to_go_on() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let anchors = [DVec2::new(100., 100.), DVec2::new(200., 220.), DVec2::new(380., 160.)];
+		for anchor in anchors {
+			editor.click_tool(ToolType::Pen, MouseKeys::LEFT, anchor, ModifierKeys::empty()).await;
+		}
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+		let layer = editor.get_selected_layer().await.expect("the drawn path should be selected");
+		editor.active_document_mut().snapping_state.snapping_enabled = false;
+		let middle = |editor: &EditorTestUtils| {
+			let document = editor.active_document();
+			let vector = document.network_interface.compute_modified_vector(layer).expect("the path should have a vector");
+			let to_viewport = document.metadata().transform_to_viewport_if_feeds(layer, &document.network_interface);
+			to_viewport.transform_point2(vector.anchor_positions()[1])
+		};
+
+		editor.click_tool(ToolType::Path, MouseKeys::LEFT, anchors[1], ModifierKeys::empty()).await;
+		editor.handle_message(TransformLayerMessage::BeginGrab).await;
+		move_pointer(&mut editor, anchors[1] + DVec2::new(20., 10.), ModifierKeys::empty()).await;
+		editor.handle_message(TransformLayerMessage::BeginRotate).await;
+		let offset = DVec2::new(37., 53.);
+		move_pointer(&mut editor, anchors[1] + offset, ModifierKeys::empty()).await;
+		assert!(middle(&editor).distance(anchors[1] + offset) < 1e-6, "{}", middle(&editor));
+
+		editor.press(Key::Escape, ModifierKeys::empty()).await;
+		assert!(middle(&editor).distance(anchors[1]) < 1e-6, "{}", middle(&editor));
 	}
 }

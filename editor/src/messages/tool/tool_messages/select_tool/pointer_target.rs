@@ -1,0 +1,93 @@
+//! What's under the pointer for the Select tool, which a press takes hold of, and the cursor and hints go by.
+
+use super::choosing::not_artboard;
+use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
+use crate::messages::tool::common_functionality::transformation_cage::{CageGeometry, CageGrab};
+use crate::messages::tool::tool_messages::tool_prelude::*;
+
+/// What's under the pointer, given in the order that one comes before another.
+#[derive(Default)]
+pub(super) enum PointerTarget {
+	/// The crosshair of the pivot.
+	Pivot,
+	/// Part of the transform cage. Turning it comes after the selected layers, unless it's by a corner.
+	Cage(CageGeometry, CageGrab),
+	/// The selected layers, by any of them.
+	Selected,
+	/// The innermost layer there on top, which isn't selected.
+	Unselected(LayerNodeIdentifier),
+	#[default]
+	Open,
+}
+
+/// What's under the pointer, and what else there is to say of it at rest.
+#[derive(Default)]
+pub(super) struct Hovered {
+	pub target: PointerTarget,
+}
+
+impl Hovered {
+	/// Finds what's under the pointer.
+	pub fn find(context: &ToolActionMessageContext) -> Self {
+		let ToolActionMessageContext {
+			document,
+			input,
+			viewport,
+			pivot_gizmo,
+			..
+		} = context;
+		let pointer = input.mouse.position;
+
+		let on_pivot = pivot_gizmo.is_at(document, pointer);
+		let selected_nodes = document.network_interface.selected_nodes();
+		let selected: Vec<_> = selected_nodes.selected_visible_and_unlocked_layers(&document.network_interface).collect();
+		let artwork: Vec<_> = selected.iter().copied().filter(not_artboard(document)).collect();
+		let cage_grab = transform_cage(document, &artwork).and_then(|cage| Some((cage, cage.grab_at(pointer)?)));
+		let on_cage_edge = matches!(cage_grab, Some((_, CageGrab::Resize(_) | CageGrab::Skew(_))));
+
+		// The outline of a stroke can reach past the corners of the cage, which has its box around the paths alone
+		let on_corner = cage_grab.is_some_and(|(cage, _)| cage.is_past_corner(pointer));
+
+		let find = || {
+			if on_pivot {
+				return PointerTarget::Pivot;
+			}
+			if let Some((cage, grab)) = cage_grab.filter(|_| on_cage_edge) {
+				return PointerTarget::Cage(cage, grab);
+			}
+
+			if let Some((cage, grab)) = cage_grab.filter(|_| on_corner) {
+				return PointerTarget::Cage(cage, grab);
+			}
+
+			let clicked = document.find_deepest(&document.click_list(input, viewport).collect::<Vec<_>>());
+			let on_artwork = clicked.is_some_and(|clicked| selected.iter().any(|&layer| clicked.starts_with(layer, document.metadata())));
+			if on_artwork {
+				return PointerTarget::Selected;
+			}
+			if let Some((cage, grab)) = cage_grab {
+				return PointerTarget::Cage(cage, grab);
+			}
+			clicked.map_or(PointerTarget::Open, PointerTarget::Unselected)
+		};
+		Self { target: find() }
+	}
+
+	/// Whether it's a handle that a press takes hold of, ahead of any guide there.
+	pub fn is_handle(&self) -> bool {
+		matches!(self.target, PointerTarget::Pivot | PointerTarget::Cage(..))
+	}
+
+	pub fn cursor(&self) -> MouseCursorIcon {
+		match &self.target {
+			PointerTarget::Pivot => MouseCursorIcon::Move,
+			PointerTarget::Cage(cage, grab) => cage.cursor(*grab),
+			PointerTarget::Selected | PointerTarget::Unselected(_) | PointerTarget::Open => MouseCursorIcon::Default,
+		}
+	}
+}
+
+/// The transform cage around the selected artwork.
+pub(super) fn transform_cage(document: &DocumentMessageHandler, artwork: &[LayerNodeIdentifier]) -> Option<CageGeometry> {
+	CageGeometry::around_layers(artwork, &document.network_interface)
+}

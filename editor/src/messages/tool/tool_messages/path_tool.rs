@@ -1,4 +1,3 @@
-use super::select_tool::extend_lasso;
 use super::tool_prelude::*;
 use crate::consts::{
 	COLOR_OVERLAY_BLUE, COLOR_OVERLAY_BLUE_05, COLOR_OVERLAY_GRAY, COLOR_OVERLAY_GREEN, COLOR_OVERLAY_GREEN_25, COLOR_OVERLAY_RED, COLOR_OVERLAY_RED_25, DEFAULT_STROKE_WIDTH,
@@ -17,7 +16,7 @@ use crate::messages::portfolio::ingest::utility_types::{ApplicationDataItem, App
 use crate::messages::preferences::SelectionMode;
 use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
 use crate::messages::tool::common_functionality::graph_modification_utils;
-use crate::messages::tool::common_functionality::pivot::{PivotGizmo, PivotGizmoType, PivotToolSource, pin_pivot_widget, pivot_gizmo_type_widget, pivot_reference_point_widget};
+use crate::messages::tool::common_functionality::marquee::extend_lasso;
 use crate::messages::tool::common_functionality::shape_editor::{
 	ClosestSegment, HandleSmoothness, MoldingPartner, OpposingHandleLengths, SelectedLayerState, SelectedPointsInfo, SelectionChange, SelectionShape, SelectionShapeType, ShapeState,
 };
@@ -27,7 +26,6 @@ use crate::messages::tool::common_functionality::utility_functions::{calculate_s
 use graphene_std::Color;
 use graphene_std::list::List;
 use graphene_std::renderer::Quad;
-use graphene_std::transform::ReferencePoint;
 use graphene_std::uuid::NodeId;
 use graphene_std::vector::algorithms::util::pathseg_tangent;
 use graphene_std::vector::click_target::ClickTargetType;
@@ -133,9 +131,6 @@ pub enum PathToolMessage {
 	SelectedPointYChanged {
 		new_y: f64,
 	},
-	SetPivot {
-		position: ReferencePoint,
-	},
 	ShrinkSelection,
 	/// Pulls the handles of the selected anchors out of them, smooth and following their segments.
 	SpreadHandles,
@@ -189,9 +184,6 @@ pub enum PathOptionsUpdate {
 	OverlayModeType(PathOverlayMode),
 	PointEditingMode { enabled: bool },
 	SegmentEditingMode { enabled: bool },
-	PivotGizmoType(PivotGizmoType),
-	SetPivotGizmoEnabled(bool),
-	TogglePivotPinned,
 }
 
 impl ToolMetadata for PathTool {
@@ -495,20 +487,6 @@ impl LayoutHolder for PathTool {
 			.disabled(!self.tool_data.make_path_editable_is_allowed)
 			.widget_instance();
 
-		let [_checkbox, _dropdown] = {
-			let pivot_gizmo_type_widget = pivot_gizmo_type_widget(self.tool_data.pivot_gizmo.state, PivotToolSource::Path);
-			[pivot_gizmo_type_widget[0].clone(), pivot_gizmo_type_widget[2].clone()]
-		};
-
-		let has_something = !self.tool_data.selection_before_retract_or_spread.is_empty();
-		let _pivot_reference = pivot_reference_point_widget(
-			has_something || !self.tool_data.pivot_gizmo.state.is_pivot(),
-			self.tool_data.pivot_gizmo.pivot.to_pivot_position(),
-			PivotToolSource::Path,
-		);
-
-		let _pin_pivot = pin_pivot_widget(self.tool_data.pivot_gizmo.pin_active(), false, PivotToolSource::Path);
-
 		Layout(vec![LayoutGroup::row(vec![
 			x_location,
 			related_seperator.clone(),
@@ -525,13 +503,6 @@ impl LayoutHolder for PathTool {
 			path_overlay_mode_widget,
 			unrelated_seperator.clone(),
 			path_node_button,
-			// checkbox.clone(),
-			// related_seperator.clone(),
-			// dropdown.clone(),
-			// unrelated_seperator,
-			// pivot_reference,
-			// related_seperator.clone(),
-			// pin_pivot,
 		])])
 	}
 }
@@ -554,29 +525,6 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Path
 				PathOptionsUpdate::SegmentEditingMode { enabled } => {
 					self.options.path_editing_mode.segment_editing_mode = enabled;
 					responses.add(OverlaysMessage::Draw);
-				}
-				PathOptionsUpdate::PivotGizmoType(gizmo_type) => {
-					if !self.tool_data.pivot_gizmo.state.enabled {
-						self.tool_data.pivot_gizmo.state.gizmo_type = gizmo_type;
-						responses.add(ToolMessage::UpdateHints);
-						let pivot_gizmo = self.tool_data.pivot_gizmo();
-						responses.add(TransformLayerMessage::SetPivotGizmo { pivot_gizmo });
-						responses.add(NodeGraphMessage::RunDocumentGraph);
-						self.send_layout(responses, LayoutTarget::ToolOptions);
-					}
-				}
-				PathOptionsUpdate::SetPivotGizmoEnabled(enabled) => {
-					self.tool_data.pivot_gizmo.state.enabled = enabled;
-					responses.add(ToolMessage::UpdateHints);
-					responses.add(NodeGraphMessage::RunDocumentGraph);
-					self.send_layout(responses, LayoutTarget::ToolOptions);
-				}
-
-				PathOptionsUpdate::TogglePivotPinned => {
-					self.tool_data.pivot_gizmo.pivot.pinned = !self.tool_data.pivot_gizmo.pivot.pinned;
-					responses.add(ToolMessage::UpdateHints);
-					responses.add(NodeGraphMessage::RunDocumentGraph);
-					self.send_layout(responses, LayoutTarget::ToolOptions);
 				}
 			},
 			ToolMessage::Path(PathToolMessage::SwapSelectedHandles) => {
@@ -780,8 +728,6 @@ struct PathToolData {
 	last_click_time: u64,
 	dragging_state: DraggingState,
 	angle: f64,
-	pivot_gizmo: PivotGizmo,
-	ordered_points: Vec<ManipulatorPointId>,
 	opposite_handle_position: Option<DVec2>,
 	last_clicked_point_was_selected: bool,
 	last_clicked_segment_was_selected: bool,
@@ -1751,16 +1697,6 @@ impl PathToolData {
 		shape_editor.move_selected_points_and_segments(handle_lengths, document, snapped_delta, symmetric, true, was_alt_dragging, opposite, skip_opposite, responses);
 		self.previous_mouse_position += document_to_viewport.inverse().transform_vector2(snapped_delta);
 	}
-
-	fn pivot_gizmo(&self) -> PivotGizmo {
-		self.pivot_gizmo.clone()
-	}
-
-	fn sync_history(&mut self, points: &[ManipulatorPointId]) {
-		self.ordered_points.retain(|layer| points.contains(layer));
-		self.ordered_points.extend(points.iter().find(|&layer| !self.ordered_points.contains(layer)));
-		self.pivot_gizmo.point = self.ordered_points.last().copied()
-	}
 }
 
 impl Fsm for PathToolFsmState {
@@ -1789,9 +1725,6 @@ impl Fsm for PathToolFsmState {
 
 		let ToolMessage::Path(event) = event else { return self };
 
-		// TODO(mTvare6): Remove once gizmos are implemented for path_tool
-		tool_data.pivot_gizmo.state.enabled = false;
-
 		match (self, event) {
 			(_, PathToolMessage::SelectionChanged) => {
 				// Target the newly selected layers that can be edited, leaving out hidden and locked ones as G/R/S do
@@ -1812,9 +1745,6 @@ impl Fsm for PathToolFsmState {
 
 				shape_editor.update_selected_anchors_status(display_anchors);
 				shape_editor.update_selected_handles_status(display_handles);
-
-				let new_points = shape_editor.selected_points().copied().collect::<Vec<_>>();
-				tool_data.sync_history(&new_points);
 
 				self
 			}
@@ -3496,18 +3426,6 @@ impl Fsm for PathToolFsmState {
 				shape_editor.spread_selected_handles(&document.network_interface, responses);
 				responses.add(DocumentMessage::EndTransaction);
 				PathToolFsmState::Ready
-			}
-			(_, PathToolMessage::SetPivot { position }) => {
-				responses.add(DocumentMessage::StartTransaction);
-
-				tool_data.pivot_gizmo.pivot.last_non_none_reference_point = position;
-				let position: Option<DVec2> = position.into();
-				tool_data.pivot_gizmo.pivot.set_normalized_position(position.unwrap());
-				let pivot_gizmo = tool_data.pivot_gizmo();
-				responses.add(TransformLayerMessage::SetPivotGizmo { pivot_gizmo });
-				responses.add(NodeGraphMessage::RunDocumentGraph);
-
-				self
 			}
 			(_, _) => PathToolFsmState::Ready,
 		}

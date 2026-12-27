@@ -649,7 +649,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				}
 			}
 			DocumentMessage::DuplicateSelectedLayers => {
-				let SelectionParts { mut layers, chain_nodes, other_nodes } = self.partition_selection();
+				let SelectionParts { layers, chain_nodes, other_nodes } = self.partition_selection();
 				if layers.is_empty() && chain_nodes.is_empty() && other_nodes.is_empty() {
 					return;
 				}
@@ -657,25 +657,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				responses.add(DocumentMessage::AddTransaction);
 
 				// Layers in the layer structure are copied with their content into the stack beside their originals
-				let mut new_dragging = Vec::new();
-				layers.sort_by_key(|layer| {
-					let Some(parent) = layer.parent(self.metadata()) else { return usize::MAX };
-					DocumentMessageHandler::get_calculated_insert_index(self.metadata(), &SelectedNodes(vec![layer.to_node()]), parent)
-				});
-
-				for original_layer in layers.into_iter().rev() {
-					let Some(parent) = original_layer.parent(self.metadata()) else { continue };
-					let insert_index = DocumentMessageHandler::get_calculated_insert_index(self.metadata(), &SelectedNodes(vec![original_layer.to_node()]), parent);
-
-					let Some(new_layer) = self.duplicate_layer(original_layer, responses) else { continue };
-					new_dragging.push(new_layer);
-					responses.add(NodeGraphMessage::MoveLayerToStack {
-						layer: new_layer,
-						parent,
-						insert_index,
-					});
-				}
-				let nodes = new_dragging.iter().map(|layer| layer.to_node()).collect();
+				let copies = self.duplicate_layers(layers, responses);
+				let nodes = copies.iter().map(|layer| layer.to_node()).collect();
 				responses.add(NodeGraphMessage::SelectedNodesSet { nodes });
 
 				// Each chain node goes beside itself in its chain, as if duplicated one at a time
@@ -1788,7 +1771,6 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				};
 				match overlays_type {
 					OverlaysType::ArtboardName => visibility_settings.artboard_name = visible,
-					OverlaysType::CompassRose => visibility_settings.compass_rose = visible,
 					OverlaysType::QuickMeasurement => visibility_settings.quick_measurement = visible,
 					OverlaysType::TransformMeasurement => visibility_settings.transform_measurement = visible,
 					OverlaysType::TransformCage => visibility_settings.transform_cage = visible,
@@ -2284,7 +2266,6 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					responses.add(SelectToolMessage::PointerMove {
 						modifier_keys: SelectToolPointerKeys {
 							axis_align: Key::Shift,
-							snap_angle: Key::Shift,
 							center: Key::Alt,
 							duplicate: Key::Alt,
 						},
@@ -3756,23 +3737,43 @@ impl DocumentMessageHandler {
 	}
 
 	pub fn get_calculated_insert_index(metadata: &DocumentMetadata, selected_nodes: &SelectedNodes, parent: LayerNodeIdentifier) -> usize {
-		parent
-			.children(metadata)
-			.enumerate()
-			.find_map(|(index, direct_child)| {
-				if selected_nodes.selected_layers(metadata).any(|selected| selected == direct_child) {
-					return Some(index);
-				}
+		let selected: HashSet<NodeId> = selected_nodes.selected_nodes().copied().collect();
+		let is_selected = |layer: LayerNodeIdentifier| selected.contains(&layer.to_node());
+		let holds_selected = |child: LayerNodeIdentifier| is_selected(child) || child.descendants(metadata).any(is_selected);
+		parent.children(metadata).position(holds_selected).unwrap_or(0)
+	}
 
-				for descendant in direct_child.descendants(metadata) {
-					if selected_nodes.selected_layers(metadata).any(|selected| selected == descendant) {
-						return Some(index);
-					}
-				}
+	/// Moves the layers by a distance in document space, taken into the space of what each is inside of so it doesn't depend on which view has rendered.
+	/// Those inside something squashed flat stay as they are.
+	pub fn translations(&self, layers: &[LayerNodeIdentifier], by: DVec2, skip_rerender: bool) -> Vec<Message> {
+		let translation = |layer: LayerNodeIdentifier| {
+			let message = GraphOperationMessage::TransformChange {
+				layer,
+				transform: DAffine2::from_translation(self.metadata().document_to_parent(layer)?.transform_vector2(by)),
+				transform_in: TransformIn::Local,
+				skip_rerender,
+			};
+			Some(message.into())
+		};
+		self.metadata().outermost_layers(layers).into_iter().filter_map(translation).collect()
+	}
 
-				None
-			})
-			.unwrap_or(0)
+	/// Copies the layers with their content into the stack, each right above its original, and gives the copies.
+	pub fn duplicate_layers(&mut self, layers: Vec<LayerNodeIdentifier>, responses: &mut VecDeque<Message>) -> Vec<LayerNodeIdentifier> {
+		let metadata = self.metadata();
+		let indices = metadata.indices_in_parents(&layers);
+		let place_of = |layer: LayerNodeIdentifier| Some((layer, layer.parent(metadata)?, *indices.get(&layer)?));
+		let mut places: Vec<_> = layers.into_iter().filter_map(place_of).collect();
+		places.sort_by_key(|&(.., insert_index)| insert_index);
+
+		// From the bottom up, so no copy shifts the place of one that goes in after it
+		let mut copies = Vec::new();
+		for (layer, parent, insert_index) in places.into_iter().rev() {
+			let Some(copy) = self.duplicate_layer(layer, responses) else { continue };
+			copies.push(copy);
+			responses.add(NodeGraphMessage::MoveLayerToStack { layer: copy, parent, insert_index });
+		}
+		copies
 	}
 
 	/// Copies `layer` together with its full upstream node chain, queueing the new nodes with freshly minted IDs.
@@ -4151,13 +4152,9 @@ impl DocumentMessageHandler {
 	}
 
 	fn nudge_selected_layers(&mut self, delta_x: f64, delta_y: f64, resize: bool, resize_opposite: bool, responses: &mut VecDeque<Message>) {
-		let can_move = |layer| {
-			let selected = self.network_interface.selected_nodes();
-			selected.layer_visible(layer, &self.network_interface) && !selected.layer_locked(layer, &self.network_interface)
-		};
+		let layers = self.network_interface.shallowest_movable_layers();
 
 		if resize {
-			let layers: Vec<_> = self.network_interface.shallowest_unique_layers(&[]).filter(|&layer| can_move(layer)).collect();
 			// Combine only finite bounds (a non-finite box would poison the scale), bailing before opening a transaction if none remain
 			let Some([min, max]) = layers
 				.iter()
@@ -4188,10 +4185,7 @@ impl DocumentMessageHandler {
 			return;
 		}
 
-		responses.add(DocumentMessage::AddTransaction);
-
 		// The selection's combined bounds lead a nudge onto the grid
-		let layers: Vec<_> = self.network_interface.shallowest_unique_layers(&[]).filter(|&layer| can_move(layer)).collect();
 		let bounds = layers
 			.iter()
 			.filter_map(|&layer| self.metadata().bounding_box_document(layer))
@@ -4199,17 +4193,14 @@ impl DocumentMessageHandler {
 			.reduce(Quad::combine_bounds);
 		let corners = bounds.into_iter().flat_map(|bounds| Quad::from_box(bounds).0);
 
-		let transform = DAffine2::from_translation(nudge_translation(self, DVec2::new(delta_x, delta_y), corners));
-		responses.add(SelectToolMessage::ShiftSelectedNodes { offset: transform.translation });
-
-		for layer in layers {
-			responses.add(GraphOperationMessage::TransformChange {
-				layer,
-				transform,
-				transform_in: TransformIn::Local,
-				skip_rerender: false,
-			});
+		let offset = nudge_translation(self, DVec2::new(delta_x, delta_y), corners);
+		let translations = self.translations(&layers, offset, false);
+		if translations.is_empty() {
+			return;
 		}
+		responses.add(DocumentMessage::AddTransaction);
+		responses.add(ToolMessage::MovePivotWithLayers { offset });
+		responses.extend(translations);
 	}
 
 	/// The snapping options popover, in two columns: a heading for each group, then its checkboxes, and last the angle step.
@@ -4394,13 +4385,6 @@ impl DocumentMessageHandler {
 				"Measures the distances between the selection and the layer under the pointer while Alt is held.",
 			),
 			checkbox("Transform Cage", OverlaysType::TransformCage, settings.transform_cage, false, ""),
-			checkbox(
-				"Transform Dial",
-				OverlaysType::CompassRose,
-				settings.compass_rose,
-				false,
-				"A ring at the center of the selection that can be dragged to move it, with arrows that constrain the move to the X or Y axis.",
-			),
 			checkbox(
 				"Transform Pivot",
 				OverlaysType::Pivot,
@@ -5678,6 +5662,28 @@ mod document_message_handler_tests {
 		editor.handle_message(DocumentMessage::Undo).await;
 		assert!(find(&editor).contains(&leaf));
 		check_points(&editor);
+	}
+
+	#[tokio::test]
+	async fn a_copy_goes_in_where_its_original_is_among_the_layers_beside_it() {
+		let editor = nested_scene().await;
+		let metadata = editor.active_document().metadata();
+		let layers: Vec<LayerNodeIdentifier> = metadata.all_layers().collect();
+		let indices = metadata.indices_in_parents(&layers);
+		assert_eq!(indices.len(), layers.len());
+
+		for (index, &layer) in layers.iter().enumerate() {
+			let parent = layer.parent(metadata).unwrap();
+			assert_eq!(parent.children(metadata).nth(indices[&layer]), Some(layer));
+
+			// A new layer goes in above whichever of a parent's children is or has the first one selected
+			let selected = SelectedNodes([layer, layers[(index * 7 + 3) % layers.len()]].map(LayerNodeIdentifier::to_node).to_vec());
+			for parent in [parent, LayerNodeIdentifier::ROOT_PARENT] {
+				let is_or_has = |child: LayerNodeIdentifier| selected.selected_layers(metadata).any(|selected| selected.starts_with(child, metadata));
+				let expected = parent.children(metadata).position(is_or_has).unwrap();
+				assert_eq!(DocumentMessageHandler::get_calculated_insert_index(metadata, &selected, parent), expected);
+			}
+		}
 	}
 
 	#[tokio::test]

@@ -580,7 +580,10 @@ struct TextToolData {
 	auto_panning: AutoPanning,
 	// Since the overlays must be drawn without knowledge of the inputs
 	cached_resize_bounds: [DVec2; 2],
-	bounding_box_manager: Option<BoundingBoxManager>,
+	/// The transform cage around the selected text layer.
+	cage: Option<CageGeometry>,
+	/// The edges of the cage that are being dragged, if the text box is being resized.
+	resized_edges: Option<SelectedEdges>,
 	// TODO: Handle multiple layers in the future
 	layer_dragging: Option<ResizingLayer>,
 }
@@ -919,21 +922,23 @@ impl Fsm for TextToolFsmState {
 					.zip(layer.and_then(|layer| text_bounding_box(layer, document)))
 					.filter(|_| layer_transform.matrix2.determinant() != 0.)
 				else {
-					tool_data.bounding_box_manager.take();
+					tool_data.cage = None;
 					return self;
 				};
 
 				if overlay_context.visibility_settings.transform_cage() {
-					let bounding_box_manager = tool_data.bounding_box_manager.get_or_insert(BoundingBoxManager::default());
-					bounding_box_manager.bounds = [bounds.0[0], bounds.0[2]];
-					bounding_box_manager.transform = layer_transform;
+					let cage = CageGeometry {
+						bounds: [bounds.0[0], bounds.0[2]],
+						transform: layer_transform,
+						transform_tampered: false,
+					};
+					tool_data.cage = Some(cage);
 
 					let is_clipped = graph_modification_utils::get_text(layer, &document.network_interface).is_some_and(|(text, font_id, typesetting)| {
 						let font_resource = fonts.get_resource_or_queue_load(font_id.and_then(|id| document.resources.registry.hash(&id)), resource_storage, responses);
 						lines_clipping(text.as_str(), &font_resource, typesetting)
 					});
 
-					let cage = bounding_box_manager.clone();
 					// Resizing changes the layer's position and the size of its text together, so both are taken from the render that's shown
 					overlay_context.with_rendered_layers(move |context, rendered| {
 						let (transform, bounds) = rendered.text_box(layer).unwrap_or((layer_transform, bounds));
@@ -943,15 +948,15 @@ impl Fsm for TextToolFsmState {
 						if is_clipped {
 							context.dashed_polygon_side(&text_box.0, 2, COLOR_OVERLAY_RED, 3., TEXT_BOX_DASH, TEXT_BOX_DASH_GAP);
 						}
-						let mut cage = BoundingBoxManager {
+						let cage = CageGeometry {
 							bounds: [bounds.0[0], bounds.0[2]],
 							transform,
-							..cage.clone()
+							..cage
 						};
 						cage.render_overlays(context, false);
 					});
 				} else {
-					tool_data.bounding_box_manager.take();
+					tool_data.cage = None;
 				}
 
 				self
@@ -1060,35 +1065,23 @@ impl Fsm for TextToolFsmState {
 				tool_data.drag_start = input.mouse.position;
 				tool_data.presses = tool_data.presses.next(input);
 
-				let dragging_bounds = tool_data.bounding_box_manager.as_mut().and_then(|bounding_box| {
-					let edges = bounding_box.check_selected_edges(input.mouse.position);
+				let grabbed_edges = tool_data.cage.and_then(|cage| Some((cage, cage.check_selected_edges(input.mouse.position)?)));
 
-					bounding_box.selected_edges = edges.map(|(top, bottom, left, right)| SelectedEdges::new(top, bottom, left, right, bounding_box.bounds));
+				let selected = document.network_interface.selected_nodes();
+				let mut all_selected = selected.selected_visible_and_unlocked_layers(&document.network_interface);
+				let selected = all_selected.find(|&layer| document.metadata().is_text_layer(layer));
 
-					edges
-				});
-
-				if dragging_bounds.is_some() {
-					let selected = document.network_interface.selected_nodes();
-					let mut all_selected = selected.selected_visible_and_unlocked_layers(&document.network_interface);
-					let selected = all_selected.find(|&layer| document.metadata().is_text_layer(layer));
-
+				if let Some(((cage, edges), id)) = grabbed_edges.zip(selected) {
 					responses.add(DocumentMessage::StartTransaction);
 					responses.add(DocumentMessage::NameInteraction { action: "Resized a Text Box".into() });
 
 					// Set the original transform
-					if let Some(id) = selected {
-						let original_transform = DocumentMetadata::transform_node_value(id, &document.network_interface);
-						tool_data.layer_dragging = Some(ResizingLayer { id, original_transform });
-					}
-
-					if let Some(bounds) = &mut tool_data.bounding_box_manager {
-						bounds.original_bound_transform = bounds.transform;
-						bounds.center_of_transformation = bounds.transform.transform_point2((bounds.bounds[0] + bounds.bounds[1]) / 2.);
-					}
+					let original_transform = DocumentMetadata::transform_node_value(id, &document.network_interface);
+					tool_data.layer_dragging = Some(ResizingLayer { id, original_transform });
+					tool_data.resized_edges = Some(SelectedEdges::new(edges, cage.bounds, document.metadata().transform_to_document_as_rendered(id)));
 
 					let moving = Moving {
-						layers: tool_data.layer_dragging.iter().map(|layer| layer.id).collect(),
+						layers: vec![id],
 						..Default::default()
 					};
 					snap_session.begin_gesture(SnapView::new(document, *document_id, input).with_text_boxes(), moving);
@@ -1116,19 +1109,11 @@ impl Fsm for TextToolFsmState {
 				let mut all_selected = selected.selected_visible_and_unlocked_layers(&document.network_interface);
 				let layer = all_selected.find(|&layer| document.metadata().is_text_layer(layer));
 
-				let mut cursor = tool_data
-					.bounding_box_manager
-					.as_ref()
-					.map_or(MouseCursorIcon::Text, |bounds| bounds.get_cursor(input, false, false, None));
-				if layer.is_none() || cursor == MouseCursorIcon::Default {
-					cursor = MouseCursorIcon::Text;
-				}
+				let cage_cursor = tool_data.cage.and_then(|cage| Some(cage.cursor(CageGrab::Resize(cage.check_selected_edges(input.mouse.position)?))));
+				let over_cage = cage_cursor.is_some();
+				let cursor = cage_cursor.filter(|_| layer.is_some()).unwrap_or(MouseCursorIcon::Text);
 
 				// Shows where a press would start a text box, unless it would resize or edit text instead. O(t) in the text layers.
-				let over_cage = tool_data
-					.bounding_box_manager
-					.as_ref()
-					.is_some_and(|bounds| bounds.check_selected_edges(input.mouse.position).is_some());
 				if over_cage || TextToolData::text_at(document, input.mouse.position).is_some() {
 					snap_session.forget();
 				} else {
@@ -1180,11 +1165,9 @@ impl Fsm for TextToolFsmState {
 				started
 			}
 			(TextToolFsmState::ResizingBounds, TextToolMessage::PointerMove { center, lock_ratio }) => {
-				if let Some(bounds) = &mut tool_data.bounding_box_manager
-					&& let Some(movement) = &mut bounds.selected_edges
-				{
+				if let Some(edges) = &tool_data.resized_edges {
 					let (centered, constrain) = (input.keyboard.key(center), input.keyboard.key(lock_ratio));
-					let center_position = centered.then_some(bounds.center_of_transformation);
+					let center_position = centered.then(|| edges.middle());
 
 					let Some(dragging_layer) = tool_data.layer_dragging else { return TextToolFsmState::Ready };
 					let Some(node_id) = graph_modification_utils::get_text_id(dragging_layer.id, &document.network_interface) else {
@@ -1193,27 +1176,24 @@ impl Fsm for TextToolFsmState {
 						return TextToolFsmState::Ready;
 					};
 
-					let snap = Some(SizeSnapData {
-						session: snap_session,
-						view: SnapView::new(document, *document_id, input).with_text_boxes(),
-					});
-
-					let (position, size) = movement.new_size(input.mouse.position, bounds.original_bound_transform, center_position, constrain, snap);
+					let view = SnapView::new(document, *document_id, input).with_text_boxes();
+					let (position, size) = edges.new_size(view, Some(snap_session), center_position, constrain);
 					// Normalize so the size is always positive
 					let (position, size) = (position.min(position + size), size.abs());
 
 					// Compute the offset needed for the top left in bounds space
-					let original_position = movement.bounds[0].min(movement.bounds[1]);
+					let original_position = edges.bounds[0].min(edges.bounds[1]);
 					let translation_bounds_space = position - original_position;
 
-					// Compute a transformation from bounds->viewport->layer
-					let transform_to_layer = document.metadata().transform_to_viewport(dragging_layer.id).inverse() * bounds.original_bound_transform;
+					// Compute a transformation from bounds->document->layer
+					let transform_to_layer = document.metadata().transform_to_document_as_rendered(dragging_layer.id).inverse() * edges.to_document;
 					let size_layer = transform_to_layer.transform_vector2(size);
 
-					// Find the translation necessary from the original position in viewport space
-					let translation_viewport = bounds.original_bound_transform.transform_vector2(translation_bounds_space);
-
-					let parent_to_viewport = document.metadata().downstream_transform_to_viewport(dragging_layer.id);
+					// Find the translation necessary from the original position in document space
+					let translation = DAffine2::from_translation(edges.to_document.transform_vector2(translation_bounds_space));
+					let Some(document_to_parent) = document.metadata().document_to_parent(dragging_layer.id) else {
+						return self;
+					};
 
 					// TODO: Don't set both max_width and max_height to true at the same time, only do one based on which edge is being dragged (or both if a corner is being dragged)
 					responses.add(NodeGraphMessage::SetInput {
@@ -1235,7 +1215,7 @@ impl Fsm for TextToolFsmState {
 					responses.add(GraphOperationMessage::TransformSet {
 						layer: dragging_layer.id,
 						// Relative to the start since renders may not have caught up with the last change
-						transform: parent_to_viewport.inverse() * DAffine2::from_translation(translation_viewport) * parent_to_viewport * dragging_layer.original_transform,
+						transform: document_to_parent * translation * document.metadata().parent_to_document(dragging_layer.id) * dragging_layer.original_transform,
 						transform_in: TransformIn::Local,
 						skip_rerender: false,
 					});
@@ -1258,12 +1238,7 @@ impl Fsm for TextToolFsmState {
 			}
 			(TextToolFsmState::ResizingBounds, TextToolMessage::PointerOutsideViewport { .. }) => {
 				// Auto-panning
-				if let Some(shift) = tool_data.auto_panning.shift_viewport(input, viewport, responses)
-					&& let Some(bounds) = &mut tool_data.bounding_box_manager
-				{
-					bounds.center_of_transformation += shift;
-					bounds.original_bound_transform.translation += shift;
-				}
+				let _ = tool_data.auto_panning.shift_viewport(input, viewport, responses);
 
 				self
 			}
@@ -1281,6 +1256,7 @@ impl Fsm for TextToolFsmState {
 				let drag_too_small = input.mouse.position.distance(tool_data.drag_start) < 10. * f64::EPSILON;
 				let response = if drag_too_small { DocumentMessage::AbortTransaction } else { DocumentMessage::EndTransaction };
 				responses.add(response);
+				tool_data.resized_edges = None;
 
 				TextToolFsmState::Ready
 			}
@@ -1355,6 +1331,7 @@ impl Fsm for TextToolFsmState {
 			(state, TextToolMessage::Abort) => {
 				if state == TextToolFsmState::ResizingBounds {
 					responses.add(DocumentMessage::AbortTransaction);
+					tool_data.resized_edges = None;
 				} else {
 					input.mouse.finish_transaction(tool_data.resize.viewport_drag_start(document), responses);
 				}
@@ -2125,7 +2102,7 @@ mod test_text_tool {
 	}
 
 	#[tokio::test]
-	async fn a_text_box_stretched_by_its_right_edge_to_near_the_edge_of_a_rectangle_lands_on_it() {
+	async fn a_text_box_stretched_by_its_right_edge_to_near_the_edge_of_a_rectangle_lands_on_it_even_as_the_canvas_pans() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		provide_fonts(&mut editor).await;
@@ -2142,15 +2119,18 @@ mod test_text_tool {
 		// Drawing the overlays lays the cage around the text box, and its right edge is brought a few pixels from the rectangle's left edge
 		editor.select_tool(ToolType::Text).await;
 		editor.handle_message(TextToolMessage::Overlays { context: OverlayContext::default() }).await;
-		let (edge, pointer) = (DVec2::new(400., 325.), DVec2::new(497., 330.));
+		let pan = DVec2::new(40., -30.);
+		let (edge, pointer) = (DVec2::new(400., 325.), DVec2::new(497., 330.) + pan);
 		editor.move_mouse(edge.x, edge.y, ModifierKeys::empty(), MouseKeys::empty()).await;
 		editor.left_mousedown(edge.x, edge.y, ModifierKeys::empty()).await;
+		editor.move_mouse(450., 325., ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.handle_message(NavigationMessage::CanvasPan { delta: pan }).await;
 		editor.move_mouse(pointer.x, pointer.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
 		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::empty()).await;
 
 		let [min, max] = text_box(&editor, layer);
 		assert!(
-			min.abs_diff_eq(DVec2::new(300., 300.), 1e-6) && max.abs_diff_eq(DVec2::new(500., 350.), 1e-6),
+			min.abs_diff_eq(DVec2::new(300., 300.) + pan, 1e-6) && max.abs_diff_eq(DVec2::new(500., 350.) + pan, 1e-6),
 			"the text box spans {min} to {max}"
 		);
 	}

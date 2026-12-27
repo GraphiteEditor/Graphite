@@ -55,11 +55,6 @@ impl Quad {
 		[[self.0[0], self.0[1]], [self.0[1], self.0[2]]]
 	}
 
-	/// Returns true only if the width and height are both greater than or equal to the given width.
-	pub fn all_sides_at_least_width(&self, width: f64) -> bool {
-		self.edges().into_iter().all(|[a, b]| (a - b).length_squared() >= width.powi(2))
-	}
-
 	/// Generates the axis aligned bounding box of the quad
 	pub fn bounding_box(&self) -> [DVec2; 2] {
 		[

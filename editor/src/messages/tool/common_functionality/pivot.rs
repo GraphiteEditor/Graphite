@@ -4,60 +4,45 @@ use crate::consts::PIVOT_DIAMETER;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::graph_modification_utils;
-use crate::messages::tool::tool_messages::path_tool::PathOptionsUpdate;
+use crate::messages::tool::common_functionality::transformation_cage::CageGeometry;
 use crate::messages::tool::tool_messages::select_tool::SelectOptionsUpdate;
 use crate::messages::tool::tool_messages::tool_prelude::*;
-use glam::{DAffine2, DVec2};
+use glam::DVec2;
 use graphene_std::transform::ReferencePoint;
-use graphene_std::vector::misc::ManipulatorPointId;
 use std::fmt;
 
-pub fn pin_pivot_widget(active: bool, enabled: bool, source: PivotToolSource) -> WidgetInstance {
+pub fn pin_pivot_widget(active: bool, enabled: bool) -> WidgetInstance {
 	IconButton::new(if active { "PinActive" } else { "PinInactive" }, 24)
 		.tooltip_label(if active { "Unpin Custom Pivot" } else { "Pin Custom Pivot" })
 		.tooltip_description("Unless pinned, the pivot will return to its prior reference point when a new selection is made.")
 		.disabled(!enabled)
-		.on_update(move |_| match source {
-			PivotToolSource::Select => SelectToolMessage::SelectOptions {
+		.on_update(|_| {
+			SelectToolMessage::SelectOptions {
 				options: SelectOptionsUpdate::TogglePivotPinned,
 			}
-			.into(),
-			PivotToolSource::Path => PathToolMessage::UpdateOptions {
-				options: PathOptionsUpdate::TogglePivotPinned,
-			}
-			.into(),
+			.into()
 		})
 		.widget_instance()
 }
 
-pub fn pivot_reference_point_widget(disabled: bool, reference_point: ReferencePoint, source: PivotToolSource) -> WidgetInstance {
+pub fn pivot_reference_point_widget(disabled: bool, reference_point: ReferencePoint) -> WidgetInstance {
 	ReferencePointInput::new(reference_point)
 		.tooltip_label("Custom Pivot Reference Point")
 		.tooltip_description("Places the pivot at a corner, edge, or center of the selection bounds, unless it is dragged elsewhere.")
 		.disabled(disabled)
-		.on_update(move |pivot_input: &ReferencePointInput| match source {
-			PivotToolSource::Select => SelectToolMessage::SetPivot { position: pivot_input.value }.into(),
-			PivotToolSource::Path => PathToolMessage::SetPivot { position: pivot_input.value }.into(),
-		})
+		.on_update(|pivot_input: &ReferencePointInput| SelectToolMessage::SetPivot { position: pivot_input.value }.into())
 		.widget_instance()
 }
 
-pub fn pivot_gizmo_type_widget(state: PivotGizmoState, source: PivotToolSource) -> Vec<WidgetInstance> {
+pub fn pivot_gizmo_type_widget(state: PivotGizmoState) -> Vec<WidgetInstance> {
 	let gizmo_type_entries = [PivotGizmoType::Pivot, PivotGizmoType::Average, PivotGizmoType::Active]
 		.iter()
 		.map(|gizmo_type| {
-			MenuListEntry::new(format!("{gizmo_type:?}")).label(gizmo_type.to_string()).on_commit({
-				let value = source.clone();
-				move |_| match value {
-					PivotToolSource::Select => SelectToolMessage::SelectOptions {
-						options: SelectOptionsUpdate::PivotGizmoType(*gizmo_type),
-					}
-					.into(),
-					PivotToolSource::Path => PathToolMessage::UpdateOptions {
-						options: PathOptionsUpdate::PivotGizmoType(*gizmo_type),
-					}
-					.into(),
+			MenuListEntry::new(format!("{gizmo_type:?}")).label(gizmo_type.to_string()).on_commit(|_| {
+				SelectToolMessage::SelectOptions {
+					options: SelectOptionsUpdate::PivotGizmoType(*gizmo_type),
 				}
+				.into()
 			})
 		})
 		.collect();
@@ -72,15 +57,11 @@ pub fn pivot_gizmo_type_widget(state: PivotGizmoState, source: PivotToolSource) 
 				"
 				.trim(),
 			)
-			.on_update(move |optional_input: &CheckboxInput| match source {
-				PivotToolSource::Select => SelectToolMessage::SelectOptions {
+			.on_update(|optional_input: &CheckboxInput| {
+				SelectToolMessage::SelectOptions {
 					options: SelectOptionsUpdate::SetPivotGizmoEnabled(optional_input.checked),
 				}
-				.into(),
-				PivotToolSource::Path => PathToolMessage::UpdateOptions {
-					options: PathOptionsUpdate::SetPivotGizmoEnabled(optional_input.checked),
-				}
-				.into(),
+				.into()
 			})
 			.widget_instance(),
 		Separator::new(SeparatorStyle::Related).widget_instance(),
@@ -107,47 +88,109 @@ pub fn pivot_gizmo_type_widget(state: PivotGizmoState, source: PivotToolSource) 
 	]
 }
 
-#[derive(PartialEq, Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub enum PivotToolSource {
-	Path,
-	#[default]
-	Select,
-}
-
-#[derive(PartialEq, Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+/// What the selection pivots about, for the Select tool and for the transforms begun by keys in any tool.
+#[derive(Clone, Debug, Default)]
 pub struct PivotGizmo {
 	pub pivot: Pivot,
 	pub state: PivotGizmoState,
-	pub layer: Option<LayerNodeIdentifier>,
-	pub point: Option<ManipulatorPointId>,
+	/// The selected layers from the least to the most recently selected, which is the active layer.
+	selected_in_order: Vec<LayerNodeIdentifier>,
+	/// The pivot as it was when a drag of it began, restored if the drag is aborted.
+	before_drag: Option<Pivot>,
 }
 
 impl PivotGizmo {
-	pub fn position(&self, document: &DocumentMessageHandler) -> DVec2 {
+	/// Takes in a change of which layers are selected.
+	pub fn follow_selection(&mut self, document: &DocumentMessageHandler) {
+		let network_interface = &document.network_interface;
+		let selected: Vec<_> = network_interface.selected_nodes().selected_visible_and_unlocked_layers(network_interface).collect();
+		self.selected_in_order.retain(|layer| selected.contains(layer));
+
+		// Of several selected at once, the topmost counts as the last
+		let newly_selected: Vec<_> = selected.into_iter().rev().filter(|layer| !self.selected_in_order.contains(layer)).collect();
+		self.selected_in_order.extend(newly_selected);
+	}
+
+	/// The most recently selected layer.
+	pub fn active_layer(&self) -> Option<LayerNodeIdentifier> {
+		self.selected_in_order.last().copied()
+	}
+
+	/// The point in document space that the selection pivots about.
+	pub fn position_in_document(&self, document: &DocumentMessageHandler) -> DVec2 {
+		document.metadata().rendered_document_to_viewport.inverse().transform_point2(self.position(document))
+	}
+
+	/// The point that the selection pivots about, in the viewport as the latest render has it.
+	fn position(&self, document: &DocumentMessageHandler) -> DVec2 {
 		let network = &document.network_interface;
-		(self.state.enabled)
-			.then_some({
-				match self.state.gizmo_type {
-					PivotGizmoType::Average => Some(network.selected_nodes().selected_visible_and_unlocked_layers_mean_average_origin(network)),
-					PivotGizmoType::Pivot => self.pivot.pivot,
-					PivotGizmoType::Active => self.layer.map(|layer| graph_modification_utils::get_viewport_origin(layer, network)),
-				}
-			})
-			.flatten()
-			.unwrap_or_else(|| self.pivot.transform_from_normalized.transform_point2(DVec2::splat(0.5)))
+		let position = match self.state.gizmo_type {
+			_ if !self.state.enabled => None,
+			PivotGizmoType::Average => Some(network.selected_nodes().selected_visible_and_unlocked_layers_mean_average_origin(network)),
+			PivotGizmoType::Pivot => self.pivot.position(document),
+			PivotGizmoType::Active => self.active_layer().map(|layer| graph_modification_utils::get_viewport_origin(layer, network)),
+		};
+		let middle = || CageGeometry::around_selection(network).map(|cage| cage.position_of(DVec2::splat(0.5)));
+		position.or_else(middle).unwrap_or_default()
 	}
 
-	pub fn recalculate_transform(&mut self, document: &DocumentMessageHandler) -> DAffine2 {
-		self.pivot.recalculate_pivot(document);
-		self.pivot.transform_from_normalized
+	/// Where the crosshair of a custom pivot is in the viewport as the latest render has it, if it's shown.
+	pub fn shown_position(&self, document: &DocumentMessageHandler) -> Option<DVec2> {
+		let selected_nodes = document.network_interface.selected_nodes();
+		let any_selected = selected_nodes.selected_visible_and_unlocked_layers(&document.network_interface).next().is_some();
+		if !any_selected || !self.state.is_pivot() || !document.overlays_visibility_settings.pivot() {
+			return None;
+		}
+		self.pivot.position(document)
 	}
 
-	pub fn pin_active(&self) -> bool {
-		self.pivot.pinned && self.state.is_pivot_type()
+	/// Whether the pointer is over the crosshair of the pivot.
+	pub fn is_at(&self, document: &DocumentMessageHandler, pointer: DVec2) -> bool {
+		self.shown_position(document).is_some_and(|pivot| pointer.distance(pivot) < PIVOT_DIAMETER / 2.)
 	}
 
-	pub fn pivot_disconnected(&self) -> bool {
-		self.pivot.old_pivot_position == ReferencePoint::None
+	/// Whether the pivot is a custom one that stays where it was dragged to while the layers are resized, turned, or skewed, rather than going along with them.
+	pub fn stays_put(&self) -> bool {
+		self.state.is_pivot() && self.pivot.is_placed() && self.pivot.carried.is_none()
+	}
+
+	pub fn begin_drag(&mut self) {
+		self.before_drag = Some(self.pivot.clone());
+	}
+
+	pub fn end_drag(&mut self) {
+		self.before_drag = None;
+	}
+
+	/// Puts the pivot back where it was before the drag of it.
+	pub fn cancel_drag(&mut self) {
+		if let Some(pivot) = self.before_drag.take() {
+			self.pivot = pivot;
+		}
+	}
+}
+
+/// What the control bar shows of the pivot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PivotControls {
+	pub state: PivotGizmoState,
+	pub reference_point: ReferencePoint,
+	pub pinned: bool,
+}
+
+impl PivotControls {
+	pub fn of(pivot_gizmo: &PivotGizmo) -> Self {
+		Self {
+			state: pivot_gizmo.state,
+			reference_point: pivot_gizmo.pivot.reference_point(),
+			pinned: pivot_gizmo.pivot.pinned,
+		}
+	}
+}
+
+impl Default for PivotControls {
+	fn default() -> Self {
+		Self::of(&PivotGizmo::default())
 	}
 }
 
@@ -163,19 +206,13 @@ pub enum PivotGizmoType {
 	// TODO: Add "Individual"
 }
 
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[derive(PartialEq, Eq, Clone, Copy, Default, Debug, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(PartialEq, Eq, Clone, Copy, Default, Debug)]
 pub struct PivotGizmoState {
 	pub enabled: bool,
 	pub gizmo_type: PivotGizmoType,
 }
 
 impl PivotGizmoState {
-	pub fn is_pivot_type(&self) -> bool {
-		// A disabled pivot is considered a pivot-type gizmo that is always centered
-		self.gizmo_type == PivotGizmoType::Pivot || !self.enabled
-	}
-
 	pub fn is_pivot(&self) -> bool {
 		self.gizmo_type == PivotGizmoType::Pivot && self.enabled
 	}
@@ -192,118 +229,103 @@ impl fmt::Display for PivotGizmoType {
 	}
 }
 
-#[derive(PartialEq, Clone, Debug, serde::Serialize, serde::Deserialize)]
+/// Where a custom pivot is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PivotPlacement {
+	/// At a corner, edge, or center of the box around the selection.
+	Reference(ReferencePoint),
+	/// Where it was dragged to, in document space.
+	Dragged(DVec2),
+}
+
+#[derive(Clone, Debug)]
 pub struct Pivot {
-	/// Pivot between (0,0) and (1,1)
-	normalized_pivot: DVec2,
-	/// Transform to get from normalized pivot to viewspace
-	pub transform_from_normalized: DAffine2,
-	/// The viewspace pivot position
-	pub pivot: Option<DVec2>,
-	/// The old pivot position in the GUI, used to reduce refreshes of the document bar
-	pub old_pivot_position: ReferencePoint,
-	/// The last ReferencePoint which wasn't none
-	pub last_non_none_reference_point: ReferencePoint,
-	/// Used to enable and disable the pivot
+	placement: PivotPlacement,
+	/// The reference point last chosen, which the pivot goes back to for a new selection.
+	pub last_reference_point: ReferencePoint,
+	/// Whether the pivot stays where it is when the selection changes.
 	pub pinned: bool,
-	/// Had selected_visible_and_unlocked_layers
-	pub empty: bool,
+	/// How far the layers have moved so far in document space, while they're being moved, since one that was dragged somewhere goes along with them.
+	pub carried: Option<DVec2>,
 }
 
 impl Default for Pivot {
 	fn default() -> Self {
 		Self {
-			normalized_pivot: DVec2::splat(0.5),
-			transform_from_normalized: Default::default(),
-			pivot: Default::default(),
-			old_pivot_position: ReferencePoint::Center,
-			last_non_none_reference_point: ReferencePoint::Center,
+			placement: PivotPlacement::Reference(ReferencePoint::Center),
+			last_reference_point: ReferencePoint::Center,
 			pinned: false,
-			empty: true,
+			carried: None,
 		}
 	}
 }
 
 impl Pivot {
-	/// Recomputes the pivot position and transform.
-	pub fn recalculate_pivot(&mut self, document: &DocumentMessageHandler) {
-		let selected = document.network_interface.selected_nodes();
-		self.empty = !selected.has_selected_nodes();
-		if !selected.has_selected_nodes() {
-			return;
-		}
-
-		let transform = selected
-			.selected_visible_and_unlocked_layers(&document.network_interface)
-			.find(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[]))
-			.map(|layer| document.metadata().transform_to_viewport_with_first_transform_node_if_group(layer, &document.network_interface))
-			.unwrap_or_default();
-
-		let bounds = document
-			.network_interface
-			.selected_nodes()
-			.selected_visible_and_unlocked_layers(&document.network_interface)
-			.filter_map(|layer| {
-				if transform.matrix2.determinant().abs() <= f64::EPSILON {
-					return None;
-				}
-				document
-					.metadata()
-					.bounding_box_with_transform(layer, transform.inverse() * document.metadata().transform_to_viewport(layer))
-			})
-			.reduce(graphene_std::renderer::Quad::combine_bounds);
-
-		let [min, max] = bounds.unwrap_or([DVec2::ZERO, DVec2::ONE]);
-		self.transform_from_normalized = transform * DAffine2::from_translation(min) * DAffine2::from_scale(max - min);
-
-		if self.old_pivot_position != ReferencePoint::None {
-			self.pivot = Some(self.transform_from_normalized.transform_point2(self.normalized_pivot));
+	/// Where the pivot is in the viewport as the latest render has it, unless it's at a reference point of a selection with nothing in it.
+	fn position(&self, document: &DocumentMessageHandler) -> Option<DVec2> {
+		match self.placement {
+			PivotPlacement::Reference(_) => self.position_on(&CageGeometry::around_selection(&document.network_interface)?),
+			PivotPlacement::Dragged(_) => Some(document.metadata().rendered_document_to_viewport.transform_point2(self.placed_in_document()?)),
 		}
 	}
 
-	pub fn recalculate_pivot_for_layer(&mut self, document: &DocumentMessageHandler, bounds: Option<[DVec2; 2]>) {
-		let selected = document.network_interface.selected_nodes();
-		if !selected.has_selected_nodes() {
-			self.normalized_pivot = DVec2::splat(0.5);
-			self.pivot = None;
-			return;
+	/// Where the pivot is in document space, if it was dragged somewhere, along with how far it's being carried.
+	pub fn placed_in_document(&self) -> Option<DVec2> {
+		let PivotPlacement::Dragged(position) = self.placement else { return None };
+		Some(position + self.carried.unwrap_or_default())
+	}
+
+	/// Where the pivot is in the viewport on the box around the selection, if it's at a reference point.
+	pub fn position_on(&self, around_selection: &CageGeometry) -> Option<DVec2> {
+		let PivotPlacement::Reference(reference_point) = self.placement else { return None };
+		Some(around_selection.position_of(Option::<DVec2>::from(reference_point)?))
+	}
+
+	/// The reference point that the pivot is at, or none if it was dragged somewhere else.
+	pub fn reference_point(&self) -> ReferencePoint {
+		match self.placement {
+			PivotPlacement::Reference(reference_point) => reference_point,
+			PivotPlacement::Dragged(_) => ReferencePoint::None,
+		}
+	}
+
+	/// Whether the pivot is somewhere of its own rather than at a reference point.
+	pub fn is_placed(&self) -> bool {
+		matches!(self.placement, PivotPlacement::Dragged(_))
+	}
+
+	/// Puts the pivot at a position in document space, or at the reference point that's there.
+	pub fn place(&mut self, position: DVec2, document: &DocumentMessageHandler) {
+		let box_to_viewport = CageGeometry::around_selection(&document.network_interface).map(|cage| cage.box_to_viewport());
+		let box_to_viewport = box_to_viewport.filter(|transform| transform.matrix2.determinant().abs() > f64::EPSILON);
+		let in_box = box_to_viewport.map(|transform| (transform.inverse() * document.metadata().rendered_document_to_viewport).transform_point2(position));
+
+		self.placement = match in_box.map_or(ReferencePoint::None, ReferencePoint::from) {
+			ReferencePoint::None => PivotPlacement::Dragged(position),
+			reference_point => PivotPlacement::Reference(reference_point),
 		};
-
-		let [min, max] = bounds.unwrap_or([DVec2::ZERO, DVec2::ONE]);
-		self.transform_from_normalized = DAffine2::from_translation(min) * DAffine2::from_scale(max - min);
-		self.pivot = Some(self.transform_from_normalized.transform_point2(self.normalized_pivot));
 	}
 
-	/// Answers if the pivot widget has changed (so we should refresh the tool bar at the top of the canvas).
-	pub fn should_refresh_pivot_position(&mut self) -> bool {
-		let new = self.to_pivot_position();
-		let should_refresh = new != self.old_pivot_position;
-		self.old_pivot_position = new;
-		should_refresh
-	}
-
-	pub fn to_pivot_position(&self) -> ReferencePoint {
-		self.normalized_pivot.into()
-	}
-
-	/// Sets the viewport position of the pivot.
-	pub fn set_viewport_position(&mut self, position: DVec2) {
-		if self.transform_from_normalized.matrix2.determinant().abs() <= f64::EPSILON {
+	/// Puts the pivot at a reference point, where it also goes for each new selection.
+	pub fn choose_reference_point(&mut self, reference_point: ReferencePoint) {
+		if reference_point == ReferencePoint::None {
 			return;
-		};
-
-		self.normalized_pivot = self.transform_from_normalized.inverse().transform_point2(position);
-		self.pivot = Some(position);
+		}
+		self.placement = PivotPlacement::Reference(reference_point);
+		self.last_reference_point = reference_point;
+		self.pinned = false;
 	}
 
-	/// Set the pivot using a normalized position.
-	pub fn set_normalized_position(&mut self, position: DVec2) {
-		self.normalized_pivot = position;
-		self.pivot = Some(self.transform_from_normalized.transform_point2(position));
+	/// Moves a pivot that was dragged somewhere along with the layers, by a distance in document space.
+	pub fn move_with_layers(&mut self, offset: DVec2) {
+		if let PivotPlacement::Dragged(position) = &mut self.placement {
+			*position += offset;
+		}
 	}
 
-	/// Answers if the pointer is currently positioned over the pivot.
-	pub fn is_over(&self, mouse: DVec2) -> bool {
-		self.pivot.filter(|&pivot| mouse.distance_squared(pivot) < (PIVOT_DIAMETER / 2.).powi(2)).is_some()
+	/// Leaves the pivot where the layers it went along with were let go.
+	pub fn settle(&mut self) {
+		let carried = self.carried.take().unwrap_or_default();
+		self.move_with_layers(carried);
 	}
 }

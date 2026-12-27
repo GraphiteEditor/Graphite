@@ -82,7 +82,7 @@ pub struct NodeRuntime {
 	observer: Observer<ObservationKey>,
 	observations_changed: bool,
 
-	/// The layers from the render of the viewport's latest artwork.
+	/// The layers from the render of the viewport's artwork.
 	rendered_layers: RenderedLayers,
 
 	/// The latest overlays, rendered again over each new artwork.
@@ -425,8 +425,8 @@ impl NodeRuntime {
 			if content.is_some() {
 				self.viewport_artwork = content;
 				self.artwork_sampler.artwork_changed(self.viewport_artwork.clone());
-				let path_contents = path_contents(&observations);
-				self.rendered_layers = RenderedLayers::new(metadata, &path_contents, self.executor.document(&self.viewport));
+				let document_to_viewport = request.render_config.viewport.transform;
+				self.rendered_layers = RenderedLayers::new(metadata, &path_contents(&observations), self.executor.document(&self.viewport), document_to_viewport);
 			}
 		}
 

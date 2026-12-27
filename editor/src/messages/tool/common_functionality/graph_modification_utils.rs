@@ -288,12 +288,6 @@ pub fn get_viewport_origin(layer: LayerNodeIdentifier, network_interface: &NodeN
 	network_interface.document_metadata().downstream_transform_to_viewport(layer).transform_point2(origin)
 }
 
-pub fn get_viewport_center(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> DVec2 {
-	let [min, max] = network_interface.document_metadata().nonzero_bounding_box(layer);
-	let center = DVec2::splat(0.5);
-	network_interface.document_metadata().transform_to_viewport(layer).transform_point2(min + (max - min) * center)
-}
-
 /// Get the closest Fill node's ID to the provided layer, if any.
 pub fn get_fill_node_id_with_direct_fill_input(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<NodeId> {
 	let fill_node_id = NodeGraphLayer::new(layer, network_interface).upstream_node_id_from_name(&DefinitionIdentifier::ProtoNode(graphene_std::vector::fill::IDENTIFIER))?;

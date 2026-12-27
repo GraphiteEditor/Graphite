@@ -965,6 +965,11 @@ impl<'a> ModifyInputsContext<'a> {
 			TransformIn::Viewport => parent_transform,
 		};
 
+		// Inside something squashed flat, there's no telling which way it would go
+		if to_transform.matrix2.try_inverse().is_none() {
+			return;
+		}
+
 		// Set the transform value to the Transform node
 		let final_transform = to_transform.inverse() * transform * to_transform * layer_transform;
 		self.transform_set_direct(final_transform, skip_rerender, transform_node_id);

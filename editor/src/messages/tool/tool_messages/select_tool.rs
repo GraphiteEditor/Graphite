@@ -1,47 +1,31 @@
-#![allow(clippy::too_many_arguments)]
+mod area_selection;
+mod choosing;
+mod layer_drag;
+mod overlays;
+mod pointer_target;
+mod press;
 
+use self::choosing::{edit_layer_deepest_manipulation, edit_layer_shallowest_manipulation, shallowest_beside_selected};
+use self::pointer_target::Hovered;
+use self::press::{Press, PressKeys, panning_messages};
 use super::tool_prelude::*;
-use crate::consts::*;
-use crate::messages::input_mapper::utility_types::pointer::ViewportPosition;
-use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
-use crate::messages::portfolio::document::guides::utility_types::GuideFocus;
-use crate::messages::portfolio::document::overlays::document_view::DocumentView;
-use crate::messages::portfolio::document::overlays::utility_functions::{WIREFRAME_OPACITY, layer_wireframes};
+use crate::consts::DRAG_THRESHOLD;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
-use crate::messages::portfolio::document::utility_types::document_metadata::{DocumentMetadata, LayerNodeIdentifier};
 use crate::messages::portfolio::document::utility_types::misc::{AlignAggregate, AlignAxis, FlipAxis, GroupFolderType};
-use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, NodeNetworkInterface, NodeTemplate};
-use crate::messages::portfolio::document::utility_types::nodes::SelectedNodes;
-use crate::messages::preferences::SelectionMode;
 use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
 use crate::messages::tool::common_functionality::color_selector::{
 	DrawingToolState, apply_fill_color_pick, apply_fill_enabled, apply_stroke_color_pick, apply_stroke_enabled, apply_working_colors, has_paintable_selection, swap_fill_and_stroke, sync_drawing_state,
 };
-use crate::messages::tool::common_functionality::compass_rose::{Axis, CompassRose};
-use crate::messages::tool::common_functionality::graph_modification_utils;
-use crate::messages::tool::common_functionality::measure;
-use crate::messages::tool::common_functionality::pivot::{Pivot, PivotGizmo, PivotGizmoType, PivotToolSource, pin_pivot_widget, pivot_gizmo_type_widget, pivot_reference_point_widget};
-use crate::messages::tool::common_functionality::shape_editor::SelectionShapeType;
-use crate::messages::tool::common_functionality::snap_session::{BoxFeatures, FeatureMap, Locus, Moving, PointOptions, SnapSession, SnapView, snapping_hints};
+use crate::messages::tool::common_functionality::pivot::{PivotControls, PivotGizmoType, pin_pivot_widget, pivot_gizmo_type_widget, pivot_reference_point_widget};
 use crate::messages::tool::common_functionality::stroke_options::{StrokeOptionsUpdate, apply_stroke_option, create_stroke_options_popover_widget};
-use crate::messages::tool::common_functionality::transformation_cage::*;
-use crate::messages::tool::common_functionality::utility_functions::{
-	name_layer_action, push_nearest_anchors, resize_bounds, rotate_bounds, skew_bounds, text_bounding_box, transforming_transform_cage,
-};
-use glam::DMat2;
-use graph_craft::document::NodeId;
 use graphene_std::Color;
-use graphene_std::renderer::Quad;
-use graphene_std::renderer::Rect;
 use graphene_std::transform::ReferencePoint;
-use graphene_std::vector::algorithms::shapes::polyline_bezpath;
 use graphene_std::vector::misc::BooleanOperation;
 use graphene_std::vector::style::FillChoice;
 use std::fmt;
 
 #[derive(ExtractField)]
 pub struct SelectTool {
-	fsm_state: SelectToolFsmState,
 	tool_data: SelectToolData,
 	drawing: DrawingToolState,
 }
@@ -49,17 +33,10 @@ pub struct SelectTool {
 impl Default for SelectTool {
 	fn default() -> Self {
 		Self {
-			fsm_state: SelectToolFsmState::default(),
 			tool_data: SelectToolData::default(),
 			drawing: DrawingToolState::new(true),
 		}
 	}
-}
-
-#[allow(dead_code)]
-#[derive(Default)]
-pub struct SelectOptions {
-	nested_selection_behavior: NestedSelectionBehavior,
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
@@ -73,8 +50,8 @@ pub enum SelectOptionsUpdate {
 	FillEnabled(bool),
 	StrokeColor(Option<Color>),
 	StrokeEnabled(bool),
-	SwapFillAndStroke,
 	StrokeOption(StrokeOptionsUpdate),
+	SwapFillAndStroke,
 	WorkingColorsChanged,
 }
 
@@ -99,9 +76,18 @@ impl fmt::Display for NestedSelectionBehavior {
 #[derive(PartialEq, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SelectToolPointerKeys {
 	pub axis_align: Key,
-	pub snap_angle: Key,
 	pub center: Key,
 	pub duplicate: Key,
+}
+
+impl Default for SelectToolPointerKeys {
+	fn default() -> Self {
+		Self {
+			axis_align: Key::Shift,
+			center: Key::Alt,
+			duplicate: Key::Alt,
+		}
+	}
 }
 
 #[impl_message(Message, ToolMessage, Select)]
@@ -115,6 +101,8 @@ pub enum SelectToolMessage {
 	Overlays {
 		context: OverlayContext,
 	},
+	/// Finds what's hovered while the overlays are hidden, which otherwise do that as they're drawn.
+	FollowWithoutOverlays,
 
 	// Tool-specific messages
 	DragStart {
@@ -122,7 +110,6 @@ pub enum SelectToolMessage {
 		remove_from_selection: Key,
 		select_deepest: Key,
 		lasso_select: Key,
-		skew: Key,
 	},
 	DragStop {
 		remove_from_selection: Key,
@@ -141,14 +128,6 @@ pub enum SelectToolMessage {
 	},
 	SetPivot {
 		position: ReferencePoint,
-	},
-	SyncHistory,
-	ShiftSelectedNodes {
-		offset: DVec2,
-	},
-	PivotShift {
-		offset: Option<DVec2>,
-		flush: bool,
 	},
 }
 
@@ -178,15 +157,14 @@ impl ToolGuideGrabbing for SelectTool {
 		true
 	}
 
-	/// At rest, the cursor shows when the pointer is on the transform cage or the pivot, which a press takes hold of first.
 	fn handle_under_pointer(&self) -> bool {
-		matches!(self.fsm_state, SelectToolFsmState::Ready { .. }) && self.tool_data.cursor != MouseCursorIcon::Default
+		self.tool_data.press.is_none() && self.tool_data.hovered.is_handle()
 	}
 }
 
 impl ToolContextMenu for SelectTool {
 	fn context_menu_available(&self) -> bool {
-		matches!(self.fsm_state, SelectToolFsmState::Ready { .. })
+		self.tool_data.press.is_none()
 	}
 
 	fn context_menu_sections(&mut self, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) -> MenuListEntrySections {
@@ -201,7 +179,7 @@ impl ToolContextMenu for SelectTool {
 			if !in_selection {
 				let layer = match self.tool_data.nested_selection_behavior {
 					NestedSelectionBehavior::Deepest => document.find_deepest(&[clicked]),
-					NestedSelectionBehavior::Shallowest => layer_selected_shallowest(clicked, document),
+					NestedSelectionBehavior::Shallowest => shallowest_beside_selected(clicked, document),
 				}
 				.unwrap_or(clicked);
 				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] });
@@ -313,8 +291,31 @@ impl LayoutHolder for SelectTool {
 	fn layout(&self) -> Layout {
 		let mut widgets = Vec::new();
 
-		// Fill/Stroke widget set (only shown when there's a paintable selection to apply edits to)
+		// Select mode (Deep/Shallow)
+		widgets.push(self.deep_selection_widget());
+
+		// Pivot gizmo type (checkbox + dropdown for pivot/origin)
+		let pivot_controls = self.tool_data.pivot_controls;
+		widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
+		widgets.extend(pivot_gizmo_type_widget(pivot_controls.state));
+
+		if pivot_controls.state.is_pivot() {
+			// Nine-position reference point widget
+			widgets.push(Separator::new(SeparatorStyle::Related).widget_instance());
+			widgets.push(pivot_reference_point_widget(self.tool_data.selected_layers_count == 0, pivot_controls.reference_point));
+
+			// Pivot pin button
+			let pin_enabled = pivot_controls.reference_point == ReferencePoint::None;
+			if pivot_controls.pinned || pin_enabled {
+				widgets.push(Separator::new(SeparatorStyle::Related).widget_instance());
+				widgets.push(pin_pivot_widget(pivot_controls.pinned, pin_enabled));
+			}
+		}
+
+		// Fill/Stroke widget set (only shown when there's a paintable selection to apply edits to, so it goes after what's always there)
 		if self.tool_data.paintable_layers_selected {
+			widgets.push(Separator::new(SeparatorStyle::Section).widget_instance());
+
 			widgets.append(&mut self.drawing.fill.create_widgets(
 				"Fill:",
 				|checkbox: &CheckboxInput| {
@@ -371,38 +372,12 @@ impl LayoutHolder for SelectTool {
 			}));
 
 			widgets.push(Separator::new(SeparatorStyle::Section).widget_instance());
-		}
-
-		// Select mode (Deep/Shallow)
-		widgets.push(self.deep_selection_widget());
-
-		// Pivot gizmo type (checkbox + dropdown for pivot/origin)
-		widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
-		widgets.extend(pivot_gizmo_type_widget(self.tool_data.pivot_gizmo.state, PivotToolSource::Select));
-
-		if self.tool_data.pivot_gizmo.state.is_pivot() {
-			// Nine-position reference point widget
-			widgets.push(Separator::new(SeparatorStyle::Related).widget_instance());
-			widgets.push(pivot_reference_point_widget(
-				self.tool_data.selected_layers_count == 0 || !self.tool_data.pivot_gizmo.state.is_pivot(),
-				self.tool_data.pivot_gizmo.pivot.to_pivot_position(),
-				PivotToolSource::Select,
-			));
-
-			// Pivot pin button
-			widgets.push(Separator::new(SeparatorStyle::Related).widget_instance());
-
-			let pin_active = self.tool_data.pivot_gizmo.pin_active();
-			let pin_enabled = self.tool_data.pivot_gizmo.pivot.old_pivot_position == ReferencePoint::None && self.tool_data.pivot_gizmo.state.enabled;
-
-			if pin_active || pin_enabled {
-				widgets.push(pin_pivot_widget(pin_active, pin_enabled, PivotToolSource::Select));
-			}
+		} else {
+			widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
 		}
 
 		// Align
 		let disabled = self.tool_data.selected_layers_count < 2;
-		widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
 		widgets.extend(self.alignment_widgets(disabled));
 
 		// Flip
@@ -421,7 +396,6 @@ impl LayoutHolder for SelectTool {
 #[message_handler_data]
 impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for SelectTool {
 	fn process_message(&mut self, message: ToolMessage, responses: &mut VecDeque<Message>, context: &mut ToolActionMessageContext<'a>) {
-		let mut redraw_reference_pivot = false;
 		let mut drawing_options_changed = false;
 
 		if matches!(&message, ToolMessage::Select(SelectToolMessage::SelectionChanged)) && sync_drawing_state(&mut self.drawing, true, true, context.global_tool_data, context.document) {
@@ -441,26 +415,19 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Sele
 					responses.add(ToolMessage::UpdateHints);
 				}
 				SelectOptionsUpdate::PivotGizmoType(gizmo_type) => {
-					if self.tool_data.pivot_gizmo.state.enabled {
-						self.tool_data.pivot_gizmo.state.gizmo_type = *gizmo_type;
-						responses.add(ToolMessage::UpdateHints);
-						let pivot_gizmo = self.tool_data.pivot_gizmo();
-						responses.add(TransformLayerMessage::SetPivotGizmo { pivot_gizmo });
-						responses.add(NodeGraphMessage::RunDocumentGraph);
-						redraw_reference_pivot = true;
-					}
+					context.pivot_gizmo.state.gizmo_type = *gizmo_type;
+					responses.add(ToolMessage::UpdateHints);
+					responses.add(OverlaysMessage::Draw);
 				}
 				SelectOptionsUpdate::SetPivotGizmoEnabled(enabled) => {
-					self.tool_data.pivot_gizmo.state.enabled = *enabled;
+					context.pivot_gizmo.state.enabled = *enabled;
 					responses.add(ToolMessage::UpdateHints);
-					responses.add(NodeGraphMessage::RunDocumentGraph);
-					redraw_reference_pivot = true;
+					responses.add(OverlaysMessage::Draw);
 				}
 				SelectOptionsUpdate::TogglePivotPinned => {
-					self.tool_data.pivot_gizmo.pivot.pinned = !self.tool_data.pivot_gizmo.pivot.pinned;
+					context.pivot_gizmo.pivot.pinned = !context.pivot_gizmo.pivot.pinned;
 					responses.add(ToolMessage::UpdateHints);
-					responses.add(NodeGraphMessage::RunDocumentGraph);
-					redraw_reference_pivot = true;
+					responses.add(OverlaysMessage::Draw);
 				}
 				SelectOptionsUpdate::FillColor(fill_choice) => {
 					apply_fill_color_pick(&mut self.drawing, fill_choice.clone(), context.document, responses);
@@ -478,12 +445,12 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Sele
 					apply_stroke_enabled(&mut self.drawing, *enabled, context.global_tool_data, context.document, responses);
 					drawing_options_changed = true;
 				}
-				SelectOptionsUpdate::SwapFillAndStroke => {
-					swap_fill_and_stroke(&mut self.drawing, context.document, responses);
-					drawing_options_changed = true;
-				}
 				SelectOptionsUpdate::StrokeOption(update) => {
 					apply_stroke_option(&mut self.drawing, update.clone(), context.document, responses);
+					drawing_options_changed = true;
+				}
+				SelectOptionsUpdate::SwapFillAndStroke => {
+					swap_fill_and_stroke(&mut self.drawing, context.document, responses);
 					drawing_options_changed = true;
 				}
 				SelectOptionsUpdate::WorkingColorsChanged => {
@@ -493,29 +460,55 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Sele
 			}
 		}
 
-		let previous_state = self.fsm_state;
-		self.fsm_state.process_event(message, &mut self.tool_data, context, &(), responses, false);
+		let is_for_select_tool = matches!(message, ToolMessage::Select(_));
+		let selection_changed = matches!(message, ToolMessage::Select(SelectToolMessage::SelectionChanged));
+		let was_pressed = self.tool_data.press.is_some();
+		let was_snapping = self.tool_data.press.as_ref().is_some_and(Press::snaps);
 
-		// However one of these drags ends, its snapping gesture ends with it
-		let snapping = matches!(
-			previous_state,
-			SelectToolFsmState::Dragging { .. }
-				| SelectToolFsmState::ResizingBounds
-				| SelectToolFsmState::SkewingBounds { .. }
-				| SelectToolFsmState::RotatingBounds
-				| SelectToolFsmState::DraggingPivot
-		);
-		if snapping && std::mem::discriminant(&previous_state) != std::mem::discriminant(&self.fsm_state) {
-			self.tool_data.slide = None;
-			if let Some(bounds) = &mut self.tool_data.bounding_box_manager {
-				(bounds.turning, bounds.skewing) = (None, None);
+		match message {
+			// Something else, like a transform, may have shown its own hints or cursor meanwhile
+			ToolMessage::UpdateHints => {
+				self.tool_data.hover(context);
+				self.tool_data.show_hints(true, context.document, responses);
 			}
+			ToolMessage::UpdateCursor => {
+				self.tool_data.hover(context);
+				let cursor = self.tool_data.cursor();
+				self.tool_data.cursor = cursor;
+				responses.add(FrontendMessage::UpdateMouseCursor { cursor });
+			}
+			ToolMessage::Select(message) => self.tool_data.follow(message, context, responses),
+			_ => {}
+		}
+		let is_pressed = self.tool_data.press.is_some();
+
+		// However a press ends, its snapping gesture ends with it
+		if was_snapping && !is_pressed {
 			context.snap_session.end_gesture();
 			responses.add(OverlaysMessage::Draw);
 		}
 
-		if self.tool_data.pivot_gizmo.pivot.should_refresh_pivot_position() || self.tool_data.selected_layers_changed || redraw_reference_pivot || drawing_options_changed {
-			// Send the layout containing the updated pivot position (a bit ugly to do it here not in the fsm but that doesn't have SelectTool)
+		// What's hovered can change with the selection and once a press ends, both right away and as that has rendered
+		if !context.document.overlays_visibility_settings.all() && !is_pressed && (was_pressed || selection_changed) {
+			responses.add(SelectToolMessage::FollowWithoutOverlays);
+			if was_pressed {
+				let messages = vec![SelectToolMessage::FollowWithoutOverlays.into()];
+				responses.add(DeferMessage::AfterGraphRun { messages });
+			}
+		}
+
+		// The hints keep up with what's selected and stacked under the pointer, except in place of a transform's or a pan's
+		let shows_others_hints = context.gives_way || !context.input.mouse.mouse_keys.is_empty();
+		if is_for_select_tool && (is_pressed || was_pressed || !shows_others_hints) {
+			self.tool_data.show_hints(false, context.document, responses);
+		}
+
+		let pivot_controls = PivotControls::of(context.pivot_gizmo);
+		let pivot_controls_changed = pivot_controls != self.tool_data.pivot_controls;
+		self.tool_data.pivot_controls = pivot_controls;
+
+		if pivot_controls_changed || self.tool_data.selected_layers_changed || drawing_options_changed {
+			// Send the layout containing the updated pivot position (a bit ugly to do it here rather than in the tool data, but that doesn't have the `SelectTool`)
 			self.send_layout(responses, LayoutTarget::ToolOptions);
 			self.tool_data.selected_layers_changed = false;
 		}
@@ -530,9 +523,9 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Sele
 			Enter,
 		);
 
-		let additional = match self.fsm_state {
-			SelectToolFsmState::Ready { .. } => actions!(SelectToolMessageDiscriminant; DragStart),
-			_ => actions!(SelectToolMessageDiscriminant; DragStop),
+		let additional = match self.tool_data.press {
+			None => actions!(SelectToolMessageDiscriminant; DragStart),
+			Some(_) => actions!(SelectToolMessageDiscriminant; DragStop),
 		};
 		common.extend(additional);
 
@@ -553,77 +546,21 @@ impl ToolTransition for SelectTool {
 	}
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum SelectToolFsmState {
-	Ready {
-		selection: NestedSelectionBehavior,
-	},
-	Drawing {
-		selection_shape: SelectionShapeType,
-		has_drawn: bool,
-	},
-	Dragging {
-		axis: Axis,
-		using_compass: bool,
-		has_dragged: bool,
-		deepest: bool,
-		remove: bool,
-	},
-	ResizingBounds,
-	SkewingBounds {
-		skew: Key,
-	},
-	RotatingBounds,
-	DraggingPivot,
-}
-
-impl Default for SelectToolFsmState {
-	fn default() -> Self {
-		let selection = NestedSelectionBehavior::Deepest;
-		SelectToolFsmState::Ready { selection }
-	}
-}
-
-/// The layers being dragged, which slide together by however far the pointer asks from where it took hold.
-#[derive(Clone, Debug)]
-struct Slide {
-	/// Where the pointer took hold, in document space.
-	grip: DVec2,
-	/// The corners, the middles of the edges, and the center of the box around the dragged layers, then some of their anchors, each from where it began in document space.
-	features: Vec<FeatureMap>,
-	/// The corner nearest where the pointer took hold, which is the feature that lands on the grid.
-	lead: usize,
-	/// Which of the features make up the box, if the dragged layers have one.
-	box_features: Option<BoxFeatures>,
-	/// How far the dragged layers have been moved so far, in document space.
-	slid: DVec2,
-	/// Whether the copies being dragged have yet to render.
-	copies_pending: bool,
-}
-
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 struct SelectToolData {
-	drag_start: ViewportPosition,
-	drag_current: ViewportPosition,
-	slide: Option<Slide>,
-	lasso_polygon: Vec<ViewportPosition>,
-	selection_mode: Option<SelectionMode>,
-	layers_dragging: Vec<LayerNodeIdentifier>, // Unordered, often used as temporary buffer
-	ordered_layers: Vec<LayerNodeIdentifier>,  // Ordered list of layers
-	layer_selected_on_start: Option<LayerNodeIdentifier>,
-	select_single_layer: Option<LayerNodeIdentifier>,
-	axis_align: bool,
-	non_duplicated_layers: Option<Vec<LayerNodeIdentifier>>,
-	bounding_box_manager: Option<BoundingBoxManager>,
+	/// The gesture under way, with all that only matters during it.
+	press: Option<Press>,
+	/// What's under the pointer as of the latest move or redraw at rest.
+	hovered: Hovered,
+	/// Where the pointer was in the viewport as of the latest press or move, and whether it has moved since the press.
+	followed_to: DVec2,
+	has_moved: bool,
+	/// The cursor last shown.
 	cursor: MouseCursorIcon,
-	pivot_gizmo: PivotGizmo,
-	/// The pivot as it was when a drag of it began, restored if the drag is aborted.
-	pivot_before_drag: Option<Pivot>,
-	pivot_gizmo_start: Option<DVec2>,
-	pivot_gizmo_shift: Option<DVec2>,
-	compass_rose: CompassRose,
-	line_center: DVec2,
-	skew_edge: EdgeBool,
+	/// The hints last shown, besides those of anything else that shows its own meanwhile.
+	hints_shown: HintData,
+	/// What the control bar last showed of the pivot.
+	pivot_controls: PivotControls,
 	nested_selection_behavior: NestedSelectionBehavior,
 	selected_layers_count: usize,
 	/// Whether any selected layer can take paint, controlling the visibility of the fill/stroke widget row.
@@ -633,1881 +570,216 @@ struct SelectToolData {
 }
 
 impl SelectToolData {
-	/// Readies the dragged layers to slide together from where the pointer took hold.
-	fn prepare_slide(&mut self, document: &DocumentMessageHandler, input: &InputPreprocessorMessageHandler) {
-		let grip = document.metadata().document_to_viewport.inverse().transform_point2(input.mouse.position);
-		let mut slide = Slide {
-			grip,
-			features: Vec::new(),
-			lead: 0,
-			box_features: None,
-			slid: DVec2::ZERO,
-			copies_pending: false,
-		};
-
-		let Some(corners) = self.dragged_box(document) else {
-			self.slide = Some(slide);
-			return;
-		};
-
-		let middles = [0, 1, 2, 3].map(|i| (corners[i] + corners[(i + 1) % 4]) / 2.);
-		let mut starts: Vec<DVec2> = corners.into_iter().chain(middles).collect();
-		starts.push(corners.iter().sum::<DVec2>() / 4.);
-
-		// Along each document axis, the corner furthest toward either end carries that side of the box
-		let side = |axis: usize, toward_high: bool| {
-			let along = |&index: &usize| if toward_high { corners[index][axis] } else { -corners[index][axis] };
-			(0..4).max_by(|a, b| along(a).total_cmp(&along(b)))
-		};
-		slide.box_features = Some(BoxFeatures {
-			corners: [0, 1, 2, 3],
-			sides: [0, 1].map(|axis| [side(axis, false), side(axis, true)]),
-		});
-		slide.lead = (0..4)
-			.min_by(|&a, &b| corners[a].distance_squared(grip).total_cmp(&corners[b].distance_squared(grip)))
-			.unwrap_or_default();
-
-		push_nearest_anchors(&mut starts, document, &self.layers_dragging, grip);
-
-		slide.features = starts.into_iter().map(FeatureMap::sliding_from).collect();
-		self.slide = Some(slide);
+	/// Finds what's under the pointer, unless a press has hold of something.
+	fn hover(&mut self, context: &ToolActionMessageContext) {
+		if self.press.is_none() {
+			self.hovered = Hovered::find(context);
+		}
 	}
 
-	/// The corners of the box the transform cage draws around the dragged layers, in document space and in order around it.
-	fn dragged_box(&self, document: &DocumentMessageHandler) -> Option<[DVec2; 4]> {
-		let metadata = document.metadata();
-		let viewport_to_document = metadata.rendered_document_to_viewport.inverse();
-		let artwork: Vec<_> = self.layers_dragging.iter().copied().filter(not_artboard(document)).collect();
+	/// Finds what's under the pointer and shows the cursor for it, which after a drag waits for a render that has everything where it was left.
+	fn follow_pointer(&mut self, context: &ToolActionMessageContext, responses: &mut VecDeque<Message>) {
+		self.hover(context);
+		if !context.node_graph.is_rendering(context.document_id) && !context.gives_way {
+			self.update_cursor(responses);
+		}
+	}
 
-		// The cage is upright in the frame of the first layer it surrounds, which turns with a turned selection
-		let frame = artwork
-			.first()
-			.map(|&layer| metadata.transform_to_viewport_with_first_transform_node_if_group(layer, &document.network_interface))
-			.filter(|frame| frame.matrix2.determinant() != 0.);
-		if let Some(frame) = frame
-			&& let Some(bounds) = artwork
-				.iter()
-				.filter_map(|&layer| metadata.bounding_box_with_transform(layer, frame.inverse() * metadata.transform_to_viewport(layer)))
-				.reduce(Quad::combine_bounds)
+	/// Whether the pointer was let go somewhere that no move told of, which a press that's still a click only counts past a slip.
+	fn lacks_last_move(&self, input: &InputPreprocessorMessageHandler) -> bool {
+		let slip = if self.has_moved { 0. } else { DRAG_THRESHOLD };
+		self.press.is_some() && self.followed_to.distance(input.mouse.position) > slip
+	}
+
+	/// Takes in what the control bar goes by of the selection.
+	fn note_selection(&mut self, document: &DocumentMessageHandler) {
+		let selected_layers_count = document.network_interface.selected_nodes().selected_unlocked_layers(&document.network_interface).count();
+		let paintable_layers_selected = has_paintable_selection(document);
+
+		self.selected_layers_changed = selected_layers_count != self.selected_layers_count || paintable_layers_selected != self.paintable_layers_selected;
+		self.selected_layers_count = selected_layers_count;
+		self.paintable_layers_selected = paintable_layers_selected;
+	}
+
+	/// The cursor for the press under way or for what's hovered.
+	fn cursor(&self) -> MouseCursorIcon {
+		match &self.press {
+			Some(_) => self.cursor,
+			None => self.hovered.cursor(),
+		}
+	}
+
+	fn update_cursor(&mut self, responses: &mut VecDeque<Message>) {
+		let cursor = self.cursor();
+		if self.cursor != cursor {
+			self.cursor = cursor;
+			responses.add(FrontendMessage::UpdateMouseCursor { cursor });
+		}
+	}
+
+	/// Shows the hints for what's going on now if they've changed, or if they're to `replace` any that something else has shown.
+	fn show_hints(&mut self, replace: bool, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+		if let Some(hints) = self.hints(document)
+			&& (replace || hints != self.hints_shown)
 		{
-			return Some((viewport_to_document * frame * Quad::from_box(bounds)).0);
-		}
-
-		// Without a cage to follow, the upright box around them in the document
-		let as_rendered = |layer: LayerNodeIdentifier| metadata.bounding_box_with_transform(layer, metadata.transform_to_document_as_rendered(layer));
-		let bounds = self.layers_dragging.iter().copied().filter_map(as_rendered).reduce(Quad::combine_bounds)?;
-		Some(Quad::from_box(bounds).0)
-	}
-
-	/// Starts the snapping over to suit what is being dragged, as when a drag begins or Alt swaps copies in or out.
-	fn begin_snapping_gesture(&mut self, snap_session: &mut SnapSession, view: SnapView, removed_copies: &[LayerNodeIdentifier]) {
-		let metadata = view.document.metadata();
-		let dragging_copies = self.non_duplicated_layers.is_some();
-		let copies_pending = dragging_copies && !self.layers_dragging.iter().all(|&copy| metadata.click_targets(copy).is_some());
-		if let Some(slide) = &mut self.slide {
-			slide.copies_pending = copies_pending;
-		}
-
-		// Until the next render, the scene still shows copies being taken away, and originals where their new copies are
-		let originals = self.non_duplicated_layers.clone().unwrap_or_default();
-		let mut layers = self.layers_dragging.clone();
-		layers.extend(removed_copies);
-		if copies_pending {
-			layers.extend(&originals);
-		}
-
-		let moving = Moving {
-			layers,
-			copied: originals,
-			..Default::default()
-		};
-
-		// Once Alt has swapped layers in or out, the scene must take in the renders that show where they now are
-		if dragging_copies || !removed_copies.is_empty() {
-			snap_session.begin_gesture_following_edits(view, moving);
-		} else {
-			snap_session.begin_gesture(view, moving);
+			hints.send_layout(responses);
+			self.hints_shown = hints;
 		}
 	}
 
-	/// Slides the dragged layers by however far the pointer asks from where it took hold, and returns how far they move this time in the viewport.
-	fn slide_dragged_layers(&mut self, snap_session: &mut SnapSession, view: SnapView, held_direction: Option<DVec2>) -> DVec2 {
-		let metadata = view.document.metadata();
-		let document_to_viewport = metadata.document_to_viewport;
-		let Some(slide) = &mut self.slide else { return DVec2::ZERO };
-
-		let pointer = document_to_viewport.inverse().transform_point2(view.input.mouse.position);
-		let free = pointer - slide.grip;
-
-		// A held direction keeps the slide on its line through where the drag began, where it can still stop at what the line crosses
-		let required = held_direction.and_then(|direction| Locus::line(DVec2::ZERO, document_to_viewport.inverse().transform_vector2(direction)));
-
-		let slid = if !slide.features.is_empty() {
-			let options = PointOptions {
-				required,
-				box_features: slide.box_features,
-				..Default::default()
-			};
-			snap_session.snap_features(view, &slide.features, slide.lead, free, options)
-		} else {
-			required.map_or(free, |line| line.nearest(free))
-		};
-
-		// Only what has not yet been applied moves the layers, so the total stays right however the canvas has moved since
-		let moved = slid - slide.slid;
-		slide.slid = slid;
-		self.drag_current = document_to_viewport.transform_point2(slide.grip + slid);
-
-		// Moves in the viewport are read through the view the latest render was made with, which can lag a zoom or tilt
-		metadata.rendered_document_to_viewport.transform_vector2(moved)
-	}
-
-	/// Puts the drag's viewport positions where the canvas now shows where it began and where it has slid to.
-	fn follow_canvas(&mut self, document: &DocumentMessageHandler) {
-		let Some(slide) = &self.slide else { return };
-		let document_to_viewport = document.metadata().document_to_viewport;
-
-		self.drag_start = document_to_viewport.transform_point2(slide.grip);
-		self.drag_current = document_to_viewport.transform_point2(slide.grip + slide.slid);
-	}
-
-	/// The center of the combined viewport-space bounding box of the layers currently being dragged.
-	fn dragging_layers_center(&self, document: &DocumentMessageHandler) -> Option<ViewportPosition> {
-		self.layers_dragging
-			.iter()
-			.filter_map(|&layer| document.metadata().bounding_box_viewport(layer).map(Rect::from_box))
-			.reduce(Rect::combine_bounds)
-			.map(|bounds| bounds.center())
-	}
-
-	pub fn selection_quad(&self) -> Quad {
-		let bbox = self.selection_box();
-		Quad::from_box(bbox)
-	}
-
-	pub fn calculate_selection_mode_from_direction(&mut self) -> SelectionMode {
-		let bbox: [DVec2; 2] = self.selection_box();
-		let above_threshold = bbox[1].distance_squared(bbox[0]) > DRAG_DIRECTION_MODE_DETERMINATION_THRESHOLD.powi(2);
-
-		if self.selection_mode.is_none() && above_threshold {
-			let mode = if bbox[1].x < bbox[0].x {
-				SelectionMode::Touched
-			} else {
-				// This also covers the case where they're equal: the area is zero, so we use `Enclosed` to ensure the selection ends up empty, as nothing will be enclosed by an empty area
-				SelectionMode::Enclosed
-			};
-			self.selection_mode = Some(mode);
+	/// The hints for the press under way or for what's hovered, or `None` to leave those shown.
+	fn hints(&self, document: &DocumentMessageHandler) -> Option<HintData> {
+		if let Some(press) = &self.press {
+			return press.hints(document);
 		}
 
-		self.selection_mode.unwrap_or(SelectionMode::Touched)
-	}
-
-	pub fn selection_box(&self) -> [DVec2; 2] {
-		if self.drag_current == self.drag_start {
-			let tolerance = DVec2::splat(SELECTION_TOLERANCE);
-			[self.drag_start - tolerance, self.drag_start + tolerance]
-		} else {
-			[self.drag_start, self.drag_current]
-		}
-	}
-
-	pub fn intersect_lasso_no_artboards(&self, document: &DocumentMessageHandler, viewport: &ViewportMessageHandler) -> Vec<LayerNodeIdentifier> {
-		if self.lasso_polygon.len() < 2 {
-			return Vec::new();
-		}
-		let polygon = polyline_bezpath(self.lasso_polygon.iter().copied(), true);
-		document.intersect_polygon_no_artboards(polygon, viewport).collect()
-	}
-
-	/// Those of the layers that are all inside the box or lasso.
-	fn layers_fully_inside(
-		&self,
-		layers: Vec<LayerNodeIdentifier>,
-		selection_shape: SelectionShapeType,
-		quad: Quad,
-		document: &DocumentMessageHandler,
-		viewport: &ViewportMessageHandler,
-	) -> Vec<LayerNodeIdentifier> {
-		match selection_shape {
-			SelectionShapeType::Box => layers.into_iter().filter(|layer| document.is_layer_fully_inside(layer, quad)).collect(),
-			SelectionShapeType::Lasso if self.lasso_polygon.len() < 2 => Vec::new(),
-			SelectionShapeType::Lasso => document.layers_fully_inside_polygon(layers, viewport, polyline_bezpath(self.lasso_polygon.iter().copied(), true)),
-		}
-	}
-
-	/// Duplicates the currently dragging layers. Called when Alt is pressed and the layers have not yet been duplicated.
-	fn start_duplicates(&mut self, document: &mut DocumentMessageHandler, responses: &mut VecDeque<Message>) {
-		self.non_duplicated_layers = Some(self.layers_dragging.clone());
-		let mut new_dragging = Vec::new();
-
-		// Get the shallowest unique layers and sort by their index relative to parent for ordered processing
-		let mut layers = document.network_interface.shallowest_unique_layers(&[]).collect::<Vec<_>>();
-
-		layers.sort_by_key(|layer| {
-			let Some(parent) = layer.parent(document.metadata()) else { return usize::MAX };
-			DocumentMessageHandler::get_calculated_insert_index(document.metadata(), &SelectedNodes(vec![layer.to_node()]), parent)
-		});
-
-		for layer in layers.into_iter().rev() {
-			let Some(parent) = layer.parent(document.metadata()) else { continue };
-
-			// Moves the layer back to its starting position.
-			responses.add(GraphOperationMessage::TransformChange {
-				layer,
-				transform: DAffine2::from_translation(self.drag_start - self.drag_current),
-				transform_in: TransformIn::Viewport,
-				skip_rerender: true,
-			});
-
-			// Copy the layer
-			let mut copy_ids = HashMap::new();
-			let node_id = layer.to_node();
-			copy_ids.insert(node_id, NodeId(0));
-
-			document
-				.network_interface
-				.upstream_flow_back_from_nodes(vec![layer.to_node()], &[], FlowType::LayerChildrenUpstreamFlow)
-				.enumerate()
-				.for_each(|(index, node_id)| {
-					copy_ids.insert(node_id, NodeId((index + 1) as u64));
-				});
-
-			let nodes = document.network_interface.copy_nodes(&copy_ids, &[]).collect::<Vec<(NodeId, NodeTemplate)>>();
-
-			let insert_index = DocumentMessageHandler::get_calculated_insert_index(document.metadata(), &SelectedNodes(vec![layer.to_node()]), parent);
-
-			let new_ids: HashMap<_, _> = nodes.iter().map(|(id, _)| (*id, NodeId::new())).collect();
-
-			let layer_id = *new_ids.get(&NodeId(0)).expect("Node Id 0 should be a layer");
-			let layer = LayerNodeIdentifier::new_unchecked(layer_id);
-			new_dragging.push(layer);
-			responses.add(NodeGraphMessage::AddNodes { nodes, new_ids });
-			responses.add(NodeGraphMessage::MoveLayerToStack { layer, parent, insert_index });
-		}
-		let nodes = new_dragging.iter().map(|layer| layer.to_node()).collect();
-		responses.add(NodeGraphMessage::SelectedNodesSet { nodes });
-		responses.add(NodeGraphMessage::RunDocumentGraph);
-		self.layers_dragging = new_dragging;
-	}
-
-	/// Removes the duplicated layers. Called when Alt is released and the layers have previously been duplicated.
-	fn stop_duplicates(&mut self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
-		let Some(original) = self.non_duplicated_layers.take() else {
-			return;
-		};
-
-		// Delete the duplicated layers
-		for layer in document.network_interface.shallowest_unique_layers(&[]) {
-			responses.add(NodeGraphMessage::DeleteNodes {
-				node_ids: vec![layer.to_node()],
-				delete_children: true,
-			});
+		let shallow = self.nested_selection_behavior == NestedSelectionBehavior::Shallowest;
+		let mut select = vec![HintInfo::mouse(MouseMotion::Lmb, "Select Object"), HintInfo::keys([Key::Shift], "Extend").prepend_plus()];
+		if shallow {
+			select.push(HintInfo::keys([Key::Accel], "Deepest").prepend_plus());
+			select.push(HintInfo::mouse(MouseMotion::LmbDouble, "Deepen"));
 		}
 
-		for &layer in &original {
-			responses.add(GraphOperationMessage::TransformChange {
-				layer,
-				transform: DAffine2::from_translation(self.drag_current - self.drag_start),
-				transform_in: TransformIn::Viewport,
-				skip_rerender: true,
-			});
-		}
-		let nodes = original
-			.iter()
-			.filter_map(|layer| {
-				if *layer != LayerNodeIdentifier::ROOT_PARENT {
-					Some(layer.to_node())
-				} else {
-					log::error!("ROOT_PARENT cannot be part of non_duplicated_layers");
-					None
-				}
-			})
-			.collect();
-		responses.add(NodeGraphMessage::SelectedNodesSet { nodes });
-		responses.add(NodeGraphMessage::RunDocumentGraph);
-		responses.add(NodeGraphMessage::SelectedNodesUpdated);
-		responses.add(NodeGraphMessage::SendGraph);
-		self.layers_dragging = original;
+		Some(HintData(vec![
+			HintGroup(select),
+			HintGroup(vec![
+				HintInfo::mouse(MouseMotion::LmbDrag, "Select Area"),
+				HintInfo::keys([Key::Shift], "Extend").prepend_plus(),
+				HintInfo::keys([Key::Alt], "Subtract").prepend_plus(),
+				HintInfo::keys([Key::Control], "Lasso").prepend_plus(),
+			]),
+			// TODO: Make all the following hints only appear if there is at least one selected layer
+			HintGroup(vec![HintInfo::mouse(MouseMotion::LmbDrag, "Drag Selected")]),
+			HintGroup(vec![HintInfo::multi_keys([[Key::KeyG], [Key::KeyR], [Key::KeyS]], "Grab/Rotate/Scale Selected")]),
+			HintGroup(vec![
+				HintInfo::arrow_keys("Nudge Selected"),
+				HintInfo::keys([Key::Shift], "10x").prepend_plus(),
+				HintInfo::keys([Key::Alt], "Resize Corner").prepend_plus(),
+				HintInfo::keys([Key::Control], "Other Corner").prepend_plus(),
+			]),
+			HintGroup(vec![
+				HintInfo::keys_and_mouse([Key::Alt], MouseMotion::LmbDrag, "Move Duplicate"),
+				HintInfo::keys([Key::Control, Key::KeyD], "Duplicate").add_mac_keys([Key::Command, Key::KeyD]),
+			]),
+		]))
 	}
 
-	fn state_from_pivot_gizmo(&self, mouse: DVec2) -> Option<SelectToolFsmState> {
-		match self.pivot_gizmo.state.gizmo_type {
-			PivotGizmoType::Pivot if self.pivot_gizmo.state.is_pivot() => self.pivot_gizmo.pivot.is_over(mouse).then_some(SelectToolFsmState::DraggingPivot),
-			_ => None,
-		}
-	}
+	fn follow(&mut self, message: SelectToolMessage, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) {
+		let input = context.input;
+		let held = |key: Key| input.keyboard.key(key);
 
-	fn pivot_gizmo(&self) -> PivotGizmo {
-		self.pivot_gizmo.clone()
-	}
-
-	fn sync_history(&mut self, document: &DocumentMessageHandler) {
-		let layers: Vec<_> = document.network_interface.selected_nodes().selected_visible_and_unlocked_layers(&document.network_interface).collect();
-		self.ordered_layers.retain(|layer| layers.contains(layer));
-		self.ordered_layers.extend(layers.iter().find(|&layer| !self.ordered_layers.contains(layer)));
-		self.pivot_gizmo.layer = self.ordered_layers.last().copied()
-	}
-}
-
-/// Bounding boxes are unfortunately not axis aligned. The bounding boxes are found after a transformation is applied to all of the layers.
-/// This uses some rather confusing logic to determine what transform that should be.
-pub fn create_bounding_box_transform(document: &DocumentMessageHandler) -> DAffine2 {
-	// Update bounds
-	document
-		.network_interface
-		.selected_nodes()
-		.selected_visible_and_unlocked_layers(&document.network_interface)
-		.find(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[]))
-		.map(|layer| document.metadata().transform_to_viewport_with_first_transform_node_if_group(layer, &document.network_interface))
-		.unwrap_or_default()
-}
-
-/// Draws the dowel pin at the layer's origin, following the layer's movement in the render.
-fn draw_dowel_pin(overlay_context: &mut OverlayContext, document: &DocumentMessageHandler, layer: LayerNodeIdentifier, origin: DVec2, angle: f64, color: Option<&'static str>) {
-	let followed = document.metadata().layer_to_follow(layer);
-	let layer_to_viewport = document.metadata().transform_to_viewport(followed);
-
-	overlay_context.follow_layer(followed, layer_to_viewport, move |overlay_context, movement| {
-		overlay_context.dowel_pin(movement.transform_point2(origin), moved_angle(movement, angle), color);
-	});
-}
-
-/// The direction at `angle` after `movement` rotates it.
-fn moved_angle(movement: DAffine2, angle: f64) -> f64 {
-	movement.transform_vector2(DVec2::from_angle(angle)).to_angle()
-}
-
-/// Defers `draw` until render time and passes it the movement of the selection since the overlays were made.
-/// Takes the movement of the first selected layer that isn't an artboard, assuming the selection moves as one.
-fn follow_selection(overlay_context: &mut OverlayContext, document: &DocumentMessageHandler, draw: impl Fn(&mut OverlayContext, DAffine2) + Send + 'static) {
-	let metadata = document.metadata();
-	let layer = document
-		.network_interface
-		.selected_nodes()
-		.selected_visible_and_unlocked_layers(&document.network_interface)
-		.find(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[]))
-		.map(|layer| metadata.layer_to_follow(layer));
-
-	match layer {
-		Some(layer) => overlay_context.follow_layer(layer, metadata.transform_to_viewport(layer), draw),
-		None => draw(overlay_context, DAffine2::IDENTITY),
-	}
-}
-
-impl Fsm for SelectToolFsmState {
-	type ToolData = SelectToolData;
-	type ToolOptions = ();
-
-	fn transition(self, event: ToolMessage, tool_data: &mut Self::ToolData, tool_action_data: &mut ToolActionMessageContext, _tool_options: &(), responses: &mut VecDeque<Message>) -> Self {
-		let ToolActionMessageContext {
-			document,
-			document_id,
-			input,
-			viewport,
-			snap_session,
-			..
-		} = tool_action_data;
-
-		let ToolMessage::Select(event) = event else { return self };
-		match (self, event) {
-			(_, SelectToolMessage::Overlays { context: mut overlay_context }) => {
-				crate::messages::tool::common_functionality::layer_origin_cross::draw_for_selected_layers(&mut overlay_context, document);
-
-				let selected_layers_count = document.network_interface.selected_nodes().selected_unlocked_layers(&document.network_interface).count();
-				let paintable_layers_selected = has_paintable_selection(document);
-				tool_data.selected_layers_changed = selected_layers_count != tool_data.selected_layers_count || paintable_layers_selected != tool_data.paintable_layers_selected;
-				tool_data.selected_layers_count = selected_layers_count;
-				tool_data.paintable_layers_selected = paintable_layers_selected;
-
-				// Show the wireframes of selected layers, but not artboards
-				if overlay_context.visibility_settings.selection_outline() {
-					let selected_nodes = document.network_interface.selected_nodes();
-					let selected_layers = selected_nodes.selected_visible_and_unlocked_layers(&document.network_interface);
-					let selected_layers: Vec<_> = selected_layers.filter(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[])).collect();
-					layer_wireframes(document, selected_layers.iter().copied(), WIREFRAME_OPACITY, &mut overlay_context);
-
-					for layer in selected_layers {
-						if let Some(text_box) = text_bounding_box(layer, document) {
-							let layer_to_viewport = document.metadata().transform_to_viewport(layer);
-							let transformed_quad = layer_to_viewport * text_box;
-							overlay_context.contrasting(WIREFRAME_OPACITY, |overlay_context| {
-								overlay_context.follow_layer(layer, layer_to_viewport, move |overlay_context, movement| {
-									overlay_context.dashed_quad(movement * transformed_quad, Some(COLOR_OVERLAY_WHITE), None, Some(7.), Some(5.), None);
-								});
-							});
-						}
-					}
-				}
-
-				let mut transform = create_bounding_box_transform(document);
-
-				// Check if the matrix is not invertible
-				let mut transform_tampered = false;
-				if transform.matrix2.determinant() == 0. {
-					transform.matrix2 += DMat2::IDENTITY * 1e-4; // TODO: Is this the cleanest way to handle this?
-					transform_tampered = true;
-				}
-
-				let bounds = document
-					.network_interface
-					.selected_nodes()
-					.selected_visible_and_unlocked_layers(&document.network_interface)
-					.filter(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[]))
-					.filter_map(|layer| {
-						document
-							.metadata()
-							.bounding_box_with_transform(layer, transform.inverse() * document.metadata().transform_to_viewport(layer))
-					})
-					.reduce(graphene_std::renderer::Quad::combine_bounds);
-
-				// When not in Drawing State
-				// Only highlight layers if the viewport is not being panned (middle mouse button is pressed)
-				// TODO: Don't use `Key::MouseMiddle` directly, instead take it as a variable from the input mappings list like in all other places; or find a better way than checking the key state
-				if !matches!(self, Self::Drawing { .. }) && !input.keyboard.get(Key::MouseMiddle as usize) {
-					// Measure with Alt held down
-					// TODO: Don't use `Key::Alt` directly, instead take it as a variable from the input mappings list like in all other places
-					let measuring = overlay_context.visibility_settings.quick_measurement() && !matches!(self, Self::ResizingBounds { .. }) && input.keyboard.get(Key::Alt as usize);
-
-					// Compute document-space bounding box (AABB) of all selected visible & unlocked layers
-					let selected_bounds_doc_space = || {
-						document
-							.network_interface
-							.selected_nodes()
-							.selected_visible_and_unlocked_layers(&document.network_interface)
-							// Exclude layers that are artboards from the selection bounding box
-							.filter(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[]))
-							// For each remaining layer, try to get its document-space bounding box and convert it to a Rect
-							.filter_map(|layer| document.metadata().bounding_box_document(layer).map(Rect::from_box))
-							// Combine all individual bounding boxes into one overall bounding box that contains all selected layers
-							.reduce(Rect::combine_bounds)
-					};
-
-					// A guide under the pointer, locked or not, is measured to rather than any layer beneath it
-					let hovered_guide = measuring.then(|| document.guides.guide_at(&DocumentView::of(document, viewport), input.mouse.position)).flatten();
-					if let Some(guide) = hovered_guide
-						&& let Some(selected_bounds) = selected_bounds_doc_space()
-					{
-						let document_to_viewport = document.metadata().document_to_viewport;
-						measure::overlay_to_guide(selected_bounds, guide.direction.across(), guide.position, document_to_viewport, &mut overlay_context);
-					}
-
-					// Get the layer the user is hovering over
-					// Artboards are included since they're needed for quick measurement, but will be filtered out for selection later on
-					let click = document.click_list_with_artboards(input, viewport).last();
-					let not_selected_click = click.filter(|&hovered_layer| !document.network_interface.selected_nodes().selected_layers_contains(hovered_layer, document.metadata()));
-					if let Some(clicked) = not_selected_click {
-						let clicked_artboard = document.network_interface.is_artboard(&clicked.to_node(), &[]);
-						// A press here would pick up a guide instead, so no layer is outlined
-						let guide_takes_press = matches!(document.guides.focus(), Some(GuideFocus::Hovered(_)));
-						let outlining = overlay_context.visibility_settings.hover_outline() && !clicked_artboard && !guide_takes_press;
-
-						// The layer the hover outline shows, which quick measurement also measures to, found only when either is drawn
-						let layer = (outlining || measuring).then(|| {
-							if clicked_artboard {
-								return clicked;
-							}
-							match tool_data.nested_selection_behavior {
-								NestedSelectionBehavior::Deepest => document.find_deepest(&[clicked]),
-								NestedSelectionBehavior::Shallowest => layer_selected_shallowest(clicked, document),
-							}
-							.unwrap_or(clicked)
-						});
-
-						if outlining && let Some(layer) = layer {
-							let mut hover_overlay_draw = |layer: LayerNodeIdentifier, opacity: f32| {
-								if layer.has_children(document.metadata()) {
-									if let Some(bounds) = document.metadata().bounding_box_viewport(layer) {
-										overlay_context.contrasting(opacity, |overlay_context| overlay_context.quad(Quad::from_box(bounds), Some(COLOR_OVERLAY_WHITE), None));
-									}
-								} else {
-									layer_wireframes(document, [layer], opacity, &mut overlay_context);
-								}
-							};
-							hover_overlay_draw(layer, WIREFRAME_OPACITY);
-							if matches!(tool_data.nested_selection_behavior, NestedSelectionBehavior::Shallowest) {
-								let mut selected = document.network_interface.selected_nodes();
-								selected.add_selected_nodes(vec![layer.to_node()]);
-								if let Some(new_selected) = clicked.ancestors(document.metadata()).filter(not_artboard(document)).find(|ancestor| {
-									ancestor
-										.parent(document.metadata())
-										.is_some_and(|parent| selected.selected_layers_contains(parent, document.metadata()))
-								}) {
-									hover_overlay_draw(new_selected, WIREFRAME_OPACITY / 2.);
-								}
-							}
-						}
-
-						if measuring
-							&& hovered_guide.is_none()
-							&& let Some(layer) = layer
-						{
-							// Compute document-space bounding box (AABB) of the hovered layer, or of the clicked layer within it if it's part of the selection
-							let hovered_selected = document.network_interface.selected_nodes().selected_layers_contains(layer, document.metadata());
-							let hovered_bounds_doc_space = document.metadata().bounding_box_document(if hovered_selected { clicked } else { layer });
-
-							// If both selected and hovered bounds exist, overlay measurement lines
-							if let (Some(selected_bounds), Some(hovered_bounds)) = (selected_bounds_doc_space(), hovered_bounds_doc_space.map(Rect::from_box)) {
-								let document_to_viewport = document.metadata().document_to_viewport;
-								measure::overlay(selected_bounds, hovered_bounds, document_to_viewport, &mut overlay_context);
-							}
-						}
-					}
-				}
-
-				if let Some(bounds) = bounds {
-					let bounding_box_manager = tool_data.bounding_box_manager.get_or_insert(BoundingBoxManager::default());
-
-					// TODO: Don't perform bounding box calculations here because the user can disable overlays which breaks bbox-based resizing
-					bounding_box_manager.bounds = bounds;
-					bounding_box_manager.transform = transform;
-					bounding_box_manager.transform_tampered = transform_tampered;
-					if overlay_context.visibility_settings.transform_cage() {
-						let cage = bounding_box_manager.clone();
-						follow_selection(&mut overlay_context, document, move |overlay_context, movement| {
-							cage.moved_by(movement).render_overlays(overlay_context, true)
-						});
-					}
-				} else {
-					tool_data.bounding_box_manager.take();
-				}
-
-				let angle = bounds
-					.map(|bounds| transform * Quad::from_box(bounds))
-					.map_or(0., |quad| (quad.top_left() - quad.top_right()).to_angle());
-
-				let mouse_position = input.mouse.position;
-				let compass_rose_state = tool_data.compass_rose.compass_rose_state(mouse_position, angle);
-
-				let show_hover_ring = if let SelectToolFsmState::Dragging { axis, using_compass, .. } = self {
-					using_compass && !axis.is_constraint()
-				} else {
-					compass_rose_state.is_ring()
+		match message {
+			SelectToolMessage::Overlays { context: overlay_context } => self.draw_overlays(overlay_context, context, responses),
+			SelectToolMessage::FollowWithoutOverlays => self.follow_pointer(context, responses),
+			SelectToolMessage::DragStart {
+				extend_selection,
+				remove_from_selection,
+				select_deepest,
+				lasso_select,
+			} => {
+				let keys = PressKeys {
+					extend: held(extend_selection),
+					subtract: held(remove_from_selection),
+					deepest: held(select_deepest),
+					lasso: held(lasso_select),
 				};
-
-				let dragging_bounds = tool_data
-					.bounding_box_manager
-					.as_mut()
-					.and_then(|bounding_box| bounding_box.check_selected_edges(input.mouse.position))
-					.is_some();
-
-				let rotating_bounds = tool_data
-					.bounding_box_manager
-					.as_ref()
-					.map(|bounding_box| bounding_box.check_rotate(input.mouse.position))
-					.unwrap_or_default();
-
-				let is_resizing_or_rotating = matches!(self, SelectToolFsmState::ResizingBounds | SelectToolFsmState::SkewingBounds { .. } | SelectToolFsmState::RotatingBounds);
-
-				if overlay_context.visibility_settings.transform_cage()
-					&& let Some(bounds) = tool_data.bounding_box_manager.as_mut()
-				{
-					let edges = bounds.check_selected_edges(input.mouse.position);
-					let is_skewing = matches!(self, SelectToolFsmState::SkewingBounds { .. });
-					let is_near_square = edges.is_some_and(|hover_edge| bounds.over_extended_edge_midpoint(input.mouse.position, hover_edge));
-					if is_skewing || (dragging_bounds && is_near_square && !is_resizing_or_rotating) {
-						let (cage, skew_edge) = (bounds.clone(), tool_data.skew_edge);
-						follow_selection(&mut overlay_context, document, move |overlay_context, movement| {
-							cage.moved_by(movement).render_skew_gizmos(overlay_context, skew_edge)
-						});
-					}
-					if !is_skewing
-						&& dragging_bounds
-						&& let Some(edges) = edges
-					{
-						tool_data.skew_edge = bounds.get_closest_edge(edges, input.mouse.position);
-					}
+				if self.press.is_none() {
+					// The shapes, selection, or keys may have changed since the pointer last moved
+					self.hover(context);
+					let target = std::mem::take(&mut self.hovered).target;
+					self.press = Some(Press::begin(target, keys, self.nested_selection_behavior, context, responses));
+					(self.followed_to, self.has_moved) = (input.mouse.position, false);
 				}
-
-				let might_resize_or_rotate = dragging_bounds || rotating_bounds;
-				let can_get_into_other_states = might_resize_or_rotate && !matches!(self, SelectToolFsmState::Dragging { .. });
-
-				let show_compass = !(can_get_into_other_states || is_resizing_or_rotating);
-				let show_compass_with_ring = bounds.map(|bounds| transform * Quad::from_box(bounds)).and_then(|quad| {
-					const MIN_ARROWS_TO_RESIZE_HANDLE_DISTANCE: f64 = 4.;
-					(show_compass && quad.all_sides_at_least_width(COMPASS_ROSE_HOVER_RING_DIAMETER + RESIZE_HANDLE_SIZE + MIN_ARROWS_TO_RESIZE_HANDLE_DISTANCE))
-						.then_some(
-							matches!(self, SelectToolFsmState::Dragging { .. })
-								.then_some(show_hover_ring)
-								.or((quad.contains(mouse_position)).then_some(show_hover_ring)),
-						)
-						.flatten()
-				});
-
-				let mut active_origin = None;
-				let mut origin_angle = 0.;
-				if overlay_context.visibility_settings.origin() && !tool_data.pivot_gizmo.state.is_pivot_type() {
-					let get_angle = |layer: LayerNodeIdentifier| -> f64 {
-						let quad = Quad::from_box([DVec2::ZERO, DVec2::ONE]);
-						let bounds = document.metadata().transform_to_viewport_with_first_transform_node_if_group(layer, &document.network_interface) * quad;
-						(bounds.top_left() - bounds.top_right()).to_angle()
-					};
-					if tool_data.pivot_gizmo.state.gizmo_type == PivotGizmoType::Average {
-						let mut count = 0_usize;
-
-						let sum: f64 = document
-							.network_interface
-							.selected_nodes()
-							.selected_visible_and_unlocked_layers(&document.network_interface)
-							.map(get_angle)
-							.inspect(|_| count += 1)
-							.sum();
-						if count > 0 {
-							origin_angle = sum / count as f64;
-						}
-					} else if tool_data.pivot_gizmo.state.gizmo_type == PivotGizmoType::Active {
-						origin_angle = document
-							.network_interface
-							.selected_nodes()
-							.selected_visible_and_unlocked_layers(&document.network_interface)
-							.find(|&layer| Some(layer) == tool_data.pivot_gizmo.layer)
-							.iter()
-							.map(|&layer| get_angle(layer))
-							.sum();
-					}
-
-					for layer in document.network_interface.selected_nodes().selected_visible_and_unlocked_layers(&document.network_interface) {
-						let origin = graph_modification_utils::get_viewport_origin(layer, &document.network_interface);
-						if Some(layer) == tool_data.pivot_gizmo.layer {
-							active_origin = Some((layer, origin));
-							continue;
-						}
-						draw_dowel_pin(&mut overlay_context, document, layer, origin, origin_angle, None);
-					}
-				}
-				if let Some((layer, origin)) = active_origin {
-					draw_dowel_pin(&mut overlay_context, document, layer, origin, origin_angle, Some(COLOR_OVERLAY_YELLOW));
-				}
-
-				let has_layers = document.network_interface.selected_nodes().has_selected_nodes();
-				let draw_pivot = tool_data.pivot_gizmo.state.is_pivot() && overlay_context.visibility_settings.pivot() && has_layers;
-				tool_data.pivot_gizmo.pivot.recalculate_pivot(document);
-				let pivot = draw_pivot.then_some(tool_data.pivot_gizmo.pivot.pivot).flatten();
-				if let Some(pivot) = pivot {
-					let offset = tool_data
-						.pivot_gizmo_start
-						.map(|offset| {
-							if tool_data.pivot_gizmo.pivot_disconnected() {
-								tool_data.drag_current - offset
-							} else {
-								Default::default()
-							}
-						})
-						.unwrap_or_default();
-					let shift = tool_data.pivot_gizmo_shift.unwrap_or_default();
-					let position = pivot + offset + shift;
-					follow_selection(&mut overlay_context, document, move |overlay_context, movement| {
-						overlay_context.pivot(movement.transform_point2(position), moved_angle(movement, angle))
-					});
-				}
-
-				// Update compass rose
-				if overlay_context.visibility_settings.compass_rose() {
-					tool_data.compass_rose.refresh_position(document);
-					let compass_center = tool_data.compass_rose.compass_rose_position();
-					if !matches!(self, Self::Dragging { .. }) {
-						tool_data.line_center = compass_center;
-					}
-
-					follow_selection(&mut overlay_context, document, move |overlay_context, movement| {
-						overlay_context.compass_rose(movement.transform_point2(compass_center), moved_angle(movement, angle), show_compass_with_ring);
-					});
-
-					let axis_state = if let SelectToolFsmState::Dragging { axis, .. } = self {
-						Some((axis, false))
-					} else {
-						compass_rose_state.axis_type().and_then(|axis| axis.is_constraint().then_some((axis, true)))
-					};
-
-					if show_compass_with_ring.is_some()
-						&& let Some((axis, hover)) = axis_state
-						&& axis.is_constraint()
-					{
-						let e0 = tool_data
-							.bounding_box_manager
-							.as_ref()
-							.map(|bounding_box_manager| bounding_box_manager.transform * Quad::from_box(bounding_box_manager.bounds))
-							.map_or(DVec2::X, |quad| (quad.top_left() - quad.top_right()).normalize_or(DVec2::X));
-
-						let (direction, color, color_faded) = match axis {
-							Axis::X => (e0, COLOR_OVERLAY_RED, COLOR_OVERLAY_RED_25),
-							Axis::Y => (e0.perp(), COLOR_OVERLAY_GREEN, COLOR_OVERLAY_GREEN_25),
-							_ => unreachable!(),
-						};
-
-						let viewport_diagonal = viewport.size().into_dvec2().length();
-
-						let color = if !hover { color } else { color_faded };
-						let line_center = tool_data.line_center;
-						overlay_context.line(line_center - direction * viewport_diagonal, line_center + direction * viewport_diagonal, Some(color), None);
-					}
-
-					if let Some(angle) = DVec2::X.try_angle_to(mouse_position - tool_data.drag_start)
-						&& axis_state.is_none_or(|(axis, _)| !axis.is_constraint())
-						&& tool_data.axis_align
-					{
-						let snap_resolution = SELECTION_DRAG_ANGLE.to_radians();
-						let snapped_angle = (angle / snap_resolution).round() * snap_resolution;
-
-						// Anchor the guide to the dragged layers' center at the moment the drag began. It's computed live (rather than
-						// snapshotted at drag start) so it stays correct as the layers move and the viewport auto-pans: their current
-						// center minus the drag displacement recovers the start center in the present viewport frame. Sourcing it from
-						// the layers being dragged (not the prior selection's pivot) is what keeps it on the layer actually grabbed.
-						let origin = if matches!(self, Self::Dragging { .. }) {
-							tool_data
-								.dragging_layers_center(document)
-								.map(|center| center - (tool_data.drag_current - tool_data.drag_start))
-								.unwrap_or_else(|| tool_data.pivot_gizmo().position(document))
-						} else {
-							tool_data.pivot_gizmo().position(document)
-						};
-						let viewport_diagonal = viewport.size().into_dvec2().length();
-
-						let edge = DVec2::from_angle(snapped_angle).normalize_or(DVec2::X);
-						let perp = edge.perp();
-
-						let (edge_color, perp_color) = if edge.x.abs() > edge.y.abs() {
-							(COLOR_OVERLAY_RED, COLOR_OVERLAY_GREEN_25)
-						} else {
-							(COLOR_OVERLAY_GREEN, COLOR_OVERLAY_RED_25)
-						};
-						overlay_context.line(origin - edge * viewport_diagonal, origin + edge * viewport_diagonal, Some(edge_color), None);
-						overlay_context.line(origin - perp * viewport_diagonal, origin + perp * viewport_diagonal, Some(perp_color), None);
-					}
-				}
-
-				// Check if the tool is in selection mode
-				if let Self::Drawing { selection_shape, .. } = self {
-					// Get the updated selection box bounds
-					let quad = Quad::from_box([tool_data.drag_start, tool_data.drag_current]);
-
-					let current_selection_mode = match tool_action_data.preferences.get_selection_mode() {
-						SelectionMode::Directional => tool_data.calculate_selection_mode_from_direction(),
-						SelectionMode::Touched => SelectionMode::Touched,
-						SelectionMode::Enclosed => SelectionMode::Enclosed,
-					};
-
-					// Draw outline visualizations on the layers to be selected
-					let mut layers_to_outline = match selection_shape {
-						SelectionShapeType::Box => document.intersect_quad_no_artboards(quad, viewport).collect(),
-						SelectionShapeType::Lasso => tool_data.intersect_lasso_no_artboards(document, viewport),
-					};
-					match current_selection_mode {
-						SelectionMode::Enclosed => layers_to_outline = tool_data.layers_fully_inside(layers_to_outline, selection_shape, quad, document, viewport),
-						SelectionMode::Touched if tool_data.nested_selection_behavior == NestedSelectionBehavior::Deepest => layers_to_outline.retain(|layer| !layer.has_children(document.metadata())),
-						SelectionMode::Touched => {}
-						SelectionMode::Directional => unreachable!(),
-					}
-
-					if overlay_context.visibility_settings.selection_outline() {
-						// Shows the layers that will be selected by the current box/lasso area
-						layer_wireframes(document, layers_to_outline, WIREFRAME_OPACITY, &mut overlay_context);
-					}
-
-					// Update the selection box
-					let fill_color = Some(COLOR_OVERLAY_BLUE_05);
-
-					let polygon = &tool_data.lasso_polygon;
-
-					match (selection_shape, current_selection_mode) {
-						(SelectionShapeType::Box, SelectionMode::Enclosed) => overlay_context.dashed_quad(quad, None, fill_color, Some(4.), Some(4.), Some(0.5)),
-						(SelectionShapeType::Lasso, SelectionMode::Enclosed) => overlay_context.dashed_polygon(polygon, None, fill_color, Some(4.), Some(4.), Some(0.5)),
-						(SelectionShapeType::Box, _) => overlay_context.quad(quad, None, fill_color),
-						(SelectionShapeType::Lasso, _) => overlay_context.polygon(polygon, None, fill_color),
-					}
-				}
-
-				if let Self::Dragging { .. } = self {
-					let quad = Quad::from_box([tool_data.drag_start, tool_data.drag_current]);
-					let document_start = document.metadata().document_to_viewport.inverse().transform_point2(quad.top_left());
-					let document_current = document.metadata().document_to_viewport.inverse().transform_point2(quad.bottom_right());
-
-					overlay_context.translation_box(document_current - document_start, quad, None);
-				}
-
-				self
 			}
-			(_, SelectToolMessage::EditLayer) => {
+			SelectToolMessage::PointerMove { modifier_keys } => {
+				(self.followed_to, self.has_moved) = (input.mouse.position, true);
+				if let Some(press) = &mut self.press {
+					press.moved(modifier_keys, &mut self.auto_panning, context, responses);
+				} else {
+					self.hover(context);
+					responses.add(OverlaysMessage::Draw);
+				}
+				self.update_cursor(responses);
+			}
+			SelectToolMessage::PointerOutsideViewport { modifier_keys } => {
+				if self.press.is_some() {
+					self.auto_panning.shift_viewport(input, context.viewport, responses);
+				} else {
+					self.auto_panning.stop(&panning_messages(modifier_keys), responses);
+				}
+			}
+			SelectToolMessage::DragStop { .. } if self.lacks_last_move(input) => {
+				responses.add(SelectToolMessage::PointerMove { modifier_keys: Default::default() });
+				responses.add(message);
+			}
+			SelectToolMessage::DragStop { remove_from_selection } => {
+				if let Some(press) = self.press.take() {
+					press.released(held(remove_from_selection), context, responses);
+				}
+			}
+			SelectToolMessage::Enter => match self.press.take() {
+				Some(press @ (Press::Area(_) | Press::Layers(_))) => self.press = Some(press),
+				Some(press) => press.released(false, context, responses),
+				None => {
+					// With a text layer alone selected, its text is edited
+					let selected_nodes = context.document.network_interface.selected_nodes();
+					let selected: Vec<_> = selected_nodes.selected_layers(context.document.metadata()).collect();
+					if let [layer] = selected[..] {
+						edit_layer_deepest_manipulation(layer, false, &context.document.network_interface, responses);
+					}
+				}
+			},
+			SelectToolMessage::EditLayer => {
 				responses.add(DeferMessage::AfterGraphRun {
 					messages: vec![SelectToolMessage::EditLayerExec.into()],
 				});
-
-				self
 			}
-			(_, SelectToolMessage::EditLayerExec) => {
-				if let Some(intersect) = document.click(input, viewport) {
-					match tool_data.nested_selection_behavior {
-						NestedSelectionBehavior::Shallowest => edit_layer_shallowest_manipulation(document, intersect, responses),
-						NestedSelectionBehavior::Deepest => edit_layer_deepest_manipulation(intersect, &document.network_interface, responses),
+			SelectToolMessage::EditLayerExec => {
+				let document = &context.document;
+				if let Some(clicked) = document.click(input, context.viewport) {
+					match self.nested_selection_behavior {
+						NestedSelectionBehavior::Shallowest => edit_layer_shallowest_manipulation(document, clicked, responses),
+						NestedSelectionBehavior::Deepest => edit_layer_deepest_manipulation(clicked, true, &document.network_interface, responses),
 					}
 				}
-				self
 			}
-			(
-				SelectToolFsmState::Ready { .. },
-				SelectToolMessage::DragStart {
-					extend_selection,
-					remove_from_selection,
-					select_deepest,
-					lasso_select,
-					..
-				},
-			) => {
-				tool_data.drag_start = input.mouse.position;
-				tool_data.drag_current = input.mouse.position;
-				tool_data.selection_mode = None;
-
-				let mut selected: Vec<_> = document.network_interface.selected_nodes().selected_visible_and_unlocked_layers(&document.network_interface).collect();
-				let intersection_list = document.click_list(input, viewport).collect::<Vec<_>>();
-				let intersection = document.find_deepest(&intersection_list);
-
-				let position = tool_data.pivot_gizmo().position(document);
-				let (resize, rotate, skew) = transforming_transform_cage(document, &mut tool_data.bounding_box_manager, input, responses, &mut tool_data.layers_dragging, Some(position));
-
-				// If the user is dragging the bounding box bounds, go into ResizingBounds mode.
-				// If the user is dragging the rotate trigger, go into RotatingBounds mode.
-				// If the user clicks on a layer that is in their current selection, go into the dragging mode.
-				// If the user clicks on new shape, make that layer their new selection.
-				// Otherwise enter the box select mode
-				let bounds = tool_data
-					.bounding_box_manager
-					.as_ref()
-					.map(|bounding_box_manager| bounding_box_manager.transform * Quad::from_box(bounding_box_manager.bounds));
-
-				let angle = bounds.map_or(0., |quad| (quad.top_left() - quad.top_right()).to_angle());
-				let mouse_position = input.mouse.position;
-				let compass_rose_state = tool_data.compass_rose.compass_rose_state(mouse_position, angle);
-
-				let show_compass = bounds.is_some_and(|quad| quad.all_sides_at_least_width(COMPASS_ROSE_HOVER_RING_DIAMETER) && quad.contains(mouse_position));
-				let can_grab_compass_rose = compass_rose_state.can_grab() && (show_compass || bounds.is_none());
-
-				let state = if let Some(state) = tool_data.state_from_pivot_gizmo(input.mouse.position) {
-					responses.add(DocumentMessage::StartTransaction);
-					tool_data.pivot_before_drag = Some(tool_data.pivot_gizmo.pivot.clone());
-
-					// The pivot snaps to the selected layers too, since they stay put while it moves
-					snap_session.begin_gesture(SnapView::new(document, *document_id, input), Moving::default());
-
-					state
-				}
-				// Dragging one (or two, forming a corner) of the transform cage bounding box edges
-				else if resize {
-					let moving = Moving {
-						layers: tool_data.layers_dragging.clone(),
-						..Default::default()
-					};
-					snap_session.begin_gesture(SnapView::new(document, *document_id, input), moving);
-					SelectToolFsmState::ResizingBounds
-				} else if skew {
-					if let Some(bounds) = &mut tool_data.bounding_box_manager {
-						bounds.begin_skewing(SnapView::new(document, *document_id, input), snap_session, &tool_data.layers_dragging);
-					}
-					SelectToolFsmState::SkewingBounds { skew: Key::Control }
-				}
-				// Dragging the selected layers around to transform them
-				else if can_grab_compass_rose || intersection.is_some_and(|intersection| selected.iter().any(|selected_layer| intersection.starts_with(*selected_layer, document.metadata()))) {
-					responses.add(DocumentMessage::StartTransaction);
-
-					if input.keyboard.key(select_deepest) || tool_data.nested_selection_behavior == NestedSelectionBehavior::Deepest {
-						tool_data.select_single_layer = intersection;
-					} else {
-						tool_data.select_single_layer = intersection.and_then(|intersection| intersection.ancestors(document.metadata()).find(|ancestor| selected.contains(ancestor)));
-					}
-
-					tool_data.layers_dragging = selected;
-					let (axis, using_compass) = {
-						let axis_state = compass_rose_state.axis_type().filter(|_| can_grab_compass_rose);
-						(axis_state.unwrap_or_default(), axis_state.is_some())
-					};
-
-					tool_data.pivot_gizmo_start = Some(tool_data.drag_current);
-
-					SelectToolFsmState::Dragging {
-						axis,
-						using_compass,
-						has_dragged: false,
-						deepest: input.keyboard.key(select_deepest),
-						remove: input.keyboard.key(extend_selection),
-					}
-				}
-				// Dragging near the transform cage bounding box to rotate it
-				else if rotate {
-					if let Some(bounds) = &mut tool_data.bounding_box_manager {
-						bounds.begin_turning(SnapView::new(document, *document_id, input), snap_session, &tool_data.layers_dragging);
-					}
-					SelectToolFsmState::RotatingBounds
-				}
-				// Dragging a selection box
-				else {
-					tool_data.layers_dragging = selected;
-					let extend = input.keyboard.key(extend_selection);
-					if !extend && !input.keyboard.key(remove_from_selection) {
-						responses.add(DocumentMessage::DeselectAllLayers);
-
-						if !tool_data.pivot_gizmo.pivot.pinned {
-							let position = tool_data.pivot_gizmo.pivot.last_non_none_reference_point;
-							responses.add(SelectToolMessage::SetPivot { position });
-						}
-
-						tool_data.layers_dragging.clear();
-					}
-
-					if let Some(intersection) = intersection {
-						tool_data.layer_selected_on_start = Some(intersection);
-						selected = intersection_list;
-
-						match tool_data.nested_selection_behavior {
-							NestedSelectionBehavior::Shallowest if !input.keyboard.key(select_deepest) => drag_shallowest_manipulation(responses, selected, tool_data, document, false, extend),
-							_ => drag_deepest_manipulation(responses, selected, tool_data, document, false),
-						}
-
-						responses.add(DocumentMessage::StartTransaction);
-
-						tool_data.pivot_gizmo_start = Some(tool_data.drag_current);
-
-						SelectToolFsmState::Dragging {
-							axis: Axis::None,
-							using_compass: false,
-							has_dragged: false,
-							deepest: input.keyboard.key(select_deepest),
-							remove: input.keyboard.key(extend_selection),
-						}
-					} else {
-						let selection_shape = if input.keyboard.key(lasso_select) { SelectionShapeType::Lasso } else { SelectionShapeType::Box };
-						SelectToolFsmState::Drawing { selection_shape, has_drawn: false }
-					}
-				};
-				tool_data.non_duplicated_layers = None;
-
-				if matches!(state, SelectToolFsmState::Dragging { .. }) {
-					tool_data.prepare_slide(document, input);
-					tool_data.begin_snapping_gesture(snap_session, SnapView::new(document, *document_id, input), &[]);
-				}
-
-				state
-			}
-			(SelectToolFsmState::DraggingPivot, SelectToolMessage::Abort) => {
-				responses.add(DocumentMessage::AbortTransaction);
-
-				// The pivot lives in the tool rather than the document, so aborting the transaction doesn't put it back
-				if let Some(pivot) = tool_data.pivot_before_drag.take() {
-					let reported = tool_data.pivot_gizmo.pivot.old_pivot_position;
-					tool_data.pivot_gizmo.pivot = pivot;
-
-					let pivot_gizmo = tool_data.pivot_gizmo();
-					responses.add(TransformLayerMessage::SetPivotGizmo { pivot_gizmo });
+			SelectToolMessage::Abort => {
+				if let Some(press) = self.press.take() {
+					press.canceled(context, responses);
+				} else {
 					responses.add(OverlaysMessage::Draw);
 
-					// Only the tool keeps its last reported reference point, which makes the control bar refresh
-					tool_data.pivot_gizmo.pivot.old_pivot_position = reported;
-				}
-
-				let selection = tool_data.nested_selection_behavior;
-				SelectToolFsmState::Ready { selection }
-			}
-			(
-				SelectToolFsmState::Dragging {
-					axis,
-					using_compass,
-					has_dragged,
-					deepest,
-					remove,
-				},
-				SelectToolMessage::PointerMove { modifier_keys },
-			) => {
-				if !has_dragged {
-					// A key pressed without the pointer moving leaves this a click
-					if input.mouse.position == tool_data.drag_start {
-						return self;
-					}
-					responses.add(ToolMessage::UpdateHints);
-				}
-				tool_data.follow_canvas(document);
-
-				// Alt swaps the dragged layers for copies or puts the originals back, and the snapping starts over to suit
-				let duplicate = input.keyboard.key(modifier_keys.duplicate);
-				let swapped = duplicate != tool_data.non_duplicated_layers.is_some();
-				let mut removed_copies = Vec::new();
-				if duplicate && tool_data.non_duplicated_layers.is_none() {
-					tool_data.start_duplicates(document, responses);
-				} else if !duplicate && tool_data.non_duplicated_layers.is_some() {
-					removed_copies = tool_data.layers_dragging.clone();
-					tool_data.stop_duplicates(document, responses);
-				}
-				let pending_copies_rendered =
-					tool_data.slide.as_ref().is_some_and(|slide| slide.copies_pending) && tool_data.layers_dragging.iter().all(|&layer| document.metadata().click_targets(layer).is_some());
-				if swapped || pending_copies_rendered {
-					tool_data.begin_snapping_gesture(snap_session, SnapView::new(document, *document_id, input), &removed_copies);
-				}
-
-				tool_data.axis_align = input.keyboard.key(modifier_keys.axis_align);
-
-				let e0 = tool_data
-					.bounding_box_manager
-					.as_ref()
-					.map(|bounding_box_manager| bounding_box_manager.transform * Quad::from_box(bounding_box_manager.bounds))
-					.map_or(DVec2::X, |quad| (quad.top_left() - quad.top_right()).normalize_or(DVec2::X));
-
-				// Constrain the drag to the selection's local axis (not the world axis) so a rotated object's arrows track the mouse one-to-one
-				let axis_constraint = match axis {
-					Axis::X => Some(e0),
-					Axis::Y => Some(e0.perp()),
-					Axis::None => None,
-				};
-
-				// Shift holds the drag to the nearest axis from where it began, as seen in the viewport
-				let axis_aligned = || {
-					let snap_resolution = SELECTION_DRAG_ANGLE.to_radians();
-					let angle = DVec2::X.try_angle_to(input.mouse.position - tool_data.drag_start)?;
-					Some(DVec2::from_angle((angle / snap_resolution).round() * snap_resolution))
-				};
-				let held_direction = axis_constraint.or_else(|| tool_data.axis_align.then(axis_aligned).flatten());
-
-				// The move that swaps copies in or out slides nothing, as the swap only takes effect once its messages are processed
-				if !swapped {
-					let mouse_delta = tool_data.slide_dragged_layers(snap_session, SnapView::new(document, *document_id, input), held_direction);
-
-					// TODO: Cache the result of `shallowest_unique_layers` to avoid this heavy computation every frame of movement, see https://github.com/GraphiteEditor/Graphite/pull/481
-					for layer in document.network_interface.shallowest_unique_layers(&[]) {
-						responses.add_front(GraphOperationMessage::TransformChange {
-							layer,
-							transform: DAffine2::from_translation(mouse_delta),
-							transform_in: TransformIn::Viewport,
-							skip_rerender: false,
-						});
-					}
-				}
-
-				// Auto-panning
-				let messages = [
-					SelectToolMessage::PointerOutsideViewport { modifier_keys: modifier_keys.clone() }.into(),
-					SelectToolMessage::PointerMove { modifier_keys }.into(),
-				];
-				tool_data.auto_panning.setup_by_mouse_position(input, viewport, &messages, responses);
-
-				SelectToolFsmState::Dragging {
-					axis,
-					using_compass,
-					has_dragged: true,
-					deepest,
-					remove,
+					// Escape with nothing under way puts back to sleep whatever resting the pointer had woken
+					context.snap_session.sleep_all();
 				}
 			}
-			(SelectToolFsmState::ResizingBounds, SelectToolMessage::PointerMove { modifier_keys }) => {
-				if let Some(bounds) = &mut tool_data.bounding_box_manager {
-					resize_bounds(
-						SnapView::new(document, *document_id, input),
-						snap_session,
-						responses,
-						bounds,
-						&mut tool_data.layers_dragging,
-						input.keyboard.key(modifier_keys.center),
-						input.keyboard.key(modifier_keys.axis_align),
-						ToolType::Select,
-					);
-					let messages = [
-						SelectToolMessage::PointerOutsideViewport { modifier_keys: modifier_keys.clone() }.into(),
-						SelectToolMessage::PointerMove { modifier_keys }.into(),
-					];
-					tool_data.auto_panning.setup_by_mouse_position(input, viewport, &messages, responses);
-				}
-				SelectToolFsmState::ResizingBounds
-			}
-			(SelectToolFsmState::SkewingBounds { skew }, SelectToolMessage::PointerMove { .. }) => {
-				if let Some(bounds) = &mut tool_data.bounding_box_manager {
-					skew_bounds(
-						SnapView::new(document, *document_id, input),
-						snap_session,
-						responses,
-						bounds,
-						input.keyboard.key(skew),
-						&mut tool_data.layers_dragging,
-						ToolType::Select,
-					);
-				}
-				SelectToolFsmState::SkewingBounds { skew }
-			}
-			(SelectToolFsmState::RotatingBounds, SelectToolMessage::PointerMove { .. }) => {
-				if let Some(bounds) = &mut tool_data.bounding_box_manager {
-					rotate_bounds(
-						SnapView::new(document, *document_id, input),
-						snap_session,
-						responses,
-						bounds,
-						&mut tool_data.layers_dragging,
-						tool_data.drag_start,
-						input.keyboard.key(Key::Shift),
-						ToolType::Select,
-					);
-				}
-
-				SelectToolFsmState::RotatingBounds
-			}
-			(SelectToolFsmState::DraggingPivot, SelectToolMessage::PointerMove { modifier_keys }) => {
-				let document_to_viewport = document.metadata().document_to_viewport;
-				let pointer = document_to_viewport.inverse().transform_point2(input.mouse.position);
-				let snapped = snap_session.snap_point(SnapView::new(document, *document_id, input), pointer, PointOptions::default());
-
-				tool_data.pivot_gizmo.pivot.set_viewport_position(document_to_viewport.transform_point2(snapped));
-
-				responses.add(NodeGraphMessage::RunDocumentGraph);
-
-				// Auto-panning
-				let messages = [
-					SelectToolMessage::PointerOutsideViewport { modifier_keys: modifier_keys.clone() }.into(),
-					SelectToolMessage::PointerMove { modifier_keys }.into(),
-				];
-				tool_data.auto_panning.setup_by_mouse_position(input, viewport, &messages, responses);
-
-				SelectToolFsmState::DraggingPivot
-			}
-			(SelectToolFsmState::Drawing { selection_shape, has_drawn }, SelectToolMessage::PointerMove { modifier_keys }) => {
-				if !has_drawn {
-					responses.add(ToolMessage::UpdateHints);
-				}
-
-				tool_data.drag_current = input.mouse.position;
+			SelectToolMessage::SetPivot { position } => {
+				context.pivot_gizmo.pivot.choose_reference_point(position);
 				responses.add(OverlaysMessage::Draw);
-
-				if selection_shape == SelectionShapeType::Lasso {
-					if tool_data.lasso_polygon.is_empty() {
-						tool_data.lasso_polygon.push(tool_data.drag_start);
-					}
-					for pointer in input.take_pointer_path() {
-						extend_lasso(&mut tool_data.lasso_polygon, pointer.position);
-					}
-				}
-
-				// Auto-panning
-				let messages = [
-					SelectToolMessage::PointerOutsideViewport { modifier_keys: modifier_keys.clone() }.into(),
-					SelectToolMessage::PointerMove { modifier_keys }.into(),
-				];
-				tool_data.auto_panning.setup_by_mouse_position(input, viewport, &messages, responses);
-
-				SelectToolFsmState::Drawing { selection_shape, has_drawn: true }
 			}
-			(SelectToolFsmState::Ready { .. }, SelectToolMessage::PointerMove { .. }) => {
-				let dragging_bounds = tool_data
-					.bounding_box_manager
-					.as_mut()
-					.and_then(|bounding_box| bounding_box.check_selected_edges(input.mouse.position))
-					.is_some();
-
-				let mut cursor = tool_data
-					.bounding_box_manager
-					.as_ref()
-					.map_or(MouseCursorIcon::Default, |bounds| bounds.get_cursor(input, true, dragging_bounds, Some(tool_data.skew_edge)));
-
-				// Dragging the pivot overrules the other operations
-				if tool_data.state_from_pivot_gizmo(input.mouse.position).is_some() {
-					cursor = MouseCursorIcon::Move;
-				}
-
-				// Generate the hover outline
-				responses.add(OverlaysMessage::Draw);
-
-				if tool_data.cursor != cursor {
-					tool_data.cursor = cursor;
-					responses.add(FrontendMessage::UpdateMouseCursor { cursor });
-				}
-
-				let selection = tool_data.nested_selection_behavior;
-				SelectToolFsmState::Ready { selection }
-			}
-			(
-				SelectToolFsmState::Dragging {
-					axis,
-					using_compass,
-					has_dragged,
-					deepest,
-					remove,
-				},
-				SelectToolMessage::PointerOutsideViewport { .. },
-			) => {
-				// Auto-panning
-				if let Some(shift) = tool_data.auto_panning.shift_viewport(input, viewport, responses) {
-					tool_data.drag_current += shift;
-					tool_data.drag_start += shift;
-				}
-
-				SelectToolFsmState::Dragging {
-					axis,
-					using_compass,
-					has_dragged,
-					deepest,
-					remove,
+			SelectToolMessage::SelectionChanged => {
+				self.note_selection(context.document);
+				if let Some(press) = &mut self.press {
+					press.let_go_of_deselected(context.document);
 				}
 			}
-			(SelectToolFsmState::ResizingBounds | SelectToolFsmState::SkewingBounds { .. }, SelectToolMessage::PointerOutsideViewport { .. }) => {
-				// Auto-panning
-				if let Some(shift) = tool_data.auto_panning.shift_viewport(input, viewport, responses)
-					&& let Some(bounds) = &mut tool_data.bounding_box_manager
-				{
-					bounds.center_of_transformation += shift;
-					bounds.original_bound_transform.translation += shift;
-				}
-
-				self
-			}
-			(SelectToolFsmState::DraggingPivot, SelectToolMessage::PointerOutsideViewport { .. }) => {
-				// Auto-panning
-				let _ = tool_data.auto_panning.shift_viewport(input, viewport, responses);
-
-				self
-			}
-			(SelectToolFsmState::Drawing { .. }, SelectToolMessage::PointerOutsideViewport { .. }) => {
-				// Auto-panning
-				if let Some(shift) = tool_data.auto_panning.shift_viewport(input, viewport, responses) {
-					tool_data.drag_start += shift;
-					tool_data.lasso_polygon.iter_mut().for_each(|point| *point += shift);
-				}
-
-				self
-			}
-			(state, SelectToolMessage::PointerOutsideViewport { modifier_keys }) => {
-				// Auto-panning
-				let messages = [
-					SelectToolMessage::PointerOutsideViewport { modifier_keys: modifier_keys.clone() }.into(),
-					SelectToolMessage::PointerMove { modifier_keys }.into(),
-				];
-				tool_data.auto_panning.stop(&messages, responses);
-
-				state
-			}
-			(SelectToolFsmState::Dragging { has_dragged, remove, deepest, .. }, SelectToolMessage::DragStop { remove_from_selection }) => {
-				// Deselect layer if not snap dragging
-				responses.add(DocumentMessage::EndTransaction);
-				tool_data.axis_align = false;
-				if has_dragged {
-					let verb = if tool_data.non_duplicated_layers.is_some() { "Duplicated" } else { "Moved" };
-					responses.add(name_layer_action(verb, tool_data.layers_dragging.len()));
-				}
-
-				if !has_dragged && input.keyboard.key(remove_from_selection) && tool_data.layer_selected_on_start.is_none() {
-					// When you click on the layer with remove from selection key (shift) pressed, we deselect all nodes that are children.
-					let quad = tool_data.selection_quad();
-					let intersection = document.intersect_quad_no_artboards(quad, viewport);
-
-					if let Some(path) = intersection.last() {
-						let replacement_selected_layers: Vec<_> = document
-							.network_interface
-							.selected_nodes()
-							.selected_layers(document.metadata())
-							.filter(|&layer| !path.starts_with(layer, document.metadata()))
-							.collect();
-
-						tool_data.layers_dragging.clear();
-						tool_data.layers_dragging.extend(replacement_selected_layers.iter());
-
-						responses.add(NodeGraphMessage::SelectedNodesSet {
-							nodes: replacement_selected_layers
-								.iter()
-								.filter_map(|layer| {
-									if *layer != LayerNodeIdentifier::ROOT_PARENT {
-										Some(layer.to_node())
-									} else {
-										log::error!("ROOT_PARENT cannot be part of replacement_selected_layers");
-										None
-									}
-								})
-								.collect(),
-						});
-					}
-				} else if tool_data.select_single_layer.take().is_some() {
-					// Previously, we may have had many layers selected. If the user clicks without dragging, we should just select the one layer that has been clicked.
-					if !has_dragged {
-						let selected = document.click_list(input, viewport).collect::<Vec<_>>();
-						let intersection = document.find_deepest(&selected);
-						if let Some(intersection) = intersection {
-							tool_data.layer_selected_on_start = Some(intersection);
-
-							match tool_data.nested_selection_behavior {
-								NestedSelectionBehavior::Shallowest if remove && !deepest => drag_shallowest_manipulation(responses, selected, tool_data, document, true, true),
-								NestedSelectionBehavior::Deepest if remove => drag_deepest_manipulation(responses, selected, tool_data, document, true),
-								NestedSelectionBehavior::Shallowest if !deepest => drag_shallowest_manipulation(responses, selected, tool_data, document, false, true),
-								_ => {
-									// Narrow multi-selection to just the clicked layer (no-op if it's already the sole selection)
-									let currently_selected = document.network_interface.selected_nodes().selected_layers(document.metadata()).collect::<Vec<_>>();
-									let already_only_selection = currently_selected.as_slice() == [intersection];
-
-									if !already_only_selection {
-										responses.add(DocumentMessage::DeselectAllLayers);
-										tool_data.layers_dragging.clear();
-										drag_deepest_manipulation(responses, selected, tool_data, document, false)
-									}
-								}
-							}
-						}
-					}
-				}
-
-				tool_data.layer_selected_on_start = None;
-				tool_data.select_single_layer = None;
-
-				if let Some(start) = tool_data.pivot_gizmo_start {
-					let offset = if tool_data.pivot_gizmo.pivot_disconnected() {
-						tool_data.drag_current - start
-					} else {
-						Default::default()
-					};
-					if let Some(v) = tool_data.pivot_gizmo.pivot.pivot.as_mut() {
-						*v += offset;
-					}
-				}
-				tool_data.pivot_gizmo_start = None;
-
-				let pivot_gizmo = tool_data.pivot_gizmo();
-				responses.add(TransformLayerMessage::SetPivotGizmo { pivot_gizmo });
-
-				let selection = tool_data.nested_selection_behavior;
-				SelectToolFsmState::Ready { selection }
-			}
-			(
-				SelectToolFsmState::ResizingBounds | SelectToolFsmState::SkewingBounds { .. } | SelectToolFsmState::RotatingBounds | SelectToolFsmState::DraggingPivot,
-				SelectToolMessage::DragStop { .. } | SelectToolMessage::Enter,
-			) => {
-				let drag_too_small = input.mouse.position.distance(tool_data.drag_start) < 10. * f64::EPSILON;
-				let response = if drag_too_small { DocumentMessage::AbortTransaction } else { DocumentMessage::EndTransaction };
-				if !drag_too_small {
-					responses.add(match self {
-						SelectToolFsmState::DraggingPivot => DocumentMessage::NameInteraction { action: "Moved the Pivot".into() },
-						SelectToolFsmState::RotatingBounds => name_layer_action("Rotated", tool_data.layers_dragging.len()),
-						SelectToolFsmState::SkewingBounds { .. } => name_layer_action("Skewed", tool_data.layers_dragging.len()),
-						_ => name_layer_action("Resized", tool_data.layers_dragging.len()),
-					});
-				}
-
-				tool_data.pivot_before_drag = None;
-				let pivot_gizmo = tool_data.pivot_gizmo();
-				responses.add(TransformLayerMessage::SetPivotGizmo { pivot_gizmo });
-
-				responses.add(response);
-
-				tool_data.axis_align = false;
-				responses.add(OverlaysMessage::Draw);
-
-				if !matches!(self, SelectToolFsmState::DraggingPivot)
-					&& let Some(bounds) = &mut tool_data.bounding_box_manager
-				{
-					bounds.original_transforms.clear();
-				}
-
-				let selection = tool_data.nested_selection_behavior;
-				SelectToolFsmState::Ready { selection }
-			}
-			(SelectToolFsmState::Drawing { selection_shape, .. }, SelectToolMessage::DragStop { remove_from_selection }) => {
-				let quad = tool_data.selection_quad();
-
-				let selection_mode = match tool_action_data.preferences.get_selection_mode() {
-					SelectionMode::Directional => tool_data.calculate_selection_mode_from_direction(),
-					selection_mode => selection_mode,
-				};
-
-				let intersection: Vec<LayerNodeIdentifier> = match selection_shape {
-					SelectionShapeType::Box => document.intersect_quad_no_artboards(quad, viewport).collect(),
-					SelectionShapeType::Lasso => tool_data.intersect_lasso_no_artboards(document, viewport),
-				};
-				let new_selected: HashSet<_> = if selection_mode == SelectionMode::Enclosed {
-					tool_data.layers_fully_inside(intersection, selection_shape, quad, document, viewport).into_iter().collect()
-				} else {
-					intersection.into_iter().collect()
-				};
-
-				let current_selected: HashSet<_> = document.network_interface.selected_nodes().selected_layers(document.metadata()).collect();
-				let negative_selection = input.keyboard.key(remove_from_selection);
-				let selection_modified = new_selected != current_selected;
-
-				// Negative selection when both Shift and Ctrl are pressed
-				if negative_selection {
-					let updated_selection = current_selected
-						.into_iter()
-						.filter(|layer| !new_selected.iter().any(|selected| layer.starts_with(*selected, document.metadata())))
-						.collect();
-					tool_data.layers_dragging = updated_selection;
-				} else if selection_modified {
-					match tool_data.nested_selection_behavior {
-						NestedSelectionBehavior::Deepest => {
-							let filtered_selections = filter_nested_selection(document.metadata(), &new_selected);
-							tool_data.layers_dragging.extend(filtered_selections);
-						}
-						NestedSelectionBehavior::Shallowest => {
-							// Find each new_selected's parent node
-							let parent_selected: HashSet<_> = new_selected
-								.into_iter()
-								.map(|layer| layer.ancestors(document.metadata()).filter(not_artboard(document)).last().unwrap_or(layer))
-								.collect();
-							tool_data.layers_dragging.extend(parent_selected.iter().copied());
-						}
-					}
-				}
-
-				if negative_selection || selection_modified {
-					responses.add(NodeGraphMessage::SelectedNodesSet {
-						nodes: tool_data
-							.layers_dragging
-							.iter()
-							.filter_map(|layer| {
-								if *layer != LayerNodeIdentifier::ROOT_PARENT {
-									Some(layer.to_node())
-								} else {
-									log::error!("ROOT_PARENT cannot be part of tool_data.layers_dragging");
-									None
-								}
-							})
-							.collect(),
-					});
-				}
-
-				tool_data.lasso_polygon.clear();
-
-				responses.add(OverlaysMessage::Draw);
-
-				let selection = tool_data.nested_selection_behavior;
-				SelectToolFsmState::Ready { selection }
-			}
-			(SelectToolFsmState::Ready { .. }, SelectToolMessage::Enter) => {
-				let selected_nodes = document.network_interface.selected_nodes();
-				let mut selected_layers = selected_nodes.selected_layers(document.metadata());
-
-				if let Some(layer) = selected_layers.next() {
-					// Check that only one layer is selected
-					if selected_layers.next().is_none() && document.metadata().is_text_layer(layer) {
-						responses.add_front(ToolMessage::ActivateTool { tool_type: ToolType::Text });
-						responses.add(TextToolMessage::EditSelected { double_clicked: false });
-					}
-				}
-
-				let selection = tool_data.nested_selection_behavior;
-				SelectToolFsmState::Ready { selection }
-			}
-			(SelectToolFsmState::Dragging { .. }, SelectToolMessage::Abort) => {
-				responses.add(DocumentMessage::AbortTransaction);
-				tool_data.axis_align = false;
-				tool_data.lasso_polygon.clear();
-				responses.add(OverlaysMessage::Draw);
-
-				let selection = tool_data.nested_selection_behavior;
-				SelectToolFsmState::Ready { selection }
-			}
-			(_, SelectToolMessage::Abort) => {
-				tool_data.layers_dragging.retain(|layer| {
-					if *layer != LayerNodeIdentifier::ROOT_PARENT {
-						document.network_interface.document_network().nodes.contains_key(&layer.to_node())
-					} else {
-						false
-					}
-				});
-
-				if let Some(bounds) = &mut tool_data.bounding_box_manager {
-					bounds.original_transforms.clear();
-				}
-
-				responses.add(DocumentMessage::AbortTransaction);
-				tool_data.lasso_polygon.clear();
-				responses.add(OverlaysMessage::Draw);
-
-				// Escape with nothing under way puts back to sleep whatever resting the pointer had woken
-				if matches!(self, SelectToolFsmState::Ready { .. }) {
-					snap_session.sleep_all();
-				}
-
-				let selection = tool_data.nested_selection_behavior;
-				SelectToolFsmState::Ready { selection }
-			}
-			(_, SelectToolMessage::SetPivot { position }) => {
-				tool_data.pivot_gizmo.pivot.last_non_none_reference_point = position;
-				tool_data.pivot_gizmo.pivot.pinned = false;
-
-				let pos: Option<DVec2> = position.into();
-
-				tool_data.pivot_gizmo.pivot.set_normalized_position(pos.unwrap());
-
-				let pivot_gizmo = tool_data.pivot_gizmo();
-				responses.add(TransformLayerMessage::SetPivotGizmo { pivot_gizmo });
-
-				responses.add(NodeGraphMessage::RunDocumentGraph);
-
-				self
-			}
-			(_, SelectToolMessage::SyncHistory) => {
-				tool_data.sync_history(document);
-
-				self
-			}
-			(_, SelectToolMessage::ShiftSelectedNodes { offset }) => {
-				let offset = document.metadata().document_to_viewport.transform_vector2(offset);
-				if tool_data.pivot_gizmo.pivot_disconnected() {
-					if let Some(v) = tool_data.pivot_gizmo.pivot.pivot.as_mut() {
-						*v += offset;
-					}
-
-					let pivot_gizmo = tool_data.pivot_gizmo();
-					responses.add(TransformLayerMessage::SetPivotGizmo { pivot_gizmo });
-				}
-
-				self
-			}
-			(_, SelectToolMessage::PivotShift { offset, flush }) => {
-				if flush {
-					if let Some(v) = tool_data.pivot_gizmo.pivot.pivot.as_mut() {
-						*v += tool_data.pivot_gizmo_shift.take().unwrap_or_default();
-					}
-					let pivot_gizmo = tool_data.pivot_gizmo();
-					responses.add(TransformLayerMessage::SetPivotGizmo { pivot_gizmo });
-					return self;
-				}
-				if tool_data.pivot_gizmo.pivot_disconnected() {
-					tool_data.pivot_gizmo_shift = offset;
-				}
-
-				self
-			}
-			_ => self,
+			// These are for the control bar
+			SelectToolMessage::WorkingColorChanged | SelectToolMessage::SelectOptions { .. } => {}
 		}
 	}
-
-	fn standard_tool_messages(&self, message: &ToolMessage, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) -> bool {
-		// Check for standard hits or cursor events
-		match message {
-			ToolMessage::UpdateHints => {
-				self.update_hints(document, responses);
-				true
-			}
-			ToolMessage::UpdateCursor => {
-				self.update_cursor(responses);
-				true
-			}
-			_ => false,
-		}
-	}
-
-	fn update_hints(&self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
-		match self {
-			SelectToolFsmState::Ready { selection } => {
-				let hint_data = HintData(vec![
-					HintGroup({
-						let mut hints = vec![HintInfo::mouse(MouseMotion::Lmb, "Select Object"), HintInfo::keys([Key::Shift], "Extend").prepend_plus()];
-						if *selection == NestedSelectionBehavior::Shallowest {
-							hints.extend([HintInfo::keys([Key::Accel], "Deepest").prepend_plus(), HintInfo::mouse(MouseMotion::LmbDouble, "Deepen")]);
-						}
-						hints
-					}),
-					HintGroup(vec![
-						HintInfo::mouse(MouseMotion::LmbDrag, "Select Area"),
-						HintInfo::keys([Key::Shift], "Extend").prepend_plus(),
-						HintInfo::keys([Key::Alt], "Subtract").prepend_plus(),
-						HintInfo::keys([Key::Control], "Lasso").prepend_plus(),
-					]),
-					// TODO: Make all the following hints only appear if there is at least one selected layer
-					HintGroup(vec![HintInfo::mouse(MouseMotion::LmbDrag, "Drag Selected")]),
-					HintGroup(vec![HintInfo::multi_keys([[Key::KeyG], [Key::KeyR], [Key::KeyS]], "Grab/Rotate/Scale Selected")]),
-					HintGroup(vec![
-						HintInfo::arrow_keys("Nudge Selected"),
-						HintInfo::keys([Key::Shift], "10x").prepend_plus(),
-						HintInfo::keys([Key::Alt], "Resize Corner").prepend_plus(),
-						HintInfo::keys([Key::Control], "Other Corner").prepend_plus(),
-					]),
-					HintGroup(vec![
-						HintInfo::keys_and_mouse([Key::Alt], MouseMotion::LmbDrag, "Move Duplicate"),
-						HintInfo::keys([Key::Control, Key::KeyD], "Duplicate").add_mac_keys([Key::Command, Key::KeyD]),
-					]),
-				]);
-				hint_data.send_layout(responses);
-			}
-			SelectToolFsmState::Dragging { axis, using_compass, has_dragged, .. } if *has_dragged => {
-				let mut hint_data = vec![
-					HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
-					HintGroup(vec![
-						HintInfo::keys([Key::Alt], "Move Duplicate"),
-						HintInfo::keys([Key::Control, Key::KeyD], "Place Duplicate").add_mac_keys([Key::Command, Key::KeyD]),
-					]),
-				];
-
-				if !(*using_compass && axis.is_constraint()) {
-					hint_data.push(HintGroup(vec![HintInfo::keys([Key::Shift], "Constrain to Axis")]));
-				};
-				hint_data.push(snapping_hints(document));
-				let hint_data = HintData(hint_data);
-				hint_data.send_layout(responses);
-			}
-			SelectToolFsmState::Drawing { has_drawn, .. } if *has_drawn => {
-				let hint_data = HintData(vec![
-					HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
-					HintGroup(vec![HintInfo::keys([Key::Shift], "Extend"), HintInfo::keys([Key::Alt], "Subtract")]),
-					// TODO: Re-select deselected layers during drag when Shift is pressed, and re-deselect if Shift is released before drag ends.
-					// TODO: (See https://discord.com/channels/731730685944922173/1216976541947531264/1321360311298818048)
-					// HintGroup(vec![HintInfo::keys([Key::Shift], "Extend")])
-				]);
-				hint_data.send_layout(responses);
-			}
-			SelectToolFsmState::Drawing { .. } | SelectToolFsmState::Dragging { .. } => {}
-			SelectToolFsmState::ResizingBounds => {
-				let hint_data = HintData(vec![
-					HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
-					HintGroup(vec![HintInfo::keys([Key::Alt], "From Pivot"), HintInfo::keys([Key::Shift], "Preserve Aspect Ratio")]),
-					snapping_hints(document),
-				]);
-				hint_data.send_layout(responses);
-			}
-			SelectToolFsmState::RotatingBounds => {
-				let hint_data = HintData(vec![
-					HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
-					HintGroup(vec![HintInfo::keys([Key::Shift], "15° Increments")]),
-					snapping_hints(document),
-				]);
-				hint_data.send_layout(responses);
-			}
-			SelectToolFsmState::SkewingBounds { .. } => {
-				let hint_data = HintData(vec![
-					HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
-					HintGroup(vec![HintInfo::keys([Key::Control], "Unlock Slide")]),
-					snapping_hints(document),
-				]);
-				hint_data.send_layout(responses);
-			}
-			SelectToolFsmState::DraggingPivot => {
-				let hint_data = HintData(vec![
-					HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
-					snapping_hints(document),
-				]);
-				hint_data.send_layout(responses);
-			}
-		}
-	}
-
-	fn update_cursor(&self, responses: &mut VecDeque<Message>) {
-		responses.add(FrontendMessage::UpdateMouseCursor { cursor: MouseCursorIcon::Default });
-	}
-}
-
-fn not_artboard(document: &DocumentMessageHandler) -> impl Fn(&LayerNodeIdentifier) -> bool + '_ {
-	|&layer| layer != LayerNodeIdentifier::ROOT_PARENT && !document.network_interface.is_artboard(&layer.to_node(), &[])
-}
-
-fn drag_shallowest_manipulation(responses: &mut VecDeque<Message>, selected: Vec<LayerNodeIdentifier>, tool_data: &mut SelectToolData, document: &DocumentMessageHandler, remove: bool, exists: bool) {
-	if selected.is_empty() {
-		return;
-	}
-
-	let clicked_layer = document.find_deepest(&selected).unwrap_or_else(|| {
-		LayerNodeIdentifier::ROOT_PARENT
-			.children(document.metadata())
-			.next()
-			.expect("ROOT_PARENT should have at least one layer when clicking")
-	});
-
-	let metadata = document.metadata();
-
-	let selected_layers = document.network_interface.selected_nodes().selected_layers(document.metadata()).collect::<Vec<_>>();
-	let final_selection: Option<LayerNodeIdentifier> = (!selected_layers.is_empty() && selected_layers != vec![LayerNodeIdentifier::ROOT_PARENT]).then_some(()).and_then(|_| {
-		let mut relevant_layers = document.network_interface.selected_nodes().selected_layers(document.metadata()).collect::<Vec<_>>();
-		if !relevant_layers.contains(&clicked_layer) {
-			relevant_layers.push(clicked_layer);
-		}
-		clicked_layer
-			.ancestors(metadata)
-			.filter(not_artboard(document))
-			.find(|&ancestor| relevant_layers.iter().all(|layer| *layer == ancestor || ancestor.is_ancestor_of(metadata, layer)))
-			.and_then(|least_common_ancestor| {
-				let common_siblings: Vec<_> = least_common_ancestor.children(metadata).collect();
-				(clicked_layer == least_common_ancestor)
-					.then_some(least_common_ancestor)
-					.or_else(|| common_siblings.iter().find(|&&child| clicked_layer == child || child.is_ancestor_of(metadata, &clicked_layer)).copied())
-			})
-	});
-
-	if final_selection.is_some_and(|layer| selected_layers.iter().any(|selected| layer.is_child_of(metadata, selected))) {
-		if exists && remove && selected_layers.len() == 1 {
-			responses.add(DocumentMessage::DeselectAllLayers);
-			tool_data.layers_dragging.clear();
-		}
-		return;
-	}
-
-	if !exists && !remove {
-		responses.add(DocumentMessage::DeselectAllLayers);
-		tool_data.layers_dragging.clear();
-	}
-
-	let new_selected = final_selection.unwrap_or_else(|| clicked_layer.ancestors(document.metadata()).filter(not_artboard(document)).last().unwrap_or(clicked_layer));
-	// Duplicates cause `SelectedNodesSet` to carry the layer twice, breaking the Data panel's single-selection check in `node_to_inspect`
-	if !tool_data.layers_dragging.contains(&new_selected) {
-		tool_data.layers_dragging.push(new_selected);
-	}
-	tool_data.layers_dragging.retain(|&selected_layer| !selected_layer.is_child_of(metadata, &new_selected));
-	if remove {
-		tool_data.layers_dragging.retain(|&selected_layer| clicked_layer != selected_layer);
-		if selected_layers.contains(&new_selected) {
-			tool_data.layers_dragging.retain(|&selected_layer| new_selected != selected_layer);
-		}
-	}
-
-	responses.add(NodeGraphMessage::SelectedNodesSet {
-		nodes: tool_data
-			.layers_dragging
-			.iter()
-			.filter_map(|layer| {
-				if *layer != LayerNodeIdentifier::ROOT_PARENT {
-					Some(layer.to_node())
-				} else {
-					log::error!("ROOT_PARENT cannot be part of tool_data.layers_dragging");
-					None
-				}
-			})
-			.collect(),
-	});
-}
-
-fn layer_selected_shallowest(clicked_layer: LayerNodeIdentifier, document: &DocumentMessageHandler) -> Option<LayerNodeIdentifier> {
-	let metadata = document.metadata();
-	let selected_layers = document.network_interface.selected_nodes().selected_layers(document.metadata()).collect::<Vec<_>>();
-	let final_selection: Option<LayerNodeIdentifier> = (!selected_layers.is_empty() && selected_layers != vec![LayerNodeIdentifier::ROOT_PARENT]).then_some(()).and_then(|_| {
-		let mut relevant_layers = document.network_interface.selected_nodes().selected_layers(document.metadata()).collect::<Vec<_>>();
-		if !relevant_layers.contains(&clicked_layer) {
-			relevant_layers.push(clicked_layer);
-		}
-		clicked_layer
-			.ancestors(metadata)
-			.filter(not_artboard(document))
-			.find(|&ancestor| relevant_layers.iter().all(|layer| *layer == ancestor || ancestor.is_ancestor_of(metadata, layer)))
-			.and_then(|least_common_ancestor| {
-				let common_siblings: Vec<_> = least_common_ancestor.children(metadata).collect();
-				(clicked_layer == least_common_ancestor)
-					.then_some(least_common_ancestor)
-					.or_else(|| common_siblings.iter().find(|&&child| clicked_layer == child || child.is_ancestor_of(metadata, &clicked_layer)).copied())
-			})
-	});
-
-	if final_selection.is_some_and(|layer| selected_layers.iter().any(|selected| layer.is_child_of(metadata, selected))) {
-		return None;
-	}
-
-	let new_selected = final_selection.unwrap_or_else(|| clicked_layer.ancestors(document.metadata()).filter(not_artboard(document)).last().unwrap_or(clicked_layer));
-	Some(new_selected)
-}
-
-fn drag_deepest_manipulation(responses: &mut VecDeque<Message>, selected: Vec<LayerNodeIdentifier>, tool_data: &mut SelectToolData, document: &DocumentMessageHandler, remove: bool) {
-	let layer = document.find_deepest(&selected).unwrap_or(
-		LayerNodeIdentifier::ROOT_PARENT
-			.children(document.metadata())
-			.next()
-			.expect("ROOT_PARENT should have a layer child when clicking"),
-	);
-
-	if !remove {
-		// Duplicates cause `SelectedNodesSet` to carry the layer twice, breaking the Data panel's single-selection check in `node_to_inspect`
-		if !tool_data.layers_dragging.contains(&layer) {
-			tool_data.layers_dragging.push(layer);
-		}
-	} else {
-		tool_data.layers_dragging.retain(|&selected_layer| layer != selected_layer);
-	}
-	responses.add(NodeGraphMessage::SelectedNodesSet {
-		nodes: tool_data
-			.layers_dragging
-			.iter()
-			.filter_map(|layer| {
-				if *layer != LayerNodeIdentifier::ROOT_PARENT {
-					Some(layer.to_node())
-				} else {
-					log::error!("ROOT_PARENT cannot be part of tool_data.layers_dragging");
-					None
-				}
-			})
-			.collect(),
-	});
-}
-
-/// Called when you double click on the layer of the shallowest layer.
-/// If possible, the direct sibling of an old selected layer is the new selected layer.
-/// Otherwise, the first non-parent ancestor is selected.
-fn edit_layer_shallowest_manipulation(document: &DocumentMessageHandler, layer: LayerNodeIdentifier, responses: &mut VecDeque<Message>) {
-	let Some(new_selected) = layer.ancestors(document.metadata()).filter(not_artboard(document)).find(|ancestor| {
-		ancestor
-			.parent(document.metadata())
-			.is_some_and(|parent| document.network_interface.selected_nodes().selected_layers_contains(parent, document.metadata()))
-	}) else {
-		edit_layer_deepest_manipulation(layer, &document.network_interface, responses);
-		return;
-	};
-
-	if new_selected == LayerNodeIdentifier::ROOT_PARENT {
-		log::error!("new_selected cannot be ROOT_PARENT");
-		return;
-	}
-
-	responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![new_selected.to_node()] });
-}
-
-/// Called when a double click on a layer in deep select mode.
-/// If the layer is text, the text tool is selected.
-fn edit_layer_deepest_manipulation(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface, responses: &mut VecDeque<Message>) {
-	if network_interface.document_metadata().is_text_layer(layer) {
-		responses.add_front(ToolMessage::ActivateTool { tool_type: ToolType::Text });
-		responses.add(TextToolMessage::EditSelected { double_clicked: true });
-	}
-}
-
-pub fn extend_lasso(lasso_polygon: &mut Vec<DVec2>, point: DVec2) {
-	if lasso_polygon.last() == Some(&point) {
-		return;
-	}
-
-	if lasso_polygon.len() < 2 {
-		lasso_polygon.push(point);
-	} else {
-		let last_points = lasso_polygon.last_chunk::<2>().unwrap();
-		let distance = last_points[0].distance_squared(last_points[1]);
-
-		if distance < SELECTION_TOLERANCE.powi(2) {
-			if last_points[0] == point {
-				return;
-			}
-			lasso_polygon.pop();
-		}
-		lasso_polygon.push(point);
-	}
-}
-
-pub fn filter_nested_selection(metadata: &DocumentMetadata, new_selected: &HashSet<LayerNodeIdentifier>) -> HashSet<LayerNodeIdentifier> {
-	// First collect childless layers
-	let mut filtered_selection: HashSet<_> = new_selected.iter().copied().filter(|layer| !layer.has_children(metadata)).collect();
-
-	// Then process parents with all children selected
-	for &layer in new_selected {
-		// Skip if the layer is not a parent
-		if !layer.has_children(metadata) {
-			continue;
-		}
-
-		// If any ancestor is already present in the filtered selection, don't include its child
-		if layer.ancestors(metadata).any(|ancestor| filtered_selection.contains(&ancestor)) {
-			continue;
-		}
-
-		// Skip if any of the children are not selected
-		if !layer.descendants(metadata).all(|descendant| new_selected.contains(&descendant)) {
-			continue;
-		}
-
-		// Remove all descendants of the parent
-		for child in layer.descendants(metadata) {
-			filtered_selection.remove(&child);
-		}
-		// Add the parent
-		filtered_selection.insert(layer);
-	}
-
-	filtered_selection
 }
 
 #[cfg(test)]
 mod test_select_tool {
-	use super::SelectOptionsUpdate;
-	use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
-	use crate::messages::portfolio::document::utility_types::misc::{GridSnapping, GridType};
+	use super::{NestedSelectionBehavior, PivotGizmoType, ReferencePoint, SelectOptionsUpdate, StrokeOptionsUpdate};
+	use crate::messages::frontend::utility_types::MouseCursorIcon;
+	use crate::messages::input_mapper::utility_types::pointer::EditorPointerState;
+	use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
+	use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, OverlaysType, RenderedLayers};
+	use crate::messages::portfolio::document::utility_types::misc::{GridSnapping, GridType, GroupFolderType};
 	use crate::messages::tool::common_functionality::snap_session::{SnapSession, WAKE_DWELL_ON_APPROACH};
 	use crate::test_utils::test_prelude::*;
+	use glam::DAffine2;
 	use snapping::{Awake, Engagement, Highlight, Kind};
 	use std::f64::consts::FRAC_PI_2;
 
@@ -2531,6 +803,82 @@ mod test_select_tool {
 			min.distance(expected_min) < 1e-6 && max.distance(expected_max) < 1e-6,
 			"the layer spans {min} to {max} rather than {expected_min} to {expected_max}"
 		);
+	}
+
+	#[tokio::test]
+	async fn dragging_the_rulers_origin_over_the_cage_keeps_its_cursor() {
+		use crate::messages::portfolio::document::rulers::RulerPart;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(300., 300., 500., 450.).await;
+		editor.select_tool(ToolType::Select).await;
+		editor.move_mouse(5., 5., ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.handle_message(GuideDragMessage::RulerPressed { part: RulerPart::Corner }).await;
+
+		// Over the cage's left edge, then the rectangle
+		for x in [100., 300., 400.] {
+			editor.move_mouse(x, 380., ModifierKeys::empty(), MouseKeys::LEFT).await;
+			let sent = editor.dispatch(SelectToolMessage::Overlays { context: OverlayContext::default() });
+			assert!(!sent.iter().any(|message| matches!(message, FrontendMessage::UpdateMouseCursor { .. })), "at {x}");
+		}
+	}
+
+	#[tokio::test]
+	async fn what_is_under_a_still_pointer_follows_the_layers_and_the_view() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_rectangle(&mut editor, DVec2::splat(100.), DVec2::splat(200.)).await;
+		let under = |editor: &EditorTestUtils, pointer: DVec2| {
+			let document = editor.active_document();
+			document.click_based_on_position(document.metadata().document_to_viewport.inverse().transform_point2(pointer))
+		};
+		let shift = |by: f64| GraphOperationMessage::TransformChange {
+			layer,
+			transform: DAffine2::from_translation(DVec2::new(by, 0.)),
+			transform_in: TransformIn::Viewport,
+			skip_rerender: false,
+		};
+
+		let [inside, beside] = [DVec2::splat(150.), DVec2::new(250., 150.)];
+		assert_eq!(
+			[inside, inside, beside, beside, inside].map(|pointer| under(&editor, pointer)),
+			[Some(layer), Some(layer), None, None, Some(layer)]
+		);
+		assert_eq!(under(&editor, beside), None);
+
+		editor.handle_message(shift(100.)).await;
+		assert_eq!(under(&editor, beside), Some(layer));
+		editor.handle_message(shift(-100.)).await;
+		assert_eq!(under(&editor, beside), None);
+
+		editor.handle_message(NavigationMessage::CanvasPan { delta: DVec2::new(100., 0.) }).await;
+		assert_eq!(under(&editor, beside), Some(layer));
+		editor.handle_message(NodeGraphMessage::ToggleSelectedVisibility).await;
+		assert_eq!(under(&editor, beside), None);
+	}
+
+	#[tokio::test]
+	async fn hovering_a_selected_shape_squashed_flat_does_nothing() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_rectangle(&mut editor, DVec2::splat(100.), DVec2::splat(200.)).await;
+		let (transform, transform_in, skip_rerender) = (DAffine2::from_scale(DVec2::new(1., 0.)), TransformIn::Local, false);
+		editor
+			.handle_message(GraphOperationMessage::TransformChange {
+				layer,
+				transform,
+				transform_in,
+				skip_rerender,
+			})
+			.await;
+		editor.select_tool(ToolType::Select).await;
+		editor.move_mouse(150., 100., ModifierKeys::empty(), MouseKeys::empty()).await;
+
+		let context = OverlayContext::default();
+		editor.handle_message(SelectToolMessage::Overlays { context: context.clone() }).await;
+		context.render(&RenderedLayers::default());
+		assert_eq!(editor.get_selected_layer().await, Some(layer));
 	}
 
 	/// Presses the Select tool at a viewport position, which takes hold of the layer there.
@@ -2697,6 +1045,364 @@ mod test_select_tool {
 
 		assert_bounds(&editor, original, [DVec2::new(300., 300.), DVec2::new(360., 360.)]);
 		assert_bounds(&editor, copy, [DVec2::new(400., 300.), DVec2::new(460., 360.)]);
+	}
+
+	/// Every layer of the document along with where it is in the document.
+	fn layers_in_document(editor: &EditorTestUtils) -> Vec<(LayerNodeIdentifier, [DVec2; 2])> {
+		let metadata = editor.active_document().metadata();
+		metadata.all_layers().map(|layer| (layer, metadata.bounding_box_document(layer).unwrap())).collect()
+	}
+
+	#[tokio::test]
+	async fn a_drag_takes_on_nothing_selected_partway_and_leaves_what_is_deselected_where_it_is() {
+		for held in [ModifierKeys::empty(), ModifierKeys::ALT] {
+			for selects in [0, 1, 2] {
+				let mut editor = EditorTestUtils::create();
+				editor.new_document().await;
+				let (from, to) = (DVec2::new(600., 100.), DVec2::new(660., 160.));
+				let other = draw_rectangle(&mut editor, from, to).await;
+				let dragged = draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(360., 360.)).await;
+
+				// Far enough from everything not to snap
+				let grab = DVec2::new(330., 330.);
+				press_at(&mut editor, grab).await;
+				for offset in [DVec2::new(-90., 137.), DVec2::new(-117., 171.)] {
+					move_to(&mut editor, grab + offset, held).await;
+				}
+				let selection: Message = match selects {
+					0 => DocumentMessage::SelectAllLayers.into(),
+					1 => DocumentMessage::DeselectAllLayers.into(),
+					_ => NodeGraphMessage::SelectedNodesSet { nodes: vec![other.to_node()] }.into(),
+				};
+				editor.handle_message(selection).await;
+				move_to(&mut editor, grab + DVec2::new(-123., 183.), held).await;
+				move_to(&mut editor, grab + DVec2::new(-123., 183.), ModifierKeys::empty()).await;
+				let release = grab + DVec2::new(-143., 193.);
+				move_to(&mut editor, release, ModifierKeys::empty()).await;
+				editor.left_mouseup(release.x, release.y, ModifierKeys::empty()).await;
+
+				// With everything selected, it goes on with just what it had, and any copy is gone once Alt is let go of
+				let copies = usize::from(selects > 0 && !held.is_empty());
+				assert_eq!(layers_in_document(&editor).len(), 2 + copies, "{held:?} {selects}");
+				assert_bounds(&editor, other, [from, to]);
+				let expected = match (selects, copies) {
+					(0, _) => DVec2::new(157., 493.),
+					(_, 0) => DVec2::new(183., 471.),
+					_ => DVec2::new(300., 300.),
+				};
+				assert_bounds(&editor, dragged, [expected, expected + 60.]);
+			}
+		}
+	}
+
+	#[tokio::test]
+	async fn a_drag_of_the_cage_leaves_a_layer_that_is_locked_hidden_or_deselected_partway_as_it_is() {
+		let toggles = [DocumentMessage::ToggleSelectedLocked, DocumentMessage::ToggleSelectedVisibility, DocumentMessage::DeselectAllLayers];
+		for toggle in toggles {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let (from, to) = (DVec2::new(300., 300.), DVec2::new(400., 410.));
+			let layer = draw_rectangle(&mut editor, from, DVec2::new(360., 360.)).await;
+
+			press_cage_at(&mut editor, DVec2::new(360., 360.)).await;
+			move_to(&mut editor, to, ModifierKeys::empty()).await;
+			editor.handle_message(toggle.clone()).await;
+			move_to(&mut editor, DVec2::new(450., 470.), ModifierKeys::empty()).await;
+			editor.left_mouseup(450., 470., ModifierKeys::empty()).await;
+
+			if toggle != DocumentMessage::DeselectAllLayers {
+				editor.handle_message(toggle).await;
+			}
+			assert_bounds(&editor, layer, [from, to]);
+		}
+	}
+
+	/// Puts the selected layer in a group that's squashed flat to a height of 150 px, and selects the layer in it.
+	async fn squash_into_a_group(editor: &mut EditorTestUtils, layer: LayerNodeIdentifier) {
+		let group_folder_type = GroupFolderType::Layer;
+		editor.handle_message(DocumentMessage::GroupSelectedLayers { group_folder_type }).await;
+		let group = layer.parent(editor.active_document().metadata()).unwrap();
+		let squash = GraphOperationMessage::TransformSet {
+			layer: group,
+			transform: DAffine2::from_scale_angle_translation(DVec2::new(1., 0.), 0., DVec2::new(0., 150.)),
+			transform_in: TransformIn::Local,
+			skip_rerender: false,
+		};
+		editor.handle_message(squash).await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+	}
+
+	#[tokio::test]
+	async fn a_layer_in_a_group_squashed_flat_stays_as_it_is_when_dragged_or_stretched_by_an_arrow_key() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_rectangle(&mut editor, DVec2::splat(100.), DVec2::splat(200.)).await;
+		squash_into_a_group(&mut editor, layer).await;
+		let before = bounds(&editor, layer);
+
+		for (grab, pointer) in [(DVec2::new(170., 150.), DVec2::new(190., 230.)), (DVec2::new(203., 150.), DVec2::new(190., 230.))] {
+			drag(&mut editor, grab, pointer, ModifierKeys::empty()).await;
+			assert_bounds(&editor, layer, before);
+		}
+		editor.press(Key::ArrowRight, ModifierKeys::ALT).await;
+		assert_bounds(&editor, layer, before);
+
+		for begin in [TransformLayerMessage::BeginGrab, TransformLayerMessage::BeginRotate, TransformLayerMessage::BeginScale] {
+			editor.move_mouse(170., 150., ModifierKeys::empty(), MouseKeys::empty()).await;
+			editor.handle_message(begin).await;
+			editor.move_mouse(230., 190., ModifierKeys::empty(), MouseKeys::empty()).await;
+			editor.press(Key::Enter, ModifierKeys::empty()).await;
+			assert_bounds(&editor, layer, before);
+		}
+	}
+
+	#[tokio::test]
+	async fn a_rectangle_scaled_flat_can_be_resized_along_with_another() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.active_document_mut().snapping_state.snapping_enabled = false;
+		let other = draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(200., 200.)).await;
+		let flat = draw_rectangle(&mut editor, DVec2::new(140., 120.), DVec2::new(160., 180.)).await;
+		editor.select_tool(ToolType::Select).await;
+		editor.handle_message(TransformLayerMessage::BeginScale).await;
+		editor.handle_message(TransformLayerMessage::ConstrainX).await;
+		editor.handle_message(TransformLayerMessage::TypeDigit { digit: 0 }).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+		assert_bounds(&editor, flat, [DVec2::new(150., 120.), DVec2::new(150., 180.)]);
+
+		// The other is the topmost, which the cage is upright with
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![other.to_node()] }).await;
+		editor.handle_message(DocumentMessage::SelectedLayersRaiseToFront).await;
+		editor.handle_message(DocumentMessage::SelectAllLayers).await;
+		resize(&mut editor, DVec2::new(200., 150.), DVec2::new(300., 150.), ModifierKeys::empty()).await;
+		assert_bounds(&editor, other, [DVec2::new(100., 100.), DVec2::new(300., 200.)]);
+		assert_bounds(&editor, flat, [DVec2::new(200., 120.), DVec2::new(200., 180.)]);
+	}
+
+	#[tokio::test]
+	async fn a_drag_goes_all_the_way_to_where_it_is_let_go() {
+		// An Alt+drag told of by a single move
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.active_document_mut().snapping_state.snapping_enabled = false;
+		let (from, to) = (DVec2::new(100., 100.), DVec2::new(130., 130.));
+		draw_rectangle(&mut editor, from, to).await;
+		let grab = DVec2::new(115., 107.);
+		editor.select_tool(ToolType::Select).await;
+		editor.move_mouse(grab.x, grab.y, ModifierKeys::ALT, MouseKeys::empty()).await;
+		editor.left_mousedown(grab.x, grab.y, ModifierKeys::ALT).await;
+		let travel = DVec2::new(100., 0.);
+		move_to(&mut editor, grab + travel, ModifierKeys::ALT).await;
+		editor.left_mouseup(grab.x + travel.x, grab.y, ModifierKeys::ALT).await;
+		let mut places: Vec<_> = layers_in_document(&editor).into_iter().map(|(_, [min, _])| min.x).collect();
+		places.sort_by(f64::total_cmp);
+		assert_eq!(places.len(), 2);
+		assert!((places[0] - 100.).abs() < 1e-6 && (places[1] - 200.).abs() < 1e-6, "{places:?}");
+
+		// A box and a layer let go past the last move
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		press_at(&mut editor, DVec2::new(20., 20.)).await;
+		move_to(&mut editor, DVec2::new(80., 80.), ModifierKeys::empty()).await;
+		editor.left_mouseup(150., 150., ModifierKeys::empty()).await;
+		let layer = editor.get_selected_layer().await.expect("the box should take in the rectangle");
+		press_at(&mut editor, grab).await;
+		move_to(&mut editor, grab + DVec2::new(0., 20.), ModifierKeys::empty()).await;
+		editor.left_mouseup(grab.x, grab.y + 50., ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, [from + DVec2::new(0., 50.), to + DVec2::new(0., 50.)]);
+	}
+
+	#[tokio::test]
+	async fn a_dragged_pivot_keeps_to_a_layer_nudged_inside_a_scaled_and_turned_group() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.active_document_mut().snapping_state.snapping_enabled = false;
+		let layer = draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(160., 140.)).await;
+		let group_folder_type = GroupFolderType::Layer;
+		editor.handle_message(DocumentMessage::GroupSelectedLayers { group_folder_type }).await;
+		let group = layer.parent(editor.active_document().metadata()).unwrap();
+		let transform = DAffine2::from_scale_angle_translation(DVec2::splat(2.), FRAC_PI_2, DVec2::new(600., 0.));
+		let (transform_in, skip_rerender) = (TransformIn::Local, false);
+		let scale = GraphOperationMessage::TransformSet {
+			layer: group,
+			transform,
+			transform_in,
+			skip_rerender,
+		};
+		editor.handle_message(scale).await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+		turn_on_the_pivot(&mut editor).await;
+		let [min, max] = bounds(&editor, layer);
+		let beside = DVec2::new(600., 250.);
+		drag_pivot(&mut editor, (min + max) / 2., beside).await;
+
+		let nudge = DocumentMessage::NudgeSelectedLayers {
+			delta_x: 7.,
+			delta_y: 0.,
+			resize: Key::Alt,
+			resize_opposite: Key::Control,
+		};
+		editor.handle_message(nudge).await;
+		let nudged = DVec2::new(7., 0.);
+		assert_bounds(&editor, layer, [min + nudged, max + nudged]);
+
+		type_a_quarter_turn(&mut editor).await;
+		assert_bounds(&editor, layer, turned_bounds([min + nudged, max + nudged], beside + nudged, FRAC_PI_2));
+	}
+
+	#[tokio::test]
+	async fn a_drag_of_the_cage_stays_let_go_of_a_layer_selected_again_before_the_pointer_moves_on() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (from, to) = (DVec2::new(300., 300.), DVec2::new(400., 410.));
+		let layer = draw_rectangle(&mut editor, from, DVec2::new(360., 360.)).await;
+		press_cage_at(&mut editor, DVec2::new(360., 360.)).await;
+		move_to(&mut editor, to, ModifierKeys::empty()).await;
+
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+		move_to(&mut editor, DVec2::new(450., 470.), ModifierKeys::empty()).await;
+		editor.left_mouseup(450., 470., ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, [from, to]);
+	}
+
+	#[tokio::test]
+	async fn a_layer_let_go_of_by_the_cage_stays_so_though_the_pointer_goes_back_to_where_it_took_hold() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (from, grab, to) = (DVec2::new(300., 300.), DVec2::new(360., 360.), DVec2::new(400., 410.));
+		let layer = draw_rectangle(&mut editor, from, grab).await;
+		press_cage_at(&mut editor, grab).await;
+		move_to(&mut editor, to, ModifierKeys::empty()).await;
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		move_to(&mut editor, grab, ModifierKeys::empty()).await;
+		editor.left_mouseup(grab.x, grab.y, ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, [from, to]);
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_bounds(&editor, layer, [from, grab]);
+	}
+
+	#[tokio::test]
+	async fn the_control_bar_hints_and_cursor_keep_up_with_overlays_hidden() {
+		use crate::messages::layout::utility_types::layout_widget::LayoutTarget;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(300., 300.)).await;
+		draw_rectangle(&mut editor, DVec2::new(120., 120.), DVec2::new(320., 320.)).await;
+		editor.select_tool(ToolType::Select).await;
+		let (visible, overlays_type) = (false, None);
+		editor.handle_message(DocumentMessage::SetOverlaysVisibility { visible, overlays_type }).await;
+
+		let shows = |editor: &EditorTestUtils, target: LayoutTarget, label: &str| {
+			let layout = editor.editor.dispatcher.message_handlers.layout_message_handler.layout(target);
+			format!("{layout:?}").contains(&format!("\"{label}\""))
+		};
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		assert!(!shows(&editor, LayoutTarget::ToolOptions, "Swap Fill/Stroke Colors"));
+		editor.handle_message(DocumentMessage::SelectAllLayers).await;
+		assert!(shows(&editor, LayoutTarget::ToolOptions, "Swap Fill/Stroke Colors"));
+
+		// Canceled with the pointer over open space, a resize takes its cursor along
+		let edge = DVec2::new(320., 220.);
+		press_cage_at(&mut editor, edge).await;
+		move_to(&mut editor, DVec2::new(420., 220.), ModifierKeys::empty()).await;
+		let sent = editor.handle_message(SelectToolMessage::Abort).await;
+		let tool = &mut editor.editor.dispatcher.message_handlers.tool_message_handler.tool_state.tool_data;
+		assert!(
+			sent.iter()
+				.all(|message| !matches!(message, FrontendMessage::UpdateMouseCursor { cursor } if *cursor != MouseCursorIcon::Default))
+		);
+		assert!(!tool.active_tool().handle_under_pointer());
+	}
+
+	#[tokio::test]
+	async fn a_box_subtracts_the_layers_in_the_groups_it_takes_out() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let inside = draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(150., 150.)).await;
+		let group_folder_type = GroupFolderType::Layer;
+		editor.handle_message(DocumentMessage::GroupSelectedLayers { group_folder_type }).await;
+		let group = inside.parent(editor.active_document().metadata()).unwrap();
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		let kept = draw_rectangle(&mut editor, DVec2::new(400., 400.), DVec2::new(450., 450.)).await;
+		let nodes = [inside, group, kept].map(|layer| layer.to_node()).to_vec();
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes }).await;
+
+		editor.select_tool(ToolType::Select).await;
+		editor.move_mouse(50., 50., ModifierKeys::ALT, MouseKeys::empty()).await;
+		editor.left_mousedown(50., 50., ModifierKeys::ALT).await;
+		move_to(&mut editor, DVec2::new(200., 200.), ModifierKeys::ALT).await;
+		editor.left_mouseup(200., 200., ModifierKeys::ALT).await;
+		assert_eq!(editor.get_selected_layer().await, Some(kept));
+		assert_eq!(editor.active_document().network_interface.selected_nodes().0.len(), 1);
+	}
+
+	#[tokio::test]
+	async fn a_shape_resized_with_shift_right_onto_its_opposite_corner_comes_to_a_point() {
+		use crate::messages::tool::common_functionality::transformation_cage::CageGeometry;
+
+		for (index, lean) in [0., 0., 0., 0.3, 0.7, -1.1].into_iter().enumerate() {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let size = DVec2::new(100., 80.) + index as f64 * DVec2::new(13.7, 9.3);
+			editor.draw_polygon(300., 200., 300. + size.x, 200. + size.y).await;
+			editor.active_document_mut().snapping_state.snapping_enabled = false;
+			let layer = editor.get_selected_layer().await.unwrap();
+			let skew = GraphOperationMessage::TransformChange {
+				layer,
+				transform: DAffine2::from_cols_array(&[1., 0., lean, 1., 0., 0.]),
+				transform_in: TransformIn::Local,
+				skip_rerender: false,
+			};
+			editor.handle_message(skew).await;
+
+			let cage = CageGeometry::around_layers(&[layer], &editor.active_document().network_interface).unwrap();
+			let [top_left, _, bottom_right, _] = cage.quad().0;
+			resize(&mut editor, bottom_right, top_left, ModifierKeys::SHIFT).await;
+			let [min, max] = bounds(&editor, layer);
+			assert!((max - min).max_element() < 1e-3, "leaning by {lean}, it spans {min} to {max}");
+		}
+	}
+
+	#[tokio::test]
+	async fn letting_go_of_alt_puts_everything_in_a_selected_group_back_under_the_pointer_and_leaves_locked_layers_alone() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let locked = draw_rectangle(&mut editor, DVec2::new(500., 100.), DVec2::new(560., 160.)).await;
+		let grouped = draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(360., 360.)).await;
+		editor
+			.handle_message(DocumentMessage::GroupSelectedLayers {
+				group_folder_type: GroupFolderType::Layer,
+			})
+			.await;
+		editor
+			.handle_message(NodeGraphMessage::SetLocked {
+				node_id: locked.to_node(),
+				network_path: Vec::new(),
+				locked: true,
+			})
+			.await;
+
+		let group = grouped.parent(editor.active_document().metadata()).expect("the rectangle should be in a group");
+		let nodes: Vec<_> = [group, grouped, locked].map(|layer| layer.to_node()).to_vec();
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: nodes.clone() }).await;
+
+		// Far enough from everything not to snap
+		let grab = DVec2::new(330., 330.);
+		press_at(&mut editor, grab).await;
+		move_to(&mut editor, grab + DVec2::new(-90., 137.), ModifierKeys::ALT).await;
+		move_to(&mut editor, grab + DVec2::new(-117., 171.), ModifierKeys::ALT).await;
+		move_to(&mut editor, grab + DVec2::new(-117., 171.), ModifierKeys::empty()).await;
+		let release = grab + DVec2::new(-143., 193.);
+		move_to(&mut editor, release, ModifierKeys::empty()).await;
+		editor.left_mouseup(release.x, release.y, ModifierKeys::empty()).await;
+
+		assert_bounds(&editor, grouped, [DVec2::new(157., 493.), DVec2::new(217., 553.)]);
+		assert_bounds(&editor, locked, [DVec2::new(500., 100.), DVec2::new(560., 160.)]);
+
+		let selected: HashSet<_> = editor.active_document().network_interface.selected_nodes().selected_nodes().copied().collect();
+		assert_eq!(selected, nodes.into_iter().collect::<HashSet<_>>());
 	}
 
 	#[tokio::test]
@@ -2887,6 +1593,24 @@ mod test_select_tool {
 		resize(&mut editor, DVec2::new(350., 225.), DVec2::new(367., 231.), ModifierKeys::empty()).await;
 
 		assert_bounds(&editor, layer, [DVec2::new(300., 200.), DVec2::new(370., 250.)]);
+	}
+
+	#[tokio::test]
+	async fn a_level_path_stretched_by_the_end_of_its_flat_cage_to_near_the_edge_of_a_rectangle_lands_on_it() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		draw_rectangle(&mut editor, DVec2::new(500., 250.), DVec2::new(560., 400.)).await;
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		for x in [300., 400.] {
+			editor.click_tool(ToolType::Pen, MouseKeys::LEFT, DVec2::new(x, 300.), ModifierKeys::empty()).await;
+		}
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+		let path = editor.get_selected_layer().await.expect("the drawn path should be selected");
+
+		// The box around the path has no height, so its end stretches only along it, to a few pixels short of the rectangle's left edge
+		resize(&mut editor, DVec2::new(400., 300.), DVec2::new(497., 304.), ModifierKeys::empty()).await;
+
+		assert_bounds(&editor, path, [DVec2::new(300., 300.), DVec2::new(500., 300.)]);
 	}
 
 	#[tokio::test]
@@ -3141,6 +1865,19 @@ mod test_select_tool {
 		assert_bounds(&editor, layer, [DVec2::new(300., 280.), DVec2::new(450., 380.)]);
 	}
 
+	#[tokio::test]
+	async fn with_alt_held_a_skew_goes_about_the_pivot() {
+		// The top edge is slid thirty along, and with nothing else chosen the pivot is in the middle, so the bottom edge goes as far the other way
+		let pointer = TOP_SKEW_HANDLE + DVec2::new(30., 0.);
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(420., 380.)).await;
+		press_cage_at(&mut editor, TOP_SKEW_HANDLE).await;
+		move_to(&mut editor, pointer, ModifierKeys::ALT).await;
+		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::ALT).await;
+		assert_bounds(&editor, layer, [DVec2::new(270., 300.), DVec2::new(450., 380.)]);
+	}
+
 	/// Turns on the pivot that the Select tool turns and scales about, which starts in the middle of the selection.
 	async fn turn_on_the_pivot(editor: &mut EditorTestUtils) {
 		editor.select_tool(ToolType::Select).await;
@@ -3197,6 +1934,27 @@ mod test_select_tool {
 	}
 
 	#[tokio::test]
+	async fn the_pivot_is_taken_hold_of_where_it_was_put_after_a_layer_drag_was_escaped() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (from, to) = (DVec2::new(300., 300.), DVec2::new(420., 380.));
+		let layer = draw_rectangle(&mut editor, from, to).await;
+		turn_on_the_pivot(&mut editor).await;
+
+		press_cage_at(&mut editor, DVec2::new(320., 320.)).await;
+		move_to(&mut editor, DVec2::new(350., 250.), ModifierKeys::empty()).await;
+		editor.press(Key::Escape, ModifierKeys::empty()).await;
+		editor.left_mouseup(350., 250., ModifierKeys::empty()).await;
+
+		// Put down beside the layer, the pivot can be picked up from there and brought to the top left corner, which a turn then goes about
+		let away = DVec2::new(500., 220.);
+		drag_pivot(&mut editor, DVec2::new(360., 340.), away).await;
+		drag_pivot(&mut editor, away, from + DVec2::new(3., -2.)).await;
+		turn_a_quarter_about(&mut editor, from).await;
+		assert_bounds(&editor, layer, turned_bounds([from, to], from, FRAC_PI_2));
+	}
+
+	#[tokio::test]
 	async fn a_typed_turn_after_escaping_a_pivot_drag_and_panning_goes_about_the_restored_pivot() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
@@ -3222,6 +1980,175 @@ mod test_select_tool {
 		editor.handle_message(TransformLayerMessage::ApplyTransformOperation { final_transform: true }).await;
 
 		assert_bounds(&editor, layer, turned_bounds([from + pan, to + pan], middle + pan, FRAC_PI_2));
+	}
+
+	#[tokio::test]
+	async fn the_cursor_stays_as_it_is_while_a_layer_is_turned_with_the_pointer_passing_over_its_cage() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(500., 450.)).await;
+		editor.select_tool(ToolType::Select).await;
+		editor.move_mouse(400., 375., ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.handle_message(SelectToolMessage::Overlays { context: OverlayContext::default() }).await;
+
+		editor.handle_message(TransformLayerMessage::BeginGrab).await;
+		editor.handle_message(TransformLayerMessage::ConstrainX).await;
+		for y in [350., 300., 285., 250.] {
+			editor.move_mouse(430., y, ModifierKeys::empty(), MouseKeys::empty()).await;
+			let sent = editor.handle_message(SelectToolMessage::Overlays { context: OverlayContext::default() }).await;
+			assert!(!sent.iter().any(|message| matches!(message, FrontendMessage::UpdateMouseCursor { .. })), "with the pointer at {y}");
+		}
+	}
+
+	/// Turns the selected layers a quarter turn with the R key, about whatever they pivot about.
+	async fn type_a_quarter_turn(editor: &mut EditorTestUtils) {
+		editor.move_mouse(600., 500., ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.handle_message(TransformLayerMessage::BeginRotate).await;
+		for digit in [9, 0] {
+			editor.handle_message(TransformLayerMessage::TypeDigit { digit }).await;
+		}
+		editor.handle_message(TransformLayerMessage::ApplyTransformOperation { final_transform: true }).await;
+	}
+
+	#[tokio::test]
+	async fn a_typed_turn_goes_about_the_layer_selected_last_however_it_was_selected() {
+		let boxes = [[DVec2::new(300., 300.), DVec2::new(340., 340.)], [DVec2::new(380., 300.), DVec2::new(420., 340.)]];
+		for box_selecting in [false, true] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let first = draw_rectangle(&mut editor, boxes[0][0], boxes[0][1]).await;
+			let second = draw_rectangle(&mut editor, boxes[1][0], boxes[1][1]).await;
+			turn_on_the_pivot(&mut editor).await;
+			editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![first.to_node()] }).await;
+			let options = SelectOptionsUpdate::PivotGizmoType(PivotGizmoType::Active);
+			editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
+
+			// The second layer is added to the selection by dragging a box over it, or as the Layers panel does
+			if box_selecting {
+				editor.drag_tool(ToolType::Select, 370., 290., 430., 350., ModifierKeys::SHIFT).await;
+			} else {
+				let nodes = vec![first.to_node(), second.to_node()];
+				editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes }).await;
+			}
+			assert_eq!(
+				editor.active_document().network_interface.selected_nodes().selected_layers(editor.active_document().metadata()).count(),
+				2
+			);
+
+			type_a_quarter_turn(&mut editor).await;
+			let active_origin = DVec2::new(400., 320.);
+			assert_bounds(&editor, first, turned_bounds(boxes[0], active_origin, FRAC_PI_2));
+			assert_bounds(&editor, second, turned_bounds(boxes[1], active_origin, FRAC_PI_2));
+		}
+	}
+
+	#[tokio::test]
+	async fn a_dragged_pivot_stays_on_the_artwork_as_the_view_is_panned_and_zoomed() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (from, to) = (DVec2::new(300., 300.), DVec2::new(420., 380.));
+		let layer = draw_rectangle(&mut editor, from, to).await;
+		turn_on_the_pivot(&mut editor).await;
+
+		let beside = DVec2::new(500., 220.);
+		drag_pivot(&mut editor, DVec2::new(360., 340.), beside).await;
+		let document_position = editor.active_document().metadata().document_to_viewport.inverse().transform_point2(beside);
+
+		editor.handle_message(NavigationMessage::CanvasPan { delta: DVec2::new(40., -30.) }).await;
+		editor.handle_message(NavigationMessage::CanvasZoomSet { zoom_factor: 2. }).await;
+		editor.handle_message(SelectToolMessage::Overlays { context: OverlayContext::default() }).await;
+
+		let before = bounds(&editor, layer);
+		let pivot = editor.active_document().metadata().document_to_viewport.transform_point2(document_position);
+		assert!(pivot.distance(beside) > 1., "the view should have moved");
+		type_a_quarter_turn(&mut editor).await;
+		assert_bounds(&editor, layer, turned_bounds(before, pivot, FRAC_PI_2));
+	}
+
+	#[tokio::test]
+	async fn a_dragged_pivot_goes_along_with_a_layer_that_is_dragged_grabbed_or_nudged() {
+		for way in ["drag", "grab", "nudge"] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let (from, to) = (DVec2::new(300., 300.), DVec2::new(420., 380.));
+			let layer = draw_rectangle(&mut editor, from, to).await;
+			turn_on_the_pivot(&mut editor).await;
+			let beside = DVec2::new(500., 220.);
+			drag_pivot(&mut editor, DVec2::new(360., 340.), beside).await;
+
+			let (press, release) = (DVec2::new(320., 320.), DVec2::new(357., 371.));
+			if way == "nudge" {
+				// Any tool may be active for this one
+				editor.select_tool(ToolType::Shape).await;
+				editor
+					.handle_message(DocumentMessage::NudgeSelectedLayers {
+						delta_x: 37.,
+						delta_y: 51.,
+						resize: Key::Alt,
+						resize_opposite: Key::Control,
+					})
+					.await;
+				editor.select_tool(ToolType::Select).await;
+			} else if way == "grab" {
+				editor.move_mouse(press.x, press.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+				editor.handle_message(TransformLayerMessage::BeginGrab).await;
+				editor.move_mouse(release.x, release.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+				editor.handle_message(TransformLayerMessage::ApplyTransformOperation { final_transform: true }).await;
+			} else {
+				press_cage_at(&mut editor, press).await;
+				move_to(&mut editor, release, ModifierKeys::empty()).await;
+				editor.left_mouseup(release.x, release.y, ModifierKeys::empty()).await;
+			}
+
+			let moved = bounds(&editor, layer);
+			let pivot = beside + moved[0] - from;
+			assert!(moved[0].distance(from) > 10., "the rectangle should have moved");
+			type_a_quarter_turn(&mut editor).await;
+			assert_bounds(&editor, layer, turned_bounds(moved, pivot, FRAC_PI_2));
+		}
+	}
+
+	#[tokio::test]
+	async fn canceling_a_turn_that_follows_a_grab_puts_a_dragged_pivot_back_along_with_the_layer() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (from, to) = (DVec2::new(300., 300.), DVec2::new(420., 380.));
+		let layer = draw_rectangle(&mut editor, from, to).await;
+		turn_on_the_pivot(&mut editor).await;
+		let beside = DVec2::new(500., 220.);
+		drag_pivot(&mut editor, DVec2::new(360., 340.), beside).await;
+
+		editor.move_mouse(320., 320., ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.handle_message(TransformLayerMessage::BeginGrab).await;
+		editor.move_mouse(357., 371., ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.handle_message(TransformLayerMessage::BeginRotate).await;
+		editor.move_mouse(400., 450., ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.handle_message(TransformLayerMessage::CancelTransformOperation).await;
+		assert_bounds(&editor, layer, [from, to]);
+
+		type_a_quarter_turn(&mut editor).await;
+		assert_bounds(&editor, layer, turned_bounds([from, to], beside, FRAC_PI_2));
+	}
+
+	#[tokio::test]
+	async fn a_pivot_dragged_after_a_turn_stays_there_through_a_switch_of_tools() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (from, to) = (DVec2::new(300., 300.), DVec2::new(420., 380.));
+		let layer = draw_rectangle(&mut editor, from, to).await;
+		turn_on_the_pivot(&mut editor).await;
+
+		editor.move_mouse(320., 320., ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.handle_message(TransformLayerMessage::BeginRotate).await;
+		editor.handle_message(TransformLayerMessage::ApplyTransformOperation { final_transform: true }).await;
+		let beside = DVec2::new(500., 220.);
+		drag_pivot(&mut editor, DVec2::new(360., 340.), beside).await;
+		for tool in [ToolType::Rectangle, ToolType::Select] {
+			editor.select_tool(tool).await;
+		}
+
+		type_a_quarter_turn(&mut editor).await;
+		assert_bounds(&editor, layer, turned_bounds([from, to], beside, FRAC_PI_2));
 	}
 
 	#[tokio::test]
@@ -3515,5 +2442,199 @@ mod test_select_tool {
 		assert!(!snap_session(&editor).caught());
 		hover(&mut editor, DVec2::new(600., 142.)).await;
 		assert_aligned_with(&editor, woken[1], DVec2::new(600., 140.));
+	}
+
+	/// The cursor shown over a viewport position, having come there from where there's nothing.
+	async fn cursor_at(editor: &mut EditorTestUtils, position: DVec2) -> MouseCursorIcon {
+		editor.move_mouse(900., 700., ModifierKeys::empty(), MouseKeys::empty()).await;
+		let pointer_move = InputPreprocessorMessage::PointerMove {
+			editor_mouse_state: EditorPointerState {
+				editor_position: position,
+				..Default::default()
+			},
+			modifier_keys: ModifierKeys::empty(),
+			earlier: Vec::new(),
+		};
+		last_cursor(editor.handle_message(pointer_move).await).unwrap_or(MouseCursorIcon::Default)
+	}
+
+	fn last_cursor(messages: Vec<FrontendMessage>) -> Option<MouseCursorIcon> {
+		let cursors = messages.into_iter().filter_map(|message| match message {
+			FrontendMessage::UpdateMouseCursor { cursor } => Some(cursor),
+			_ => None,
+		});
+		cursors.last()
+	}
+
+	#[tokio::test]
+	async fn shift_clicking_another_layer_after_escaping_a_drag_adds_it_to_the_selection() {
+		for mode in [NestedSelectionBehavior::Shallowest, NestedSelectionBehavior::Deepest] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let dragged = draw_rectangle(&mut editor, DVec2::splat(100.), DVec2::splat(200.)).await;
+			let other = draw_rectangle(&mut editor, DVec2::splat(300.), DVec2::splat(400.)).await;
+			editor.select_tool(ToolType::Select).await;
+			let options = SelectOptionsUpdate::NestedSelectionBehavior(mode);
+			editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
+			let nodes = vec![dragged.to_node()];
+			editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes }).await;
+
+			press_at(&mut editor, DVec2::splat(150.)).await;
+			move_to(&mut editor, DVec2::new(170., 250.), ModifierKeys::empty()).await;
+			editor.press(Key::Escape, ModifierKeys::empty()).await;
+			editor.left_mouseup(170., 250., ModifierKeys::empty()).await;
+
+			editor.click_tool(ToolType::Select, MouseKeys::LEFT, DVec2::splat(350.), ModifierKeys::SHIFT).await;
+			let document = editor.active_document();
+			let selected: HashSet<_> = document.network_interface.selected_nodes().selected_layers(document.metadata()).collect();
+			assert_eq!(selected, HashSet::from([dragged, other]), "{mode:?}");
+		}
+	}
+
+	#[tokio::test]
+	async fn past_the_corner_of_the_cage_a_thick_stroke_is_turned_by_and_beside_its_edges_it_is_moved_by_as_the_cursor_shows() {
+		let corners = [DVec2::splat(300.), DVec2::splat(400.)];
+		let (past_corner, beside_edge) = (DVec2::splat(412.), DVec2::new(350., 415.));
+
+		// The stroke reaches twenty past the path, which the cage is around
+		for (press, turns) in [(past_corner, true), (beside_edge, false)] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let layer = draw_rectangle(&mut editor, corners[0], corners[1]).await;
+			editor.select_tool(ToolType::Select).await;
+			let options = SelectOptionsUpdate::StrokeOption(StrokeOptionsUpdate::LineWeight(40.));
+			editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
+
+			let cursor = cursor_at(&mut editor, press).await;
+			assert_eq!(cursor, if turns { MouseCursorIcon::Rotate } else { MouseCursorIcon::Default });
+
+			let middle = (corners[0] + corners[1]) / 2.;
+			drag(&mut editor, press, turned(press, middle, FRAC_PI_2), ModifierKeys::empty()).await;
+			let [min, max] = bounds(&editor, layer);
+			assert_eq!(((min + max) / 2.).distance(middle) < 1., turns, "{press} left the layer from {min} to {max}");
+		}
+	}
+
+	#[tokio::test]
+	async fn the_cursor_shows_a_skew_at_each_edges_handles_even_with_the_cage_hidden() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(420., 380.)).await;
+		editor.select_tool(ToolType::Select).await;
+		let (visible, overlays_type) = (false, Some(OverlaysType::TransformCage));
+		editor.handle_message(DocumentMessage::SetOverlaysVisibility { visible, overlays_type }).await;
+
+		assert_eq!(cursor_at(&mut editor, TOP_SKEW_HANDLE).await, MouseCursorIcon::EWResize);
+		assert_eq!(cursor_at(&mut editor, DVec2::new(420., 350.5)).await, MouseCursorIcon::NSResize);
+		assert_eq!(cursor_at(&mut editor, DVec2::new(420., 340.)).await, MouseCursorIcon::EWResize);
+	}
+
+	#[tokio::test]
+	async fn what_is_under_a_resting_pointer_keeps_up_with_the_selection_and_a_switch_of_tools() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(420., 380.)).await;
+		editor.select_tool(ToolType::Select).await;
+		let on_edge = DVec2::new(420., 320.);
+		assert_eq!(cursor_at(&mut editor, on_edge).await, MouseCursorIcon::EWResize);
+		let on_handle = |editor: &EditorTestUtils| {
+			let tools = &editor.editor.dispatcher.message_handlers.tool_message_handler.tool_state.tool_data.tools;
+			tools.get(&ToolType::Select).is_some_and(|tool| tool.handle_under_pointer())
+		};
+		assert!(on_handle(&editor));
+
+		// Back from another tool, the cursor is that of the edge again
+		editor.select_tool(ToolType::Path).await;
+		let messages = editor.handle_message(ToolMessage::ActivateTool { tool_type: ToolType::Select }).await;
+		assert_eq!(last_cursor(messages), Some(MouseCursorIcon::EWResize));
+
+		// With nothing selected there's no edge, which leaves a press there to a guide
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		let messages = editor.handle_message(SelectToolMessage::Overlays { context: OverlayContext::default() }).await;
+		assert_eq!(last_cursor(messages), Some(MouseCursorIcon::Default));
+		assert!(!on_handle(&editor));
+	}
+
+	#[tokio::test]
+	async fn a_box_drawn_while_the_canvas_pans_stays_where_it_began_on_the_artwork() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		draw_rectangle(&mut editor, DVec2::new(40., 150.), DVec2::new(80., 190.)).await;
+		let enclosed = draw_rectangle(&mut editor, DVec2::new(150., 150.), DVec2::new(190., 190.)).await;
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+
+		press_at(&mut editor, DVec2::splat(100.)).await;
+		move_to(&mut editor, DVec2::splat(120.), ModifierKeys::empty()).await;
+		let delta = DVec2::new(200., 0.);
+		editor.handle_message(NavigationMessage::CanvasPan { delta }).await;
+		let release = DVec2::splat(210.) + delta;
+		move_to(&mut editor, release, ModifierKeys::empty()).await;
+		editor.left_mouseup(release.x, release.y, ModifierKeys::empty()).await;
+		assert_eq!(editor.get_selected_layer().await, Some(enclosed));
+	}
+
+	#[tokio::test]
+	async fn the_canvas_can_pan_partway_through_a_drag_of_the_cage() {
+		let corners = [DVec2::new(300., 300.), DVec2::new(420., 380.)];
+		let pan = DVec2::new(50., -20.);
+		let middle = (corners[0] + corners[1]) / 2.;
+
+		let past_corner = DVec2::new(434., 394.);
+		let quarter_turn = turned(past_corner, middle, FRAC_PI_2);
+		for (press, release, modifier_keys, expected) in [
+			(DVec2::new(420., 320.), DVec2::new(470., 320.), ModifierKeys::empty(), [corners[0], DVec2::new(470., 380.)]),
+			(TOP_SKEW_HANDLE, TOP_SKEW_HANDLE + DVec2::new(30., 0.), ModifierKeys::empty(), [corners[0], DVec2::new(450., 380.)]),
+			(past_corner, quarter_turn, ModifierKeys::SHIFT, turned_bounds(corners, middle, FRAC_PI_2)),
+		] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let layer = draw_rectangle(&mut editor, corners[0], corners[1]).await;
+
+			press_cage_at(&mut editor, press).await;
+			move_to(&mut editor, press.midpoint(release), modifier_keys).await;
+			editor.handle_message(NavigationMessage::CanvasPan { delta: pan }).await;
+			move_to(&mut editor, release + pan, modifier_keys).await;
+			editor.left_mouseup(release.x + pan.x, release.y + pan.y, modifier_keys).await;
+			assert_bounds(&editor, layer, expected.map(|corner| corner + pan));
+		}
+	}
+
+	#[tokio::test]
+	async fn turned_about_a_pivot_away_from_its_middle_a_rectangle_lands_with_the_middle_on_an_anchor() {
+		// The middle is as far from the top left corner as the bottom right corner is from the middle, so the same turn carries it the same way
+		let anchor = turned(TURNED_MIDDLE, TURNED[0], onto_the_anchor());
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		draw_rectangle(&mut editor, anchor - DVec2::new(10., 0.), anchor + DVec2::new(0., 10.)).await;
+		let layer = draw_rectangle(&mut editor, TURNED[0], TURNED[1]).await;
+		turn_on_the_pivot(&mut editor).await;
+		let position = ReferencePoint::TopLeft;
+		editor.handle_message(SelectToolMessage::SetPivot { position }).await;
+
+		let pointer = turned(TURN_GRIP, TURNED[0], onto_the_anchor() - 2_f64.to_radians());
+		press_cage_at(&mut editor, TURN_GRIP).await;
+		move_to(&mut editor, pointer, ModifierKeys::empty()).await;
+		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, turned_bounds(TURNED, TURNED[0], onto_the_anchor()));
+	}
+
+	#[tokio::test]
+	async fn the_pivot_is_in_the_middle_of_the_cage_with_an_artboard_selected_too() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.drag_tool(ToolType::Artboard, 100., 100., 700., 600., ModifierKeys::empty()).await;
+		let artboard = editor.get_selected_layer().await.expect("the drawn artboard should be selected");
+		let layer = draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(420., 380.)).await;
+		let nodes = vec![artboard.to_node(), layer.to_node()];
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes }).await;
+
+		let pivot = editor
+			.editor
+			.dispatcher
+			.message_handlers
+			.tool_message_handler
+			.pivot_gizmo
+			.position_in_document(editor.active_document());
+		assert!(pivot.abs_diff_eq(DVec2::new(360., 340.), 1e-6), "the pivot is at {pivot}");
 	}
 }

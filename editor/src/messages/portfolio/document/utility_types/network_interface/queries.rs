@@ -1145,6 +1145,18 @@ impl NodeNetworkInterface {
 		})
 	}
 
+	/// The selected layers that can be edited, for a drag to let go of any it holds that no longer are, by being deselected, hidden, or locked partway through it.
+	pub fn selected_editable_layers(&self) -> HashSet<LayerNodeIdentifier> {
+		self.selected_nodes().selected_visible_and_unlocked_layers(self).collect()
+	}
+
+	/// The layers that moving the selection moves: those selected that are visible, unlocked, and not inside another one that's selected.
+	pub fn shallowest_movable_layers(&self) -> Vec<LayerNodeIdentifier> {
+		let selected = self.selected_nodes();
+		let can_move = |&layer: &LayerNodeIdentifier| selected.layer_visible(layer, self) && !selected.layer_locked(layer, self);
+		self.shallowest_unique_layers(&[]).filter(can_move).collect()
+	}
+
 	pub fn shallowest_unique_layers_sorted(&self, network_path: &[NodeId]) -> Vec<LayerNodeIdentifier> {
 		let all_layers_to_group = self.shallowest_unique_layers(network_path).collect::<Vec<_>>();
 		// Ensure nodes are grouped in the correct order

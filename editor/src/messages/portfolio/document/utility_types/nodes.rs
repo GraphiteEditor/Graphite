@@ -143,16 +143,11 @@ impl SelectedNodes {
 		if count == 0 { DVec2::ZERO } else { sum / count as f64 }
 	}
 
-	pub fn selected_visible_and_unlocked_median_points<'a>(&'a self, network_interface: &'a NodeNetworkInterface) -> DVec2 {
-		let (sum, count) = self
-			.selected_visible_and_unlocked_layers(network_interface)
-			.map(|layer| graph_modification_utils::get_viewport_center(layer, network_interface))
-			.fold((glam::DVec2::ZERO, 0), |(sum, count), item| (sum + item, count + 1));
-		if count == 0 { DVec2::ZERO } else { sum / count as f64 }
-	}
-
+	/// The selected layers from the top of the stack down. O(layers * log(selected nodes)).
 	pub fn selected_layers<'a>(&'a self, metadata: &'a DocumentMetadata) -> impl Iterator<Item = LayerNodeIdentifier> + 'a {
-		metadata.all_layers().filter(|layer| self.0.contains(&layer.to_node()))
+		let mut selected = self.0.clone();
+		selected.sort_unstable();
+		metadata.all_layers().filter(move |layer| selected.binary_search(&layer.to_node()).is_ok())
 	}
 
 	pub fn selected_layers_except_artboards<'a>(&'a self, network_interface: &'a NodeNetworkInterface) -> impl Iterator<Item = LayerNodeIdentifier> + 'a {

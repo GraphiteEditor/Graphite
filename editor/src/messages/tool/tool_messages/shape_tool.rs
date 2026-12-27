@@ -3,7 +3,6 @@ use crate::consts::{BOUNDS_SELECT_THRESHOLD, SNAP_POINT_TOLERANCE};
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
-use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
 use crate::messages::tool::common_functionality::color_selector::{
 	DrawingToolState, apply_fill_color_pick, apply_fill_enabled, apply_stroke_color_pick, apply_stroke_enabled, apply_working_colors, has_paintable_selection, reset_colors_on_deactivation,
@@ -25,8 +24,8 @@ use crate::messages::tool::common_functionality::shapes::star_shape::Star;
 use crate::messages::tool::common_functionality::shapes::{Ellipse, Line, Rectangle};
 use crate::messages::tool::common_functionality::snap_session::{Drawn, Moving, PointOptions, SnapSession, SnapView, snapping_hints};
 use crate::messages::tool::common_functionality::stroke_options::{StrokeOptionsUpdate, apply_stroke_option, create_stroke_options_popover_widget};
-use crate::messages::tool::common_functionality::transformation_cage::{BoundingBoxManager, EdgeBool};
-use crate::messages::tool::common_functionality::utility_functions::{closest_point, resize_bounds, rotate_bounds, skew_bounds, transforming_transform_cage};
+use crate::messages::tool::common_functionality::transformation_cage::{CageDrag, CageDragKeys, CageGeometry, CageGrab};
+use crate::messages::tool::common_functionality::utility_functions::closest_point;
 use crate::messages::tool::utility_types::DocumentToolData;
 use graph_craft::document::NodeId;
 use graph_craft::document::value::TaggedValue;
@@ -581,6 +580,9 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Shap
 
 		if matches!(&message, ToolMessage::Shape(ShapeToolMessage::SelectionChanged)) {
 			if !matches!(self.fsm_state, ShapeToolFsmState::Ready(_)) {
+				if let Some(drag) = &mut self.tool_data.cage_drag {
+					drag.let_go_of_deselected(context.document);
+				}
 				return;
 			}
 
@@ -626,14 +628,12 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Shap
 				ShapeToolFsmState::Drawing(_)
 					| ShapeToolFsmState::ResizingBounds
 					| ShapeToolFsmState::RotatingBounds
-					| ShapeToolFsmState::SkewingBounds { .. }
+					| ShapeToolFsmState::SkewingBounds
 					| ShapeToolFsmState::DraggingLineEndpoints
 					| ShapeToolFsmState::ModifyingGizmo
 			);
 			if in_gesture && self.fsm_state != previous_state {
-				if let Some(bounds) = &mut self.tool_data.bounding_box_manager {
-					(bounds.turning, bounds.skewing) = (None, None);
-				}
+				self.tool_data.cage_drag = None;
 				context.snap_session.end_gesture();
 				responses.add(OverlaysMessage::Draw);
 			}
@@ -744,7 +744,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Shap
 			| ShapeToolFsmState::DraggingLineEndpoints
 			| ShapeToolFsmState::RotatingBounds
 			| ShapeToolFsmState::ModifyingGizmo
-			| ShapeToolFsmState::SkewingBounds { .. } => {
+			| ShapeToolFsmState::SkewingBounds => {
 				actions!(ShapeToolMessageDiscriminant;
 					DragStop,
 					Abort,
@@ -794,7 +794,7 @@ impl ToolEditTarget for ShapeTool {
 		match self.fsm_state {
 			ShapeToolFsmState::ModifyingGizmo => EditTarget::FirstApplicable(gizmo_shapes().into()),
 			ShapeToolFsmState::DraggingLineEndpoints => EditTarget::FirstApplicable(endpoint_shapes().into()),
-			ShapeToolFsmState::ResizingBounds | ShapeToolFsmState::RotatingBounds | ShapeToolFsmState::SkewingBounds { .. } => EditTarget::transform(),
+			ShapeToolFsmState::ResizingBounds | ShapeToolFsmState::RotatingBounds | ShapeToolFsmState::SkewingBounds => EditTarget::transform(),
 			// A shape node with a gizmo or endpoints takes the shape-specific edits, while any other layer only has its transform cage
 			ShapeToolFsmState::Ready(_) | ShapeToolFsmState::Drawing(_) => EditTarget::FirstApplicable(gizmo_shapes().into_iter().chain(endpoint_shapes()).chain([EditTarget::transform()]).collect()),
 		}
@@ -835,7 +835,7 @@ pub enum ShapeToolFsmState {
 	// Transform cage
 	ResizingBounds,
 	RotatingBounds,
-	SkewingBounds { skew: Key },
+	SkewingBounds,
 }
 
 impl Default for ShapeToolFsmState {
@@ -859,9 +859,8 @@ pub struct ShapeToolData {
 	pub line_data: LineToolData,
 
 	// Used for by transform cage
-	pub bounding_box_manager: Option<BoundingBoxManager>,
-	layers_dragging: Vec<LayerNodeIdentifier>,
-	skew_edge: EdgeBool,
+	pub cage: Option<CageGeometry>,
+	cage_drag: Option<CageDrag>,
 	cursor: MouseCursorIcon,
 
 	// Current shape which is being drawn
@@ -872,17 +871,9 @@ pub struct ShapeToolData {
 }
 
 impl ShapeToolData {
-	fn transform_cage_mouse_icon(&mut self, input: &InputPreprocessorMessageHandler) -> MouseCursorIcon {
-		let dragging_bounds = self
-			.bounding_box_manager
-			.as_mut()
-			.and_then(|bounding_box| bounding_box.check_selected_edges(input.mouse.position))
-			.is_some();
-
-		self.bounding_box_manager.as_ref().map_or(MouseCursorIcon::Crosshair, |bounds| {
-			let cursor_icon = bounds.get_cursor(input, true, dragging_bounds, Some(self.skew_edge));
-			if cursor_icon == MouseCursorIcon::Default { MouseCursorIcon::Crosshair } else { cursor_icon }
-		})
+	fn transform_cage_mouse_icon(&self, input: &InputPreprocessorMessageHandler) -> MouseCursorIcon {
+		let grabbed = self.cage.and_then(|cage| Some((cage, cage.grab_at(input.mouse.position)?)));
+		grabbed.map_or(MouseCursorIcon::Crosshair, |(cage, grab)| cage.cursor(grab))
 	}
 
 	fn shape_tool_modifier_keys() -> [Key; 3] {
@@ -960,7 +951,7 @@ impl Fsm for ShapeToolFsmState {
 					responses.add(FrontendMessage::UpdateMouseCursor { cursor });
 				}
 
-				let modifying_transform_cage = matches!(self, ShapeToolFsmState::ResizingBounds | ShapeToolFsmState::RotatingBounds | ShapeToolFsmState::SkewingBounds { .. });
+				let modifying_transform_cage = matches!(self, ShapeToolFsmState::ResizingBounds | ShapeToolFsmState::RotatingBounds | ShapeToolFsmState::SkewingBounds);
 				let hovering_over_gizmo = tool_data.gizmo_manager.hovering_over_gizmo();
 
 				let hovering_over_endpoint = tool_data.hovering_over_line_endpoint(document, input);
@@ -979,7 +970,7 @@ impl Fsm for ShapeToolFsmState {
 
 					if all_selected_layers_line_or_arrow {
 						// Lines, arrows, and an empty selection have no cage, so an earlier selection's cage mustn't stay behind to catch presses
-						tool_data.bounding_box_manager = None;
+						tool_data.cage = None;
 
 						let cursor = if hovering_over_endpoint { MouseCursorIcon::Default } else { MouseCursorIcon::Crosshair };
 						tool_data.cursor = cursor;
@@ -991,26 +982,11 @@ impl Fsm for ShapeToolFsmState {
 						transform_cage_overlays(document, tool_data, &mut overlay_context);
 					}
 
-					let dragging_bounds = tool_data
-						.bounding_box_manager
-						.as_mut()
-						.and_then(|bounding_box| bounding_box.check_selected_edges(input.mouse.position))
-						.is_some();
-
-					if let Some(bounds) = tool_data.bounding_box_manager.as_mut() {
-						let edges = bounds.check_selected_edges(input.mouse.position);
-						let is_skewing = matches!(self, ShapeToolFsmState::SkewingBounds { .. });
-						let is_near_square = edges.is_some_and(|hover_edge| bounds.over_extended_edge_midpoint(input.mouse.position, hover_edge));
-						if is_skewing || (dragging_bounds && is_near_square && !hovering_over_gizmo) {
-							bounds.render_skew_gizmos(&mut overlay_context, tool_data.skew_edge);
-						}
-						if dragging_bounds
-							&& !is_skewing
-							&& !hovering_over_gizmo
-							&& let Some(edges) = edges
-						{
-							tool_data.skew_edge = bounds.get_closest_edge(edges, input.mouse.position);
-						}
+					if !hovering_over_gizmo
+						&& let Some(cage) = &tool_data.cage
+						&& let Some(edge) = cage.edge_with_skew_handles(input.mouse.position)
+					{
+						cage.render_skew_gizmos(&mut overlay_context, edge);
 					}
 
 					let cursor = tool_data
@@ -1160,53 +1136,41 @@ impl Fsm for ShapeToolFsmState {
 
 				// The overlay pass that clears it may not have run since the selection changed
 				if all_selected_layers_line_or_arrow {
-					tool_data.bounding_box_manager = None;
+					tool_data.cage = None;
 				}
 
-				let (resize, rotate, skew) = transforming_transform_cage(document, &mut tool_data.bounding_box_manager, input, responses, &mut tool_data.layers_dragging, None);
+				// If pressed on the transform cage, drag it to transform the selected layers about the average of their origins
+				if !input.keyboard.key(Key::Control)
+					&& let Some(cage) = tool_data.cage
+					&& let Some(grab) = cage.grab_at(input.mouse.position)
+				{
+					responses.add(DocumentMessage::StartTransaction);
 
-				if !input.keyboard.key(Key::Control) {
-					// Helper function to update cursor and send pointer move message
-					let update_cursor_and_pointer = |tool_data: &mut ShapeToolData, responses: &mut VecDeque<Message>| {
-						let cursor = tool_data.transform_cage_mouse_icon(input);
-						tool_data.cursor = cursor;
-						responses.add(FrontendMessage::UpdateMouseCursor { cursor });
-						responses.add(ShapeToolMessage::PointerMove {
-							modifier: ShapeToolData::shape_tool_modifier_keys(),
-						});
+					let network_interface = &document.network_interface;
+					let selected_nodes = network_interface.selected_nodes();
+					let selected: Vec<_> = selected_nodes.selected_visible_and_unlocked_layers(network_interface).collect();
+					let center = selected_nodes.selected_visible_and_unlocked_layers_mean_average_origin(network_interface);
+					let center = document.metadata().rendered_document_to_viewport.inverse().transform_point2(center);
+
+					let view = SnapView::new(document, *document_id, input);
+					tool_data.data.drag_start = input.mouse.position;
+					let drag = CageDrag::begin(grab, &cage, &selected, center, view, snap_session);
+					responses.add(drag.name_action());
+					tool_data.cage_drag = Some(drag);
+
+					let cursor = cage.cursor(grab);
+					tool_data.cursor = cursor;
+					responses.add(FrontendMessage::UpdateMouseCursor { cursor });
+					responses.add(ShapeToolMessage::PointerMove {
+						modifier: ShapeToolData::shape_tool_modifier_keys(),
+					});
+
+					return match grab {
+						CageGrab::Resize(_) => ShapeToolFsmState::ResizingBounds,
+						CageGrab::Turn => ShapeToolFsmState::RotatingBounds,
+						CageGrab::Skew(_) => ShapeToolFsmState::SkewingBounds,
 					};
-
-					match (resize, rotate, skew) {
-						(true, false, false) => {
-							let moving = Moving {
-								layers: tool_data.layers_dragging.clone(),
-								..Default::default()
-							};
-							snap_session.begin_gesture(SnapView::new(document, *document_id, input), moving);
-							update_cursor_and_pointer(tool_data, responses);
-
-							return ShapeToolFsmState::ResizingBounds;
-						}
-						(false, true, false) => {
-							tool_data.data.drag_start = input.mouse.position;
-							if let Some(bounds) = &mut tool_data.bounding_box_manager {
-								bounds.begin_turning(SnapView::new(document, *document_id, input), snap_session, &tool_data.layers_dragging);
-							}
-							update_cursor_and_pointer(tool_data, responses);
-
-							return ShapeToolFsmState::RotatingBounds;
-						}
-						(false, false, true) => {
-							if let Some(bounds) = &mut tool_data.bounding_box_manager {
-								bounds.begin_skewing(SnapView::new(document, *document_id, input), snap_session, &tool_data.layers_dragging);
-							}
-							update_cursor_and_pointer(tool_data, responses);
-
-							return ShapeToolFsmState::SkewingBounds { skew: Key::Control };
-						}
-						_ => {}
-					}
-				};
+				}
 
 				// The shape starts on whatever the pointer was shown snapping to before the press
 				let parent = document.new_layer_bounding_artboard(input, viewport);
@@ -1339,69 +1303,23 @@ impl Fsm for ShapeToolFsmState {
 
 				ShapeToolFsmState::ModifyingGizmo
 			}
-			(ShapeToolFsmState::ResizingBounds, ShapeToolMessage::PointerMove { modifier }) => {
-				if let Some(bounds) = &mut tool_data.bounding_box_manager {
+			(ShapeToolFsmState::ResizingBounds | ShapeToolFsmState::RotatingBounds | ShapeToolFsmState::SkewingBounds, ShapeToolMessage::PointerMove { modifier }) => {
+				if let Some(drag) = &mut tool_data.cage_drag {
+					let [about_center, constrain, free_skew] = modifier.map(|key| input.keyboard.key(key));
+					let keys = CageDragKeys { about_center, constrain, free_skew };
+					drag.moved(keys, SnapView::new(document, *document_id, input), snap_session, responses);
+				}
+
+				if self == ShapeToolFsmState::ResizingBounds {
 					let messages = [ShapeToolMessage::PointerOutsideViewport { modifier }.into(), ShapeToolMessage::PointerMove { modifier }.into()];
-					resize_bounds(
-						SnapView::new(document, *document_id, input),
-						snap_session,
-						responses,
-						bounds,
-						&mut tool_data.layers_dragging,
-						input.keyboard.key(modifier[0]),
-						input.keyboard.key(modifier[1]),
-						ToolType::Shape,
-					);
 					tool_data.auto_panning.setup_by_mouse_position(input, viewport, &messages, responses);
 				}
 
 				responses.add(OverlaysMessage::Draw);
-				ShapeToolFsmState::ResizingBounds
+				self
 			}
-			(ShapeToolFsmState::RotatingBounds, ShapeToolMessage::PointerMove { modifier }) => {
-				if let Some(bounds) = &mut tool_data.bounding_box_manager {
-					rotate_bounds(
-						SnapView::new(document, *document_id, input),
-						snap_session,
-						responses,
-						bounds,
-						&mut tool_data.layers_dragging,
-						tool_data.data.drag_start,
-						input.keyboard.key(modifier[1]),
-						ToolType::Shape,
-					);
-				}
-
-				ShapeToolFsmState::RotatingBounds
-			}
-			(ShapeToolFsmState::SkewingBounds { skew }, ShapeToolMessage::PointerMove { .. }) => {
-				if let Some(bounds) = &mut tool_data.bounding_box_manager {
-					skew_bounds(
-						SnapView::new(document, *document_id, input),
-						snap_session,
-						responses,
-						bounds,
-						input.keyboard.key(skew),
-						&mut tool_data.layers_dragging,
-						ToolType::Shape,
-					);
-				}
-
-				ShapeToolFsmState::SkewingBounds { skew }
-			}
-
 			(_, ShapeToolMessage::PointerMove { .. }) => {
-				let dragging_bounds = tool_data
-					.bounding_box_manager
-					.as_mut()
-					.and_then(|bounding_box| bounding_box.check_selected_edges(input.mouse.position))
-					.is_some();
-
-				let cursor = tool_data.bounding_box_manager.as_ref().map_or(MouseCursorIcon::Crosshair, |bounds| {
-					let cursor = bounds.get_cursor(input, true, dragging_bounds, Some(tool_data.skew_edge));
-					if cursor == MouseCursorIcon::Default { MouseCursorIcon::Crosshair } else { cursor }
-				});
-
+				let cursor = tool_data.transform_cage_mouse_icon(input);
 				if tool_data.cursor != cursor {
 					tool_data.cursor = cursor;
 					responses.add(FrontendMessage::UpdateMouseCursor { cursor });
@@ -1410,8 +1328,8 @@ impl Fsm for ShapeToolFsmState {
 				// Shows where a press would start a shape, unless the press would do something else instead.
 				// Accel makes a press pass over a gizmo, and Control over the transform cage and a selected line's ends, as in `DragStart`.
 				let press_drags_gizmo = !input.keyboard.key(Key::Accel) && tool_data.gizmo_manager.hovering_over_gizmo();
-				let rotating_bounds = tool_data.bounding_box_manager.as_ref().is_some_and(|bounds| bounds.check_rotate(input.mouse.position));
-				let press_edits_selection = !input.keyboard.key(Key::Control) && (dragging_bounds || rotating_bounds || tool_data.hovering_over_line_endpoint(document, input));
+				let over_cage = tool_data.cage.is_some_and(|cage| cage.grab_at(input.mouse.position).is_some());
+				let press_edits_selection = !input.keyboard.key(Key::Control) && (over_cage || tool_data.hovering_over_line_endpoint(document, input));
 				if press_drags_gizmo || press_edits_selection {
 					snap_session.forget();
 				} else {
@@ -1422,14 +1340,9 @@ impl Fsm for ShapeToolFsmState {
 				responses.add(OverlaysMessage::Draw);
 				self
 			}
-			(ShapeToolFsmState::ResizingBounds | ShapeToolFsmState::SkewingBounds { .. }, ShapeToolMessage::PointerOutsideViewport { .. }) => {
+			(ShapeToolFsmState::ResizingBounds | ShapeToolFsmState::SkewingBounds, ShapeToolMessage::PointerOutsideViewport { .. }) => {
 				// Auto-panning
-				if let Some(shift) = tool_data.auto_panning.shift_viewport(input, viewport, responses)
-					&& let Some(bounds) = &mut tool_data.bounding_box_manager
-				{
-					bounds.center_of_transformation += shift;
-					bounds.original_bound_transform.translation += shift;
-				}
+				let _ = tool_data.auto_panning.shift_viewport(input, viewport, responses);
 
 				self
 			}
@@ -1449,7 +1362,7 @@ impl Fsm for ShapeToolFsmState {
 				| ShapeToolFsmState::DraggingLineEndpoints
 				| ShapeToolFsmState::ResizingBounds
 				| ShapeToolFsmState::RotatingBounds
-				| ShapeToolFsmState::SkewingBounds { .. }
+				| ShapeToolFsmState::SkewingBounds
 				| ShapeToolFsmState::ModifyingGizmo,
 				ShapeToolMessage::DragStop,
 			) => {
@@ -1459,10 +1372,6 @@ impl Fsm for ShapeToolFsmState {
 				responses.add(OverlaysMessage::Draw);
 
 				tool_data.gizmo_manager.handle_cleanup();
-
-				if let Some(bounds) = &mut tool_data.bounding_box_manager {
-					bounds.original_transforms.clear();
-				}
 
 				tool_data.line_data.dragging_endpoint = None;
 				tool_data.line_data.editing_layer = None;
@@ -1476,7 +1385,7 @@ impl Fsm for ShapeToolFsmState {
 				| ShapeToolFsmState::DraggingLineEndpoints
 				| ShapeToolFsmState::ResizingBounds
 				| ShapeToolFsmState::RotatingBounds
-				| ShapeToolFsmState::SkewingBounds { .. }
+				| ShapeToolFsmState::SkewingBounds
 				| ShapeToolFsmState::ModifyingGizmo,
 				ShapeToolMessage::Abort,
 			) => {
@@ -1521,10 +1430,6 @@ fn cancel_drag(tool_data: &mut ShapeToolData, snap_session: &mut SnapSession, re
 	tool_data.line_data.editing_layer = None;
 
 	tool_data.gizmo_manager.handle_cleanup();
-
-	if let Some(bounds) = &mut tool_data.bounding_box_manager {
-		bounds.original_transforms.clear();
-	}
 
 	tool_data.cursor = MouseCursorIcon::Crosshair;
 	responses.add(FrontendMessage::UpdateMouseCursor { cursor: MouseCursorIcon::Crosshair });
@@ -1671,7 +1576,7 @@ fn update_dynamic_hints(state: &ShapeToolFsmState, document: &DocumentMessageHan
 			HintGroup(vec![HintInfo::keys([Key::Shift], "15° Increments")]),
 			snapping_hints(document),
 		]),
-		ShapeToolFsmState::SkewingBounds { .. } => HintData(vec![
+		ShapeToolFsmState::SkewingBounds => HintData(vec![
 			HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
 			HintGroup(vec![HintInfo::keys([Key::Control], "Unlock Slide")]),
 			snapping_hints(document),
