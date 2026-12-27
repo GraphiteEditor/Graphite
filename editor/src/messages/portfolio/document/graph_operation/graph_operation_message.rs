@@ -206,7 +206,6 @@ pub enum GraphOperationMessage {
 		dimensions: DVec2,
 	},
 	RemoveArtboards,
-	RemoveArtboardsNoTransaction,
 	NewSvg {
 		id: NodeId,
 		svg: String,
