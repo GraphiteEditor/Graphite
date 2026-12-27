@@ -16,7 +16,7 @@ use crate::components::floating_menus::color_picker;
 use crate::components::floating_menus::menu_list::MenuSearch;
 use crate::components::layout::flex::{self, FlexItem};
 use crate::components::layout::place;
-use crate::stores::color_picker::ColorPickerEvent;
+use crate::stores::color_picker::{ColorPickerEvent, EYEDROPPER_CONFIRMATION_TIMEOUT};
 use crate::utility_functions::drag_out;
 use egui::{Id, Rect, Sense, Ui, pos2, vec2};
 use graphite_editor::messages::layout::utility_types::layout_widget::{LayoutTarget, Widget, WidgetId, WidgetInstance};
@@ -329,7 +329,13 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 				let value = serde_json::to_value(&update).unwrap_or(Value::Null);
 				match update {
 					ColorPresetsInputUpdate::Preset(_) => widget.commit_and_update(cx, value, true),
-					ColorPresetsInputUpdate::ToggleEyedropper => widget.update(cx, value, true),
+					ColorPresetsInputUpdate::ToggleEyedropper => {
+						if !cx.stores.color_picker.eyedropper_active {
+							cx.stores.color_picker.eyedropper_clicked_at = Some(ui.input(|input| input.time));
+							ui.ctx().request_repaint_after_secs(EYEDROPPER_CONFIRMATION_TIMEOUT);
+						}
+						widget.update(cx, value, true);
+					}
 				}
 			}
 		}

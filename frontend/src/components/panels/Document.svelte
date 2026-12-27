@@ -637,7 +637,7 @@
 						/>
 					</LayoutCol>
 				{/if}
-				<LayoutCol class="viewport-container-inner-2" styles={{ cursor: canvasCursor }} data-viewport-container>
+				<LayoutCol class="viewport-container-inner-2" classes={{ "magnifier-shown": cursorEyedropper }} styles={{ cursor: canvasCursor }} data-viewport-container>
 					{#if cursorEyedropper}
 						<EyedropperPreview
 							colorChoice={cursorEyedropperPreviewColorChoice}

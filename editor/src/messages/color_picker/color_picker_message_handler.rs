@@ -297,8 +297,8 @@ impl MessageHandler<ColorPickerMessage, ColorPickerMessageContext<'_>> for Color
 				} else if eyedropper.preview.is_previewing() {
 					let pointer = eyedropper.preview.pointer_in_viewport(viewport);
 					let image = EyedropperPreviewImage { data: data.into(), width, height };
-					let current_color = self.current_color().unwrap_or(Color::TRANSPARENT);
-					show_cursor_preview(responses, image, color, pointer, [current_color; 2]);
+					let new_and_old = [self.current_color(), self.old_color()].map(|color| color.unwrap_or(Color::TRANSPARENT));
+					show_cursor_preview(responses, image, color, pointer, new_and_old);
 				}
 			}
 			ColorPickerMessage::SwapNewWithOld => {

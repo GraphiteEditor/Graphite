@@ -63,9 +63,25 @@ const CLIP: Drawing = Drawing {
 	fallback: CursorIcon::Alias,
 };
 
+/// An eyedropper crossed out in red, shown away from the canvas while it's the only place to sample a color from. Matches the one in `ColorPicker.svelte`.
+const EYEDROPPER_ELSEWHERE: Drawing = Drawing {
+	name: "eyedropper-elsewhere",
+	markup: r#"<g transform="translate(1 1)"><path d="M19.78,7.76l2.49-2.49c0.96-0.96,0.98-2.52,0.04-3.5l0,0c-0.97-1.01-2.58-1.03-3.57-0.04l-2.49,2.49l-1.06-1.06c-0.39-0.39-1.02-0.39-1.41,0l-1.46,1.46l7.07,7.07l1.46-1.46c0.39-0.39,0.39-1.02,0-1.41L19.78,7.76zM15.63,9.93L5.9,19.65c-0.12,0.08-0.59,0.15-0.9,0.2c-0.32,0.05-0.68,0.1-1.05,0.2c0.09-0.38,0.15-0.73,0.2-1.05c0.05-0.31,0.12-0.78,0.18-0.88l9.74-9.74l-0.99-0.99c0,0-8.88,8.88-9.74,9.74c-0.86,0.86-0.24,2.89-1.66,4.31l0.88,0.88c1.41-1.41,3.45-0.8,4.31-1.66s9.74-9.74,9.74-9.74L15.63,9.93zM15.63 9.93L14.07 8.38L4.33 18.12L3.95 20.05L5.9 19.65Z" fill="black" stroke="black" stroke-width="2" stroke-linejoin="round" /><path d="M15.63 9.93L14.07 8.38L4.33 18.12L3.95 20.05L5.9 19.65Z" fill="red" /><path d="M19.78,7.76l2.49-2.49c0.96-0.96,0.98-2.52,0.04-3.5l0,0c-0.97-1.01-2.58-1.03-3.57-0.04l-2.49,2.49l-1.06-1.06c-0.39-0.39-1.02-0.39-1.41,0l-1.46,1.46l7.07,7.07l1.46-1.46c0.39-0.39,0.39-1.02,0-1.41L19.78,7.76zM15.63,9.93L5.9,19.65c-0.12,0.08-0.59,0.15-0.9,0.2c-0.32,0.05-0.68,0.1-1.05,0.2c0.09-0.38,0.15-0.73,0.2-1.05c0.05-0.31,0.12-0.78,0.18-0.88l9.74-9.74l-0.99-0.99c0,0-8.88,8.88-9.74,9.74c-0.86,0.86-0.24,2.89-1.66,4.31l0.88,0.88c1.41-1.41,3.45-0.8,4.31-1.66s9.74-9.74,9.74-9.74L15.63,9.93z" fill="white" /><path d="M4.00 8.80L15.20 20.00" stroke="red" stroke-width="2.4" fill="none" /></g>"#,
+	size: 28.,
+	hotspot: vec2(3., 23.),
+	fallback: CursorIcon::NotAllowed,
+};
+
 pub(crate) fn cursor_for(ctx: &Context, egui_cursor: EguiCursor, editor: &Editor) -> Cursor {
 	let dragged_from_canvas = editor::dragged_from_canvas(ctx);
 	let pointer = ctx.pointer_hover_pos();
+
+	if editor.stores.color_picker.eyedropper_starting_or_active(ctx.input(|input| input.time)) {
+		let has_magnifier = editor.stores.document.eyedropper.as_ref().is_some_and(|sampling| sampling.image.is_some());
+		let magnifier_shown = has_magnifier && pointer.is_some_and(|pointer| editor::frame(ctx, |frame| frame.targets_canvas(pointer)));
+		return if magnifier_shown { Cursor::None } else { drawn(ctx, &EYEDROPPER_ELSEWHERE) };
+	}
+
 	let (over_canvas, dragged_off_canvas) = editor::frame(ctx, |frame| {
 		let over_canvas = pointer.is_some_and(|pointer| frame.shows_canvas_cursor(pointer, dragged_from_canvas));
 		(over_canvas, over_canvas && pointer.is_some_and(|pointer| !frame.targets_canvas(pointer)))
@@ -137,7 +153,9 @@ fn drawn(ctx: &Context, drawing: &Drawing) -> Cursor {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::stores::document::EyedropperSampling;
 	use egui::{Event, Modifiers, PointerButton, Rect, pos2, vec2};
+	use graphite_editor::messages::frontend::utility_types::EyedropperPreviewImage;
 	use graphite_editor::messages::portfolio::document::rulers::RulerPart;
 
 	#[test]
@@ -194,9 +212,40 @@ mod tests {
 	}
 
 	#[test]
+	fn sampling_for_the_color_picker_hides_the_cursor_only_over_the_canvas_with_its_magnifier() {
+		let ctx = Context::default();
+		let mut editor = Editor::default();
+		editor.stores.color_picker.eyedropper_active = true;
+		let cursor_at = |position, editor: &Editor| {
+			let input = egui::RawInput {
+				events: vec![Event::PointerMoved(position)],
+				..Default::default()
+			};
+			let mut output = ctx.run_ui(input, |ui| {
+				editor::frame(ui.ctx(), |frame| frame.viewport = Some(Rect::from_min_size(pos2(0., 0.), vec2(800., 600.))));
+			});
+			output.textures_delta.clear();
+			cursor_for(&ctx, EguiCursor::PointingHand, editor)
+		};
+		let (over_canvas, beside_canvas) = (pos2(100., 100.), pos2(900., 100.));
+		let crossed_out = drawn(&ctx, &EYEDROPPER_ELSEWHERE);
+
+		assert_eq!(cursor_at(over_canvas, &editor), crossed_out, "before the magnifier shows");
+		editor.stores.document.eyedropper = Some(EyedropperSampling {
+			image: Some(EyedropperPreviewImage::default()),
+			mouse_position: (100., 100.),
+			primary_color: String::new(),
+			secondary_color: String::new(),
+			color_choice: String::new(),
+		});
+		assert_eq!(cursor_at(over_canvas, &editor), Cursor::None);
+		assert_eq!(cursor_at(beside_canvas, &editor), crossed_out);
+	}
+
+	#[test]
 	fn every_drawing_is_valid() {
 		let ctx = Context::default();
-		for drawing in [ROTATE, GRAB, GRABBING, ZOOM_IN, ZOOM_OUT, CLIP] {
+		for drawing in [ROTATE, GRAB, GRABBING, ZOOM_IN, ZOOM_OUT, CLIP, EYEDROPPER_ELSEWHERE] {
 			assert!(matches!(drawn(&ctx, &drawing), Cursor::Custom { rgba, .. } if rgba.iter().any(|&value| value != 0)), "{}", drawing.name);
 		}
 	}

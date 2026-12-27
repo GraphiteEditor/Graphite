@@ -12,6 +12,8 @@ pub(crate) enum ColorPickerEvent {
 	CommitHistoryTransaction,
 }
 
+pub(crate) const EYEDROPPER_CONFIRMATION_TIMEOUT: f32 = 0.25;
+
 #[derive(Default)]
 pub(crate) struct ColorPickerStore {
 	pub pickers_and_gradient: Layout,
@@ -19,6 +21,8 @@ pub(crate) struct ColorPickerStore {
 	pub is_dragging: bool,
 	/// Whether the eyedropper is sampling a color from the viewport, when using the pointer there leaves the popover open.
 	pub eyedropper_active: bool,
+	/// Lets the cursor change in the frame of the click, though the editor can turn the click down.
+	pub eyedropper_clicked_at: Option<f64>,
 	/// Whether the pointer hasn't been back over the popover since it went to sample, so being far from it doesn't count as straying.
 	pub awaiting_pointer_return: bool,
 	pub eyedropper_preview_hidden: bool,
@@ -36,6 +40,7 @@ impl ColorPickerStore {
 			FrontendMessage::ColorPickerCommitHistoryTransaction => ColorPickerEvent::CommitHistoryTransaction,
 			FrontendMessage::UpdateColorPickerEyedropper { active } => {
 				self.eyedropper_active = active;
+				self.eyedropper_clicked_at = None;
 				self.awaiting_pointer_return |= active;
 				return None;
 			}
@@ -45,6 +50,12 @@ impl ColorPickerStore {
 			self.events.push(event);
 		}
 		None
+	}
+
+	/// Whether the eyedropper is in use, or was just clicked and has yet to be confirmed by the editor.
+	pub(crate) fn eyedropper_starting_or_active(&self, time: f64) -> bool {
+		let starting = self.eyedropper_clicked_at.is_some_and(|clicked_at| time - clicked_at < f64::from(EYEDROPPER_CONFIRMATION_TIMEOUT));
+		self.eyedropper_active || starting
 	}
 
 	pub(crate) fn apply_layout(&mut self, target: LayoutTarget, diff: Vec<WidgetDiff>) -> Result<(), Vec<WidgetDiff>> {
@@ -68,6 +79,7 @@ impl ColorPickerStore {
 	pub(crate) fn clear_callbacks(&mut self, expected: Id) {
 		self.is_dragging = false;
 		self.awaiting_pointer_return = false;
+		self.eyedropper_clicked_at = None;
 		if self.owner == Some(expected) {
 			self.owner = None;
 			self.awaiting_layouts_since = None;

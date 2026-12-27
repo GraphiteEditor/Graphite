@@ -310,9 +310,9 @@ fn pixel_under_pointer(position: DVec2, viewport: &ViewportMessageHandler) -> UV
 	(position * viewport.scale() + ROUNDING).floor().clamp(DVec2::ZERO, last_pixel).as_uvec2()
 }
 
-/// Shows the sampled `color` beside those it would replace.
-pub(crate) fn show_cursor_preview(responses: &mut VecDeque<Message>, image: EyedropperPreviewImage, color: Option<SRGBA8>, pointer: DVec2, current_colors: [Color; 2]) {
-	let [primary_color, secondary_color] = current_colors.map(|color| SRGBA8::from(color).to_css_hex());
+/// Shows the sampled `color` within a ring of two others, the first along its top and the second along its bottom.
+pub(crate) fn show_cursor_preview(responses: &mut VecDeque<Message>, image: EyedropperPreviewImage, color: Option<SRGBA8>, pointer: DVec2, ring_colors: [Color; 2]) {
+	let [primary_color, secondary_color] = ring_colors.map(|color| SRGBA8::from(color).to_css_hex());
 	responses.add(FrontendMessage::UpdateEyedropperSamplingState {
 		image: Some(image),
 		mouse_position: Some(pointer.into()),
