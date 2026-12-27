@@ -1,5 +1,6 @@
 mod containers;
 mod control_bar;
+mod loading_overlay;
 mod pickers;
 mod render_status;
 mod style;
@@ -18,6 +19,7 @@ use control_bar::show_control_bar;
 use egui::class::{Classes, HasClasses};
 use egui::widget_style::WidgetState;
 use egui::{Id, Ui, UiBuilder, vec2};
+use loading_overlay::show_loading_overlay;
 use pickers::{show_eyedropper_preview, show_gradient_stop_picker};
 use render_status::show_render_status;
 use style::DocumentStyle;
@@ -25,6 +27,7 @@ use text_input::show_text_input;
 use tool_shelf::{show_tool_shelf, tool_shelf_columns};
 use viewport::{ruler_cursor_position, send_viewport_bounds, show_ruler_corner, show_scrollbar};
 
+pub(crate) use loading_overlay::loading_overlay_style;
 pub(crate) use render_status::render_status_style;
 pub(crate) use style::style;
 
@@ -103,6 +106,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	show_eyedropper_preview(&ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id, &style);
 	show_gradient_stop_picker(&ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id);
 	show_text_input(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id, &style);
+	show_loading_overlay(ui, cx, id, viewport);
 	show_render_status(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx, graph_open);
 	graph::show(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id);
 	remote_cursor::show(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx);
@@ -172,6 +176,21 @@ mod tests {
 		fn corner(&self) -> Rect {
 			let viewport = editor::frame(&self.ctx, |frame| frame.viewport).expect("the panel lays out a viewport");
 			Rect::from_min_max(viewport.min - Vec2::splat(17.), viewport.min)
+		}
+
+		fn viewport_updates(&mut self, inset_x: f64, inset_y: f64) -> usize {
+			self.pass(Vec::new());
+			let viewport = editor::frame(&self.ctx, |frame| frame.viewport).expect("the panel lays out a viewport");
+			let update = Message::from(EditorCommand::UpdateViewport {
+				x: f64::from(viewport.min.x),
+				y: f64::from(viewport.min.y),
+				width: f64::from(viewport.width()),
+				height: f64::from(viewport.height()),
+				scale: 1.,
+				inset_x,
+				inset_y,
+			});
+			self.commands.drain(..).filter(|command| *command == update).count()
 		}
 
 		fn tooltip(&self) -> Option<TooltipContent> {
@@ -328,27 +347,22 @@ mod tests {
 	}
 
 	#[test]
+	fn a_document_opened_after_none_was_shown_sends_the_viewport_again() {
+		let mut panel = Panel::new(Stores::default());
+		assert_eq!(panel.viewport_updates(17., 17.), 0, "unchanged while the document stays open");
+
+		panel.ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+		assert_eq!(panel.viewport_updates(17., 17.), 1);
+	}
+
+	#[test]
 	fn the_viewport_inset_counts_the_rulers_and_the_shelf_columns_past_the_first() {
 		let mut panel = Panel::new(Stores::default());
-		let inset_sent = |panel: &mut Panel, inset_x: f64, inset_y: f64| {
-			panel.pass(Vec::new());
-			let viewport = editor::frame(&panel.ctx, |frame| frame.viewport).expect("the panel lays out a viewport");
-			let update = Message::from(EditorCommand::UpdateViewport {
-				x: f64::from(viewport.min.x),
-				y: f64::from(viewport.min.y),
-				width: f64::from(viewport.width()),
-				height: f64::from(viewport.height()),
-				scale: 1.,
-				inset_x,
-				inset_y,
-			});
-			panel.commands.drain(..).filter(|command| *command == update).count() == 1
-		};
 		panel.stores.document.rulers_visible = false;
-		assert!(inset_sent(&mut panel, 0., 0.));
+		assert_eq!(panel.viewport_updates(0., 0.), 1);
 		panel.stores.document.rulers_visible = true;
-		assert!(inset_sent(&mut panel, 17., 17.));
+		assert_eq!(panel.viewport_updates(17., 17.), 1);
 		panel.stores.document.tool_shelf_layout = tools(20);
-		assert!(inset_sent(&mut panel, 49., 17.), "twenty tools need a second column");
+		assert_eq!(panel.viewport_updates(49., 17.), 1, "twenty tools need a second column");
 	}
 }

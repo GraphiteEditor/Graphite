@@ -5,7 +5,7 @@ use winit::data_transfer::{DataTransferId, DataTransferSend, DataTransferSendBui
 use winit::error::FetchError;
 use winit::event_loop::{ActiveEventLoop, AsyncRequestSerial};
 
-use crate::wrapper::messages::{DataTransfer, DataTransferItem, DataType, IngestAction, RawData};
+use crate::wrapper::messages::{DataTransfer, DataTransferItem, DataType, FileFilter, IngestAction, RawData, TransferData};
 
 fn type_hint(data_type: DataType) -> Option<TypeHint> {
 	match data_type {
@@ -43,6 +43,28 @@ pub(crate) fn send(content: DataTransfer) -> Box<dyn DataTransferSend> {
 	builder.build()
 }
 
+/// The choices of file type in a dialog that opens files, which begins with the first: everything that's supported, then each type on its own, then any file.
+pub(crate) fn selectable_file_types(mut filters: Vec<FileFilter>) -> Vec<FileFilter> {
+	if filters.len() > 1 {
+		let all_supported = FileFilter {
+			name: "All Supported Types".into(),
+			extensions: filters.iter().flat_map(|filter| filter.extensions.clone()).collect(),
+			mime_types: filters.iter().flat_map(|filter| filter.mime_types.clone()).collect(),
+		};
+		filters.insert(0, all_supported);
+	}
+
+	// Mac dialogs have no such choice, and would take this as one more extension
+	if !filters.is_empty() && !cfg!(target_os = "macos") {
+		filters.push(FileFilter {
+			name: "All Files".into(),
+			extensions: vec!["*".into()],
+			mime_types: Vec::new(),
+		});
+	}
+	filters
+}
+
 pub(crate) fn read_files(paths: impl IntoIterator<Item = PathBuf>) -> Vec<DataTransferItem> {
 	paths
 		.into_iter()
@@ -69,7 +91,11 @@ impl TransferReads {
 	pub(crate) fn start(&mut self, event_loop: &dyn ActiveEventLoop, id: DataTransferId, action: IngestAction) -> Result<(), FetchError> {
 		let mut hints = Vec::new();
 		for hint in event_loop.data_transfer(id)?.available_types().iter().filter_map(|transfer_type| transfer_type.hint()) {
-			if (hint == TypeHint::UriList || data_type(hint).is_some()) && !hints.contains(&hint) {
+			let readable = match action {
+				IngestAction::PasteText => hint == TypeHint::Plaintext,
+				_ => hint == TypeHint::UriList || data_type(hint).is_some(),
+			};
+			if readable && !hints.contains(&hint) {
 				hints.push(hint);
 			}
 		}
@@ -99,6 +125,13 @@ impl TransferReads {
 				let paths = uris.iter().filter_map(|uri| url::Url::parse(uri).ok()?.to_file_path().ok());
 				read.items.extend(read_files(paths));
 			}),
+			// Taken literally, even if it reads as the editor's own data
+			TypeHint::Plaintext if matches!(read.action, IngestAction::PasteText) => value.try_as_string().map(|text| {
+				read.items.push(DataTransferItem {
+					data: TransferData::Text(text),
+					path: None,
+				})
+			}),
 			TypeHint::Plaintext => value.try_as_string().map(|text| read.items.extend(DataTransferItem::from_raw(DataType::Text, RawData::Text(text)))),
 			_ => value
 				.try_as_bytes()
@@ -116,5 +149,26 @@ impl TransferReads {
 
 		let read = self.0.remove(index);
 		Some((DataTransfer(read.items), read.action))
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_dialog_for_several_types_begins_with_all_of_them() {
+		let filter = |name: &str, extensions: &[&str]| FileFilter {
+			name: name.into(),
+			extensions: extensions.iter().map(|extension| extension.to_string()).collect(),
+			mime_types: Vec::new(),
+		};
+		let (documents, images) = (filter("Graphite Document", &["graphite"]), filter("Image", &["svg", "png"]));
+
+		let all_supported = filter("All Supported Types", &["graphite", "svg", "png"]);
+		let choices = selectable_file_types(vec![documents.clone(), images.clone()]);
+		assert_eq!(choices[..3], [all_supported, documents, images.clone()]);
+		assert_eq!(selectable_file_types(vec![images.clone()])[0], images, "already everything");
+		assert!(selectable_file_types(Vec::new()).is_empty());
 	}
 }

@@ -1,6 +1,6 @@
 use crate::wrapper::{WgpuContext, WgpuContextBuilder, WgpuFeatures};
 
-pub(super) async fn create_wgpu_context() -> WgpuContext {
+pub(super) async fn create_wgpu_context() -> Option<WgpuContext> {
 	let mut wgpu_context_builder = WgpuContextBuilder::new()
 		.with_features(WgpuFeatures::IMMEDIATES)
 		.with_optional_features(WgpuFeatures::VULKAN_EXTERNAL_MEMORY_DMA_BUF);
@@ -14,5 +14,5 @@ pub(super) async fn create_wgpu_context() -> WgpuContext {
 	// TODO: add a cli flag to list adapters and exit instead of always printing
 	println!("\nAvailable WGPU adapters:\n{}", wgpu_context_builder.available_adapters_fmt().await);
 
-	wgpu_context_builder.build().await.expect("Failed to create WGPU context")
+	wgpu_context_builder.build().await
 }

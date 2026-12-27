@@ -1002,6 +1002,11 @@ impl NodeNetworkInterface {
 		})
 	}
 
+	/// The bounds of the document's content without its artboards, which stay correct after the view changes and before the next render reports back.
+	pub fn content_bounds_as_rendered(&self) -> Option<[DVec2; 2]> {
+		self.combined_document_bounds(false, |metadata, layer| metadata.bounding_box_with_transform(layer, metadata.transform_to_document_as_rendered(layer)))
+	}
+
 	/// The union of every layer's bounds, with a layer inside a clipping artboard contributing only its part within the artboard.
 	/// A layer's bounds hold its descendants', so only the outermost layers below the root and each artboard are bounded, in O(layers).
 	fn combined_document_bounds(&self, include_artboards: bool, layer_bounds: impl Fn(&DocumentMetadata, LayerNodeIdentifier) -> Option<[DVec2; 2]>) -> Option<[DVec2; 2]> {

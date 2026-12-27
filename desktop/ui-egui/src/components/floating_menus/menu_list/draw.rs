@@ -6,6 +6,7 @@ use crate::components::layout::floating_menu::{FloatingMenu, MenuType};
 use crate::components::layout::place;
 use crate::components::layout::scrollbar::{Look, Scrollbar};
 use crate::components::widgets::inputs::field_input::{self, FieldInputProps};
+use crate::managers::font_previews;
 use crate::stores::tooltip::TooltipContent;
 use crate::theme;
 use egui::class::{Classes, HasClasses};
@@ -182,6 +183,7 @@ impl<'a> Menu<'a> {
 		let mut hit_rows = Vec::new();
 		let mut clicked = None;
 		let mut submenu = None;
+		let mut wide_preview = 0_f32;
 		let mut draw_row = |ui: &mut Ui, row: usize, entry: &'a MenuListEntry, top: f32| {
 			let row_rect = Rect::from_min_size(pos2(left, top), vec2(row_width_available, entry_height));
 			let is_open = open_child.as_ref() == Some(&entry.value);
@@ -210,14 +212,24 @@ impl<'a> Menu<'a> {
 
 			let row_hovered = pointer_led && hovered.as_ref() == Some(&entry.value);
 			let active = highlighted.as_ref() == Some(&entry.value) && !is_open;
+			let preview = entry.font.as_deref().and_then(|stylesheet| font_previews::family(ui.ctx(), stylesheet));
 			let classes = Classes::default()
 				.with_class_if(HOVERED, row_hovered)
 				.with_class_if(OPEN, is_open)
 				.with_class_if(ACTIVE, active)
 				.with_class_if(DISABLED, entry.disabled)
 				.with_class_if(MONOSPACE, props.monospace)
-				.with_class_if(FONT_PREVIEW, entry.font.is_some());
-			let row_style = theme::style::<MenuListStyle>(ui, &classes, WidgetState::Inactive);
+				.with_class_if(FONT_PREVIEW, entry.font.is_some() && preview.is_none());
+			let mut row_style = theme::style::<MenuListStyle>(ui, &classes, WidgetState::Inactive);
+			if let Some(preview) = preview {
+				row_style.row.text_style.font_id.family = preview.clone();
+				row_style.search_match.font_id.family = preview;
+				row_style.synthesize_bold = true;
+
+				// The menu widens for a typeface that's wider than the one it was measured with
+				let preview_width = rows_width(ui, [(entry, found(row))], props.draw_icon, &row_style) + scrollbar_width;
+				wide_preview = wide_preview.max(preview_width);
+			}
 			paint_row(ui, row_rect, entry, found(row), props.draw_icon, &row_style);
 		};
 
@@ -250,6 +262,10 @@ impl<'a> Menu<'a> {
 		}
 		ui.set_clip_rect(outer_clip);
 
+		if virtual_scrolling && wide_preview > width {
+			self.level(index).max_width = wide_preview;
+			ui.ctx().request_repaint();
+		}
 		if let Some(scrollbar) = scrollbar(scroll) {
 			scrollbar.paint(ui, scrollbar_id);
 		}

@@ -48,6 +48,19 @@ impl MessageHandler<IngestMessage, IngestMessageContext> for IngestMessageHandle
 				},
 				action,
 			}),
+			IngestMessage::Ingest {
+				content,
+				action: IngestAction::PasteText,
+			} => {
+				// Text that would otherwise be pasted as artwork is still text to a field
+				let text = content.0.into_iter().find_map(|item| match item.data {
+					TransferData::Text(text) | TransferData::Svg(text) | TransferData::LegacyDocument(text) => Some(text),
+					_ => None,
+				});
+				if let Some(content) = text {
+					responses.add(FrontendMessage::TriggerSelectionWrite { content });
+				}
+			}
 			IngestMessage::Ingest { content, action } => {
 				let (files, mut items): (Vec<_>, Vec<_>) = content.0.into_iter().partition(|item| item.path.is_some());
 
@@ -132,7 +145,7 @@ impl MessageHandler<IngestMessage, IngestMessageContext> for IngestMessageHandle
 						return;
 					}
 					IngestAction::Open | IngestAction::OpenUnique => None,
-					IngestAction::Import | IngestAction::Paste => Some((None, None)),
+					IngestAction::Import | IngestAction::Paste | IngestAction::PasteText => Some((None, None)),
 					IngestAction::DropOnCanvas { mouse } => Some((Some(mouse), None)),
 					IngestAction::DropOnLayers { parent, insert_index } => Some((None, Some((parent, insert_index as usize)))),
 				}
@@ -202,6 +215,7 @@ impl MessageHandler<IngestMessage, IngestMessageContext> for IngestMessageHandle
 						.into(),
 					],
 				});
+				responses.add(ViewportMessage::RepropagateUpdate);
 				responses.add(DeferMessage::AfterNavigationReady {
 					messages: vec![DocumentMessage::ZoomCanvasToFitAll.into()],
 				});
@@ -283,6 +297,24 @@ mod tests {
 		};
 		IngestMessageHandler::default().process_message(message, &mut responses, IngestMessageContext { document_open });
 		responses
+	}
+
+	#[test]
+	fn pasting_into_a_text_field_only_takes_text() {
+		let paste = |data: Vec<TransferData>, action| {
+			let content = DataTransfer(data.into_iter().map(|data| DataTransferItem { data, path: None }).collect());
+			let mut responses = VecDeque::new();
+			IngestMessageHandler::default().process_message(IngestMessage::Ingest { content, action }, &mut responses, IngestMessageContext { document_open: true });
+			responses
+		};
+		let written = |text: &str| VecDeque::from([FrontendMessage::TriggerSelectionWrite { content: text.to_string() }.into()]);
+		let image = || TransferData::Other(vec![0]);
+
+		assert_eq!(paste(vec![image(), TransferData::Text("cell".into())], IngestAction::PasteText), written("cell"));
+		assert_eq!(paste(vec![TransferData::Svg("<svg/>".into())], IngestAction::PasteText), written("<svg/>"));
+		assert!(paste(vec![TransferData::ApplicationData(Vec::new())], IngestAction::PasteText).is_empty(), "copied layers");
+		let outside_a_field = paste(vec![TransferData::Svg("<svg/>".into())], IngestAction::Paste);
+		assert!(!outside_a_field.is_empty() && outside_a_field != written("<svg/>"), "pasted as artwork");
 	}
 
 	fn resource_input(accepted_types: Vec<DataType>) -> IngestAction {

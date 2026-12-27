@@ -1,7 +1,7 @@
 use crate::utility_functions::widgets::patch_layout;
 use graph_craft::document::NodeId;
 use graphite_editor::messages::frontend::FrontendMessage;
-use graphite_editor::messages::frontend::utility_types::DocumentInfo;
+use graphite_editor::messages::frontend::utility_types::{DocumentInfo, JoinStage};
 use graphite_editor::messages::layout::utility_types::layout_widget::{Layout, LayoutTarget, WidgetDiff};
 use graphite_editor::messages::portfolio::document::utility_types::misc::DocumentId;
 use graphite_editor::messages::portfolio::document::utility_types::nodes::{LayerPanelEntry, LayerStructureEntry};
@@ -25,6 +25,8 @@ static DEMO_ARTWORK: &[(&str, &[u8])] = &[
 #[derive(Default)]
 pub(crate) struct PortfolioStore {
 	pub documents: Vec<DocumentInfo>,
+	pub loading_documents: HashSet<DocumentId>,
+	pub joining_documents: HashMap<DocumentId, JoinStage>,
 	pub active_document_index: usize,
 	pub requested_document_id: Option<DocumentId>,
 	pub document_to_rename: Option<DocumentId>,
@@ -49,11 +51,16 @@ pub(crate) struct PortfolioStore {
 impl PortfolioStore {
 	pub(crate) fn apply(&mut self, message: FrontendMessage) -> Option<FrontendMessage> {
 		match message {
-			FrontendMessage::UpdateOpenDocumentsList { open_documents, .. } => {
+			FrontendMessage::UpdateOpenDocumentsList { open_documents, loading_documents } => {
 				let active_document_id = self.documents.get(self.active_document_index).map(|document| document.id);
 				self.documents = open_documents;
+				self.loading_documents = loading_documents.into_iter().collect();
+
 				let clamped = self.active_document_index.min(self.documents.len().saturating_sub(1));
 				self.active_document_index = self.documents.iter().position(|document| Some(document.id) == active_document_id).unwrap_or(clamped);
+			}
+			FrontendMessage::UpdateJoiningDocuments { joining_documents } => {
+				self.joining_documents = joining_documents.into_iter().map(|joining| (joining.document_id, joining.stage)).collect();
 			}
 			FrontendMessage::UpdateActiveDocument { document_id } => {
 				self.active_document_index = self.documents.iter().position(|document| document.id == document_id).unwrap_or(0);
@@ -129,6 +136,7 @@ pub(crate) fn handle_message(message: FrontendMessage, commands: &mut Vec<Messag
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use graphite_editor::messages::frontend::utility_types::JoiningDocument;
 
 	fn document(id: u64) -> DocumentInfo {
 		DocumentInfo {
@@ -182,5 +190,24 @@ mod tests {
 		};
 		assert_eq!(listed(&mut portfolio, &[1, 2]), 1, "the last one closed");
 		assert_eq!(listed(&mut portfolio, &[]), 0, "all closed");
+	}
+
+	#[test]
+	fn a_document_stops_loading_or_joining_once_it_is_no_longer_listed_as_such() {
+		let mut portfolio = PortfolioStore::default();
+		let mut update = |loading_documents: Vec<DocumentId>, joining_documents: Vec<JoiningDocument>| {
+			portfolio.apply(FrontendMessage::UpdateOpenDocumentsList {
+				open_documents: vec![document(1), document(2)],
+				loading_documents,
+			});
+			portfolio.apply(FrontendMessage::UpdateJoiningDocuments { joining_documents });
+			(portfolio.loading_documents.contains(&DocumentId(1)), portfolio.joining_documents.get(&DocumentId(2)).copied())
+		};
+		let building = JoiningDocument {
+			document_id: DocumentId(2),
+			stage: JoinStage::Building,
+		};
+		assert_eq!(update(vec![DocumentId(1)], vec![building]), (true, Some(JoinStage::Building)));
+		assert_eq!(update(Vec::new(), Vec::new()), (false, None));
 	}
 }

@@ -111,6 +111,7 @@ pub(crate) fn register(ctx: &Context) {
 	ctx.add_widget_theme(Css(panel::session_button_style));
 	ctx.add_widget_theme(Css(panel_subdivision::style));
 	ctx.add_widget_theme(Css(document::style));
+	ctx.add_widget_theme(Css(document::loading_overlay_style));
 	ctx.add_widget_theme(Css(document::render_status_style));
 	ctx.add_widget_theme(Css(graph::style));
 	ctx.add_widget_theme(Css(graph::name_input_style));
@@ -178,21 +179,27 @@ pub(crate) fn family(bold: bool, italic: bool) -> FontFamily {
 	}
 }
 
+macro_rules! font {
+	($path:literal) => {
+		include_bytes!(concat!("../assets/", $path))
+	};
+}
+
+/// The font of plain text, for a family to fall back on.
+pub(crate) fn regular_font() -> epaint::text::FontInsert {
+	let data = epaint::text::FontData::from_static(font!("TTF/SourceSansPro-Regular.ttf"));
+	epaint::text::FontInsert::new(REGULAR, data, Vec::new())
+}
+
 pub(crate) fn font_definitions() -> epaint::text::FontDefinitions {
 	use crate::utility_functions::woff;
 	use epaint::text::{FontData, FontDefinitions};
 	use std::sync::Arc;
 
-	macro_rules! font {
-		($path:literal) => {
-			include_bytes!(concat!("../assets/", $path))
-		};
-	}
-
 	let math = woff::decode(font!("files/stix-two-math-latin-400-normal.woff")).expect("the STIX Two Math package holds a WOFF font");
 	let mut definitions = FontDefinitions::empty();
 	for (name, data) in [
-		(REGULAR, FontData::from_static(font!("TTF/SourceSansPro-Regular.ttf"))),
+		(REGULAR, regular_font().data),
 		(FAMILY_ITALIC, FontData::from_static(font!("TTF/SourceSansPro-It.ttf"))),
 		(FAMILY_BOLD, FontData::from_static(font!("TTF/SourceSansPro-Bold.ttf"))),
 		(FAMILY_BOLD_ITALIC, FontData::from_static(font!("TTF/SourceSansPro-BoldIt.ttf"))),
@@ -203,7 +210,8 @@ pub(crate) fn font_definitions() -> epaint::text::FontDefinitions {
 	}
 
 	let families: [(FontFamily, &[&str]); 6] = [
-		(FontFamily::Proportional, &[REGULAR, CODE]),
+		// The math font has symbols the others lack, such as the History panel's "↳"
+		(FontFamily::Proportional, &[REGULAR, CODE, FAMILY_MATH]),
 		(FontFamily::Monospace, &[CODE]),
 		(FontFamily::Name(FAMILY_BOLD.into()), &[FAMILY_BOLD, REGULAR]),
 		(FontFamily::Name(FAMILY_ITALIC.into()), &[FAMILY_ITALIC, REGULAR]),
@@ -218,7 +226,17 @@ pub(crate) fn font_definitions() -> epaint::text::FontDefinitions {
 
 #[cfg(test)]
 mod tests {
-	use super::ease;
+	use super::*;
+	use egui::epaint::text::{Fonts, TextOptions};
+
+	#[test]
+	fn the_interfaces_own_symbols_have_glyphs() {
+		let mut fonts = Fonts::new(TextOptions::default(), font_definitions());
+		let mut fonts = fonts.with_pixels_per_point(1.);
+		for symbol in ['↳', '×', '…', '→', '∞', '°'] {
+			assert!(fonts.has_glyph(&egui::FontId::proportional(14.), symbol), "{symbol}");
+		}
+	}
 
 	#[test]
 	fn ease_is_the_css_curve() {

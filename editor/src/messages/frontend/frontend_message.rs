@@ -126,7 +126,10 @@ pub enum FrontendMessage {
 	},
 	/// Reloads the page once the queued browser storage writes are done.
 	TriggerReloadPage,
-	TriggerClipboardRead,
+	TriggerClipboardRead {
+		#[serde(rename = "textOnly")]
+		text_only: bool,
+	},
 	TriggerClipboardWrite {
 		#[cfg_attr(feature = "wasm", tsify(type = "unknown"))]
 		content: DataTransfer,

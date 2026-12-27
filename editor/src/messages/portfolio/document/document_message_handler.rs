@@ -2292,7 +2292,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				artboard_canvas,
 			} => {
 				// Get bounding box of all layers (always needed to confirm there is content)
-				let bounds = self.network_interface.document_bounds_document_space(false);
+				let bounds = self.network_interface.content_bounds_as_rendered();
 				let Some(bounds) = bounds else { return };
 
 				// When artboard_canvas is provided (SVG file-open flow), use the declared canvas origin and dimensions;

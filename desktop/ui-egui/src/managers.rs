@@ -1,5 +1,6 @@
 pub(crate) mod clipboard;
 pub(crate) mod drag_toggle;
+pub(crate) mod font_previews;
 pub(crate) mod input;
 pub(crate) mod localization;
 

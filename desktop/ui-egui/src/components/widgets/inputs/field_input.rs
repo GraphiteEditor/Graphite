@@ -238,7 +238,7 @@ impl<'a> FieldInput<'a> {
 		}
 
 		let mut select_all = false;
-		if !state.editing && ui.memory(|memory| memory.has_focus(edit_id)) {
+		if !state.editing && !props.disabled && ui.memory(|memory| memory.has_focus(edit_id)) {
 			begin_editing(&mut state, &props);
 			select_all = props.select_all;
 		}
@@ -257,6 +257,10 @@ impl<'a> FieldInput<'a> {
 				}
 			});
 			tab_between_text_fields(ui, edit_id);
+		}
+		// A disabled text area is only focused to select its text
+		else if props.disabled && ui.memory(|memory| memory.has_focus(edit_id)) && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+			ui.memory_mut(|memory| memory.surrender_focus(edit_id));
 		}
 
 		let label = props.label.filter(|label| !label.is_empty() && !state.editing && !props.textarea);
@@ -332,7 +336,7 @@ impl<'a> FieldInput<'a> {
 		}
 
 		let has_focus = ui.memory(|memory| memory.has_focus(edit_id));
-		if !state.editing && has_focus {
+		if !state.editing && !props.disabled && has_focus {
 			begin_editing(&mut state, &props);
 			if props.select_all {
 				select_all_text(ui, edit_id, &state.text);
@@ -451,7 +455,14 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 	let scroll_area = |scroll: ScrollArea| scroll.auto_shrink(false).max_height(area.height());
 	scrollbar::show_area(&mut area_ui, id.with("scroll"), Look::SCROLLABLE, [false, true], scroll_area, |ui| {
 		let width = ui.available_width();
-		let edit_output = TextEdit::multiline(&mut state.text)
+		let mut read_only;
+		let text: &mut dyn TextBuffer = if props.disabled {
+			read_only = state.text.as_str();
+			&mut read_only
+		} else {
+			&mut state.text
+		};
+		let edit_output = TextEdit::multiline(text)
 			.id(edit_id)
 			.frame(Frame::NONE.inner_margin(style.text_padding))
 			.desired_width(width)
@@ -460,9 +471,14 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 			.align(Align2::LEFT_TOP)
 			.layouter(&mut layouter)
 			.event_filter(FIELD_EVENT_FILTER)
-			.interactive(!props.disabled)
 			.show(ui);
 		report_selection(ui.ctx(), edit_output.cursor_range, &state.text);
+		// Text that can't be edited has nothing to undo, and it can be long enough for copies of it to add up
+		if props.disabled {
+			let mut edit_state = edit_output.state;
+			edit_state.clear_undoer();
+			edit_state.store(ui.ctx(), edit_id);
+		}
 		name(edit_output.response.response, props);
 	});
 }

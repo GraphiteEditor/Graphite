@@ -23,6 +23,7 @@ let
     pkgs.openssl
     pkgs.libraw
     pkgs.libxkbcommon
+    pkgs.fontconfig
   ]
   ++ lib.optionals x11 [
     pkgs.libXcursor

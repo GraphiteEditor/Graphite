@@ -1,6 +1,6 @@
 use crate::ui::Cursor;
 use crate::wrapper::Texture;
-use crate::wrapper::messages::{DataTransfer, DesktopWrapperMessage};
+use crate::wrapper::messages::{DataTransfer, DesktopWrapperMessage, IngestAction};
 
 pub(crate) enum AppEvent {
 	UiUpdate(wgpu::Texture),
@@ -12,7 +12,7 @@ pub(crate) enum AppEvent {
 		updated: bool,
 	},
 	BeginFrame,
-	ClipboardRead,
+	ClipboardRead(IngestAction),
 	ClipboardWrite(DataTransfer),
 	Exit,
 	UiCrashed,

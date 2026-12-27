@@ -54,7 +54,9 @@ pub enum DesktopFrontendMessage {
 	UpdateMenu {
 		entries: Vec<MenuItem>,
 	},
-	ClipboardRead,
+	ClipboardRead {
+		action: IngestAction,
+	},
 	ClipboardWrite(DataTransfer),
 	PointerLock,
 	WindowClose,

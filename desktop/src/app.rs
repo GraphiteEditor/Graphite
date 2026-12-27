@@ -292,7 +292,7 @@ impl App {
 				let app_event_scheduler = self.app_event_scheduler.clone();
 				let _ = thread::spawn(move || {
 					let mut dialog = AsyncFileDialog::new().set_title(title);
-					for filter in options.filters {
+					for filter in data_transfer::selectable_file_types(options.filters) {
 						dialog = dialog.add_filter(filter.name, &filter.extensions);
 					}
 
@@ -406,8 +406,8 @@ impl App {
 					window.update_menu(entries);
 				}
 			}
-			DesktopFrontendMessage::ClipboardRead => {
-				self.app_event_scheduler.schedule(AppEvent::ClipboardRead);
+			DesktopFrontendMessage::ClipboardRead { action } => {
+				self.app_event_scheduler.schedule(AppEvent::ClipboardRead(action));
 			}
 			DesktopFrontendMessage::ClipboardWrite(content) => {
 				self.app_event_scheduler.schedule(AppEvent::ClipboardWrite(content));
@@ -538,9 +538,9 @@ impl App {
 					}
 				}
 			}
-			AppEvent::ClipboardRead => match event_loop.clipboard() {
+			AppEvent::ClipboardRead(action) => match event_loop.clipboard() {
 				Ok(Some(id)) => {
-					if let Err(e) = self.transfer_reads.start(event_loop, id, IngestAction::Paste) {
+					if let Err(e) = self.transfer_reads.start(event_loop, id, action) {
 						tracing::error!("Failed to read from clipboard: {e}");
 					}
 				}

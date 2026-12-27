@@ -6,7 +6,7 @@ use crate::components::widgets::labels::{icon_label, text_label};
 use crate::icons::{self, IconFill};
 use egui::text::{LayoutJob, TextFormat};
 use egui::widget_style::TextVisuals;
-use egui::{Align2, Atom, AtomExt, ContainerAtom, FontId, IdSalt, Margin, Rect, TextWrapMode, Ui, Vec2, WidgetText, vec2};
+use egui::{Align2, Atom, AtomExt, Color32, ContainerAtom, IdSalt, Margin, Rect, TextWrapMode, Ui, Vec2, WidgetText, vec2};
 use graphite_editor::messages::input_mapper::utility_types::misc::ActionShortcut;
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::MenuListEntry;
 use std::sync::Arc;
@@ -15,6 +15,8 @@ const ICON: &str = "icon";
 const SHORTCUT: &str = "shortcut";
 const ANNOTATION: &str = "annotation";
 const ARROW: &str = "arrow";
+
+const SYNTHETIC_BOLD_OFFSET: f32 = 0.5;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Found<'a> {
@@ -59,12 +61,7 @@ fn row_container<'a>(ui: &Ui, entry: &MenuListEntry, found: Found, draw_icon: bo
 	let label = if found.label_matches.is_empty() {
 		text_label::line_atom(&entry.label, layout.text_style.font_id.clone(), layout.text_style.color)
 	} else {
-		Atom::from(WidgetText::LayoutJob(Arc::new(match_job(
-			&entry.label,
-			found.label_matches,
-			&layout.text_style,
-			style.search_match.clone(),
-		))))
+		Atom::from(WidgetText::LayoutJob(Arc::new(match_job(&entry.label, found.label_matches, &layout.text_style, &style.search_match))))
 	};
 	push_with_margin(&mut container, style.label_margin, label);
 	container.push_right(if overflow > 0. { Atom::default().atom_size(vec2(-overflow, 0.)) } else { Atom::grow() });
@@ -96,14 +93,21 @@ fn search_match_runs<'t>(text: &'t str, matches: &[u32]) -> Vec<(&'t str, bool)>
 	runs.iter().zip(ends).map(|((start, matched), end)| (&text[*start..end], *matched)).collect()
 }
 
-fn match_job(label: &str, matches: &[u32], text: &TextVisuals, matched: FontId) -> LayoutJob {
+fn match_job(label: &str, matches: &[u32], text: &TextVisuals, matched: &TextVisuals) -> LayoutJob {
 	let mut job = text_label::job(String::new(), text.font_id.clone(), text.color);
 	let format = job.sections.remove(0).format;
 	for (run, is_matched) in search_match_runs(label, matches) {
-		let font_id = if is_matched { matched.clone() } else { format.font_id.clone() };
-		job.append(run, 0., TextFormat { font_id, ..format.clone() });
+		let TextVisuals { font_id, color } = if is_matched { matched } else { text }.clone();
+		job.append(run, 0., TextFormat { font_id, color, ..format.clone() });
 	}
 	job
+}
+
+fn keyword_match(style: &MenuListStyle) -> TextVisuals {
+	TextVisuals {
+		font_id: style.keyword_match.clone(),
+		..style.annotation.clone()
+	}
 }
 
 fn annotation<'a>(text: &str, matches: &[u32], style: &MenuListStyle) -> ContainerAtom<'a> {
@@ -111,7 +115,7 @@ fn annotation<'a>(text: &str, matches: &[u32], style: &MenuListStyle) -> Contain
 	container.push_right(if matches.is_empty() {
 		text_label::line_atom(text, style.annotation.font_id.clone(), style.annotation.color)
 	} else {
-		Atom::from(WidgetText::LayoutJob(Arc::new(match_job(text, matches, &style.annotation, style.keyword_match.clone()))))
+		Atom::from(WidgetText::LayoutJob(Arc::new(match_job(text, matches, &style.annotation, &keyword_match(style)))))
 	});
 	container
 }
@@ -128,6 +132,15 @@ pub(super) fn paint_row(ui: &Ui, rect: Rect, entry: &MenuListEntry, found: Found
 	let overflow = row_width(ui, entry, found, draw_icon, style) - rect.width();
 	let custom = row_container(ui, entry, found, draw_icon, style, overflow).measure(ui, rect.size()).paint_at(ui, rect);
 	let color = style.row.image_tint;
+
+	// Drawn again slightly to the side, as browsers do for a typeface without a bold weight
+	if style.synthesize_bold && !found.label_matches.is_empty() {
+		let mut matches_only = style.clone();
+		matches_only.row.frame.fill = Color32::TRANSPARENT;
+		matches_only.row.text_style.color = Color32::TRANSPARENT;
+		let shifted = rect.translate(vec2(SYNTHETIC_BOLD_OFFSET, 0.));
+		row_container(ui, entry, found, draw_icon, &matches_only, overflow).measure(ui, rect.size()).paint_at(ui, shifted);
+	}
 
 	if let Some(icon_rect) = atoms::custom_rect(&custom, IdSalt::new(ICON))
 		&& let Some(icon) = entry.icon.as_deref().and_then(icons::icon)
@@ -196,7 +209,7 @@ mod tests {
 	fn a_search_result_shows_its_matched_letters_bold() {
 		themed(|ui| {
 			let style = theme::style::<MenuListStyle>(ui, &Classes::default(), WidgetState::Inactive);
-			let job = match_job("Merge", &[0, 3], &style.row.text_style, style.search_match.clone());
+			let job = match_job("Merge", &[0, 3], &style.row.text_style, &style.search_match);
 			let bold = |section: &egui::text::LayoutSection| section.format.font_id.family == theme::family(true, false);
 			let text = |section: &egui::text::LayoutSection| &job.text[section.byte_range.start.0..section.byte_range.end.0];
 			let runs: Vec<_> = job.sections.iter().map(|section| (text(section), bold(section))).collect();
@@ -234,7 +247,7 @@ mod tests {
 	fn a_keyword_is_dimmed_with_its_matched_letters_bold() {
 		themed(|ui| {
 			let style = theme::style::<MenuListStyle>(ui, &Classes::default(), WidgetState::Inactive);
-			let job = match_job("Combine", &[0, 1], &style.annotation, style.keyword_match.clone());
+			let job = match_job("Combine", &[0, 1], &style.annotation, &keyword_match(&style));
 			let bold: Vec<_> = job.sections.iter().map(|section| section.format.font_id.family == theme::family(true, false)).collect();
 			assert_eq!(bold, [true, false]);
 			assert!(job.sections.iter().all(|section| section.format.color == style.annotation.color));
