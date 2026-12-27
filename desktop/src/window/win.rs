@@ -8,6 +8,7 @@ use winit::window::{Window, WindowAttributes};
 
 use crate::consts::APP_ID;
 use crate::event::AppEventScheduler;
+use crate::window::WindowPlacement;
 
 pub(super) struct NativeWindowImpl {
 	native_handle: native_handle::NativeWindowHandle,
@@ -43,6 +44,20 @@ impl super::NativeWindow for NativeWindowImpl {
 
 	fn prepare_fullscreen_change(&self, fullscreen: bool) {
 		self.native_handle.prepare_fullscreen_change(fullscreen);
+	}
+
+	fn restore_placement(&self, window: &dyn Window, placement: &WindowPlacement) {
+		self.native_handle.restore_placement(placement);
+		if placement.maximized {
+			// Maximizing a hidden window shows it for a moment
+			self.native_handle.set_cloaked(true);
+			window.set_maximized(true);
+			self.native_handle.set_cloaked(false);
+		}
+	}
+
+	fn placement(&self) -> Option<WindowPlacement> {
+		self.native_handle.placement()
 	}
 
 	fn touchpad_events(&self) -> Vec<WindowEvent> {
