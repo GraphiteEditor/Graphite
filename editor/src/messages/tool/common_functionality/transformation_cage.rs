@@ -1,3 +1,4 @@
+use super::layer_origin::LayerFrames;
 use super::shape_size::ShapeSize;
 use super::snap_session::{BoxFeatures, FeatureMap, Locus, Moving, PointOptions, SnapSession, SnapView};
 use super::utility_functions::{name_layer_action, push_nearest_anchors};
@@ -403,6 +404,8 @@ pub struct CageDrag {
 	grip: DVec2,
 	/// What the layers are transformed about.
 	center: DVec2,
+	/// The layers' own frames, if each is transformed about its own origin rather than all of them about the center.
+	individual_frames: Option<LayerFrames>,
 	layers: Vec<TransformedLayer>,
 	/// Whether any layers were let go of partway, which stay as they were then wherever the pointer goes.
 	has_let_go: bool,
@@ -413,7 +416,7 @@ pub struct CageDrag {
 
 impl CageDrag {
 	/// Takes hold of the cage where the pointer is to transform the `selected` layers in it about the center in document space, which snaps the cage and the layers.
-	pub fn begin(grab: CageGrab, cage: &CageGeometry, selected: &[LayerNodeIdentifier], center: DVec2, view: SnapView, snap_session: &mut SnapSession) -> Self {
+	pub fn begin(grab: CageGrab, cage: &CageGeometry, selected: &[LayerNodeIdentifier], center: DVec2, individual_frames: Option<LayerFrames>, view: SnapView, snap_session: &mut SnapSession) -> Self {
 		let document = view.document;
 		let metadata = document.metadata();
 		let grip = metadata.document_to_viewport.inverse().transform_point2(view.input.mouse.position);
@@ -467,6 +470,7 @@ impl CageDrag {
 		Self {
 			grip,
 			center,
+			individual_frames,
 			layers,
 			has_let_go: false,
 			selected_count: selected.len(),
@@ -479,8 +483,10 @@ impl CageDrag {
 		let document_to_viewport = view.document.metadata().document_to_viewport;
 		let pointer = document_to_viewport.inverse().transform_point2(view.input.mouse.position);
 
-		// Nothing snaps when turning by steps
-		let snap_session = if self.is_turn() && keys.constrain {
+		// Layers that are each transformed about their own origins don't go where the cage does, so nothing snaps, nor when turning by steps
+		let is_turn = matches!(self.gesture, CageGesture::Turn(_));
+		let about_origins = self.individual_frames.is_some() && (keys.about_center || is_turn);
+		let snap_session = if about_origins || (is_turn && keys.constrain) {
 			snap_session.forget();
 			None
 		} else {
@@ -518,14 +524,19 @@ impl CageDrag {
 				document_to_viewport.inverse() * turn * document_to_viewport
 			}
 		};
-		self.transform_layers(transformation, view.document, responses);
+		self.transform_layers(transformation, about_origins, view.document, responses);
 	}
 
-	/// Gives the layers the transformation in document space from how they were.
-	fn transform_layers(&mut self, transformation: DAffine2, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+	/// Gives the layers the transformation in document space from how they were, either all of them as one or each of them about its own origin.
+	fn transform_layers(&mut self, transformation: DAffine2, about_origins: bool, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 		let metadata = document.metadata();
+		let frames = self.individual_frames.as_ref().filter(|_| about_origins);
 
 		for TransformedLayer { layer, original, shape_size } in &mut self.layers {
+			let origin = frames.and_then(|frames| frames.origin(*layer));
+			let transformation = origin.map_or(transformation, |origin| {
+				DAffine2::from_translation(origin) * DAffine2::from_mat2(transformation.matrix2) * DAffine2::from_translation(-origin)
+			});
 			let Some(document_to_parent) = metadata.document_to_parent(*layer) else { continue };
 			let transform = document_to_parent * transformation * metadata.parent_to_document(*layer) * *original;
 

@@ -6,7 +6,7 @@ use crate::messages::portfolio::document::utility_types::document_metadata::Laye
 use crate::messages::portfolio::document::utility_types::misc::PTZ;
 use crate::messages::portfolio::document::utility_types::transformation::{Axis, OriginalTransforms, Selected, TransformOperation, TransformType, Typing};
 use crate::messages::prelude::*;
-use crate::messages::tool::common_functionality::layer_origin::own_axes;
+use crate::messages::tool::common_functionality::layer_origin::{LayerFrames, own_axes};
 use crate::messages::tool::common_functionality::pivot::{self, PivotGizmo};
 use crate::messages::tool::common_functionality::shape_editor::ShapeState;
 use crate::messages::tool::common_functionality::shapes::shape_utility::format_rounded;
@@ -46,12 +46,20 @@ pub struct TransformationState {
 	pub is_rounded_to_intervals: bool,
 	pub is_transforming_in_local_space: bool,
 	/// Whether the transform began a snapping gesture, which the Pen's handle transforms don't.
-	pub is_snapping: bool,
+	pub has_snapping: bool,
 	pub local_transform_axes: [DVec2; 2],
 	pub document_space_pivot: DocumentPosition,
+	/// The layers' own frames, if each is transformed about its own origin rather than all of them about the pivot.
+	pub individual_frames: Option<LayerFrames>,
 }
 
 impl TransformationState {
+	/// Whether the operation snaps, which layers that each move in their own way don't.
+	pub fn is_snapping(&self, operation: &TransformOperation) -> bool {
+		let moves_together = matches!(operation, TransformOperation::Grabbing(_)) && !self.is_transforming_in_local_space;
+		self.has_snapping && (self.individual_frames.is_none() || moves_together)
+	}
+
 	pub fn pivot_viewport(&self, document: &DocumentMessageHandler) -> DVec2 {
 		document.metadata().document_to_viewport.transform_point2(self.document_space_pivot)
 	}
@@ -347,6 +355,7 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 					TransformType::Rotate => TransformOperation::Rotating(Default::default()),
 					TransformType::Scale => TransformOperation::Scaling(Default::default()),
 				};
+				self.state.individual_frames = if using_path_tool || using_pen_tool { None } else { pivot_gizmo.individual_frames(document) };
 				self.layer_bounding_box = selected.bounding_box();
 				let selected_nodes = document.network_interface.selected_nodes();
 				let frame = frame_of_layers(selected_nodes.selected_visible_and_unlocked_layers(&document.network_interface), &document.network_interface);
@@ -374,7 +383,7 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 						snapping.build(&self.transform_operation, &self.state, document);
 						snap_session.begin_gesture(view, moving);
 						self.snapping = Some(snapping);
-						self.state.is_snapping = true;
+						self.state.has_snapping = true;
 					}
 					None => self.end_snapping(snap_session, responses),
 				}
@@ -392,6 +401,7 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 				let top_left = DVec2::new(last_point.x, handle.y);
 				let bottom_right = DVec2::new(handle.x, last_point.y);
 				self.state.is_transforming_in_local_space = false;
+				self.state.individual_frames = None;
 				self.layer_bounding_box = Quad::from_box([top_left, bottom_right]);
 				let normalized_along = (handle - last_point).normalize_or_zero();
 				self.state.local_transform_axes = [normalized_along, normalized_along.perp()];
@@ -687,7 +697,8 @@ impl TransformLayerMessageHandler {
 	}
 
 	pub fn hints(&self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
-		self.transform_operation.hints(document, responses, self.state.is_transforming_in_local_space, self.state.is_snapping);
+		self.transform_operation
+			.hints(document, responses, self.state.is_transforming_in_local_space, self.state.is_snapping(&self.transform_operation));
 	}
 
 	/// Lets go of all that a chain of transforms kept, however it ended, for nothing of it to be left for the next.
@@ -707,7 +718,7 @@ impl TransformLayerMessageHandler {
 
 	/// Ends the snapping gesture of the transform, if it began one, and takes down what it showed.
 	fn end_snapping(&mut self, snap_session: &mut SnapSession, responses: &mut VecDeque<Message>) {
-		self.state.is_snapping = false;
+		self.state.has_snapping = false;
 		if self.snapping.take().is_some() {
 			snap_session.end_gesture();
 			responses.add(OverlaysMessage::Draw);
@@ -850,7 +861,7 @@ impl Snapping {
 		operation.clear_snapped();
 
 		// A typed value or a step of the increments is applied as it is
-		if operation.is_typing() || state.is_rounded_to_intervals || self.features.is_empty() {
+		if operation.is_typing() || state.is_rounded_to_intervals || self.features.is_empty() || !state.is_snapping(operation) {
 			snap_session.forget();
 			return;
 		}
@@ -968,6 +979,8 @@ mod test_transform_layer {
 	use crate::messages::portfolio::document::utility_types::transformation::TransformOperation;
 	use crate::messages::prelude::Message;
 	use crate::messages::tool::common_functionality::layer_origin::own_axes;
+	use crate::messages::tool::common_functionality::pivot::PivotGizmoType;
+	use crate::messages::tool::tool_messages::select_tool::SelectOptionsUpdate;
 	use crate::messages::tool::transform_layer::transform_layer_message_handler::{TransformLayerMessageHandler, VectorModificationType};
 	use crate::test_utils::test_prelude::*;
 	use glam::{DAffine2, DMat2};
@@ -1845,6 +1858,74 @@ mod test_transform_layer {
 			.collect();
 		assert_eq!(handles.len(), 2, "unexpected handles {handles:?}");
 		assert!(handles.iter().all(|handle| (handle.distance(scaled_middle) - 100.).abs() < 1e-6), "unexpected handles {handles:?}");
+	}
+
+	/// Chooses the Select tool with each layer transformed about its own origin.
+	async fn use_individual_origins(editor: &mut EditorTestUtils) {
+		editor.select_tool(ToolType::Select).await;
+		let options = SelectOptionsUpdate::PivotGizmoType(PivotGizmoType::Individual);
+		editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
+	}
+
+	#[tokio::test]
+	async fn with_individual_origins_layers_turn_and_scale_in_place() {
+		// Turned a quarter turn or scaled to double its size about its own middle, each stays where it is
+		for (begin, digits, expected) in [
+			(
+				TransformLayerMessage::BeginRotate,
+				vec![9, 0],
+				[[DVec2::new(130., 70.), DVec2::new(170., 170.)], [DVec2::new(420., 280.), DVec2::new(480., 320.)]],
+			),
+			(
+				TransformLayerMessage::BeginScale,
+				vec![2],
+				[[DVec2::new(50., 80.), DVec2::new(250., 160.)], [DVec2::new(410., 240.), DVec2::new(490., 360.)]],
+			),
+		] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let first = draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(200., 140.)).await;
+			let second = draw_rectangle(&mut editor, DVec2::new(430., 270.), DVec2::new(470., 330.)).await;
+			use_individual_origins(&mut editor).await;
+			let nodes = vec![first.to_node(), second.to_node()];
+			editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes }).await;
+
+			begin_at(&mut editor, begin, DVec2::new(600., 120.)).await;
+			for digit in digits {
+				editor.handle_message(TransformLayerMessage::TypeDigit { digit }).await;
+			}
+			editor.handle_message(TransformLayerMessage::ApplyTransformOperation { final_transform: true }).await;
+			assert_bounds(&editor, first, expected[0]);
+			assert_bounds(&editor, second, expected[1]);
+		}
+	}
+
+	#[tokio::test]
+	async fn with_individual_origins_layers_grabbed_along_their_own_x_axis_each_go_their_own_way() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let level = draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(200., 140.)).await;
+		let turned = draw_rectangle(&mut editor, DVec2::new(400., 300.), DVec2::new(500., 340.)).await;
+		use_individual_origins(&mut editor).await;
+
+		// Turned a quarter turn about its middle, its own X axis runs down the viewport
+		begin_at(&mut editor, TransformLayerMessage::BeginRotate, DVec2::new(600., 320.)).await;
+		for digit in [9, 0] {
+			editor.handle_message(TransformLayerMessage::TypeDigit { digit }).await;
+		}
+		editor.handle_message(TransformLayerMessage::ApplyTransformOperation { final_transform: true }).await;
+		assert_bounds(&editor, turned, [DVec2::new(430., 270.), DVec2::new(470., 370.)]);
+
+		let nodes = vec![level.to_node(), turned.to_node()];
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes }).await;
+		begin_at(&mut editor, TransformLayerMessage::BeginGrab, DVec2::new(300., 200.)).await;
+		editor.handle_message(TransformLayerMessage::ConstrainX).await;
+		editor.handle_message(TransformLayerMessage::ConstrainX).await;
+		for digit in [5, 0] {
+			editor.handle_message(TransformLayerMessage::TypeDigit { digit }).await;
+		}
+		assert_bounds(&editor, level, [DVec2::new(150., 100.), DVec2::new(250., 140.)]);
+		assert_bounds(&editor, turned, [DVec2::new(430., 320.), DVec2::new(470., 420.)]);
 	}
 
 	#[tokio::test]

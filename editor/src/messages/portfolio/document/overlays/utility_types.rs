@@ -80,6 +80,8 @@ pub struct OverlaysVisibilitySettings {
 	pub selection_outline: bool,
 	#[serde(alias = "layer_origin_cross")]
 	pub layer_origin: bool,
+	/// Stored under another name than the `pivot` in older documents, which was on even though it took a separate choice to show the pivot.
+	#[serde(rename = "transform_pivot")]
 	pub pivot: bool,
 	pub path: bool,
 	pub anchors: bool,
@@ -104,7 +106,7 @@ impl Default for OverlaysVisibilitySettings {
 			hover_outline: true,
 			selection_outline: true,
 			layer_origin: true,
-			pivot: true,
+			pivot: false,
 			path: true,
 			anchors: true,
 			handles: true,
@@ -149,10 +151,6 @@ impl OverlaysVisibilitySettings {
 
 	pub fn layer_origin(&self) -> bool {
 		self.all && self.layer_origin
-	}
-
-	pub fn pivot(&self) -> bool {
-		self.all && self.pivot
 	}
 
 	pub fn path(&self) -> bool {

@@ -12,7 +12,7 @@ use crate::messages::portfolio::document::overlays::utility_types::{OverlayConte
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::tool::common_functionality::layer_origin::{self, FollowedOrigin};
 use crate::messages::tool::common_functionality::measure;
-use crate::messages::tool::common_functionality::pivot::{Pivot, PivotGizmo};
+use crate::messages::tool::common_functionality::pivot::{Pivot, PivotGizmo, PivotGizmoType};
 use crate::messages::tool::common_functionality::shape_size::ShapeSize;
 use crate::messages::tool::common_functionality::transformation_cage::CageGeometry;
 use crate::messages::tool::common_functionality::utility_functions::text_bounding_box;
@@ -50,7 +50,8 @@ impl SelectToolData {
 		let cage = transform_cage(document, &artwork).filter(|_| !matches!(self.press, Some(Press::Gizmo { .. })));
 		let shown_cage = cage.filter(|_| overlay_context.visibility_settings.transform_cage());
 		let around_pivot = || pivot.and_then(|_| CageGeometry::around_selection(&document.network_interface));
-		let followed = shown_cage.or_else(around_pivot).map(|cage| FollowedCage::new(cage, &artwork, document));
+		let moves_apart = pivot_gizmo.state.gizmo_type == PivotGizmoType::Individual;
+		let followed = shown_cage.or_else(around_pivot).map(|cage| FollowedCage::new(cage, &artwork, moves_apart, document));
 
 		if let Some((cage, followed)) = shown_cage.zip(followed.clone()) {
 			let skew_edge = match &self.press {
@@ -234,16 +235,18 @@ struct FollowedCage {
 	cage: CageGeometry,
 	/// The first selected layer, or the one of its descendants that it moves with, and its transform to the viewport, as if the selection moves as one.
 	followed: Option<(LayerNodeIdentifier, DAffine2)>,
-	/// Everything selected if any of it is resized by its own parameters, which its transform doesn't tell of, so that the box around it has to come from the same render.
+	/// Everything selected if any of it can go otherwise than with the followed one, so that the box around it has to come from the same render:
+	/// when it's resized by its own parameters, or each layer is transformed about its own origin.
 	measured: Arc<[LayerNodeIdentifier]>,
 }
 
 impl FollowedCage {
-	fn new(cage: CageGeometry, artwork: &[LayerNodeIdentifier], document: &DocumentMessageHandler) -> Self {
+	fn new(cage: CageGeometry, artwork: &[LayerNodeIdentifier], moves_apart: bool, document: &DocumentMessageHandler) -> Self {
 		let metadata = document.metadata();
 		let followed = artwork.first().map(|&layer| metadata.layer_to_follow(layer));
 
-		let is_measured = !cage.transform_tampered && artwork.iter().any(|&layer| ShapeSize::of(layer, document).is_some());
+		let moves_apart = moves_apart && artwork.len() > 1;
+		let is_measured = !cage.transform_tampered && (moves_apart || artwork.iter().any(|&layer| ShapeSize::of(layer, document).is_some()));
 		let is_rendered = |layer: &LayerNodeIdentifier| document.network_interface.is_layer_visible(*layer);
 		let with_descendants = |&layer: &LayerNodeIdentifier| std::iter::once(layer).chain(layer.descendants(metadata).filter(is_rendered));
 		let measured = artwork.iter().filter(|_| is_measured).flat_map(with_descendants);
@@ -289,6 +292,38 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn the_cage_goes_around_layers_that_each_turned_in_place_as_the_render_has_them() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let mut layers = Vec::new();
+		for x in [100., 400.] {
+			editor.drag_tool(ToolType::Line, x, 100., x + 80., 120., ModifierKeys::empty()).await;
+			layers.push(editor.get_selected_layer().await.unwrap());
+		}
+		editor.handle_message(DocumentMessage::SelectAllLayers).await;
+		let around = |editor: &EditorTestUtils| CageGeometry::around_layers(&layers, &editor.active_document().network_interface).unwrap();
+		let followed = FollowedCage::new(around(&editor), &layers, true, editor.active_document());
+
+		for (&layer, x) in layers.iter().zip([100., 400.]) {
+			let transform = DAffine2::from_scale_angle_translation(DVec2::ONE, std::f64::consts::FRAC_PI_2, DVec2::new(x, 100.));
+			let (transform_in, skip_rerender) = (TransformIn::Local, false);
+			editor
+				.handle_message(GraphOperationMessage::TransformSet {
+					layer,
+					transform,
+					transform_in,
+					skip_rerender,
+				})
+				.await;
+		}
+		let (expected, cage) = (around(&editor).quad(), followed.in_render(&rendered_layers(&editor)).quad());
+		assert!(
+			cage.0.iter().zip(expected.0).all(|(corner, expected)| corner.distance(expected) < 1e-6),
+			"{cage:?} rather than {expected:?}"
+		);
+	}
+
+	#[tokio::test]
 	async fn a_pivot_dragged_off_the_selection_goes_along_with_the_view_of_the_render() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
@@ -297,12 +332,11 @@ mod tests {
 
 		let place = DVec2::new(500., 300.);
 		let mut pivot_gizmo = PivotGizmo::default();
-		pivot_gizmo.state.enabled = true;
 		pivot_gizmo.pivot.place(place, editor.active_document());
 		let document = editor.active_document();
 		let position = document.metadata().document_to_viewport.transform_point2(place);
 		let cage = CageGeometry::around_layers(&[layer], &document.network_interface).unwrap();
-		let followed = FollowedCage::new(cage, &[layer], document);
+		let followed = FollowedCage::new(cage, &[layer], false, document);
 		let followed_pivot = FollowedPivot::new(position, &pivot_gizmo, document);
 
 		editor.handle_message(NavigationMessage::CanvasPan { delta: DVec2::new(70., 30.) }).await;
@@ -333,7 +367,7 @@ mod tests {
 			}
 			let document = editor.active_document();
 			let cage = CageGeometry::around_layers(&[shape, group], &document.network_interface).unwrap();
-			assert_eq!(FollowedCage::new(cage, &[shape, group], document).measured.to_vec(), expected);
+			assert_eq!(FollowedCage::new(cage, &[shape, group], false, document).measured.to_vec(), expected);
 		}
 	}
 
@@ -358,7 +392,7 @@ mod tests {
 		};
 		editor.handle_message(turned(0.)).await;
 		let cage = CageGeometry::around_layers(&[layer], &editor.active_document().network_interface).unwrap();
-		let followed = FollowedCage::new(cage, &[layer], editor.active_document());
+		let followed = FollowedCage::new(cage, &[layer], false, editor.active_document());
 
 		for angle in [0., 0.3] {
 			editor.handle_message(turned(angle)).await;

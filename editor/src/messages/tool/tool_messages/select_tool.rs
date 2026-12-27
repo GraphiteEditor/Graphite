@@ -17,7 +17,7 @@ use crate::messages::tool::common_functionality::color_selector::{
 	DrawingToolState, apply_fill_color_pick, apply_fill_enabled, apply_stroke_color_pick, apply_stroke_enabled, apply_working_colors, has_paintable_selection, swap_fill_and_stroke, sync_drawing_state,
 };
 use crate::messages::tool::common_functionality::gizmos::gizmo_manager::GizmoManager;
-use crate::messages::tool::common_functionality::pivot::{PivotControls, PivotGizmoType, pin_pivot_widget, pivot_gizmo_type_widget, pivot_reference_point_widget};
+use crate::messages::tool::common_functionality::pivot::{PivotControls, PivotGizmoType, pin_pivot_widget, pivot_options_widget, pivot_reference_point_widget};
 use crate::messages::tool::common_functionality::stroke_options::{StrokeOptionsUpdate, apply_stroke_option, create_stroke_options_popover_widget};
 use graphene_std::Color;
 use graphene_std::transform::ReferencePoint;
@@ -45,7 +45,6 @@ impl Default for SelectTool {
 pub enum SelectOptionsUpdate {
 	NestedSelectionBehavior(NestedSelectionBehavior),
 	PivotGizmoType(PivotGizmoType),
-	SetPivotGizmoEnabled(bool),
 	TogglePivotPinned,
 	FillColor(FillChoice),
 	FillEnabled(bool),
@@ -300,22 +299,22 @@ impl LayoutHolder for SelectTool {
 		// Select mode (Deep/Shallow)
 		widgets.push(self.deep_selection_widget());
 
-		// Pivot gizmo type (checkbox + dropdown for pivot/origin)
+		// Nine-position reference point of a custom pivot, then the choice of what to pivot about
 		let pivot_controls = self.tool_data.pivot_controls;
+		let is_custom_pivot = pivot_controls.state.is_pivot();
 		widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
-		widgets.extend(pivot_gizmo_type_widget(pivot_controls.state));
+		widgets.push(pivot_reference_point_widget(
+			self.tool_data.selected_layers_count == 0 || !is_custom_pivot,
+			pivot_controls.reference_point,
+		));
+		widgets.push(pivot_options_widget(pivot_controls.state, pivot_controls.shown));
 
-		if pivot_controls.state.is_pivot() {
-			// Nine-position reference point widget
+		// Pivot pin button
+		let pin_active = is_custom_pivot && pivot_controls.pinned;
+		let pin_enabled = is_custom_pivot && pivot_controls.reference_point == ReferencePoint::None;
+		if pin_active || pin_enabled {
 			widgets.push(Separator::new(SeparatorStyle::Related).widget_instance());
-			widgets.push(pivot_reference_point_widget(self.tool_data.selected_layers_count == 0, pivot_controls.reference_point));
-
-			// Pivot pin button
-			let pin_enabled = pivot_controls.reference_point == ReferencePoint::None;
-			if pivot_controls.pinned || pin_enabled {
-				widgets.push(Separator::new(SeparatorStyle::Related).widget_instance());
-				widgets.push(pin_pivot_widget(pivot_controls.pinned, pin_enabled));
-			}
+			widgets.push(pin_pivot_widget(pin_active, pin_enabled));
 		}
 
 		// Fill/Stroke widget set (only shown when there's a paintable selection to apply edits to, so it goes after what's always there)
@@ -421,12 +420,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Sele
 					responses.add(ToolMessage::UpdateHints);
 				}
 				SelectOptionsUpdate::PivotGizmoType(gizmo_type) => {
-					context.pivot_gizmo.state.gizmo_type = *gizmo_type;
-					responses.add(ToolMessage::UpdateHints);
-					responses.add(OverlaysMessage::Draw);
-				}
-				SelectOptionsUpdate::SetPivotGizmoEnabled(enabled) => {
-					context.pivot_gizmo.state.enabled = *enabled;
+					context.pivot_gizmo.state.choose(*gizmo_type);
 					responses.add(ToolMessage::UpdateHints);
 					responses.add(OverlaysMessage::Draw);
 				}
@@ -509,7 +503,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Sele
 			self.tool_data.show_hints(false, context.document, responses);
 		}
 
-		let pivot_controls = PivotControls::of(context.pivot_gizmo);
+		let pivot_controls = PivotControls::of(context.pivot_gizmo, context.document.overlays_visibility_settings.pivot);
 		let pivot_controls_changed = pivot_controls != self.tool_data.pivot_controls;
 		self.tool_data.pivot_controls = pivot_controls;
 
@@ -1079,7 +1073,7 @@ mod test_select_tool {
 			let mut editor = EditorTestUtils::create();
 			editor.new_document().await;
 			let layer = draw_rectangle(&mut editor, corners[0], corners[1]).await;
-			turn_on_the_pivot(&mut editor).await;
+			show_the_pivot(&mut editor).await;
 			let options = SelectOptionsUpdate::PivotGizmoType(gizmo_type);
 			editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
 			editor.handle_message(SelectToolMessage::Overlays { context: OverlayContext::default() }).await;
@@ -1091,6 +1085,39 @@ mod test_select_tool {
 			// Either way the pivot ends up there, since it goes along with the layer
 			let pivot = pivot_in_document(&editor);
 			assert!(pivot.distance(origin + travel) < 1e-6, "{gizmo_type:?} pressed at {press}: the pivot is at {pivot}");
+		}
+	}
+
+	#[tokio::test]
+	async fn with_individual_origins_the_cage_turns_layers_in_place_and_resizes_them_in_place_only_with_alt() {
+		let boxes = [[DVec2::new(100., 100.), DVec2::new(200., 160.)], [DVec2::new(400., 100.), DVec2::new(500., 160.)]];
+		let middles = boxes.map(|[min, max]| (min + max) / 2.);
+
+		// The right edge is dragged by a quarter of the distance from the middle of the cage, and a turn is made from beyond its corner
+		let edge = DVec2::new(500., 130.);
+		let corner = DVec2::new(514., 174.);
+		let widened = DVec2::new(125., 60.);
+		for (press, release, modifier_keys, expected_middles, expected_size) in [
+			(edge, edge + DVec2::new(50., 0.), ModifierKeys::ALT, middles, widened),
+			(edge, edge + DVec2::new(100., 0.), ModifierKeys::empty(), [DVec2::new(162.5, 130.), DVec2::new(537.5, 130.)], widened),
+			(corner, turned(corner, DVec2::new(300., 130.), FRAC_PI_2), ModifierKeys::SHIFT, middles, DVec2::new(60., 100.)),
+		] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let first = draw_rectangle(&mut editor, boxes[0][0], boxes[0][1]).await;
+			let second = draw_rectangle(&mut editor, boxes[1][0], boxes[1][1]).await;
+			editor.select_tool(ToolType::Select).await;
+			let options = SelectOptionsUpdate::PivotGizmoType(PivotGizmoType::Individual);
+			editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
+			let nodes = vec![first.to_node(), second.to_node()];
+			editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes }).await;
+
+			press_cage_at(&mut editor, press).await;
+			move_to(&mut editor, release, modifier_keys).await;
+			editor.left_mouseup(release.x, release.y, modifier_keys).await;
+			for (layer, middle) in [first, second].into_iter().zip(expected_middles) {
+				assert_bounds(&editor, layer, [middle - expected_size / 2., middle + expected_size / 2.]);
+			}
 		}
 	}
 
@@ -1679,7 +1706,7 @@ mod test_select_tool {
 		};
 		editor.handle_message(scale).await;
 		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
-		turn_on_the_pivot(&mut editor).await;
+		show_the_pivot(&mut editor).await;
 		let [min, max] = bounds(&editor, layer);
 		let beside = DVec2::new(600., 250.);
 		drag_pivot(&mut editor, (min + max) / 2. + ALONG_CROSSHAIR, beside + ALONG_CROSSHAIR).await;
@@ -2320,7 +2347,7 @@ mod test_select_tool {
 	}
 
 	#[tokio::test]
-	async fn with_alt_held_a_skew_goes_about_the_pivot() {
+	async fn with_alt_held_a_skew_goes_about_the_pivot_or_each_layers_own_origin() {
 		// The top edge is slid thirty along, and with nothing else chosen the pivot is in the middle, so the bottom edge goes as far the other way
 		let pointer = TOP_SKEW_HANDLE + DVec2::new(30., 0.);
 		let mut editor = EditorTestUtils::create();
@@ -2330,13 +2357,31 @@ mod test_select_tool {
 		move_to(&mut editor, pointer, ModifierKeys::ALT).await;
 		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::ALT).await;
 		assert_bounds(&editor, layer, [DVec2::new(270., 300.), DVec2::new(450., 380.)]);
+
+		// Two layers level with the pivot between them would lean by the same amount about it, but one above the other would slide apart unless each stays at its own origin
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let upper = draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(420., 320.)).await;
+		let lower = draw_rectangle(&mut editor, DVec2::new(300., 360.), DVec2::new(420., 380.)).await;
+		editor.select_tool(ToolType::Select).await;
+		let options = SelectOptionsUpdate::PivotGizmoType(PivotGizmoType::Individual);
+		editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
+		let nodes = vec![upper.to_node(), lower.to_node()];
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes }).await;
+		press_cage_at(&mut editor, TOP_SKEW_HANDLE).await;
+		move_to(&mut editor, pointer, ModifierKeys::ALT).await;
+		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::ALT).await;
+
+		// A lean of thirty over the forty up to the top edge is seven and a half over the ten from each layer's middle to its edges
+		assert_bounds(&editor, upper, [DVec2::new(292.5, 300.), DVec2::new(427.5, 320.)]);
+		assert_bounds(&editor, lower, [DVec2::new(292.5, 360.), DVec2::new(427.5, 380.)]);
 	}
 
-	/// Turns on the pivot that the Select tool turns and scales about, which starts in the middle of the selection.
-	async fn turn_on_the_pivot(editor: &mut EditorTestUtils) {
+	/// Chooses the Select tool with its pivot shown, which starts in the middle of the selection.
+	async fn show_the_pivot(editor: &mut EditorTestUtils) {
 		editor.select_tool(ToolType::Select).await;
-		let options = SelectOptionsUpdate::SetPivotGizmoEnabled(true);
-		editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
+		let (visible, overlays_type) = (true, Some(OverlaysType::Pivot));
+		editor.handle_message(DocumentMessage::SetOverlaysVisibility { visible, overlays_type }).await;
 	}
 
 	fn pivot_in_document(editor: &EditorTestUtils) -> DVec2 {
@@ -2369,7 +2414,7 @@ mod test_select_tool {
 		editor.new_document().await;
 		let (from, to) = (DVec2::new(300., 300.), DVec2::new(420., 380.));
 		let layer = draw_rectangle(&mut editor, from, to).await;
-		turn_on_the_pivot(&mut editor).await;
+		show_the_pivot(&mut editor).await;
 
 		// From the middle, the pivot is brought a few pixels from the top left corner, which a turn then goes about
 		drag_pivot(&mut editor, DVec2::new(360., 340.) + ALONG_CROSSHAIR, from + DVec2::new(3., -2.) + ALONG_CROSSHAIR).await;
@@ -2384,7 +2429,7 @@ mod test_select_tool {
 		editor.new_document().await;
 		let (from, to) = (DVec2::new(300., 300.), DVec2::new(420., 380.));
 		let layer = draw_rectangle(&mut editor, from, to).await;
-		turn_on_the_pivot(&mut editor).await;
+		show_the_pivot(&mut editor).await;
 
 		// The pivot is taken out of the way, then brought back to a few pixels from the middle, which a turn then goes about
 		let (middle, away) = (DVec2::new(360., 340.), DVec2::new(500., 220.));
@@ -2401,7 +2446,7 @@ mod test_select_tool {
 		editor.new_document().await;
 		let (from, to) = (DVec2::new(300., 300.), DVec2::new(420., 380.));
 		let layer = draw_rectangle(&mut editor, from, to).await;
-		turn_on_the_pivot(&mut editor).await;
+		show_the_pivot(&mut editor).await;
 
 		press_cage_at(&mut editor, DVec2::new(320., 320.)).await;
 		move_to(&mut editor, DVec2::new(350., 250.), ModifierKeys::empty()).await;
@@ -2417,12 +2462,67 @@ mod test_select_tool {
 	}
 
 	#[tokio::test]
+	async fn a_hidden_pivot_shared_by_several_layers_can_be_dragged_which_makes_it_a_custom_one_that_shows() {
+		for escape in [true, false] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let boxes = [[DVec2::new(300., 300.), DVec2::new(340., 340.)], [DVec2::new(380., 300.), DVec2::new(420., 340.)]];
+			let first = draw_rectangle(&mut editor, boxes[0][0], boxes[0][1]).await;
+			let second = draw_rectangle(&mut editor, boxes[1][0], boxes[1][1]).await;
+			editor.select_tool(ToolType::Select).await;
+			let options = SelectOptionsUpdate::PivotGizmoType(PivotGizmoType::Average);
+			editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
+			let nodes = vec![first.to_node(), second.to_node()];
+			editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes }).await;
+
+			// Midway between the layers' origins, the pivot is taken to somewhere beside them
+			let (shared, beside) = (DVec2::new(360., 320.), DVec2::new(517., 231.));
+			press_cage_at(&mut editor, shared).await;
+			move_to(&mut editor, beside, ModifierKeys::empty()).await;
+			if escape {
+				editor.press(Key::Escape, ModifierKeys::empty()).await;
+			}
+			editor.left_mouseup(beside.x, beside.y, ModifierKeys::empty()).await;
+			assert_eq!(editor.active_document().overlays_visibility_settings.pivot, !escape, "escaped {escape}");
+
+			// A turn then goes about where it was put, or about where it was if that was escaped
+			type_a_quarter_turn(&mut editor).await;
+			let pivot = if escape { shared } else { beside };
+			assert_bounds(&editor, first, turned_bounds(boxes[0], pivot, FRAC_PI_2));
+			assert_bounds(&editor, second, turned_bounds(boxes[1], pivot, FRAC_PI_2));
+		}
+	}
+
+	#[tokio::test]
+	async fn a_hidden_pivot_dragged_away_and_back_stays_hidden_and_at_the_average_of_the_origins() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let first = draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(340., 340.)).await;
+		let second = draw_rectangle(&mut editor, DVec2::new(380., 300.), DVec2::new(420., 340.)).await;
+		editor.select_tool(ToolType::Select).await;
+		let options = SelectOptionsUpdate::PivotGizmoType(PivotGizmoType::Average);
+		editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
+		let nodes = vec![first.to_node(), second.to_node()];
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes }).await;
+
+		let shared = DVec2::new(360., 320.);
+		press_cage_at(&mut editor, shared).await;
+		for position in [DVec2::new(517., 231.), shared] {
+			move_to(&mut editor, position, ModifierKeys::empty()).await;
+		}
+		editor.left_mouseup(shared.x, shared.y, ModifierKeys::empty()).await;
+
+		let pivot_type = editor.editor.dispatcher.message_handlers.tool_message_handler.pivot_gizmo.state.gizmo_type;
+		assert_eq!((pivot_type, editor.active_document().overlays_visibility_settings.pivot), (PivotGizmoType::Average, false));
+	}
+
+	#[tokio::test]
 	async fn a_typed_turn_after_escaping_a_pivot_drag_and_panning_goes_about_the_restored_pivot() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		let (from, to) = (DVec2::new(300., 300.), DVec2::new(420., 380.));
 		let layer = draw_rectangle(&mut editor, from, to).await;
-		turn_on_the_pivot(&mut editor).await;
+		show_the_pivot(&mut editor).await;
 
 		// The pivot is taken out of the way, put back in the middle by Esc, then followed by a pan of the view
 		let middle = DVec2::new(360., 340.);
@@ -2480,7 +2580,7 @@ mod test_select_tool {
 			editor.new_document().await;
 			let first = draw_rectangle(&mut editor, boxes[0][0], boxes[0][1]).await;
 			let second = draw_rectangle(&mut editor, boxes[1][0], boxes[1][1]).await;
-			turn_on_the_pivot(&mut editor).await;
+			editor.select_tool(ToolType::Select).await;
 			editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![first.to_node()] }).await;
 			let options = SelectOptionsUpdate::PivotGizmoType(PivotGizmoType::Active);
 			editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
@@ -2510,7 +2610,7 @@ mod test_select_tool {
 		editor.new_document().await;
 		let (from, to) = (DVec2::new(300., 300.), DVec2::new(420., 380.));
 		let layer = draw_rectangle(&mut editor, from, to).await;
-		turn_on_the_pivot(&mut editor).await;
+		show_the_pivot(&mut editor).await;
 
 		let beside = DVec2::new(500., 220.);
 		drag_pivot(&mut editor, DVec2::new(360., 340.) + ALONG_CROSSHAIR, beside + ALONG_CROSSHAIR).await;
@@ -2534,7 +2634,7 @@ mod test_select_tool {
 			editor.new_document().await;
 			let (from, to) = (DVec2::new(300., 300.), DVec2::new(420., 380.));
 			let layer = draw_rectangle(&mut editor, from, to).await;
-			turn_on_the_pivot(&mut editor).await;
+			show_the_pivot(&mut editor).await;
 			let beside = DVec2::new(500., 220.);
 			drag_pivot(&mut editor, DVec2::new(360., 340.) + ALONG_CROSSHAIR, beside + ALONG_CROSSHAIR).await;
 
@@ -2576,7 +2676,7 @@ mod test_select_tool {
 		editor.new_document().await;
 		let (from, to) = (DVec2::new(300., 300.), DVec2::new(420., 380.));
 		let layer = draw_rectangle(&mut editor, from, to).await;
-		turn_on_the_pivot(&mut editor).await;
+		show_the_pivot(&mut editor).await;
 		let beside = DVec2::new(500., 220.);
 		drag_pivot(&mut editor, DVec2::new(360., 340.) + ALONG_CROSSHAIR, beside + ALONG_CROSSHAIR).await;
 
@@ -2598,7 +2698,7 @@ mod test_select_tool {
 		editor.new_document().await;
 		let (from, to) = (DVec2::new(300., 300.), DVec2::new(420., 380.));
 		let layer = draw_rectangle(&mut editor, from, to).await;
-		turn_on_the_pivot(&mut editor).await;
+		show_the_pivot(&mut editor).await;
 
 		editor.move_mouse(320., 320., ModifierKeys::empty(), MouseKeys::empty()).await;
 		editor.handle_message(TransformLayerMessage::BeginRotate).await;
@@ -3132,7 +3232,7 @@ mod test_select_tool {
 		editor.new_document().await;
 		draw_rectangle(&mut editor, anchor - DVec2::new(10., 0.), anchor + DVec2::new(0., 10.)).await;
 		let layer = draw_rectangle(&mut editor, TURNED[0], TURNED[1]).await;
-		turn_on_the_pivot(&mut editor).await;
+		editor.select_tool(ToolType::Select).await;
 		let position = ReferencePoint::TopLeft;
 		editor.handle_message(SelectToolMessage::SetPivot { position }).await;
 

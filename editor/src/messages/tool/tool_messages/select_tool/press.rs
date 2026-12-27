@@ -5,6 +5,7 @@ use super::choosing::{LastClick, choose_deepest, choose_shallowest};
 use super::layer_drag::{Click, LayerDrag};
 use super::pointer_target::PointerTarget;
 use super::{NestedSelectionBehavior, SelectToolMessage, SelectToolPointerKeys};
+use crate::messages::portfolio::document::overlays::utility_types::OverlaysType;
 use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
 use crate::messages::tool::common_functionality::gizmos::gizmo_manager::GizmoManager;
 use crate::messages::tool::common_functionality::pivot::{PivotGizmo, PivotGizmoType};
@@ -80,8 +81,8 @@ impl Press {
 			}
 			PointerTarget::Cage(cage, grab) => {
 				responses.add(DocumentMessage::StartTransaction);
-				let center = pivot_gizmo.position_in_document(document);
-				return Self::Cage(CageDrag::begin(grab, &cage, &selected, center, view, snap_session));
+				let (center, frames) = (pivot_gizmo.position_in_document(document), pivot_gizmo.individual_frames(document));
+				return Self::Cage(CageDrag::begin(grab, &cage, &selected, center, frames, view, snap_session));
 			}
 			PointerTarget::Selected { pin, on_artwork, beneath } => {
 				let click = beneath.map_or(Click::Choose { on_artwork, keys, nesting }, Click::DrillThrough);
@@ -326,6 +327,12 @@ impl PivotDrag {
 			return;
 		}
 		context.pivot_gizmo.end_drag();
+
+		// One that was only marked for being shared has become a custom one, which stays where it was put in sight
+		if context.pivot_gizmo.state.is_pivot() && !context.document.overlays_visibility_settings.pivot {
+			let (visible, overlays_type) = (true, Some(OverlaysType::Pivot));
+			responses.add(DocumentMessage::SetOverlaysVisibility { visible, overlays_type });
+		}
 	}
 }
 

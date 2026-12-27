@@ -381,11 +381,16 @@ impl TransformOperation {
 				TransformOperation::None => unreachable!(),
 			};
 
-			let normalized_transform = state.local_to_viewport_transform();
-			let transformation = normalized_transform * transformation * normalized_transform.inverse();
-			selected.update_transforms(transformation, Some(state.pivot_viewport(document)));
+			if let Some(frames) = &state.individual_frames {
+				let along_own_axes = state.is_transforming_in_local_space;
+				selected.apply_transformations(|layer| frames.transform_about_origin(layer, transformation, along_own_axes, document).unwrap_or(DAffine2::IDENTITY));
+			} else {
+				let normalized_transform = state.local_to_viewport_transform();
+				let transformation = normalized_transform * transformation * normalized_transform.inverse();
+				selected.update_transforms(transformation, Some(state.pivot_viewport(document)));
+			}
 
-			self.hints(document, selected.responses, state.is_transforming_in_local_space, state.is_snapping);
+			self.hints(document, selected.responses, state.is_transforming_in_local_space, state.is_snapping(self));
 		}
 	}
 
@@ -654,11 +659,17 @@ impl<'a> Selected<'a> {
 	}
 
 	pub fn apply_transformation(&mut self, transformation: DAffine2) {
+		self.apply_transformations(|_| transformation);
+	}
+
+	/// Applies the transformation in viewport space that's given for each selected layer.
+	pub fn apply_transformations(&mut self, transformation_of: impl Fn(LayerNodeIdentifier) -> DAffine2) {
 		let document_to_viewport = self.network_interface.document_metadata().document_to_viewport;
-		let transformation = document_to_viewport.inverse() * transformation * document_to_viewport;
+		let viewport_to_document = document_to_viewport.inverse();
 
 		// TODO: Cache the outermost layers to avoid this heavy computation every frame of movement, see https://github.com/GraphiteEditor/Graphite/pull/481
 		for layer in self.network_interface.document_metadata().outermost_layers(&self.held()) {
+			let transformation = viewport_to_document * transformation_of(layer) * document_to_viewport;
 			match &mut self.original_transforms {
 				OriginalTransforms::Layer(layer_transforms) => Self::transform_layer(self.network_interface.document_metadata(), layer, layer_transforms.get(&layer), transformation, self.responses),
 				OriginalTransforms::Path(path_transforms) => {
