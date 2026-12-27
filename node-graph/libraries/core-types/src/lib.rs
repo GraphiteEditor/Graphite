@@ -40,7 +40,7 @@ pub use list::{
 };
 pub use memo::MemoHash;
 pub use num_traits;
-pub use poll::{Finality, Interrupt, LazyInput, NodeError, Poll, PollInput, Status};
+pub use poll::{Finality, Interrupt, LazyInput, NodeError, Poll, PollInput, Status, WorkStopped};
 pub use runtime::{Generations, RuntimeHandle, SourceId};
 use std::any::TypeId;
 #[cfg(feature = "wasm")]

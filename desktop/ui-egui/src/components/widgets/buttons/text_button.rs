@@ -26,6 +26,8 @@ const FLUSH: &str = "flush";
 const DISABLED: &str = "disabled";
 const OPEN: &str = "open";
 const TRANSPARENT: &str = "transparent";
+const ERROR: &str = "error";
+const FADED: &str = "faded";
 const ICON: &str = "icon";
 
 pub(crate) fn style(args: &StyleArgs<'_>) -> ButtonStyle {
@@ -52,6 +54,8 @@ fn layout_style(ui: &Ui, button: &Props, shape: TextButtonShape, state: WidgetSt
 		.with_class_if(FLUSH, button.flush)
 		.with_class_if(DISABLED, button.disabled)
 		.with_class_if(TRANSPARENT, shape.transparent)
+		.with_class_if(ERROR, button.error)
+		.with_class_if(FADED, shape.faded)
 		.with_class_if(OPEN, open);
 	let mut style = theme::style::<ButtonStyle>(ui, &classes, state).atom_layout;
 	style.frame.corner_radius = shape.corner_radius;
@@ -113,6 +117,7 @@ pub(crate) struct TextButtonShape {
 	pub start_aligned: bool,
 	pub padding_left: f32,
 	pub transparent: bool,
+	pub faded: bool,
 }
 
 impl Default for TextButtonShape {
@@ -124,6 +129,7 @@ impl Default for TextButtonShape {
 			start_aligned: false,
 			padding_left: PADDING,
 			transparent: false,
+			faded: false,
 		}
 	}
 }
@@ -260,6 +266,13 @@ fn colors(has: impl Fn(&str) -> bool, hovered: bool) -> (Option<Color32>, Color3
 	} else {
 		(Some(COLOR_4_DIMGRAY), COLOR_E_NEARWHITE)
 	};
+	let text = if has(ERROR) {
+		COLOR_ERROR_RED
+	} else if has(FADED) && !hovered {
+		COLOR_8_UPPERGRAY
+	} else {
+		text
+	};
 	(if has(TRANSPARENT) { hover() } else { background }, text)
 }
 
@@ -279,5 +292,8 @@ mod tests {
 		assert_eq!(classed(&[EMPHASIZED, FLUSH], true), (Some(COLOR_5_DULLGRAY), COLOR_E_NEARWHITE));
 		assert_eq!(classed(&[FLUSH, DISABLED], true), (None, COLOR_8_UPPERGRAY));
 		assert_eq!(classed(&[TRANSPARENT], true), (Some(COLOR_5_DULLGRAY), COLOR_F_WHITE));
+		assert_eq!(classed(&[FLUSH, FADED], false), (None, COLOR_8_UPPERGRAY));
+		assert_eq!(classed(&[FLUSH, FADED], true), (Some(COLOR_5_DULLGRAY), COLOR_E_NEARWHITE));
+		assert_eq!(classed(&[FLUSH, FADED, ERROR], false), (None, COLOR_ERROR_RED));
 	}
 }

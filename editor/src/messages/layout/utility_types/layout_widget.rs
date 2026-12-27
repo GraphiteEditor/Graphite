@@ -84,7 +84,7 @@ define_layout_target!(
 	CollaborationPanel,
 	/// The contextual input key/mouse combination shortcuts shown in the status bar at the bottom of the window.
 	StatusBarHints,
-	/// The version information shown in the status bar at the bottom right of the window.
+	/// The render status and version information shown in the status bar at the bottom right of the window.
 	StatusBarInfo,
 	/// The left side of the control bar directly above the canvas.
 	ToolOptions,
@@ -570,6 +570,7 @@ impl LayoutGroup {
 				Widget::NumberInput(x) => &mut x.tooltip_description,
 				Widget::ParameterChainToggle(x) => &mut x.tooltip_description,
 				Widget::PopoverButton(x) => &mut x.tooltip_description,
+				Widget::ProgressBar(x) => &mut x.tooltip_description,
 				Widget::TextAreaInput(x) => &mut x.tooltip_description,
 				Widget::TextButton(x) => &mut x.tooltip_description,
 				Widget::TextInput(x) => &mut x.tooltip_description,
@@ -986,6 +987,7 @@ pub enum Widget {
 	ParameterExposeButton(ParameterExposeButton),
 	ReferencePointInput(ReferencePointInput),
 	PopoverButton(PopoverButton),
+	ProgressBar(ProgressBar),
 	RadioInput(RadioInput),
 	RibbonButton(RibbonButton),
 	Separator(Separator),
@@ -1025,7 +1027,7 @@ impl Widget {
 			Self::TextInput(widget) => &mut widget.disabled,
 			Self::TextLabel(widget) => &mut widget.disabled,
 			Self::VisualColorPickersInput(widget) => &mut widget.disabled,
-			Self::ImageButton(_) | Self::ImageLabel(_) | Self::ShortcutLabel(_) | Self::ParameterChainToggle(_) | Self::Separator(_) | Self::WorkingColorsInput(_) => {
+			Self::ImageButton(_) | Self::ImageLabel(_) | Self::ProgressBar(_) | Self::ShortcutLabel(_) | Self::ParameterChainToggle(_) | Self::Separator(_) | Self::WorkingColorsInput(_) => {
 				return;
 			}
 		};
@@ -1143,6 +1145,7 @@ impl DiffUpdate {
 				Widget::PopoverButton(widget) => widget.tooltip_shortcut.as_mut(),
 				Widget::TextButton(widget) => widget.tooltip_shortcut.as_mut(),
 				Widget::ImageButton(widget) => widget.tooltip_shortcut.as_mut(),
+				Widget::ProgressBar(widget) => widget.tooltip_shortcut.as_mut(),
 				Widget::ShortcutLabel(widget) => widget.shortcut.as_mut(),
 				Widget::IconLabel(_)
 				| Widget::ImageLabel(_)
