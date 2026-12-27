@@ -13,7 +13,7 @@ use egui::{
 	Align2, Atom, AtomExt, AtomKind, ContainerAtom, Direction, Event, Frame, Id, IdSalt, IntoSizedResult, Key, Margin, PointerButton, Pos2, Rect, ScrollArea, Sense, SizedAtomKind, Stroke,
 	TextWrapMode, Ui, UiBuilder, Vec2, pos2, vec2,
 };
-use graphite_editor::messages::layout::utility_types::layout_widget::LayoutTarget;
+use graphite_editor::messages::layout::utility_types::layout_widget::{Layout, LayoutGroup, LayoutTarget};
 use graphite_wasm_wrapper::EditorCommand;
 
 const PADDING_TOP: f32 = 4.;
@@ -255,21 +255,24 @@ fn visibility_toggle_ended(cx: &mut Cx, engaged: bool) {
 
 fn process_events(ui: &Ui, cx: &mut Cx, state: &mut State, container: Rect) {
 	let (latest_pointer, release, primary_down, secondary_pressed, escape, focused) = ui.input(|input| {
-		let release = input.events.iter().find_map(|event| match event {
+		let release = input.events.iter().enumerate().find_map(|(index, event)| match event {
 			Event::PointerButton {
 				pos,
 				button: PointerButton::Primary,
 				pressed: false,
 				modifiers,
-			} => Some((*pos, *modifiers)),
+			} => Some((index, (*pos, *modifiers))),
 			_ => None,
 		});
+		// Escape is too late to cancel once the section is dropped
+		let during_drag = &input.events[..release.map_or(input.events.len(), |(index, _)| index)];
+		let escape = during_drag.iter().any(|event| matches!(event, Event::Key { key: Key::Escape, pressed: true, .. }));
 		(
 			input.pointer.latest_pos(),
-			release,
+			release.map(|(_, release)| release),
 			input.pointer.primary_down(),
 			input.pointer.secondary_pressed(),
-			input.key_pressed(Key::Escape),
+			escape,
 			input.focused,
 		)
 	});
@@ -284,9 +287,10 @@ fn process_events(ui: &Ui, cx: &mut Cx, state: &mut State, container: Rect) {
 
 	let Some(drag) = state.drag_state.as_mut() else { return };
 
-	// The dragged section goes away if something else is selected during the drag
+	// The dragged section goes away if something else is selected during the drag, even if that's since the last frame it was drawn in
 	let node_id = drag.node_id;
-	let from_index = editor::last_frame(ui.ctx(), |last| last.reorderable_sections.iter().position(|section| section.node_id == node_id));
+	let from_index =
+		editor::last_frame(ui.ctx(), |last| last.reorderable_sections.iter().position(|section| section.node_id == node_id)).filter(|_| has_section(&cx.stores.portfolio.inspector_layout, node_id));
 	let Some(from_index) = from_index else {
 		abort_drag(state);
 		return;
@@ -321,6 +325,13 @@ fn process_events(ui: &Ui, cx: &mut Cx, state: &mut State, container: Rect) {
 	editor::frame(ui.ctx(), |frame| frame.section_dragging = state.drag_state.is_some_and(|drag| drag.active));
 }
 
+fn has_section(layout: &Layout, node_id: u64) -> bool {
+	layout.0.iter().any(|group| match group {
+		LayoutGroup::NodeSection(section) => section.id == node_id || has_section(&section.layout, node_id),
+		_ => false,
+	})
+}
+
 fn abort_drag(state: &mut State) {
 	state.auto_scroller.stop();
 	state.drag_state = None;
@@ -351,7 +362,6 @@ mod tests {
 	use crate::stores::Stores;
 	use egui::Modifiers;
 	use egui_kittest::Harness;
-	use graphite_editor::messages::layout::utility_types::layout_widget::{Layout, LayoutGroup};
 	use graphite_editor::messages::prelude::Message;
 
 	struct Inspector {
@@ -474,12 +484,12 @@ mod tests {
 		let [first, second] = [1, 2].map(|id| header(&harness, id));
 		harness.hover_at(second);
 		harness.event(left_button(second, true));
-		harness.hover_at(first);
+		harness.hover_at(first - vec2(0., 2.));
 		harness.step();
 
+		// Released in the same frame as something else is shown
 		harness.state_mut().stores.portfolio.inspector_layout = Layout(vec![draggable_section(3)]);
-		harness.step();
-		harness.event(left_button(first, false));
+		harness.event(left_button(first - vec2(0., 2.), false));
 		harness.run();
 		assert!(harness.state().commands.is_empty());
 	}
