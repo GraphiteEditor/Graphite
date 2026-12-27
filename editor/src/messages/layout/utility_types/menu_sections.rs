@@ -468,11 +468,11 @@ pub fn arrange_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
 			.icon("BooleanSubtractFront")
 			.disabled(no_active_document || !has_selected_layers)
 			.children(vec![vec![
-				MenuListEntry::new("Union")
-					.label("Union")
-					.icon("BooleanUnion")
+				MenuListEntry::new("Unite")
+					.label("Unite")
+					.icon("BooleanUnite")
 					.on_commit(|_| {
-						let group_folder_type = GroupFolderType::BooleanOperation(BooleanOperation::Union);
+						let group_folder_type = GroupFolderType::BooleanOperation(BooleanOperation::Unite);
 						DocumentMessage::GroupSelectedLayers { group_folder_type }.into()
 					})
 					.disabled(no_active_document || !has_selected_layers),
@@ -500,11 +500,11 @@ pub fn arrange_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
 						DocumentMessage::GroupSelectedLayers { group_folder_type }.into()
 					})
 					.disabled(no_active_document || !has_selected_layers),
-				MenuListEntry::new("Difference")
-					.label("Difference")
-					.icon("BooleanDifference")
+				MenuListEntry::new("Exclude")
+					.label("Exclude")
+					.icon("BooleanExclude")
 					.on_commit(|_| {
-						let group_folder_type = GroupFolderType::BooleanOperation(BooleanOperation::Difference);
+						let group_folder_type = GroupFolderType::BooleanOperation(BooleanOperation::Exclude);
 						DocumentMessage::GroupSelectedLayers { group_folder_type }.into()
 					})
 					.disabled(no_active_document || !has_selected_layers),

@@ -2918,7 +2918,7 @@ mod test_pen_tool {
 
 	#[tokio::test]
 	async fn merging_layers_with_different_boolean_outputs() {
-		for operation in [BooleanOperation::Union, BooleanOperation::SubtractFront, BooleanOperation::Intersect, BooleanOperation::Difference] {
+		for operation in [BooleanOperation::Unite, BooleanOperation::SubtractFront, BooleanOperation::Intersect, BooleanOperation::Exclude] {
 			test_boolean_operation(operation).await;
 		}
 	}

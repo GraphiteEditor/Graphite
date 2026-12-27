@@ -29,7 +29,7 @@ pub use connector::{InputConnector, NewNode, OutputConnector};
 #[cfg(feature = "typed")]
 pub use declaration::{Declaration, DeclarationKind, DeclarationResolver};
 #[cfg(feature = "typed")]
-pub use document_graph_storage::{NodeInput, Position, attr};
+pub use document_graph_storage::{Implementation, NodeInput, Position, attr};
 pub use error::MigrationError;
 pub use format::{DocumentPayloads, FormatMigration, HistoryPolicy, Upgrade};
 #[cfg(feature = "typed")]

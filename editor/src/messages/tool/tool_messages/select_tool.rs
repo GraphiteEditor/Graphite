@@ -282,19 +282,29 @@ impl SelectTool {
 			})
 	}
 
-	fn boolean_widgets(&self, selected_count: usize) -> impl Iterator<Item = WidgetInstance> + use<> {
+	fn boolean_widgets(&self, disabled: bool) -> Vec<WidgetInstance> {
 		let list = <BooleanOperation as graphene_std::choice_type::ChoiceTypeStatic>::list();
-		list.iter().flat_map(|i| i.iter()).map(move |(operation, info)| {
+		let mut buttons = list.iter().flat_map(|section| section.iter()).map(|(operation, info)| {
 			IconButton::new(info.icon.unwrap(), 24)
 				.tooltip_label(info.label)
 				.tooltip_description(info.description.unwrap_or_default())
-				.disabled(selected_count == 0)
+				.disabled(disabled)
 				.on_update(move |_| {
 					let group_folder_type = GroupFolderType::BooleanOperation(*operation);
 					DocumentMessage::GroupSelectedLayers { group_folder_type }.into()
 				})
 				.widget_instance()
-		})
+		});
+
+		let mut toolbar = buttons.by_ref().take(4).collect::<Vec<_>>();
+		toolbar.push(
+			PopoverButton::new()
+				.popover_layout(Layout(vec![LayoutGroup::row(buttons.collect())]))
+				.tooltip_label("More Boolean Operations")
+				.disabled(disabled)
+				.widget_instance(),
+		);
+		toolbar
 	}
 }
 
@@ -401,7 +411,7 @@ impl LayoutHolder for SelectTool {
 
 		// Boolean
 		widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
-		widgets.extend(self.boolean_widgets(self.tool_data.selected_layers_count));
+		widgets.extend(self.boolean_widgets(disabled));
 
 		Layout(vec![LayoutGroup::row(widgets)])
 	}

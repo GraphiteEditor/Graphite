@@ -15,16 +15,25 @@ use std::ops::Sub;
 #[widget(Radio)]
 pub enum BooleanOperation {
 	#[default]
-	#[icon("BooleanUnion")]
-	Union,
+	#[cfg_attr(feature = "serde", serde(alias = "Union"))]
+	#[icon("BooleanUnite")]
+	Unite,
 	#[icon("BooleanSubtractFront")]
 	SubtractFront,
-	#[icon("BooleanSubtractBack")]
-	SubtractBack,
 	#[icon("BooleanIntersect")]
 	Intersect,
-	#[icon("BooleanDifference")]
-	Difference,
+	#[cfg_attr(feature = "serde", serde(alias = "Difference"))]
+	#[icon("BooleanExclude")]
+	Exclude,
+	// TODO: Have a #[separator] here when implemented in the UI
+	#[icon("BooleanDivide")]
+	Divide,
+	#[icon("BooleanSubtractBack")]
+	SubtractBack,
+	#[icon("BooleanMerge")]
+	Merge,
+	#[icon("BooleanOutline")]
+	Outline,
 }
 
 /// What the **Planar Cells** node makes of the edges its paths divide the plane with.
