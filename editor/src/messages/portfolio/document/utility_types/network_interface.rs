@@ -96,7 +96,7 @@ pub struct NodeNetworkInterface {
 	pub resolved_types: ResolvedDocumentNodeTypes,
 	#[serde(skip)]
 	transaction_status: TransactionStatus,
-	/// What the writes since the last drain changed, in write order, appended by `store.rs` alone.
+	/// What the writes since the last drain changed, in write order except that writing a value again keeps its first place, appended by `store.rs` alone.
 	///
 	/// Emitting here rather than in the mutators makes it impossible to write without saying what was
 	/// written, the same way writing through the store makes it impossible to update one tree without
