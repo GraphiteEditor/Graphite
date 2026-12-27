@@ -648,7 +648,7 @@ pub(crate) fn cancel_upcoming_click(ctx: &Context, button: PointerButton, positi
 
 /// Whether the click that a release would now make was canceled, for what works out its clicks without egui.
 pub(crate) fn click_canceled(ctx: &Context) -> bool {
-	ctx.plugin_or_default::<RestoreClicks>().lock().0.is_some()
+	ctx.plugin_or_default::<RestoreClicks>().lock().duration.is_some()
 }
 
 fn paint_tail(painter: &Painter, tip: Pos2, tail: &TailStyle) {
