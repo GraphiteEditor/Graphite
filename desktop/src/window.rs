@@ -21,6 +21,7 @@ pub(crate) trait NativeWindow {
 	fn paces_redraws(&self) -> bool {
 		false
 	}
+	fn prepare_fullscreen_change(&self, _fullscreen: bool) {}
 	/// Touchpad gestures since the last frame that don't arrive through winit.
 	fn touchpad_events(&self) -> Vec<WindowEvent> {
 		Vec::new()
@@ -131,11 +132,9 @@ impl Window {
 	}
 
 	pub(crate) fn toggle_fullscreen(&mut self) {
-		if self.is_fullscreen() {
-			self.winit_window.set_fullscreen(None);
-		} else {
-			self.winit_window.set_fullscreen(Some(Fullscreen::Borderless(None)));
-		}
+		let fullscreen = (!self.is_fullscreen()).then_some(Fullscreen::Borderless(None));
+		self.native_handle.prepare_fullscreen_change(fullscreen.is_some());
+		self.winit_window.set_fullscreen(fullscreen);
 	}
 
 	pub(crate) fn is_fullscreen(&self) -> bool {

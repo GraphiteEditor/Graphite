@@ -41,6 +41,10 @@ impl super::NativeWindow for NativeWindowImpl {
 		self.native_handle.can_render()
 	}
 
+	fn prepare_fullscreen_change(&self, fullscreen: bool) {
+		self.native_handle.prepare_fullscreen_change(fullscreen);
+	}
+
 	fn touchpad_events(&self) -> Vec<WindowEvent> {
 		self.native_handle.touchpad_events()
 	}

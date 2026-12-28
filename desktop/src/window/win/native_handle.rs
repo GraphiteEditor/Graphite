@@ -18,7 +18,6 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Shell::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::PCWSTR;
 use winit::event::WindowEvent;
@@ -95,6 +94,10 @@ impl NativeWindowHandle {
 		};
 		registry::insert(&native_handle);
 
+		// Either window can cover the monitor. Tell the shell before showing them so it keeps the taskbar accessible.
+		keep_taskbar_accessible(main);
+		keep_taskbar_accessible(helper);
+
 		// Place the helper over the main window and show it without activation.
 		unsafe { position_helper(main, helper) };
 		let _ = unsafe { ShowWindow(helper, SW_SHOWNOACTIVATE) };
@@ -154,6 +157,7 @@ impl NativeWindowHandle {
 
 	pub(super) fn destroy(&self) {
 		registry::remove_by_main(self.main);
+		let _ = unsafe { RemovePropW(self.main, NON_RUDE_HWND) };
 		if let Some(touchpad) = &self.touchpad {
 			touchpad.destroy();
 		}
@@ -162,6 +166,15 @@ impl NativeWindowHandle {
 		let _ = unsafe { SetWindowLongPtrW(self.main, GWLP_WNDPROC, self.prev_window_message_handler) };
 		if !self.helper.is_invalid() {
 			let _ = unsafe { DestroyWindow(self.helper) };
+		}
+	}
+
+	pub(super) fn prepare_fullscreen_change(&self, fullscreen: bool) {
+		// Winit explicitly marks the window fullscreen when entering and returns to the shell's automatic detection when leaving
+		if fullscreen {
+			let _ = unsafe { RemovePropW(self.main, NON_RUDE_HWND) };
+		} else {
+			keep_taskbar_accessible(self.main);
 		}
 	}
 
@@ -259,8 +272,6 @@ unsafe extern "system" fn main_window_handle_message(hwnd: HWND, msg: u32, wpara
 			params.rgrc[0].top += inset;
 			params.rgrc[0].right -= inset;
 			params.rgrc[0].bottom -= inset;
-
-			unsafe { uncover_auto_hiding_taskbar(&mut params.rgrc[0]) };
 		}
 
 		// Return 0 to to tell Windows to skip the default non-client area calculation and drawing.
@@ -293,6 +304,7 @@ unsafe extern "system" fn main_window_handle_message(hwnd: HWND, msg: u32, wpara
 		// If the main window is destroyed, destroy the helper too.
 		// Should only be needed if windows forcefully destroys the main window.
 		WM_DESTROY => {
+			let _ = unsafe { RemovePropW(hwnd, NON_RUDE_HWND) };
 			let _ = unsafe { DestroyWindow(handle.helper) };
 		}
 
@@ -323,6 +335,9 @@ unsafe extern "system" fn helper_window_handle_message(hwnd: HWND, msg: u32, wpa
 
 		// Invisible; no background erase.
 		WM_ERASEBKGND => return LRESULT(1),
+		WM_NCDESTROY => {
+			let _ = unsafe { RemovePropW(hwnd, NON_RUDE_HWND) };
+		}
 
 		// Tell windows what resize areas we are hitting, this is used to decide what cursor to show.
 		WM_NCHITTEST => {
@@ -357,41 +372,14 @@ unsafe extern "system" fn helper_window_handle_message(hwnd: HWND, msg: u32, wpa
 	unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-// Windows keeps an auto-hiding taskbar hidden while a window covers the whole monitor, so a sliver is left free along its edge.
-const AUTO_HIDING_TASKBAR_SLIVER: i32 = 2;
+// Opt out of the shell's fullscreen detection for windows with a custom frame
+// https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-itaskbarlist2-markfullscreenwindow
+const NON_RUDE_HWND: PCWSTR = windows::core::w!("NonRudeHWND");
 
-unsafe fn uncover_auto_hiding_taskbar(client_area: &mut RECT) {
-	let mut app_bar_data = APPBARDATA {
-		cbSize: size_of::<APPBARDATA>() as u32,
-		..Default::default()
-	};
-	let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut app_bar_data) } as u32;
-	if state & ABS_AUTOHIDE == 0 {
-		return;
-	}
-	let Some(monitor_info) = monitor_info(unsafe { MonitorFromRect(client_area, MONITOR_DEFAULTTONEAREST) }) else {
-		return;
-	};
-
-	let hides_at = |edge: u32| {
-		let mut app_bar_data = APPBARDATA {
-			uEdge: edge,
-			rc: monitor_info.rcMonitor,
-			..app_bar_data
-		};
-		unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut app_bar_data) != 0 }
-	};
-	if hides_at(ABE_LEFT) {
-		client_area.left += AUTO_HIDING_TASKBAR_SLIVER;
-	}
-	if hides_at(ABE_TOP) {
-		client_area.top += AUTO_HIDING_TASKBAR_SLIVER;
-	}
-	if hides_at(ABE_RIGHT) {
-		client_area.right -= AUTO_HIDING_TASKBAR_SLIVER;
-	}
-	if hides_at(ABE_BOTTOM) {
-		client_area.bottom -= AUTO_HIDING_TASKBAR_SLIVER;
+fn keep_taskbar_accessible(hwnd: HWND) {
+	let enabled = HANDLE(std::ptr::without_provenance_mut(1));
+	if let Err(error) = unsafe { SetPropW(hwnd, NON_RUDE_HWND, Some(enabled)) } {
+		tracing::warn!("Failed to keep the taskbar accessible: {error}");
 	}
 }
 
