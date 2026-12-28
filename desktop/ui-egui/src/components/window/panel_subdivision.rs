@@ -56,9 +56,11 @@ struct SizeOverrides {
 
 #[derive(Clone, Copy)]
 struct GutterDrag {
+	next_index: usize,
 	start_sizes: (f32, f32),
 	adjacent_total: f64,
 	start_pointer: f32,
+	moved: bool,
 }
 
 pub(crate) fn show_root(ui: &mut Ui, cx: &mut Cx) {
@@ -79,6 +81,9 @@ fn show(ui: &mut Ui, cx: &mut Cx, subdivision: &PanelLayoutSubdivision, rect: Re
 			let split_id = Id::unique(("panel-split", split_path.as_slice()));
 			let overrides_id = split_id.with("overrides");
 			let mut overrides = take_state::<SizeOverrides>(ui, overrides_id).filter(|overrides| overrides.base.iter().eq(children.iter().map(|child| &child.size)));
+
+			// Apply the drag before laying out either panel so both follow the pointer in the same frame
+			drag_gutter(ui, cx, split_id, &mut overrides, horizontal, split_path);
 			let sizes: Vec<f64> = match &overrides {
 				Some(overrides) => overrides.sizes.clone(),
 				None => children.iter().map(|child| child.size).collect(),
@@ -149,9 +154,11 @@ fn show_gutter(
 	split_path: &[u32],
 ) {
 	let prev_index = next_index - 1;
-	let response = ui.interact(gutter, id, Sense::click_and_drag());
+	// Clicks are sensed apart from drags because egui delays the drags of a widget sensing both
+	let response = ui.interact(gutter, id, Sense::drag());
+	let clicks = ui.interact(gutter, id.with("clicks"), Sense::click());
 
-	let hovered = response.hovered() || response.dragged();
+	let hovered = response.hovered() || clicks.hovered() || response.dragged();
 	let lit = if response.dragged() { WidgetState::Active } else { WidgetState::Hovered };
 	let style: PanelSubdivisionStyle = theme::style(ui, &Classes::default(), lit);
 	let delay = style.gutter_transition_delay;
@@ -197,7 +204,6 @@ fn show_gutter(
 		return;
 	}
 
-	let pointer_along = |position: Pos2| if horizontal { position.x } else { position.y };
 	if response.drag_started()
 		&& !response.drag_started_by(PointerButton::Secondary)
 		&& let Some(pointer) = ui.input(|input| input.pointer.press_origin()).or(response.interact_pointer_pos())
@@ -206,45 +212,60 @@ fn show_gutter(
 			base: children.iter().map(|child| child.size).collect(),
 			sizes: sizes.to_vec(),
 			drag: Some(GutterDrag {
+				next_index,
 				start_sizes: (lengths[prev_index], lengths[next_index]),
 				adjacent_total: sizes[prev_index] + sizes[next_index],
-				start_pointer: pointer_along(pointer),
+				start_pointer: if horizontal { pointer.x } else { pointer.y },
+				moved: false,
 			}),
 		});
 	}
+}
 
+fn drag_gutter(ui: &Ui, cx: &mut Cx, split_id: Id, overrides: &mut Option<SizeOverrides>, horizontal: bool, split_path: &[u32]) {
+	let Some(state) = overrides else { return };
+	let Some(drag) = &mut state.drag else { return };
+	let next_index = drag.next_index;
+	let prev_index = next_index - 1;
+	let Some(response) = ui.ctx().read_response(split_id.with(next_index)) else { return };
 	if !response.dragged() && !response.drag_stopped() {
 		return;
 	}
-	let Some(state) = overrides else { return };
-	let Some(drag) = state.drag else { return };
 
-	if let Some(pointer) = response.interact_pointer_pos() {
-		let (previous_start, next_start) = drag.start_sizes;
-		let mut delta = drag.start_pointer - pointer_along(pointer);
-		delta = (next_start + delta).max(MIN_PANEL_SIZE) - next_start;
-		delta = previous_start - (previous_start - delta).max(MIN_PANEL_SIZE);
-		let adjacent_pixels = previous_start + next_start;
-		let previous = drag.adjacent_total * f64::from((previous_start - delta) / adjacent_pixels);
-		let next = drag.adjacent_total * f64::from((next_start + delta) / adjacent_pixels);
-		if (state.sizes[prev_index], state.sizes[next_index]) != (previous, next) {
-			state.sizes[prev_index] = previous;
-			state.sizes[next_index] = next;
-			ui.ctx().request_repaint();
-		}
-	}
-
-	let aborted = ui.input(|input| input.key_pressed(Key::Escape) || input.pointer.secondary_pressed());
-	if aborted {
+	if ui.input(|input| input.key_pressed(Key::Escape) || input.pointer.secondary_pressed()) {
 		*overrides = None;
 		return;
 	}
 
+	// The pointer may have moved on in the same frame as the release that ends the drag
+	let released_at = ui.input(|input| {
+		input.events.iter().find_map(|event| match event {
+			egui::Event::PointerButton { pos, pressed: false, .. } => Some(*pos),
+			_ => None,
+		})
+	});
+	let pointer_along = |position: Pos2| if horizontal { position.x } else { position.y };
+	if let Some(pointer) = released_at.or(response.interact_pointer_pos()).map(pointer_along)
+		&& (drag.moved || pointer != drag.start_pointer)
+	{
+		drag.moved = true;
+
+		let (previous_start, next_start) = drag.start_sizes;
+		let mut delta = drag.start_pointer - pointer;
+		delta = (next_start + delta).max(MIN_PANEL_SIZE) - next_start;
+		delta = previous_start - (previous_start - delta).max(MIN_PANEL_SIZE);
+		let adjacent_pixels = previous_start + next_start;
+		state.sizes[prev_index] = drag.adjacent_total * f64::from((previous_start - delta) / adjacent_pixels);
+		state.sizes[next_index] = drag.adjacent_total * f64::from((next_start + delta) / adjacent_pixels);
+	}
+
 	if response.drag_stopped() {
-		cx.send(EditorCommand::SetPanelGroupSizes {
-			split_path: split_path.to_vec(),
-			sizes: state.sizes.clone(),
-		});
+		if drag.moved {
+			cx.send(EditorCommand::SetPanelGroupSizes {
+				split_path: split_path.to_vec(),
+				sizes: state.sizes.clone(),
+			});
+		}
 		state.drag = None;
 	}
 }
@@ -328,6 +349,12 @@ fn show_group(ui: &mut Ui, cx: &mut Cx, group: u64, state: &PanelGroupState, rec
 				ui.ctx().request_repaint();
 			}
 		}
+		// Closing the document asks about it by name, so a rename goes first
+		if let Some((index, new_name)) = output.renamed.clone()
+			&& let Some(document) = documents.get(index)
+		{
+			cx.send(EditorCommand::RenameDocument { document_id: document.id.0, new_name });
+		}
 		if let Some(index) = output.closed
 			&& let Some(document) = documents.get(index)
 		{
@@ -343,11 +370,6 @@ fn show_group(ui: &mut Ui, cx: &mut Cx, group: u64, state: &PanelGroupState, rec
 				document_id: document.id.0,
 				new_index,
 			});
-		}
-		if let Some((index, new_name)) = output.renamed.clone()
-			&& let Some(document) = documents.get(index)
-		{
-			cx.send(EditorCommand::RenameDocument { document_id: document.id.0, new_name });
 		}
 		if let Some(index) = output.session_clicked
 			&& let Some(document) = documents.get(index)
@@ -442,6 +464,7 @@ fn panel_name(panel: PanelType) -> &'static str {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::components::editor;
 	use crate::stores::Stores;
 	use egui::{Event, Modifiers, Role, Shape, pos2};
 	use egui_kittest::Harness;
@@ -475,16 +498,21 @@ mod tests {
 		}
 	}
 
+	fn group(id: u64, tabs: Vec<PanelType>) -> PanelLayoutSubdivision {
+		PanelLayoutSubdivision::PanelGroup {
+			id: PanelGroupId(id),
+			state: PanelGroupState { tabs, active_tab_index: 0 },
+		}
+	}
+
 	fn window<'a>() -> Harness<'a, Window> {
 		let mut stores = Stores::default();
 		stores.portfolio.documents = vec![document(1, "One"), document(2, "Two")];
-		stores.portfolio.panel_layout.root = PanelLayoutSubdivision::PanelGroup {
-			id: PanelGroupId(1),
-			state: PanelGroupState {
-				tabs: vec![PanelType::Document],
-				active_tab_index: 0,
-			},
-		};
+		stores.portfolio.panel_layout.root = group(1, vec![PanelType::Document]);
+		window_with(stores)
+	}
+
+	fn window_with<'a>(stores: Stores) -> Harness<'a, Window> {
 		let mut harness = Harness::builder()
 			.with_size(vec2(600., 300.))
 			.with_context_setup(|ctx| {
@@ -644,5 +672,188 @@ mod tests {
 		closed.state_mut().stores.portfolio.documents.pop();
 		closed.run();
 		assert!(closed.query_by_role(Role::TextInput).is_none());
+	}
+
+	#[test]
+	fn a_middle_click_on_the_rename_field_renames_the_document_ahead_of_closing_it() {
+		let sent = |typed: Option<&str>, enter: bool| {
+			let mut harness = window();
+			harness.state_mut().stores.portfolio.apply(FrontendMessage::TriggerDocumentTabRename { document_id: DocumentId(1) });
+			harness.run_steps(2);
+			if let Some(typed) = typed {
+				harness.event(Event::Text(typed.to_string()));
+				harness.step();
+			}
+
+			let position = harness.get_by_role(Role::TextInput).rect().center();
+			let button = |pressed| Event::PointerButton {
+				pos: position,
+				button: PointerButton::Middle,
+				pressed,
+				modifiers: Modifiers::NONE,
+			};
+			harness.input_mut().events.extend([Event::PointerMoved(position), button(true)]);
+			harness.step();
+			let enter = enter.then_some(Event::Key {
+				key: Key::Enter,
+				physical_key: None,
+				pressed: true,
+				repeat: false,
+				modifiers: Modifiers::NONE,
+			});
+			harness.input_mut().events.extend(enter.into_iter().chain([button(false)]));
+			harness.step();
+
+			let close = Message::from(EditorCommand::CloseDocumentWithConfirmation { document_id: 1 });
+			let [rename, keep_name] = ["Typed", "One"].map(|name| {
+				Message::from(EditorCommand::RenameDocument {
+					document_id: 1,
+					new_name: name.to_string(),
+				})
+			});
+			let named = [(rename, "rename"), (keep_name, "keep name"), (close, "close")];
+			let commands = harness.state().commands.iter();
+			commands
+				.filter_map(|command| named.iter().find(|(message, _)| message == command).map(|(_, name)| *name))
+				.collect::<Vec<_>>()
+		};
+		assert_eq!(sent(Some("Typed"), false), ["rename", "close"]);
+		assert_eq!(sent(Some("Typed"), true), ["rename", "close"], "with Enter in the same frame");
+		assert_eq!(sent(None, false), ["close"], "with nothing typed");
+	}
+
+	/// Two empty groups side by side, with a quarter and three quarters of the room.
+	fn split_window<'a>() -> Harness<'a, Window> {
+		let mut stores = Stores::default();
+		stores.portfolio.panel_layout.root = PanelLayoutSubdivision::Split {
+			children: [0.25, 0.75]
+				.into_iter()
+				.zip(1..)
+				.map(|(size, id)| SplitChild {
+					subdivision: group(id, Vec::new()),
+					size,
+				})
+				.collect(),
+		};
+		window_with(stores)
+	}
+
+	fn panels(harness: &Harness<Window>) -> [Rect; 2] {
+		let panels: Vec<Rect> = editor::frame(&harness.ctx, |frame| frame.panels.iter().map(|panel| panel.body).collect());
+		panels.try_into().unwrap()
+	}
+
+	fn gap(harness: &Harness<Window>) -> Pos2 {
+		let [left, right] = panels(harness);
+		pos2((left.max.x + right.min.x) / 2., left.center().y)
+	}
+
+	fn press_or_release(harness: &mut Harness<Window>, position: Pos2, pressed: bool) {
+		let button = Event::PointerButton {
+			pos: position,
+			button: PointerButton::Primary,
+			pressed,
+			modifiers: Modifiers::NONE,
+		};
+		harness.input_mut().events.extend([Event::PointerMoved(position), button]);
+		harness.step();
+	}
+
+	#[test]
+	fn panels_follow_a_drag_of_the_gap_between_them_from_its_first_pixel() {
+		let mut harness = split_window();
+		let (start, before) = (gap(&harness), panels(&harness)[0].width());
+
+		press_or_release(&mut harness, start, true);
+		harness.input_mut().events.push(Event::PointerMoved(start + vec2(1., 0.)));
+		harness.step();
+		assert!((panels(&harness)[0].width() - before - 1.).abs() < 0.1);
+		assert!(harness.state().commands.is_empty(), "until it's released");
+
+		press_or_release(&mut harness, start + vec2(1., 0.), false);
+		assert_eq!(harness.state().commands.len(), 1);
+	}
+
+	#[test]
+	fn flicking_the_gap_between_panels_reaches_the_release_position_in_the_same_frame() {
+		let mut harness = split_window();
+		harness.ctx.add_plugin(crate::managers::clicks::ClickRules::default());
+		let start = gap(&harness);
+		let [left, right] = panels(&harness);
+		let middle = pos2((left.min.x + right.max.x) / 2., start.y);
+
+		press_or_release(&mut harness, start, true);
+		harness.input_mut().events.extend([
+			Event::PointerMoved(start + vec2(40., 0.)),
+			Event::PointerButton {
+				pos: middle,
+				button: PointerButton::Primary,
+				pressed: false,
+				modifiers: Modifiers::NONE,
+			},
+			Event::PointerMoved(middle + vec2(40., 0.)),
+		]);
+		harness.step();
+		assert!((gap(&harness).x - middle.x).abs() < 0.1);
+
+		harness.step();
+		assert!((gap(&harness).x - middle.x).abs() < 0.1);
+		let resized = EditorCommand::SetPanelGroupSizes {
+			split_path: Vec::new(),
+			sizes: vec![0.5, 0.5],
+		};
+		assert_eq!(harness.state().commands, [Message::from(resized)]);
+	}
+
+	#[test]
+	fn a_click_on_the_gap_between_panels_leaves_their_sizes() {
+		let mut harness = split_window();
+		let (position, before) = (gap(&harness), panels(&harness));
+
+		press_or_release(&mut harness, position, true);
+		press_or_release(&mut harness, position, false);
+		harness.step();
+		assert_eq!(panels(&harness), before);
+		assert!(harness.state().commands.is_empty());
+	}
+
+	#[test]
+	fn moving_on_after_releasing_the_gap_between_panels_leaves_their_sizes() {
+		let mut harness = split_window();
+		let (position, before) = (gap(&harness), panels(&harness));
+
+		press_or_release(&mut harness, position, true);
+		harness.input_mut().events.extend([
+			Event::PointerButton {
+				pos: position,
+				button: PointerButton::Primary,
+				pressed: false,
+				modifiers: Modifiers::NONE,
+			},
+			Event::PointerMoved(position + vec2(50., 0.)),
+		]);
+		harness.run_steps(2);
+		assert_eq!(panels(&harness), before);
+		assert!(harness.state().commands.is_empty());
+	}
+
+	#[test]
+	fn a_double_click_on_the_gap_between_panels_evens_their_sizes() {
+		let mut harness = split_window();
+		harness.ctx.options_mut(|options| options.input_options.max_double_click_delay = 1.);
+		let position = gap(&harness);
+
+		for pressed in [true, false, true, false] {
+			press_or_release(&mut harness, position, pressed);
+		}
+		let evened = EditorCommand::SetPanelGroupSizes {
+			split_path: Vec::new(),
+			sizes: vec![0.5, 0.5],
+		};
+		assert_eq!(harness.state().commands, [Message::from(evened)]);
+
+		harness.step();
+		let [left, right] = panels(&harness);
+		assert!((left.width() - right.width()).abs() < 0.1);
 	}
 }

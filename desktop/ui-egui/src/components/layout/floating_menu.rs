@@ -384,17 +384,28 @@ impl FloatingMenu {
 			let excess = transfer.pointer.len().saturating_sub(APPROACH_MOVES + 1);
 			transfer.pointer.drain(..excess);
 		}
-		let Some(pointer) = pointer else { return };
 		let menus = editor::frame(ctx, |frame| frame.floating_menus[first_menu..].to_vec());
-		let top_layer = ctx.layer_id_at(pointer).unwrap_or(LayerId::background());
-		let on_spawner = |spawner: Id| editor::last_frame(ctx, |last| dropdown_menus::uncovered_at(&last.spawners, spawner, pointer, top_layer));
-		let in_scope = self.hover_transfer_in_scope;
+		let closed_by = |press: Pos2| !(opened && self.spawner.contains(press)) && outside(&menus, press, 0.);
 
 		let (stray_closes, canvas_press_closes) = editor::frame(ctx, |frame| {
 			frame.kept_open_on_stray |= !self.stray_closes;
 			frame.kept_open_on_canvas_press |= !self.canvas_press_closes;
 			(!frame.kept_open_on_stray, !frame.kept_open_on_canvas_press)
 		});
+		let kept_open_by = |press: Pos2| !canvas_press_closes && editor::last_frame(ctx, |last| last.targets_canvas(press));
+
+		// This goes ahead of the hover transfer so the neighbor doesn't open in place of the menu being closed
+		let other_press = editor::last_frame(ctx, |last| last.other_button_press);
+		if other_press.is_some_and(|press| closed_by(press) && !kept_open_by(press)) {
+			*open = false;
+			ctx.request_repaint();
+			return;
+		}
+
+		let Some(pointer) = pointer else { return };
+		let top_layer = ctx.layer_id_at(pointer).unwrap_or(LayerId::background());
+		let on_spawner = |spawner: Id| editor::last_frame(ctx, |last| dropdown_menus::uncovered_at(&last.spawners, spawner, pointer, top_layer));
+		let in_scope = self.hover_transfer_in_scope;
 
 		if moved && stray_closes {
 			if transfer.pending.is_some_and(|(spawner, _)| !on_spawner(spawner)) {
@@ -433,11 +444,9 @@ impl FloatingMenu {
 			return;
 		}
 
-		if !canvas_press_closes && editor::last_frame(ctx, |last| last.targets_canvas(pointer)) {
-			return;
-		}
-		if *open && pressed && !(opened && self.spawner.contains(pointer)) && outside(&menus, pointer, 0.) && !presses_drag_toggle(ctx, pointer, top_layer) {
+		if *open && pressed && closed_by(pointer) && !kept_open_by(pointer) && !presses_drag_toggle(ctx, pointer, top_layer) {
 			*open = false;
+			ctx.request_repaint();
 			if primary_pressed {
 				cancel_click(ctx);
 			}
@@ -786,6 +795,33 @@ mod tests {
 	}
 
 	#[test]
+	fn a_press_of_a_button_egui_is_not_told_of_closes_a_menu_only_from_outside_it() {
+		let open_after_press_at = |pointer: Pos2| {
+			let ctx = themed_context();
+			let mut open = true;
+			for pressed in [false, true] {
+				assert!(open, "before the press");
+				editor::frame(&ctx, |frame| frame.other_button_press = pressed.then_some(pointer));
+				let input = egui::RawInput {
+					screen_rect: Some(WINDOW),
+					events: vec![Event::PointerMoved(pointer)],
+					..Default::default()
+				};
+				ctx.run_ui(input, |ui| {
+					spawned(MenuType::Popover, MenuDirection::Bottom, 100.).show(ui, &mut open, |ui| {
+						ui.allocate_exact_size(vec2(100., 50.), egui::Sense::hover());
+					});
+				})
+				.textures_delta
+				.clear();
+			}
+			open
+		};
+		assert!(!open_after_press_at(pos2(250., 150.)), "beside the menu");
+		assert!(open_after_press_at(pos2(140., 160.)), "in the menu");
+	}
+
+	#[test]
 	fn a_tooltip_flips_where_it_would_overflow_the_window() {
 		let window = Rect::from_min_size(Pos2::ZERO, vec2(800., 600.));
 		let size = vec2(100., 50.);
@@ -1086,6 +1122,15 @@ mod tests {
 		neighbors.press(128., 136.);
 		neighbors.pass(Vec::new());
 		assert_eq!((neighbors.open, neighbors.below_open), (false, true));
+	}
+
+	#[test]
+	fn a_back_press_while_moving_onto_the_neighbor_closes_the_menu_without_opening_the_neighbor() {
+		let mut neighbors = Neighbors::opened();
+		editor::frame(&neighbors.ctx, |frame| frame.other_button_press = Some(pos2(116., 140.)));
+		neighbors.move_to(116., 140.);
+		neighbors.pass(Vec::new());
+		assert_eq!((neighbors.open, neighbors.below_open), (false, false));
 	}
 
 	#[test]

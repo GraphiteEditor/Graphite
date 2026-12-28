@@ -4,6 +4,8 @@ use egui::{Context, Id, LayerId, Pos2, Rect, Ui};
 pub(crate) struct Spawner {
 	pub id: Id,
 	rect: Rect,
+	/// The part of the rectangle that isn't clipped away, which is all the pointer can reach.
+	visible: Rect,
 	layer: LayerId,
 	scope: Id,
 }
@@ -13,6 +15,7 @@ impl Spawner {
 		Self {
 			id,
 			rect,
+			visible: rect.intersect(ui.clip_rect()),
 			layer: ui.layer_id(),
 			scope: ui.scope_id(),
 		}
@@ -28,7 +31,7 @@ pub(crate) fn rect_of(spawners: &[Spawner], id: Id) -> Option<Rect> {
 }
 
 pub(crate) fn uncovered_at(spawners: &[Spawner], id: Id, position: Pos2, top_layer: LayerId) -> bool {
-	spawners.iter().any(|spawner| spawner.id == id && spawner.rect.contains(position) && spawner.layer == top_layer)
+	spawners.iter().any(|spawner| spawner.id == id && spawner.visible.contains(position) && spawner.layer == top_layer)
 }
 
 pub(crate) fn neighbors(spawners: &[Spawner], id: Id) -> Vec<Spawner> {
@@ -40,7 +43,7 @@ pub(crate) fn neighbors(spawners: &[Spawner], id: Id) -> Vec<Spawner> {
 
 pub(crate) fn hover_transfer_target(spawners: &[Spawner], id: Id, pointer: Pos2, top_layer: LayerId, in_scope: bool) -> Option<Id> {
 	let own = spawners.iter().find(|spawner| spawner.id == id)?;
-	let target = spawners.iter().find(|spawner| spawner.id != id && spawner.rect.contains(pointer) && spawner.layer == top_layer)?;
+	let target = spawners.iter().find(|spawner| spawner.id != id && spawner.visible.contains(pointer) && spawner.layer == top_layer)?;
 
 	let has_row_neighbor = !in_scope && spawners.iter().any(|spawner| spawner.id != id && spawner.in_row_of(own));
 	let transfers = if has_row_neighbor {
@@ -74,9 +77,11 @@ mod tests {
 	use egui::{Order, pos2, vec2};
 
 	fn spawner(id: &str, x: f32, y: f32, scope: &str) -> Spawner {
+		let rect = Rect::from_min_size(pos2(x, y), vec2(20., 24.));
 		Spawner {
 			id: Id::unique(id),
-			rect: Rect::from_min_size(pos2(x, y), vec2(20., 24.)),
+			rect,
+			visible: rect,
 			layer: LayerId::background(),
 			scope: Id::unique(scope),
 		}
@@ -109,6 +114,21 @@ mod tests {
 		];
 		assert_eq!(hover_transfer_target(&grid, a, pos2(5., 50.), top, true), Some(Id::unique("c")), "past its row neighbor");
 		assert_eq!(hover_transfer_target(&grid, a, pos2(5., 90.), top, true), None, "the scope still ends the search");
+	}
+
+	#[test]
+	fn the_clipped_part_of_a_spawner_is_out_of_the_pointers_reach() {
+		let (a, b, top) = (Id::unique("a"), Id::unique("b"), LayerId::background());
+		let clip = Rect::from_min_size(pos2(0., 0.), vec2(40., 24.));
+		let row = [spawner("a", 0., 0., "bar"), spawner("b", 30., 0., "bar"), spawner("c", 60., 0., "bar")].map(|spawner| Spawner {
+			visible: spawner.rect.intersect(clip),
+			..spawner
+		});
+		assert_eq!(hover_transfer_target(&row, a, pos2(35., 10.), top, false), Some(b));
+		assert_eq!(hover_transfer_target(&row, a, pos2(45., 10.), top, false), None, "past where it's clipped");
+		assert_eq!(hover_transfer_target(&row, a, pos2(65., 10.), top, false), None, "clipped away entirely");
+		assert!(uncovered_at(&row, b, pos2(35., 10.), top));
+		assert!(!uncovered_at(&row, b, pos2(45., 10.), top));
 	}
 
 	#[test]

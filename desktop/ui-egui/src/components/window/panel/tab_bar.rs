@@ -95,6 +95,7 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 			body: panel,
 			tab_bar: props.actions.cross_panel_drop.then(|| (group, tabs.clone())),
 			active: props.panel_types.get(props.tab_active_index).copied(),
+			tab_types: if props.actions.cross_panel_drop { props.panel_types.clone() } else { Vec::new() },
 		})
 	});
 
@@ -180,11 +181,18 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 				.show(ui)
 			});
 			rename.text = field.text;
+			let closes = props.actions.close && field.middle_clicked;
 			if let Some(new_name) = field.text_changed {
 				output.renamed = Some((index, new_name));
 				state.rename = None;
 			} else if field.text_change_canceled {
 				state.rename = None;
+			} else if closes {
+				let typed = state.rename.take().map(|rename| rename.text);
+				output.renamed = typed.filter(|typed| *typed != label.name).map(|typed| (index, typed));
+			}
+			if closes {
+				output.closed = Some(index);
 			}
 		} else {
 			let text_box = part(TEXT);
@@ -206,9 +214,12 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 		response.on_hover_tooltip(|| TooltipContent::new(&label.tooltip_label, &label.tooltip_description, &None));
 
 		if let (Some(session), Some(button)) = (label.session, session_dot) {
-			let clicked = place(&mut clipped, button, |ui| ui.add(SessionButton::new(tab_id.with("session"), session))).clicked();
-			if props.actions.session && clicked {
+			let session_response = place(&mut clipped, button, |ui| ui.add(SessionButton::new(tab_id.with("session"), session)));
+			if props.actions.session && session_response.clicked() {
 				output.session_clicked = Some(index);
+			}
+			if props.actions.close && session_response.middle_clicked() {
+				output.closed = Some(index);
 			}
 		}
 	}
@@ -347,6 +358,11 @@ mod tests {
 		rename: bool,
 		begin_rename: Option<usize>,
 		asked: Option<usize>,
+		names: Option<[String; 2]>,
+		session: Option<SessionStatus>,
+		close_buttons: bool,
+		clicked: Option<usize>,
+		closed: Option<usize>,
 	}
 
 	fn props(context_menu: bool) -> PanelProps {
@@ -383,6 +399,15 @@ mod tests {
 					let mut props = props(bar.context_menu);
 					props.actions.rename = bar.rename;
 					props.begin_rename = bar.begin_rename;
+					if let Some(names) = &bar.names {
+						for (label, name) in props.tab_labels.iter_mut().zip(names) {
+							label.name.clone_from(name);
+						}
+					}
+					props.tab_labels[1].session = bar.session;
+					props.tab_close_buttons = bar.close_buttons;
+					props.actions.click = true;
+					props.actions.close = true;
 					let styles = Styles::of(ui, &props);
 					let mut output = PanelOutput::default();
 					let mut cx = Cx {
@@ -392,6 +417,8 @@ mod tests {
 					let tab_bar = Rect::from_min_size(Pos2::ZERO, vec2(600., 28.));
 					show_tab_bar(ui, &mut cx, tab_bar.with_max_y(100.), tab_bar, Id::unique("panel"), &props, &styles, &mut output);
 					bar.asked = bar.asked.or(output.context_menu_requested);
+					bar.clicked = bar.clicked.or(output.clicked);
+					bar.closed = bar.closed.or(output.closed);
 				},
 				Bar { context_menu, ..Default::default() },
 			)
@@ -452,6 +479,20 @@ mod tests {
 	}
 
 	#[test]
+	fn a_left_press_on_a_tab_is_ignored_while_another_button_is_held() {
+		let clicked_after = |buttons: &[PointerButton]| {
+			let mut harness = bar_harness(false);
+			harness.run();
+			for &button in buttons {
+				press(&mut harness, SECOND_TAB, button);
+			}
+			harness.state().clicked
+		};
+		assert_eq!(clicked_after(&[PointerButton::Middle, PointerButton::Primary]), None);
+		assert_eq!(clicked_after(&[PointerButton::Primary]), Some(1));
+	}
+
+	#[test]
 	fn a_group_without_the_action_opens_no_tab_menu() {
 		let mut harness = bar_harness(false);
 		harness.run();
@@ -468,5 +509,59 @@ mod tests {
 			let field = harness.query_by_role(Role::TextInput).map(|field| field.value());
 			assert_eq!(field, rename.then(|| Some("Two".to_string())));
 		}
+	}
+
+	#[test]
+	fn the_rename_field_of_a_name_longer_than_its_tab_ends_before_the_close_button() {
+		let mut harness = bar_harness(false);
+		harness.state_mut().rename = true;
+		harness.state_mut().begin_rename = Some(0);
+		harness.state_mut().names = Some(["Long name ".repeat(12), "Another long name ".repeat(12)]);
+		harness.state_mut().close_buttons = true;
+		harness.step();
+
+		let field = harness.get_by_role(Role::TextInput).rect();
+		let close_button = harness.get_all_by_label("Close Document").map(|button| button.rect().min.x).fold(f32::INFINITY, f32::min);
+		assert!(field.width() > 100., "it fills the room for the name");
+		assert!(field.max.x < close_button);
+	}
+
+	fn closed_by_a_middle_click(harness: &mut Harness<Bar>, position: Pos2) -> Option<usize> {
+		let button = |pressed| Event::PointerButton {
+			pos: position,
+			button: PointerButton::Middle,
+			pressed,
+			modifiers: Modifiers::NONE,
+		};
+		harness.input_mut().events.extend([Event::PointerMoved(position), button(true)]);
+		harness.step();
+		harness.input_mut().events.push(button(false));
+		harness.step();
+		harness.state().closed
+	}
+
+	#[test]
+	fn a_middle_click_on_the_session_dot_closes_its_tab() {
+		let mut harness = bar_harness(false);
+		harness.state_mut().session = Some(SessionStatus::Connected);
+		harness.step();
+
+		let dot = harness.get_by_label("Live session").rect().center();
+		assert_eq!(closed_by_a_middle_click(&mut harness, dot), Some(1));
+	}
+
+	#[test]
+	fn a_middle_click_on_the_rename_field_closes_its_tab_and_ends_the_rename() {
+		let mut harness = bar_harness(false);
+		harness.state_mut().rename = true;
+		harness.state_mut().begin_rename = Some(1);
+		harness.step();
+		harness.state_mut().begin_rename = None;
+		harness.step();
+
+		let field = harness.get_by_role(Role::TextInput).rect().center();
+		assert_eq!(closed_by_a_middle_click(&mut harness, field), Some(1));
+		harness.step();
+		assert!(harness.query_by_role(Role::TextInput).is_none());
 	}
 }
