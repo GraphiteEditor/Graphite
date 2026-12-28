@@ -6,8 +6,9 @@ pub use slices::TraceSlot;
 
 use core_types::list::{Item, List};
 use core_types::runtime::Runtime;
-use core_types::{ATTR_TRANSFORM, CacheHash, Ctx, Poll, RuntimeHandle, SourceId};
-use glam::{DAffine2, DVec2};
+use core_types::transform::{Footprint, RenderQuality};
+use core_types::{ATTR_TRANSFORM, CacheHash, CloneVarArgs, Color, Context, Ctx, ExtractAll, ModifyFootprint, OwnedContextImpl, Poll, RuntimeHandle, SourceId};
+use glam::{DAffine2, DVec2, UVec2};
 use graphic_types::Graphic;
 use raster_types::Image;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -42,13 +43,14 @@ const BROWSER_MAX_MEGABYTES: f64 = 1000.;
 	keywords("Trace Bitmap", "Vector Trace", "Live Trace", "Raster to Vector"),
 	icon("NodeVectorize"),
 	memoize,
-	version(2)
+	version(3)
 )]
 fn vectorize(
-	_: impl Ctx,
-	/// The image to trace.
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
+	/// The image to trace, read at its own resolution wherever the view is, so panning doesn't restart the trace.
 	#[baked]
-	image: Item<Image>,
+	#[implementations(Context -> Item<Image>)]
+	image: impl Node<Context<'static>, Output = Item<Image>>,
 	/// How much detail to keep, as a multiple of the default level read from how busy the image is. Higher values spend more segments on smaller features.
 	#[default(1.)]
 	#[hard(0.01..)]
@@ -83,9 +85,46 @@ fn vectorize(
 	/// Allows a memory limit above 1000 MB, or none, in the browser, where the trace can run out of memory and crash the editor. The desktop app has no such limit.
 	#[default(false)]
 	exceed_browser_limit: Item<bool>,
+	/// Lets fills shade with gradients. Off, every fill is one color and a shading becomes bands of its tones.
+	#[default(true)]
+	gradients: Item<bool>,
+	/// The most colors the shapes may use, the palette chosen to draw the image best. 0 allows any number.
+	#[default(0.)]
+	#[hard(0..)]
+	colors: Item<f64>,
+	/// Colors the palette keeps as they are, the others chosen around them. Used only with a color count.
+	keep_colors: List<Color>,
+	/// How much more differences in hue and saturation count than in lightness when the palette is chosen. At 1 they count as the eye sees them, and hues of a similar lightness may share a gray; higher, hues such as skin or foliage get colors of their own. Used only with a color count.
+	#[default(2.)]
+	#[hard(0.25..8)]
+	#[range]
+	vividness: Item<f64>,
+	/// Cuts the shapes into cells that tile the image without overlapping or gaps, each in one shape's fill.
+	#[default(false)]
+	planar: Item<bool>,
+	/// The least area a shape shows, in pixels of the image: a smaller shape is left out, what lies beneath showing instead, and a smaller planar cell joins the neighbor it shares the most boundary with.
+	#[default(0.)]
+	#[hard(0..)]
+	#[unit(" px²")]
+	min_area: Item<f64>,
+	/// How far the boundaries of planar cells are smoothed along their length, in pixels. Corners between long edges stay sharp.
+	#[default(0.)]
+	#[hard(0..)]
+	#[unit(" px")]
+	smoothness: Item<f64>,
+	/// Where to keep more or less detail, read where it lies over the image in the document, several images composited bottom to top: white raising the detail and black lowering it by the range, mid gray, transparency and anywhere off it as set. Paint it with the Brush tool on a layer over the image, wired in through a Rasterize node covering the painted area.
+	#[expose]
+	#[implementations(Context -> List<Image>)]
+	detail_map: impl Node<Context<'static>, Output = List<Image>>,
+	/// How strongly the detail map changes the detail: white multiplies it by this, black divides it by this, mid gray leaves it.
+	#[default(4.)]
+	#[hard(1..16)]
+	#[range]
+	detail_map_range: Item<f64>,
 	#[scope("runtime")] runtime: Item<RuntimeHandle>,
 	#[source_id] source: Item<SourceId>,
 	#[data] trace: TraceSlot,
+	#[data] grid: ImageGrid,
 ) -> Poll<List<Graphic>> {
 	let stages = ollev::Stages {
 		translucency: *translucency.element(),
@@ -112,7 +151,69 @@ fn vectorize(
 		trace.cancel();
 	}
 
-	let state = trace_slice(&image, *detail.element(), *tolerance.element(), stages, max_pixels, trace, SLICE);
+	let colors = *colors.element();
+	let settings = Settings {
+		detail: *detail.element(),
+		tolerance: *tolerance.element(),
+		stages,
+		max_pixels,
+		gradients: *gradients.element(),
+		colors: (colors >= 1.).then_some(colors.round() as usize),
+		keep_colors: keep_colors
+			.iter_element_values()
+			.map(|color| {
+				let [r, g, b, _] = color.to_gamma_srgb_channels();
+				[r, g, b]
+			})
+			.collect(),
+		vividness: *vividness.element(),
+		min_area: *min_area.element(),
+		detail_map_range: *detail_map_range.element(),
+		planar: planar.element().then(|| {
+			let mut planar = ollev::Planar::default();
+			planar.smoothness = *smoothness.element();
+			planar
+		}),
+	};
+	// The image rendered over its own rectangle at its own resolution, as found the time before, rather than over the view: what feeds it
+	// may paint at the view's resolution, like a brush, and would give other pixels each time the view moves. The first time, or once the
+	// image moves, it is read in the view to find its grid and read again on it
+	let mut read_image = None;
+	for _ in 0..2 {
+		let known = grid.get();
+		let mut image_context = OwnedContextImpl::from(ctx.clone());
+		if let Some(footprint) = known {
+			image_context = image_context.with_footprint(footprint);
+		}
+		let read = match image.eval(&image_context.into_context()) {
+			Poll::Final(read) | Poll::Partial(read) => read,
+			Poll::Fallback(fallback) => fallback.0,
+			Poll::Pending => return Poll::Pending,
+			Poll::Error(error) => return Poll::Error(error),
+		};
+		let found = footprint_of(&read);
+		grid.set(found);
+		read_image = Some(read);
+		if found == known || found.is_none() {
+			break;
+		}
+	}
+	let image = read_image.unwrap_or_default();
+
+	// The detail map rendered over the image's rectangle at its resolution, the same wherever the view is, so panning doesn't restart the
+	// trace
+	let mut map_context = OwnedContextImpl::from(ctx);
+	if let Some(footprint) = footprint_of(&image) {
+		map_context = map_context.with_footprint(footprint);
+	}
+	let detail_map = match detail_map.eval(&map_context.into_context()) {
+		Poll::Final(map) | Poll::Partial(map) => map,
+		Poll::Fallback(fallback) => fallback.0,
+		Poll::Pending => return Poll::Pending,
+		Poll::Error(error) => return Poll::Error(error),
+	};
+
+	let state = trace_slice(&image, &settings, Some(&detail_map), trace, SLICE);
 	match state {
 		Poll::Partial(_) => {
 			runtime.report_progress(source, trace.progress());
@@ -125,17 +226,167 @@ fn vectorize(
 	state
 }
 
+/// What a trace runs with besides its images: a change starts a new trace.
+#[derive(Clone, Debug, PartialEq)]
+struct Settings {
+	detail: f64,
+	tolerance: f64,
+	stages: ollev::Stages,
+	max_pixels: Option<usize>,
+	gradients: bool,
+	colors: Option<usize>,
+	keep_colors: Vec<[f32; 3]>,
+	vividness: f64,
+	min_area: f64,
+	detail_map_range: f64,
+	planar: Option<ollev::Planar>,
+}
+
+impl Settings {
+	/// The settings of a node left at its defaults, at `detail` and `tolerance`, every stage run.
+	#[cfg(test)]
+	fn at(detail: f64, tolerance: f64) -> Self {
+		Self {
+			detail,
+			tolerance,
+			stages: ollev::Stages::ALL,
+			max_pixels: None,
+			gradients: true,
+			colors: None,
+			keep_colors: Vec::new(),
+			vividness: 2.,
+			min_area: 0.,
+			detail_map_range: 4.,
+			planar: None,
+		}
+	}
+
+	fn hash(&self, hasher: &mut impl Hasher) {
+		let stages = &self.stages;
+		(self.detail.to_bits(), self.tolerance.to_bits(), self.max_pixels).hash(hasher);
+		[stages.translucency, stages.strokes, stages.primitives, stages.effects, stages.instancing, stages.path_gradients].hash(hasher);
+		(self.gradients, self.colors).hash(hasher);
+		self.keep_colors.iter().flatten().for_each(|channel| channel.to_bits().hash(hasher));
+		(self.vividness.to_bits(), self.min_area.to_bits(), self.detail_map_range.to_bits()).hash(hasher);
+		self.planar.map(|planar| planar.smoothness.to_bits()).hash(hasher);
+	}
+
+	/// The trace's options for `image`, a detail map read from `detail_map` where it has pixels.
+	fn options(&self, image: &Item<Image>, detail_map: Option<&List<Image>>) -> ollev::TraceOptions {
+		let mut options = ollev::TraceOptions::default();
+		options.tolerance = self.tolerance;
+		options.detail = ollev::Detail::Scaled(self.detail);
+		options.max_pixels = self.max_pixels;
+		options.host = CAPABILITIES;
+		options.stages = self.stages;
+		options.gradients = self.gradients;
+		options.colors = self.colors;
+		options.keep_colors = self.keep_colors.clone();
+		options.vividness = self.vividness;
+		options.min_area = self.min_area;
+		options.planar = self.planar;
+		options.detail_map = detail_map.and_then(|map| detail_map_of(map, image, self.detail_map_range));
+		options
+	}
+}
+
+/// The footprint of the image last read (see [`footprint_of`]), so the next evaluation reads it on its own grid. Clearing it reads the
+/// image in the view once more to find the grid.
+#[derive(Clone, Default)]
+pub struct ImageGrid(std::sync::Arc<std::sync::Mutex<Option<Footprint>>>);
+
+impl ImageGrid {
+	fn get(&self) -> Option<Footprint> {
+		*self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+	}
+
+	fn set(&self, footprint: Option<Footprint>) {
+		*self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = footprint;
+	}
+}
+
+impl core_types::ResetData for ImageGrid {
+	fn reset_data(&self) {
+		self.set(None);
+	}
+}
+
+impl std::fmt::Debug for ImageGrid {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_tuple("ImageGrid").field(&self.get()).finish()
+	}
+}
+
+/// The footprint of `image`'s own pixels: its rectangle in the document, at its resolution. None for an image without pixels.
+fn footprint_of(image: &Item<Image>) -> Option<Footprint> {
+	let raster = image.element();
+	if raster.width == 0 || raster.height == 0 {
+		return None;
+	}
+	let image_transform: DAffine2 = image.attribute_cloned_or_default(ATTR_TRANSFORM);
+	let pixels_to_document = image_transform * DAffine2::from_scale(DVec2::new(1. / raster.width as f64, 1. / raster.height as f64));
+	pixels_to_document.is_finite().then(|| Footprint {
+		transform: pixels_to_document.inverse(),
+		resolution: UVec2::new(raster.width, raster.height),
+		quality: RenderQuality::Full,
+	})
+}
+
+/// The detail map the images of `map` paint over `image`: each pixel of the image reads them where it lies in the document, composited
+/// bottom to top over mid gray, its gray from the detail divided by `range` at black through the detail as set at mid gray to the detail
+/// times `range` at white. None for a map without pixels.
+fn detail_map_of(map: &List<Image>, image: &Item<Image>, range: f64) -> Option<ollev::DetailMap> {
+	let target = image.element();
+	let (width, height) = (target.width as usize, target.height as usize);
+	if width == 0 || height == 0 {
+		return None;
+	}
+	// An image's transform maps its unit square into the document
+	let image_transform: DAffine2 = image.attribute_cloned_or_default(ATTR_TRANSFORM);
+	let image_to_document = image_transform * DAffine2::from_scale(DVec2::new(1. / width as f64, 1. / height as f64));
+	let mut gray = vec![0.5f32; width * height];
+	let mut painted = false;
+	for index in 0..map.len() {
+		let Some(raster) = map.element(index) else { continue };
+		let (map_width, map_height) = (raster.width as usize, raster.height as usize);
+		let map_transform: DAffine2 = map.attribute_cloned_or_default(ATTR_TRANSFORM, index);
+		// From an image pixel through the document into the map's pixels
+		let image_to_map = DAffine2::from_scale(DVec2::new(map_width as f64, map_height as f64)) * map_transform.inverse() * image_to_document;
+		if map_width == 0 || map_height == 0 || !image_to_map.is_finite() {
+			continue;
+		}
+		painted = true;
+		for (pixel, gray) in gray.iter_mut().enumerate() {
+			let point = image_to_map.transform_point2(DVec2::new((pixel % width) as f64 + 0.5, (pixel / width) as f64 + 0.5));
+			let inside = (0. ..map_width as f64).contains(&point.x) && (0. ..map_height as f64).contains(&point.y);
+			if let Some(color) = raster.data.get(point.y as usize * map_width + point.x as usize).filter(|_| inside) {
+				let [r, g, b, a] = color.to_gamma_srgb_channels();
+				*gray += (0.2126 * r + 0.7152 * g + 0.0722 * b - *gray) * a;
+			}
+		}
+	}
+	let range = range.max(1.) as f32;
+	let values = gray.iter().map(|gray| range.powf(2. * gray - 1.)).collect();
+	painted.then(|| ollev::DetailMap::new(width, height, values).ok()).flatten()
+}
+
 /// Runs one slice of the trace held in `slot`, starting a new trace if `slot` holds none for these inputs.
-fn trace_slice(image: &Item<Image>, detail: f64, tolerance: f64, stages: ollev::Stages, max_pixels: Option<usize>, slot: &TraceSlot, slice: Duration) -> Poll<List<Graphic>> {
+fn trace_slice(image: &Item<Image>, settings: &Settings, detail_map: Option<&List<Image>>, slot: &TraceSlot, slice: Duration) -> Poll<List<Graphic>> {
 	if image.element().width == 0 || image.element().height == 0 {
 		slot.clear();
 		return Poll::Final(List::new());
 	}
 
+	// A map without pixels is no map: an unconnected input arrives as a new empty raster each evaluation, with a buffer ID of its
+	// own, which would otherwise restart the trace every slice
+	let detail_map = detail_map.filter(|map| map.iter_element_values().any(|raster| raster.width > 0 && raster.height > 0));
+
 	let mut hasher = DefaultHasher::new();
 	image.cache_hash(&mut hasher);
-	(detail.to_bits(), tolerance.to_bits(), max_pixels).hash(&mut hasher);
-	[stages.translucency, stages.strokes, stages.primitives, stages.effects, stages.instancing, stages.path_gradients].hash(&mut hasher);
+	settings.hash(&mut hasher);
+	if let Some(map) = detail_map {
+		map.cache_hash(&mut hasher);
+	}
 
 	let start = || {
 		let raster = image.element();
@@ -152,12 +403,7 @@ fn trace_slice(image: &Item<Image>, detail: f64, tolerance: f64, stages: ollev::
 			width,
 			height,
 		};
-		let mut options = ollev::TraceOptions::default();
-		options.tolerance = tolerance;
-		options.detail = ollev::Detail::Scaled(detail);
-		options.max_pixels = max_pixels;
-		options.host = CAPABILITIES;
-		options.stages = stages;
+		let options = settings.options(image, detail_map);
 
 		ollev::Tracing::new(&source, &options).map(|tracing| (tracing, pixels_to_document))
 	};
@@ -168,8 +414,8 @@ fn trace_slice(image: &Item<Image>, detail: f64, tolerance: f64, stages: ollev::
 #[cfg(test)]
 mod test {
 	use super::*;
-	use core_types::Color;
 	use core_types::runtime::{AsyncRuntime, Spawn, Task};
+	use core_types::{Color, ExtractFootprint, Node};
 	use raster_types::PixelGrid;
 	use std::sync::{Arc, Mutex};
 	use std::task::{Context, Waker};
@@ -182,14 +428,14 @@ mod test {
 
 	/// One slice of `image` traced at default settings by the node holding `slot`.
 	fn slice(image: &Item<Image>, slot: &TraceSlot) -> Poll<List<Graphic>> {
-		trace_slice(image, 1., 1., ollev::Stages::ALL, None, slot, SLICE)
+		trace_slice(image, &Settings::at(1., 1.), None, slot, SLICE)
 	}
 
 	/// The shapes traced from `image` at `detail` and `tolerance` by a node of its own, slice by slice.
 	fn trace(image: &Item<Image>, detail: f64, tolerance: f64) -> List<Graphic> {
 		let slot = TraceSlot::default();
 		loop {
-			match trace_slice(image, detail, tolerance, ollev::Stages::ALL, None, &slot, SLICE) {
+			match trace_slice(image, &Settings::at(detail, tolerance), None, &slot, SLICE) {
 				Poll::Partial(_) => {}
 				Poll::Final(traced) => return traced,
 				state => panic!("the trace ended in {state:?}"),
@@ -241,6 +487,37 @@ mod test {
 				assert!(name != "flat" || !traced.is_empty(), "the flat raster traced into no shapes at detail {detail}, tolerance {tolerance}");
 			}
 		}
+	}
+
+	/// The detail map is rendered over the image's own rectangle at the image's resolution, wherever the view is.
+	#[test]
+	fn the_detail_map_footprint_is_the_image_pixels() {
+		let mut image = raster(10, 20, |_, _| DARK);
+		image.set_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(5., 7.)) * DAffine2::from_scale(DVec2::new(100., 50.)));
+		let footprint = footprint_of(&image).expect("an image with pixels");
+		assert_eq!(footprint.resolution, UVec2::new(10, 20));
+		assert!(footprint.transform.transform_point2(DVec2::new(5., 7.)).abs_diff_eq(DVec2::ZERO, 1e-9));
+		assert!(footprint.transform.transform_point2(DVec2::new(105., 57.)).abs_diff_eq(DVec2::new(10., 20.), 1e-9));
+		assert!(footprint_of(&Item::default()).is_none());
+	}
+
+	/// A white map laid over the right half of an image in the document asks for four times the detail there, and the left half, off the
+	/// map, for the detail as set, whatever the map's own resolution.
+	#[test]
+	fn a_detail_map_is_read_where_it_lies_in_the_document() {
+		let mut image = raster(10, 10, |_, _| DARK);
+		image.set_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(100.)));
+		let mut white = raster(2, 2, |_, _| Color::WHITE);
+		white.set_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(50., 0.)) * DAffine2::from_scale(DVec2::new(50., 100.)));
+		let map = List::from(white);
+		let detail = detail_map_of(&map, &image, 4.).expect("a map with pixels");
+		let options = Settings::at(1., 1.).options(&image, Some(&map));
+		assert_eq!(options.detail_map.as_ref(), Some(&detail));
+		let expected = ollev::DetailMap::new(10, 10, (0..100).map(|i| if i % 10 < 5 { 1. } else { 4. }).collect()).unwrap();
+		assert_eq!(detail, expected);
+		// a map without pixels is no map
+		assert!(detail_map_of(&List::new(), &image, 4.).is_none());
+		assert!(detail_map_of(&List::from(Item::<Image>::default()), &image, 4.).is_none());
 	}
 
 	/// Shapes partly over one another: rings, a disc and a ramp, enough to keep a trace busy for many short slices.
@@ -329,7 +606,7 @@ mod test {
 	#[test]
 	fn the_first_evaluation_shows_shapes() {
 		let slot = TraceSlot::default();
-		match trace_slice(&busy(256), 1., 1., ollev::Stages::ALL, None, &slot, Duration::from_millis(200)) {
+		match trace_slice(&busy(256), &Settings::at(1., 1.), None, &slot, Duration::from_millis(200)) {
 			Poll::Partial(shown) => assert!(!shown.is_empty(), "the first partial result shows no shapes"),
 			state => panic!("the first slice ended in {state:?}"),
 		}
@@ -368,12 +645,24 @@ mod test {
 
 	/// One evaluation of the node holding `slot` on `image`, with every stage on.
 	fn evaluate(slot: &TraceSlot, image: &Item<Image>, runtime: &AsyncRuntime) -> Poll<List<Graphic>> {
+		evaluate_in(None, slot, &ImageGrid::default(), &core_types::value::ClonedNode::new(image.clone()), runtime)
+	}
+
+	/// One evaluation of the node holding `slot` and `grid` in `ctx`, on the image `image` gives, with every stage on.
+	fn evaluate_in(
+		ctx: core_types::Context<'static>,
+		slot: &TraceSlot,
+		grid: &ImageGrid,
+		image: &impl Node<core_types::Context<'static>, Output = Item<Image>>,
+		runtime: &AsyncRuntime,
+	) -> Poll<List<Graphic>> {
 		let one = || Item::new_from_element(1.);
 		let on = || Item::new_from_element(true);
 		vectorize(
-			(),
+			ctx,
 			slot,
-			image.clone(),
+			grid,
+			image,
 			one(),
 			one(),
 			on(),
@@ -384,9 +673,62 @@ mod test {
 			on(),
 			Item::new_from_element(BROWSER_MAX_MEGABYTES),
 			Item::new_from_element(false),
+			on(),
+			Item::new_from_element(0.),
+			List::new(),
+			Item::new_from_element(2.),
+			Item::new_from_element(false),
+			Item::new_from_element(0.),
+			Item::new_from_element(0.),
+			&core_types::value::ClonedNode::new(List::new()),
+			Item::new_from_element(4.),
 			Item::new_from_element(runtime.handle()),
 			Item::new_from_element(SOURCE),
 		)
+	}
+
+	/// An image read in the context it is evaluated in, recording each footprint it's read with.
+	struct RecordedImage {
+		image: Item<Image>,
+		footprints: Mutex<Vec<Option<Footprint>>>,
+	}
+
+	impl Node<core_types::Context<'static>> for RecordedImage {
+		type Output = Item<Image>;
+
+		fn eval(&self, ctx: &core_types::Context<'static>) -> Poll<Self::Output> {
+			let footprint = ctx.as_ref().and_then(|ctx| ctx.try_footprint().copied());
+			self.footprints.lock().unwrap().push(footprint);
+			Poll::Final(self.image.clone())
+		}
+	}
+
+	/// The image is read on its own grid, not the view's: once in the view the first time to find that grid, then on it, so a view that
+	/// moves reads it the same way.
+	#[test]
+	fn the_image_is_read_on_its_own_grid_wherever_the_view_is() {
+		let (_spawner, runtime) = collecting_runtime();
+		let image = RecordedImage {
+			image: busy(16).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale_angle_translation(DVec2::splat(32.), 0., DVec2::new(5., 7.))),
+			footprints: Mutex::default(),
+		};
+		let own = footprint_of(&image.image);
+		let (slot, grid) = (TraceSlot::default(), ImageGrid::default());
+		let view = |x: f64| {
+			let footprint = Footprint {
+				transform: DAffine2::from_translation(DVec2::new(x, 0.)),
+				resolution: UVec2::new(800, 600),
+				quality: RenderQuality::Full,
+			};
+			Some(Arc::new(OwnedContextImpl::empty().with_footprint(footprint)))
+		};
+
+		let _ = evaluate_in(view(0.), &slot, &grid, &image, &runtime);
+		assert_eq!(image.footprints.lock().unwrap().as_slice(), [view(0.).unwrap().try_footprint().copied(), own]);
+
+		image.footprints.lock().unwrap().clear();
+		let _ = evaluate_in(view(40.), &slot, &grid, &image, &runtime);
+		assert_eq!(image.footprints.lock().unwrap().as_slice(), [own], "a moved view reads the image on its grid alone");
 	}
 
 	/// Each partial result spawns a task whose end bumps the node's generation, so the editor evaluates the node again.

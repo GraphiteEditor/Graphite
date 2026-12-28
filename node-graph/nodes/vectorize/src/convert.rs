@@ -121,7 +121,19 @@ impl Converter<'_> {
 	fn object(&self, object: &Object) -> Item<Graphic> {
 		let paint = paint(&object.paint);
 		let mut vector = match &object.geometry {
-			Geometry::Fill { loops, rule } => Vector::item_from_bezpath(&loops_to_bezpath(loops, *rule)).into_fill(paint),
+			Geometry::Fill { loops, rule } => {
+				let fill = Vector::item_from_bezpath(&loops_to_bezpath(loops, *rule)).into_fill(paint.clone());
+				// Fills meeting edge to edge, as planar cells do, each anti-alias their shared edge, which a stroke in their own paint covers
+				if self.model.seam > 0. && object.blur == 0. {
+					let seam = Stroke {
+						join: StrokeJoin::Round,
+						..Stroke::new(self.model.seam)
+					};
+					fill.into_stroke(&seam, paint)
+				} else {
+					fill
+				}
+			}
 			Geometry::Stroke(stroke) => Vector::item_from_bezpath(&cubics_to_bezpath(&stroke.centerline, stroke.closed)).into_stroke(&stroke_style(stroke), paint),
 		};
 
@@ -260,4 +272,54 @@ fn loops_to_bezpath(loops: &[Vec<Curve>], rule: FillRule) -> BezPath {
 		path.extend(cubics_to_bezpath(cubics, true));
 	}
 	path
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use core_types::list::ATTR_APPEARANCE;
+	use graphic_types::{Appearance, Cover};
+
+	/// The covers of each converted object, bottom to top, for a model of one red square whose seams are covered by `seam` px.
+	fn covers(seam: f64) -> Vec<Vec<Cover>> {
+		let corners = [DVec2::ZERO, DVec2::new(4., 0.), DVec2::new(4., 4.), DVec2::new(0., 4.)];
+		let side = |k: usize| {
+			let (a, b) = (corners[k], corners[(k + 1) % 4]);
+			[a, a.lerp(b, 1. / 3.), a.lerp(b, 2. / 3.), b]
+		};
+		let square = Object {
+			geometry: Geometry::Fill {
+				loops: vec![(0..4).map(side).collect()],
+				rule: FillRule::NonZero,
+			},
+			paint: Paint::Solid(DVec3::new(1., 0., 0.)),
+			opacity: 1.,
+			blur: 0.,
+			clip: None,
+		};
+		let model = Model {
+			width: 4,
+			height: 4,
+			items: vec![ollev::model::Item::Object(Box::new(square))],
+			clips: Vec::new(),
+			definitions: Vec::new(),
+			fidelity: None,
+			clip: None,
+			seam,
+		};
+		model_to_graphic(&model, DAffine2::IDENTITY)
+			.iter_element_values()
+			.map(|graphic| match graphic {
+				Graphic::Vector(vector) => vector.attribute_cloned_or_default::<Appearance>(ATTR_APPEARANCE).covers().map(Coverage::cover).collect(),
+				other => panic!("a fill converts to a vector, not {other:?}"),
+			})
+			.collect()
+	}
+
+	/// A fill takes a stroke in its own paint where the model covers its seams, as a planar one does, and none otherwise.
+	#[test]
+	fn a_seam_becomes_a_stroke_in_the_fills_paint() {
+		assert_eq!(covers(0.), [vec![Cover::Fill]]);
+		assert_eq!(covers(1.), [vec![Cover::Fill, Cover::Stroke]]);
+	}
 }

@@ -1046,10 +1046,12 @@ fn parse_field(pat_ident: PatIdent, ty: Type, attrs: &[Attribute]) -> syn::Resul
 			"Only inputs wired in the graph can be #[baked], not #[data], #[scope], #[source_id], or #[node_path] ones",
 		));
 	}
-	if baked && ty.to_token_stream().to_string().replace(' ', "") != "Item<Image>" {
+	// A lazy input (`impl Node<_, Output = Item<Image>>`) is baked too, its node evaluating the bake in the context it chooses
+	let baked_type = ty.to_token_stream().to_string().replace(' ', "");
+	if baked && baked_type != "Item<Image>" && !(baked_type.starts_with("implNode<") && baked_type.ends_with("Output=Item<Image>>")) {
 		return Err(Error::new_spanned(
 			&pat_ident,
-			"#[baked] applies to `Item<Image>` inputs, the only type with effects to carry out so far",
+			"#[baked] applies to `Item<Image>` inputs, eager or lazy, the only type with effects to carry out so far",
 		));
 	}
 
