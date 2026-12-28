@@ -252,6 +252,12 @@ export function onMouseDown(e: MouseEvent) {
 	if (e.button === BUTTON_MIDDLE) e.preventDefault();
 }
 
+// Browsers on Linux paste the selected text where the middle button is released, which Chromium only skips for a prevented `mouseup` and Firefox for a prevented `auxclick`
+export function preventMiddleClickPaste(e: MouseEvent) {
+	const opensLink = e.type === "auxclick" && e.target instanceof Element && e.target.closest(":any-link");
+	if (e.button === BUTTON_MIDDLE && !opensLink) e.preventDefault();
+}
+
 export function onContextMenu(e: MouseEvent) {
 	if (!targetIsTextField(e.target || undefined) && e.target !== textToolInteractiveInputElement) {
 		e.preventDefault();

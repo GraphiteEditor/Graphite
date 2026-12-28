@@ -1,4 +1,4 @@
-use crate::components::editor::{self, TooltipExt, keep_state, take_state};
+use crate::components::editor::{self, TooltipExt, keep_state, peek_state, take_state};
 use crate::components::layout::atoms;
 use crate::components::layout::scrollbar::{self, Look};
 use crate::components::widgets::labels::text_label;
@@ -26,6 +26,7 @@ const VERTICAL_PADDING: f32 = 3.;
 pub(crate) const TEXTAREA_MARGIN: f32 = 3.;
 const TEXTAREA_PADDING: i8 = 5;
 const PANEL_TEXTAREA_MARGIN: f32 = 4.;
+const RESIZE_GRIP_SIZE: f32 = 15.;
 pub(crate) const LINE_HEIGHT: f32 = 18.;
 pub(crate) const CARET_WIDTH: f32 = 1.;
 
@@ -316,6 +317,7 @@ impl<'a> FieldInput<'a> {
 			show_textarea(ui, id, text_rect.shrink2(vec2(0., margin)), &props, &mut state, &style);
 			if !props.fills_panel {
 				paint_resize_grip(ui, rect, style.resize_grip);
+				drag_resize_grip(ui, id, rect, state.editing);
 			}
 		} else if state.editing || (!props.keeps_press && !props.disabled) {
 			let centered = props.centered && !state.editing;
@@ -509,8 +511,12 @@ fn show_textarea(ui: &mut Ui, id: Id, area: Rect, props: &FieldInputProps, state
 		text_editing::move_by_pages(&area_ui, area.height(), LINE_HEIGHT);
 		words::pass_decimal_points(&area_ui, edit_id, &state.text);
 	}
-	let scroll_area = |scroll: ScrollArea| scroll.auto_shrink(false).max_height(area.height());
-	scrollbar::show_area(&mut area_ui, id.with("scroll"), Look::SCROLLABLE, [false, true], scroll_area, |ui| {
+	let scroll_area = |scroll: ScrollArea| scroll.auto_shrink(false).min_scrolled_height(0.).max_height(area.height());
+	let look = Look {
+		clear_below: if props.fills_panel { 0. } else { RESIZE_GRIP_SIZE },
+		..Look::SCROLLABLE
+	};
+	scrollbar::show_area(&mut area_ui, id.with("scroll"), look, [false, true], scroll_area, |ui| {
 		let width = ui.available_width();
 		let focused_before = ui.memory(|memory| memory.focused());
 		let mut read_only;
@@ -557,6 +563,63 @@ fn paint_resize_grip(ui: &Ui, rect: Rect, (light, dark): (Color32, Color32)) {
 		}
 	}
 	ui.painter().with_clip_rect(rect).add(Shape::mesh(mesh));
+}
+
+#[derive(Clone, Copy)]
+struct ResizedTextarea {
+	height: f32,
+	/// Where the grip was pressed, and the height then, while it's held.
+	press: Option<(Pos2, f32)>,
+}
+
+fn resized_textarea_id(id: Id) -> Id {
+	id.with("resized_textarea")
+}
+
+fn drag_resize_grip(ui: &Ui, id: Id, rect: Rect, editing: bool) {
+	let state_id = resized_textarea_id(id);
+	let mut resized: Option<ResizedTextarea> = take_state(ui, state_id);
+
+	let corner = rect.max - Vec2::splat(TEXTAREA_MARGIN);
+	let grip = Rect::from_min_max(corner - Vec2::splat(RESIZE_GRIP_SIZE), corner);
+	let response = ui.interact(grip, id.with("resize_grip"), Sense::click_and_drag());
+
+	let (is_down, press_origin, pointer) = ui.input(|input| (input.pointer.primary_down(), input.pointer.press_origin(), input.pointer.interact_pos()));
+	let pressed = is_down && response.is_pointer_button_down_on();
+	if response.hovered() || pressed {
+		ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+	}
+
+	// The press lasts into the frame that has its release, as the grip may have moved since the last one
+	let begun = press_origin.filter(|_| pressed).map(|position| (position, rect.height()));
+	let press = resized.and_then(|resized| resized.press).or(begun);
+	if let Some((position, height_at_press)) = press
+		&& let Some(pointer) = pointer
+	{
+		let height = (height_at_press + pointer.y - position.y).max(textarea_natural_size(ui).y);
+		if height != resized.map_or(rect.height(), |resized| resized.height) {
+			ui.ctx().request_discard("A resized text area is as tall as it was dragged");
+		}
+		resized = Some(ResizedTextarea { height, press });
+	}
+	if let Some(resized) = &mut resized
+		&& !is_down
+	{
+		resized.press = None;
+	}
+
+	// Pressing the grip isn't pressing outside the text, so it doesn't end the editing
+	if pressed && editing {
+		ui.memory_mut(|memory| memory.request_focus(text_edit_id(id)));
+	}
+
+	if let Some(resized) = resized {
+		keep_state(ui, state_id, resized);
+	}
+}
+
+pub(crate) fn textarea_height(ui: &Ui, id: Id, default_height: f32) -> f32 {
+	peek_state::<ResizedTextarea>(ui, resized_textarea_id(id)).map_or(default_height, |resized| resized.height)
 }
 
 fn paint_label(ui: &mut Ui, rect: Rect, width: f32, clip: Rect, label: &str, style: &FieldInputStyle) {

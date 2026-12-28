@@ -8,8 +8,8 @@ pub(crate) fn flex(ui: &Ui, _props: &Props) -> FlexItem {
 	FlexItem::grow(field_input::textarea_natural_size(ui).x)
 }
 
-pub(crate) fn height(ui: &Ui, _props: &Props) -> f32 {
-	field_input::textarea_natural_size(ui).y
+pub(crate) fn height(ui: &Ui, id: Id) -> f32 {
+	field_input::textarea_height(ui, id, field_input::textarea_natural_size(ui).y)
 }
 
 pub(crate) struct TextAreaInput<'a> {

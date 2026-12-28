@@ -261,7 +261,8 @@ fn show_description_popover(ui: &Ui, cx: &mut Cx, state: &mut State, id: Id, vie
 	let output = FloatingMenu::new(popover_id, Rect::from_min_size(at, Vec2::ZERO), MenuType::Popover, direction)
 		.stray_closes(false)
 		.show(ui, &mut open, |ui| {
-			let (rect, _) = ui.allocate_exact_size(style.description, Sense::hover());
+			let height = field_input::textarea_height(ui, text_id, style.description.y);
+			let (rect, _) = ui.allocate_exact_size(vec2(style.description.x, height), Sense::hover());
 			let sizing = ui.is_sizing_pass();
 			let output = place(ui, rect, |ui| {
 				field_input::FieldInput::new(
