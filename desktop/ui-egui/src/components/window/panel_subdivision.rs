@@ -8,6 +8,7 @@ use egui::widget_style::{StyleArgs, WidgetState, WidgetStyle};
 use egui::{Align2, Atom, AtomExt, Color32, ContainerAtom, CursorIcon, Direction, Frame, Id, IdSalt, Key, PointerButton, Pos2, Rect, Response, Sense, TextWrapMode, Ui, UiBuilder, vec2};
 use graphite_desktop_ui_types::MULTICLICK_TIMEOUT;
 use graphite_editor::messages::context_menu::ContextMenuArea;
+use graphite_editor::messages::layout::utility_types::tooltip_markdown::escape_markdown;
 use graphite_editor::messages::portfolio::utility_types::{PanelGroupState, PanelLayoutSubdivision, PanelType, SplitChild};
 use graphite_wasm_wrapper::EditorCommand;
 
@@ -301,6 +302,8 @@ fn show_group(ui: &mut Ui, cx: &mut Cx, group: u64, state: &PanelGroupState, rec
 				name: document.name.clone(),
 				unsaved: !document.is_saved,
 				session: document.session,
+				// TODO: Show the path on web tabs too when https://github.com/GraphiteEditor/Graphite/issues/747 makes it available
+				tooltip_label: document.path.as_ref().map(|path| escape_markdown(&path.to_string_lossy())).unwrap_or_default(),
 				..Default::default()
 			})
 			.collect();
@@ -632,6 +635,26 @@ mod tests {
 		harness.run();
 		assert_eq!(selections(&harness, 2), 0);
 		assert_eq!(highlighted_tab(&harness), first);
+	}
+
+	#[test]
+	fn a_document_tab_shows_its_file_path_even_with_unsaved_edits() {
+		let mut harness = window();
+		let path = r"\\server\Art\`Draft`\One.graphite";
+		let first = &mut harness.state_mut().stores.portfolio.documents[0];
+		first.path = Some(path.into());
+		first.is_saved = false;
+		harness.step();
+
+		let first_tab = highlighted_tab(&harness).center();
+		let other_tab = second_tab(&harness);
+		let mut hover = |position| {
+			harness.input_mut().events.push(Event::PointerMoved(position));
+			harness.step();
+			editor::frame(&harness.ctx, |frame| frame.tooltip.as_ref().map(|tooltip| tooltip.label.clone()))
+		};
+		assert_eq!(hover(first_tab), Some(escape_markdown(path)));
+		assert_eq!(hover(other_tab), None);
 	}
 
 	#[test]
