@@ -1,12 +1,13 @@
 //! Document store lifecycle: discovery, session restore, legacy/storage reconciliation, mode changes, and removal.
 
 use crate::messages::frontend::utility_types::PersistedState;
-use crate::messages::portfolio::document_storage_io::document_key;
+use crate::messages::portfolio::document_storage_io::{document_key, legacy_path};
 use crate::messages::portfolio::history::utility_types::LineChange;
 use crate::messages::prelude::*;
 use crate::test_utils::{EditorTestUtils, UnavailableStore};
 use document_container::archive::ArchiveFormat;
 use document_container::{AnyContainer, AsyncContainer};
+use glam::DVec2;
 use std::sync::Arc;
 
 fn dispatch(editor: &mut EditorTestUtils, message: impl Into<Message>) -> Vec<FrontendMessage> {
@@ -237,6 +238,82 @@ async fn storage_wins_over_a_diverged_legacy_file() {
 
 	assert_eq!(editor.active_document().document_network(), &network_after);
 	assert!(editor.active_document().storage().is_some());
+}
+
+/// Whether the message has the document written to storage.
+async fn writes(editor: &mut EditorTestUtils, message: PortfolioMessage) -> bool {
+	let container = container(editor, portfolio(editor).active_document_id.unwrap()).await;
+	let stored = container.read(legacy_path()).await.unwrap().as_slice().to_vec();
+	container.write_non_blocking(legacy_path(), b"untouched").unwrap();
+
+	dispatch(editor, message);
+	let is_untouched = container.read(legacy_path()).await.unwrap().as_slice() == b"untouched";
+	if is_untouched {
+		container.write_non_blocking(legacy_path(), &stored).unwrap();
+	}
+	!is_untouched
+}
+
+#[tokio::test]
+async fn unloading_writes_only_what_the_last_autosave_did_not_have() {
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Unload");
+	editor.draw_rect(0., 0., 100., 100.).await;
+	dispatch(&mut editor, PortfolioMessage::AutoSaveDocument { document_id });
+	let unload = PortfolioMessage::AutoSaveDocumentBeforeUnload { document_id };
+	assert!(!writes(&mut editor, unload.clone()).await);
+
+	// Neither of these is a change to the document
+	dispatch(&mut editor, DocumentMessage::ToggleOverlaysVisibility);
+	assert!(writes(&mut editor, unload.clone()).await);
+	editor.handle_message(DocumentMessage::ToggleSelectedLocked).await;
+	assert!(writes(&mut editor, unload.clone()).await);
+	dispatch(&mut editor, DocumentMessage::SetRulerOrigin { origin: DVec2::splat(40.) });
+	assert!(writes(&mut editor, unload.clone()).await);
+	assert!(!writes(&mut editor, unload.clone()).await);
+
+	// A step of history stores the view too, so going back to the one autosaved leaves storage with another
+	dispatch(&mut editor, DocumentMessage::ToggleOverlaysVisibility);
+	editor
+		.active_document_mut()
+		.commit_storage_snapshot(&graph_craft::application_io::resource::HashMapResourceStorage::default());
+	dispatch(&mut editor, DocumentMessage::ToggleOverlaysVisibility);
+	assert!(writes(&mut editor, unload).await);
+}
+
+#[tokio::test]
+async fn a_view_is_autosaved_once_it_is_no_longer_being_panned() {
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Pan");
+	dispatch(&mut editor, PortfolioMessage::AutoSaveDocument { document_id });
+
+	for _ in 0..3 {
+		dispatch(&mut editor, NavigationMessage::CanvasPan { delta: DVec2::new(30., 0.) });
+		assert!(!writes(&mut editor, PortfolioMessage::AutoSaveAllDocuments).await);
+	}
+	assert!(writes(&mut editor, PortfolioMessage::AutoSaveAllDocuments).await);
+	assert!(!writes(&mut editor, PortfolioMessage::AutoSaveAllDocuments).await);
+	assert!(!writes(&mut editor, PortfolioMessage::AutoSaveDocumentBeforeUnload { document_id }).await);
+
+	let ptz = editor.active_document().document_ptz;
+	restart(&mut editor, PersistedState::default());
+	assert_eq!(editor.active_document().document_ptz, ptz);
+}
+
+#[tokio::test]
+async fn unused_resources_being_forgotten_is_autosaved_before_unloading() {
+	use graph_craft::application_io::resource::{DataSource, ResourceId};
+
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Resources");
+	editor.active_document_mut().resources.registry.push_source_back(&ResourceId::new(), DataSource::Embedded);
+	for message in [PortfolioMessage::AutoSaveDocument { document_id }, PortfolioMessage::AutoSaveAllDocuments] {
+		dispatch(&mut editor, message);
+	}
+
+	editor.active_document_mut().garbage_collect_resources();
+	assert!(writes(&mut editor, PortfolioMessage::AutoSaveAllDocuments).await);
+	assert!(!writes(&mut editor, PortfolioMessage::AutoSaveDocumentBeforeUnload { document_id }).await);
 }
 
 #[tokio::test]

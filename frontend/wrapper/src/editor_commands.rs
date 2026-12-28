@@ -235,7 +235,7 @@ mod editor_commands {
 	}
 
 	fn trigger_auto_save(document_id: u64) -> Message {
-		PortfolioMessage::AutoSaveDocument { document_id: DocumentId(document_id) }.into()
+		PortfolioMessage::AutoSaveDocumentBeforeUnload { document_id: DocumentId(document_id) }.into()
 	}
 
 	fn reorder_document(document_id: u64, new_index: usize) -> Message {

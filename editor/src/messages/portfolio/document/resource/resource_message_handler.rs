@@ -251,12 +251,14 @@ impl ResourceMessageHandler {
 		self.embedded = EmbeddedResources::from_iter(futures::future::join_all(embedded).await.into_iter().flatten());
 	}
 
-	pub fn collect_garbage(&mut self, used: &[ResourceId]) {
+	/// Forgets the resources that aren't used, and returns whether there were any.
+	pub fn collect_garbage(&mut self, used: &[ResourceId]) -> bool {
 		let used = HashSet::<ResourceId>::from_iter(used.iter().cloned());
 		let unused = self.registry.ids().filter(|id| !used.contains(id)).collect::<Vec<_>>();
-		unused.into_iter().for_each(|id| {
-			self.registry.delete(&id);
+		unused.iter().for_each(|id| {
+			self.registry.delete(id);
 		});
+		!unused.is_empty()
 	}
 
 	pub fn awaiting_resources(&self) -> bool {
