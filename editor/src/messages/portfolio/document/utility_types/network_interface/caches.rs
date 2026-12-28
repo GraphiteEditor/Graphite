@@ -6,7 +6,7 @@ impl NodeNetworkInterface {
 	pub fn start_transaction(&mut self) {
 		self.transaction_status = TransactionStatus::Started;
 		self.clear_transaction_edited_nodes();
-		self.transaction_edited_nodes_scanned = self.deltas.len();
+		self.transaction_edited_nodes_scanned = self.deltas.seal();
 	}
 
 	pub fn transaction_modified(&mut self) {

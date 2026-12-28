@@ -421,6 +421,87 @@ async fn an_arity_change_keeps_an_earlier_edit_to_the_same_node() {
 	assert_same_stored_effect(&working, constructed, diffed, "rename then arity change");
 }
 
+/// A long drag gives the same few inputs a value at every move, of which only the last are stored.
+#[tokio::test]
+async fn values_replaced_within_a_batch_are_stored_once_as_the_last_one() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let [node, feeding] = [editor.create_node_by_name(rectangle_definition()).await, editor.create_node_by_name(rectangle_definition()).await];
+	let working = convert(&editor);
+	let interface = &mut editor.active_document_mut().network_interface;
+	interface.discard_deltas();
+
+	let [width, height] = [1, 2].map(|index| InputConnector::node_at_index(node, index));
+	let value = |number: f64| NodeInput::value(TaggedValue::Number(number), false);
+	for step in 1..=100 {
+		interface.set_input(&width, value(step as f64), &[]);
+		interface.set_input(&height, value(step as f64 * 2.), &[]);
+	}
+	assert_eq!(interface.deltas.len(), 2, "each input should be written once");
+
+	// A wire in between keeps what came before it in its place
+	interface.set_input(&width, NodeInput::node(feeding, 0), &[]);
+	interface.set_input(&width, value(7.), &[]);
+	interface.set_input(&width, value(8.), &[]);
+	interface.set_input(&height, value(9.), &[]);
+	let set_width = |delta: &&EditorDelta| matches!(delta, EditorDelta::Graph(RuntimeDelta::SetInput { node_id, input_index: 1, .. }) if *node_id == node);
+	assert_eq!(interface.deltas.iter().filter(set_width).count(), 3);
+
+	let emitted = committed_deltas(&mut editor);
+	let constructed = construct(&editor, &emitted, &working);
+	let diffed = compute_deltas(&working, &convert(&editor));
+	assert_same_stored_effect(&working, constructed, diffed, "replaced values");
+}
+
+/// Swapping an implementation restates the node's inputs, so a value set after it can't go in the place of one set before.
+#[tokio::test]
+async fn a_value_set_again_after_its_node_is_swapped_is_written_after_the_swap() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let node = editor.create_node_by_name(rectangle_definition()).await;
+	let interface = &mut editor.active_document_mut().network_interface;
+	interface.discard_deltas();
+
+	let width = InputConnector::node_at_index(node, 1);
+	let value = |number: f64| NodeInput::value(TaggedValue::Number(number), false);
+	interface.set_input(&width, value(1.), &[]);
+	let Some(mut cursor) = interface.node_mut(super::NodeLocator::new(node, &[])) else {
+		panic!("the node should resolve")
+	};
+	cursor.replace_implementation(graph_craft::document::DocumentNodeImplementation::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER));
+	interface.set_input(&width, value(2.), &[]);
+
+	let deltas = interface.take_deltas();
+	let set_to = |number: f64| {
+		let input = value(number);
+		let is_set = move |delta: &EditorDelta| matches!(delta, EditorDelta::Graph(RuntimeDelta::SetInput { node_id, input_index: 1, input: set, .. }) if *node_id == node && *set == input);
+		deltas.iter().position(is_set)
+	};
+	let swapped = deltas.iter().position(|delta| matches!(delta, EditorDelta::Graph(RuntimeDelta::ReplaceNode { .. })));
+	assert!(set_to(1.).is_some() && set_to(1.) < swapped && swapped < set_to(2.), "{deltas:?}");
+}
+
+/// Mirroring another peer's value must not touch what this one has recorded but not yet staged.
+#[tokio::test]
+async fn a_peers_value_applied_partway_through_a_batch_replaces_none_recorded() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let node = editor.create_node_by_name(rectangle_definition()).await;
+	let interface = &mut editor.active_document_mut().network_interface;
+	interface.discard_deltas();
+
+	let value = |number: f64| NodeInput::value(TaggedValue::Number(number), false);
+	interface.set_input(&InputConnector::node_at_index(node, 1), value(5.), &[]);
+	let recorded = interface.deltas.to_vec();
+	interface.apply(&EditorDelta::Graph(RuntimeDelta::SetInput {
+		network: None,
+		node_id: node,
+		input_index: 1,
+		input: value(6.),
+	}));
+	assert_eq!(interface.take_deltas(), recorded);
+}
+
 /// What an edit records must be enough to reproduce it: applying the recorded deltas to a clone of the
 /// interface taken before the edit must yield the edited interface. A write recorded wrongly or not at
 /// all surfaces here rather than as drift on another peer.

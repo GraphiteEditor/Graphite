@@ -1,5 +1,7 @@
 use super::EditorDelta;
+use graph_craft::document::{NetworkLocation, NodeId, NodeInput};
 use graph_craft::runtime_delta::RuntimeDelta;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static REVISION: AtomicU64 = AtomicU64::new(0);
@@ -10,6 +12,8 @@ const RUNTIME_FEED_LIMIT: usize = 10_000;
 #[derive(Debug, Default)]
 pub(crate) struct DeltaLog {
 	written: Vec<EditorDelta>,
+	/// Which of the deltas written gave each input its value, for another value to replace it there rather than add to a drag's whole path at every move.
+	replaceable_values: HashMap<(NetworkLocation, NodeId, usize), usize>,
 	runtime: RuntimeFeed,
 }
 
@@ -39,18 +43,42 @@ impl DeltaLog {
 				self.invalidate_runtime_feed();
 			}
 		}
+		match &delta {
+			EditorDelta::Graph(RuntimeDelta::SetInput { network, node_id, input_index, input }) => {
+				let slot = (*network, *node_id, *input_index);
+				if !matches!(input, NodeInput::Value { .. }) {
+					self.replaceable_values.remove(&slot);
+				} else if let Some(&index) = self.replaceable_values.get(&slot) {
+					self.written[index] = delta;
+					return;
+				} else {
+					self.replaceable_values.insert(slot, self.written.len());
+				}
+			}
+			// Nodes and slots can come and go in these, so what's set before and after them is kept apart
+			EditorDelta::Graph(_) => self.replaceable_values.clear(),
+			EditorDelta::NodeMetadataSnapshot { .. } | EditorDelta::NodeMetadata { .. } | EditorDelta::NetworkMetadata { .. } => {}
+		}
 		self.written.push(delta);
 	}
 
+	/// Keeps what's written so far from being replaced by later values, and gives how much that is.
+	pub(crate) fn seal(&mut self) -> usize {
+		self.replaceable_values.clear();
+		self.written.len()
+	}
+
 	pub(crate) fn truncate(&mut self, length: usize) {
+		self.replaceable_values.clear();
 		self.written.truncate(length);
 	}
 
 	pub(crate) fn clear(&mut self) {
-		self.written.clear();
+		self.truncate(0);
 	}
 
 	pub(crate) fn take(&mut self) -> Vec<EditorDelta> {
+		self.replaceable_values.clear();
 		std::mem::take(&mut self.written)
 	}
 
