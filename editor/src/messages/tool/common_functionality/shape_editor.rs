@@ -2052,6 +2052,15 @@ impl ShapeState {
 		let smooth_pairs = vector.smooth_pairs();
 
 		for (segment_id, mut segment, start, end) in vector.segment_iter() {
+			// Convert to linear if handles are on top of control points (should be done before calculating t)
+			let PathSegPoints { p0: _, p1, p2, p3: _ } = pathseg_points(segment);
+			if let (Some(p1), Some(p2)) = (p1, p2) {
+				let segment_points = pathseg_points(segment);
+				if p1.abs_diff_eq(segment_points.p0, f64::EPSILON * 100.) && p2.abs_diff_eq(segment_points.p3, f64::EPSILON * 100.) {
+					segment = PathSeg::Line(Line::new(segment.start(), segment.end()));
+				}
+			}
+
 			let t = segment.nearest(dvec2_to_point(layer_pos), DEFAULT_ACCURACY).t;
 			let layerspace = point_to_dvec2(segment.eval(t));
 
@@ -2060,15 +2069,6 @@ impl ShapeState {
 
 			if distance_squared < closest_distance_squared {
 				closest_distance_squared = distance_squared;
-
-				// Convert to linear if handles are on top of control points
-				let PathSegPoints { p0: _, p1, p2, p3: _ } = pathseg_points(segment);
-				if let (Some(p1), Some(p2)) = (p1, p2) {
-					let segment_points = pathseg_points(segment);
-					if p1.abs_diff_eq(segment_points.p0, f64::EPSILON * 100.) && p2.abs_diff_eq(segment_points.p3, f64::EPSILON * 100.) {
-						segment = PathSeg::Line(Line::new(segment.start(), segment.end()));
-					}
-				}
 
 				let primary_handle = smooth_pairs.iter().copied().find(|handles| handles.contains(&HandleId::primary(segment_id)));
 				let end_handle = smooth_pairs.iter().copied().find(|handles| handles.contains(&HandleId::end(segment_id)));
