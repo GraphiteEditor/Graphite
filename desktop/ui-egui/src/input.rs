@@ -8,6 +8,8 @@ use winit::keyboard::{Key, NamedKey, PhysicalKey};
 #[derive(Default)]
 pub(crate) struct InputTranslator {
 	pub(crate) events: Vec<Event>,
+	/// The host's click count for each of the presses and releases in the events.
+	pub(crate) click_counts: Vec<u32>,
 	modifiers: EguiModifiers,
 	pointer: Option<Pos2>,
 	buttons: MouseKeys,
@@ -86,7 +88,7 @@ impl InputTranslator {
 						self.events.push(Event::PointerGone);
 						Some(Translated::PointerLeft)
 					}
-					PointerAction::Press { button, .. } => {
+					PointerAction::Press { button, count } => {
 						self.buttons.insert(mouse_key(button));
 						if let Some(button) = egui_button(button) {
 							self.events.push(Event::PointerButton {
@@ -95,6 +97,7 @@ impl InputTranslator {
 								pressed: true,
 								modifiers: egui_button_modifiers(&modifiers),
 							});
+							self.click_counts.push(count);
 						}
 						Some(Translated::PointerPressed {
 							position: at,
@@ -113,6 +116,7 @@ impl InputTranslator {
 								pressed: false,
 								modifiers: egui_button_modifiers(&modifiers),
 							});
+							self.click_counts.push(count);
 						}
 						Some(Translated::PointerReleased {
 							position: at,
@@ -249,7 +253,7 @@ fn modifier_of_key(key: &Key) -> ModifierKeys {
 	}
 }
 
-fn egui_button(button: MouseButton) -> Option<PointerButton> {
+pub(crate) fn egui_button(button: MouseButton) -> Option<PointerButton> {
 	match button {
 		MouseButton::Left => Some(PointerButton::Primary),
 		MouseButton::Right => Some(PointerButton::Secondary),

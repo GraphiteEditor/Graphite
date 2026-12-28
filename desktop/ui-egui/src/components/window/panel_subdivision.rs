@@ -5,7 +5,8 @@ use crate::components::layout::flex::{self, FlexItem};
 use crate::theme::{self, *};
 use egui::class::Classes;
 use egui::widget_style::{StyleArgs, WidgetState, WidgetStyle};
-use egui::{Align2, Atom, AtomExt, Color32, ContainerAtom, CursorIcon, Direction, Frame, Id, IdSalt, Key, PointerButton, Pos2, Rect, Sense, TextWrapMode, Ui, UiBuilder, vec2};
+use egui::{Align2, Atom, AtomExt, Color32, ContainerAtom, CursorIcon, Direction, Frame, Id, IdSalt, Key, PointerButton, Pos2, Rect, Response, Sense, TextWrapMode, Ui, UiBuilder, vec2};
+use graphite_desktop_ui_types::MULTICLICK_TIMEOUT;
 use graphite_editor::messages::context_menu::ContextMenuArea;
 use graphite_editor::messages::portfolio::utility_types::{PanelGroupState, PanelLayoutSubdivision, PanelType, SplitChild};
 use graphite_wasm_wrapper::EditorCommand;
@@ -172,7 +173,7 @@ fn show_gutter(
 		ui.ctx().set_cursor_icon(if horizontal { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
 	}
 
-	if response.double_clicked() {
+	if pressed_again(ui, &response) {
 		let adjacent_sum = sizes[prev_index] + sizes[next_index];
 		let previous_has_document = children[prev_index].subdivision.contains_document();
 		let next_has_document = children[next_index].subdivision.contains_document();
@@ -246,6 +247,22 @@ fn show_gutter(
 		});
 		state.drag = None;
 	}
+}
+
+/// Whether a gutter was pressed twice in quick succession, however far apart along it.
+fn pressed_again(ui: &Ui, gutter: &Response) -> bool {
+	let (pressed, now) = ui.input(|input| (input.pointer.primary_pressed(), input.time));
+	if !pressed || !gutter.contains_pointer() {
+		return false;
+	}
+
+	let latest_press_id = Id::unique("latest_gutter_press");
+	let latest_press = ui.data_mut(|data| {
+		let latest_press: Option<(Id, f64)> = data.get_temp(latest_press_id);
+		data.insert_temp(latest_press_id, (gutter.id, now));
+		latest_press
+	});
+	latest_press.is_some_and(|(pressed_gutter, time)| pressed_gutter == gutter.id && now - time <= MULTICLICK_TIMEOUT.as_secs_f64())
 }
 
 fn show_group(ui: &mut Ui, cx: &mut Cx, group: u64, state: &PanelGroupState, rect: Rect) {
@@ -534,6 +551,36 @@ mod tests {
 		assert_eq!(selections(&harness, 2), 1);
 		harness.run();
 		assert_eq!(selections(&harness, 2), 1);
+	}
+
+	#[test]
+	fn a_gutter_is_pressed_again_however_far_along_it_but_not_after_another() {
+		let pressed_again_at = |positions: [Pos2; 2]| {
+			let mut harness = Harness::builder().with_step_dt(0.05).build_ui_state(
+				|ui, count: &mut usize| {
+					for x in [100., 200.] {
+						let gutter = Rect::from_min_size(pos2(x, 0.), vec2(GUTTER, 300.));
+						let response = ui.interact(gutter, Id::unique(("gutter", x as u32)), Sense::click_and_drag());
+						*count += usize::from(pressed_again(ui, &response));
+					}
+				},
+				0,
+			);
+			for position in positions {
+				for pressed in [true, false] {
+					harness.event(Event::PointerButton {
+						pos: position,
+						button: PointerButton::Primary,
+						pressed,
+						modifiers: Modifiers::NONE,
+					});
+				}
+			}
+			harness.step();
+			*harness.state()
+		};
+		assert_eq!(pressed_again_at([pos2(102., 50.), pos2(102., 250.)]), 1);
+		assert_eq!(pressed_again_at([pos2(102., 50.), pos2(202., 50.)]), 0);
 	}
 
 	#[test]

@@ -50,6 +50,12 @@ impl FrameInput {
 
 pub(super) fn process_events(state: &mut LayersState, cx: &mut Cx, frame: &ListFrame, input: &FrameInput) {
 	for event in &input.events {
+		if let Event::PointerButton { button, pressed: true, .. } = event
+			&& *button != PointerButton::Primary
+		{
+			state.last_click = None;
+		}
+
 		match event {
 			Event::PointerMoved(position) => {
 				drag_toggle_pointer_move(state, cx, frame, *position);
