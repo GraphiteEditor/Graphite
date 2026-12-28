@@ -115,7 +115,10 @@ impl Snowfall {
 			let center = flake.center(rect, time, style);
 			painter.circle_filled(center, lerp(style.radius, flake.depth), flake.color(style).gamma_multiply(style.opacity(rect, center)));
 		}
-		ui.ctx().request_repaint();
+		// The whole window is redrawn for each step, which is wasted while it may be covered by another
+		if ui.input(|input| input.focused) {
+			ui.ctx().request_repaint();
+		}
 	}
 }
 
@@ -156,6 +159,21 @@ mod tests {
 			})
 			.collect();
 		assert_eq!(fills, [COLOR_F_WHITE.gamma_multiply(MENU_OPACITY), COLOR_F_WHITE]);
+	}
+
+	#[test]
+	fn snow_falls_only_while_the_window_is_focused() {
+		let keeps_repainting = |focused| {
+			let snowfall = Snowfall { flakes: vec![flake(0.5, 1., 0., 0.)] };
+			let ctx = egui::Context::default();
+			for _ in 0..5 {
+				let input = egui::RawInput { focused, ..Default::default() };
+				ctx.run_ui(input, |ui| snowfall.show(ui, PANEL, &style())).textures_delta.clear();
+			}
+			ctx.has_requested_repaint()
+		};
+		assert!(keeps_repainting(true));
+		assert!(!keeps_repainting(false));
 	}
 
 	#[test]

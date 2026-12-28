@@ -94,6 +94,10 @@ impl NativeWindowHandle {
 		};
 		registry::insert(&native_handle);
 
+		// Either window can cover the monitor. Tell the shell before showing them so it keeps the taskbar accessible.
+		keep_taskbar_accessible(main);
+		keep_taskbar_accessible(helper);
+
 		// Place the helper over the main window and show it without activation.
 		unsafe { position_helper(main, helper) };
 		let _ = unsafe { ShowWindow(helper, SW_SHOWNOACTIVATE) };
@@ -146,11 +150,14 @@ impl NativeWindowHandle {
 		// Force window update
 		let _ = unsafe { SetWindowPos(main, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE) };
 
+		unsafe { center_in_work_area(main) };
+
 		native_handle
 	}
 
 	pub(super) fn destroy(&self) {
 		registry::remove_by_main(self.main);
+		let _ = unsafe { RemovePropW(self.main, NON_RUDE_HWND) };
 		if let Some(touchpad) = &self.touchpad {
 			touchpad.destroy();
 		}
@@ -159,6 +166,15 @@ impl NativeWindowHandle {
 		let _ = unsafe { SetWindowLongPtrW(self.main, GWLP_WNDPROC, self.prev_window_message_handler) };
 		if !self.helper.is_invalid() {
 			let _ = unsafe { DestroyWindow(self.helper) };
+		}
+	}
+
+	pub(super) fn prepare_fullscreen_change(&self, fullscreen: bool) {
+		// Winit explicitly marks the window fullscreen when entering and returns to the shell's automatic detection when leaving
+		if fullscreen {
+			let _ = unsafe { RemovePropW(self.main, NON_RUDE_HWND) };
+		} else {
+			keep_taskbar_accessible(self.main);
 		}
 	}
 
@@ -288,6 +304,7 @@ unsafe extern "system" fn main_window_handle_message(hwnd: HWND, msg: u32, wpara
 		// If the main window is destroyed, destroy the helper too.
 		// Should only be needed if windows forcefully destroys the main window.
 		WM_DESTROY => {
+			let _ = unsafe { RemovePropW(hwnd, NON_RUDE_HWND) };
 			let _ = unsafe { DestroyWindow(handle.helper) };
 		}
 
@@ -318,6 +335,9 @@ unsafe extern "system" fn helper_window_handle_message(hwnd: HWND, msg: u32, wpa
 
 		// Invisible; no background erase.
 		WM_ERASEBKGND => return LRESULT(1),
+		WM_NCDESTROY => {
+			let _ = unsafe { RemovePropW(hwnd, NON_RUDE_HWND) };
+		}
 
 		// Tell windows what resize areas we are hitting, this is used to decide what cursor to show.
 		WM_NCHITTEST => {
@@ -352,6 +372,38 @@ unsafe extern "system" fn helper_window_handle_message(hwnd: HWND, msg: u32, wpa
 	unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+// Opt out of the shell's fullscreen detection for windows with a custom frame
+// https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-itaskbarlist2-markfullscreenwindow
+const NON_RUDE_HWND: PCWSTR = windows::core::w!("NonRudeHWND");
+
+fn keep_taskbar_accessible(hwnd: HWND) {
+	let enabled = HANDLE(std::ptr::without_provenance_mut(1));
+	if let Err(error) = unsafe { SetPropW(hwnd, NON_RUDE_HWND, Some(enabled)) } {
+		tracing::warn!("Failed to keep the taskbar accessible: {error}");
+	}
+}
+
+// Center the window in the part of the monitor the taskbar leaves free, shrinking it if it doesn't fit there.
+unsafe fn center_in_work_area(main: HWND) {
+	let mut rect = RECT::default();
+	if unsafe { GetWindowRect(main, &mut rect) }.is_err() {
+		return;
+	}
+	let Some(monitor_info) = monitor_info(unsafe { MonitorFromWindow(main, MONITOR_DEFAULTTONEAREST) }) else {
+		return;
+	};
+	let work_area = monitor_info.rcWork;
+
+	let (work_width, work_height) = (work_area.right - work_area.left, work_area.bottom - work_area.top);
+	// Leaves room for the resize band, without which a window filling the monitor would also count as fullscreen
+	let width = (rect.right - rect.left).min(work_width - RESIZE_BAND_THICKNESS * 2);
+	let height = (rect.bottom - rect.top).min(work_height - RESIZE_BAND_THICKNESS * 2);
+	let x = work_area.left + (work_width - width) / 2;
+	let y = work_area.top + (work_height - height) / 2;
+
+	let _ = unsafe { SetWindowPos(main, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE) };
+}
+
 const RESIZE_BAND_THICKNESS: i32 = 8;
 
 // Position the helper window to match the main window's location and size (plus the resize band size).
@@ -359,15 +411,19 @@ unsafe fn position_helper(main: HWND, helper: HWND) {
 	let mut r = RECT::default();
 	let _ = unsafe { GetWindowRect(main, &mut r) };
 
-	let x = r.left - RESIZE_BAND_THICKNESS;
-	let y = r.top - RESIZE_BAND_THICKNESS;
-	let w = (r.right - r.left) + RESIZE_BAND_THICKNESS * 2;
-	let h = (r.bottom - r.top) + RESIZE_BAND_THICKNESS * 2;
+	// A maximized or fullscreen window has no edges to drag, and without a band the helper's region is empty and takes no input
+	let resizable = !unsafe { IsZoomed(main) }.as_bool() && !is_effectively_fullscreen(r);
+	let band = if resizable { RESIZE_BAND_THICKNESS } else { 0 };
+
+	let x = r.left - band;
+	let y = r.top - band;
+	let w = (r.right - r.left) + band * 2;
+	let h = (r.bottom - r.top) + band * 2;
 
 	let _ = unsafe { SetWindowPos(helper, Some(main), x, y, w, h, SWP_NOACTIVATE | SWP_NOSENDCHANGING) };
 
 	let outer = unsafe { CreateRectRgn(0, 0, w, h) };
-	let inner = unsafe { CreateRectRgn(RESIZE_BAND_THICKNESS, RESIZE_BAND_THICKNESS, w - RESIZE_BAND_THICKNESS, h - RESIZE_BAND_THICKNESS) };
+	let inner = unsafe { CreateRectRgn(band, band, w - band, h - band) };
 	let _ = unsafe { CombineRgn(Some(outer), Some(outer), Some(inner), RGN_DIFF) };
 	let _ = unsafe { DeleteObject(inner.into()) };
 	if unsafe { SetWindowRgn(helper, Some(outer), false) } == 0 {
@@ -417,18 +473,9 @@ unsafe fn calculate_resize_direction(helper: HWND, lparam: LPARAM) -> Option<u32
 // Check if the rect is effectively fullscreen, meaning it would cover the entire monitor.
 // We need to use this heuristic because Windows doesn't provide a way to check for fullscreen state.
 fn is_effectively_fullscreen(rect: RECT) -> bool {
-	let hmon = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) };
-	if hmon.is_invalid() {
+	let Some(monitor_info) = monitor_info(unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) }) else {
 		return false;
-	}
-
-	let mut monitor_info = MONITORINFO {
-		cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-		..Default::default()
 	};
-	if !unsafe { GetMonitorInfoW(hmon, &mut monitor_info) }.as_bool() {
-		return false;
-	}
 
 	// Allow a tiny tolerance for DPI / rounding issues
 	const EPS: i32 = 1;
@@ -436,4 +483,12 @@ fn is_effectively_fullscreen(rect: RECT) -> bool {
 		&& (rect.top - monitor_info.rcMonitor.top).abs() <= EPS
 		&& (rect.right - monitor_info.rcMonitor.right).abs() <= EPS
 		&& (rect.bottom - monitor_info.rcMonitor.bottom).abs() <= EPS
+}
+
+fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFO> {
+	let mut monitor_info = MONITORINFO {
+		cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+		..Default::default()
+	};
+	unsafe { GetMonitorInfoW(monitor, &mut monitor_info) }.as_bool().then_some(monitor_info)
 }

@@ -57,6 +57,8 @@ pub(crate) struct App {
 	runtime_command_sender: Sender<RuntimeCommand>,
 	frame_clock: FrameClock,
 	frame_pacer: FramePacer,
+	/// More than one means the system is running its own loop, like Windows does while the window is moved or resized, which never gets to `about_to_wait`.
+	ticks_since_wait: u32,
 	ui: Ui,
 	ui_initialized: bool,
 	ui_frame_received: bool,
@@ -170,6 +172,7 @@ impl App {
 			runtime_command_sender,
 			frame_clock,
 			frame_pacer: FramePacer::default(),
+			ticks_since_wait: 0,
 			ui_initialized: false,
 			ui_startup_buffer: Vec::new(),
 			preferences,
@@ -297,6 +300,9 @@ impl App {
 	fn begin_frame(&mut self, tick: FrameTick) {
 		if let Some(window) = &self.window {
 			if !window.can_render() {
+				if window.is_minimized() {
+					self.frame_clock.set_paused(true);
+				}
 				return;
 			}
 			self.frame_clock.follow(window.current_monitor());
@@ -313,6 +319,18 @@ impl App {
 			self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::AnimationFrame { timestamp });
 		}
 		self.ui.send(UiCommand::BeginFrame);
+	}
+
+	fn advance_frame(&mut self) {
+		let damaged = self.render_state.as_ref().is_some_and(RenderState::surface_outdated) && self.window.as_ref().is_some_and(Window::can_render);
+		if self.frame_pacer.draw_due(Instant::now(), damaged)
+			&& let Some(window) = &self.window
+		{
+			window.request_redraw();
+		}
+		if self.frame_pacer.runtime_update_due() {
+			let _ = self.runtime_command_sender.send(RuntimeCommand::Update);
+		}
 	}
 
 	fn handle_desktop_frontend_message(&mut self, message: DesktopFrontendMessage, responses: &mut Vec<DesktopWrapperMessage>) {
@@ -464,6 +482,9 @@ impl App {
 			DesktopFrontendMessage::WindowFullscreen => {
 				if let Some(window) = &mut self.window {
 					window.toggle_fullscreen();
+
+					// With an auto-hiding taskbar, maximized and fullscreen can be the same size, so the title bar can't rely on a resize event
+					self.resize();
 				}
 			}
 			DesktopFrontendMessage::WindowDrag => {
@@ -554,6 +575,12 @@ impl App {
 				}
 			}
 			AppEvent::BeginFrame => {
+				// The system's own loop doesn't wake the app at the last frame's deadline, so it's checked here
+				self.ticks_since_wait += 1;
+				if self.ticks_since_wait > 1 {
+					self.advance_frame();
+				}
+
 				if let Some(tick) = self.frame_clock.take_tick() {
 					self.begin_frame(tick);
 				}
@@ -602,6 +629,11 @@ impl App {
 			AppEvent::UiCrashed => {
 				tracing::error!("UI process crashed, exiting.");
 				self.exit(Some(ExitReason::Shutdown));
+			}
+			AppEvent::Focus => {
+				if let Some(window) = &self.window {
+					window.focus();
+				}
 			}
 			AppEvent::OpenFiles(paths) => {
 				// Accumulate launch documents until OpenLaunchDocuments message is received
@@ -666,6 +698,10 @@ impl ApplicationHandler for App {
 		while let Ok(event) = self.app_event_receiver.try_recv() {
 			self.user_event(event_loop, event);
 		}
+
+		if self.ticks_since_wait > 1 {
+			self.advance_frame();
+		}
 	}
 
 	fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
@@ -699,6 +735,9 @@ impl ApplicationHandler for App {
 			self.input_state.finish_window_drag(position, button, |input| self.ui.send(UiCommand::Input(input)));
 			return;
 		}
+
+		// Restoring the window always asks for a redraw, and the clock pauses again if the window is still minimized
+		self.frame_clock.set_paused(false);
 
 		self.process_input(&event);
 
@@ -785,15 +824,8 @@ impl ApplicationHandler for App {
 	}
 
 	fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
-		let damaged = self.render_state.as_ref().is_some_and(RenderState::surface_outdated) && self.window.as_ref().is_some_and(Window::can_render);
-		if self.frame_pacer.draw_due(Instant::now(), damaged)
-			&& let Some(window) = &self.window
-		{
-			window.request_redraw();
-		}
-		if self.frame_pacer.runtime_update_due() {
-			let _ = self.runtime_command_sender.send(RuntimeCommand::Update);
-		}
+		self.ticks_since_wait = 0;
+		self.advance_frame();
 		event_loop.set_control_flow(self.frame_pacer.deadline().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
 	}
 }

@@ -17,6 +17,7 @@ pub(crate) enum AppEvent {
 	},
 	BeginFrame,
 	ClipboardRead(IngestAction),
+	Focus,
 	ClipboardWrite(DataTransfer),
 	Exit,
 	UiCrashed,

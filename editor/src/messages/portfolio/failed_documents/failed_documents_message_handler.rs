@@ -61,6 +61,10 @@ impl FailedDocumentsMessageHandler {
 	pub(crate) fn record_failure(&mut self, document_id: DocumentId, info: DocumentInfo) {
 		self.failed_to_load_documents.insert(document_id, info);
 	}
+
+	pub(crate) fn has_failures(&self) -> bool {
+		!self.failed_to_load_documents.is_empty()
+	}
 }
 
 fn display_name_with_fallback(info: &DocumentInfo) -> String {
