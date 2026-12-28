@@ -343,6 +343,7 @@ jobs:
           ref: ${{ inputs.checkout_ref || '' }}
 
       - name: 🦀 Install Rust
+        id: rust
         uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
@@ -359,7 +360,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          # Refresh the archive when shared crates change. The editor and its dependents already rebuild for each commit.
+          key: cargo-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', '.cargo/config.toml', 'document/**', 'libraries/**', 'node-graph/**', 'proc-macros/**', 'tools/**', 'desktop/bundle/**', 'desktop/ui-types/**') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-
+            cargo-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-
 
       - name: 🟢 Install Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -403,6 +408,42 @@ jobs:
 
           cargo binstall --no-confirm --force "cargo-about@$env:CARGO_ABOUT_VERSION"
           cargo binstall --no-confirm --force "wasm-bindgen-cli@$env:WASM_BINDGEN_CLI_VERSION"
+
+      - name: 🕒 Restore timestamps for unchanged workspace files
+        shell: bash
+        run: |
+          node <<'NODE'
+          const { execFileSync } = require("node:child_process");
+          const { hash } = require("node:crypto");
+          const fs = require("node:fs");
+
+          // A fresh checkout makes every source newer than Cargo's cached build outputs
+          const manifest = "target/source-timestamps.json";
+          const previous = fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, "utf8")) : {};
+          const current = Object.create(null);
+          let restored = 0;
+
+          // Leave the build scripts that read Git metadata and the downloaded Windows icon fresh
+          const paths = execFileSync("git", ["ls-files", "-z", "--", ":!editor/build.rs", ":!document/peer-transport/build.rs", ":!desktop/platform/win/build.rs"], { encoding: "utf8" });
+          for (const path of paths.split("\0").filter(Boolean)) {
+            const stats = fs.lstatSync(path);
+            if (!stats.isFile()) continue;
+
+            const digest = hash("sha256", fs.readFileSync(path));
+            if (previous[path]?.digest === digest) {
+              current[path] = previous[path];
+              fs.utimesSync(path, stats.atime, current[path].mtime);
+              restored++;
+            } else {
+              // The cache archive stores timestamps in whole seconds
+              current[path] = { digest, mtime: Math.floor(stats.mtimeMs / 1000) };
+            }
+          }
+
+          fs.mkdirSync("target", { recursive: true });
+          fs.writeFileSync(manifest, JSON.stringify(current));
+          console.log(`Restored timestamps for ${restored} of ${Object.keys(current).length} tracked files`);
+          NODE
 
       - name: 🏗 Build Windows bundle
         shell: bash
