@@ -10,8 +10,10 @@
 
 	const editor = getContext<EditorWrapper>("editor");
 
-	// Show the snow through January 7, 2027
-	const snowy = new Date() < new Date(2027, 0, 8);
+	const today = new Date();
+	const month = today.getMonth() + 1;
+	const day = today.getDate();
+	const snowy = (month === 12 && day >= 15) || (month === 1 && day <= 15);
 	const snowflakes = Array.from({ length: snowy ? 55 : 0 }, () => ({
 		position: Math.random(),
 		// From 0 (far) to 1 (near), with more of them far

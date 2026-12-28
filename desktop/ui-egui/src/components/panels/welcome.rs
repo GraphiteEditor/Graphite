@@ -7,7 +7,7 @@ use crate::components::widgets::widget_table::{self, TableStyle};
 use crate::components::window::panel;
 use crate::icons;
 use crate::theme::{self, *};
-use chrono::{Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate};
 use egui::class::{Classes, HasClasses};
 use egui::widget_style::{AtomLayoutStyle, StyleArgs, TextVisuals, WidgetState, WidgetStyle};
 use egui::{Align2, Atom, AtomExt, AtomKind, ContainerAtom, Direction, FontId, Frame, Id, IdSalt, IntoSizedResult, Margin, SizedAtomKind, TextWrapMode, Ui, Vec2, vec2};
@@ -28,7 +28,6 @@ const LOGOTYPE_MARGIN_BOTTOM: i8 = 40;
 const ACTIONS_MARGIN_BOTTOM: i8 = 8;
 const TABLE_SPACING: f32 = 8.;
 const MESSAGE: &str = "You are testing Release Candidate 6 of the 1.0 desktop release. Please regularly check Discord for the next testing build and report issues you encounter.";
-const SNOW_ENDS: NaiveDate = NaiveDate::from_ymd_opt(2027, 1, 8).unwrap();
 
 const LOGOTYPE: &str = "logotype";
 const TABLE: &str = "table";
@@ -140,7 +139,10 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 
 fn show_on(ui: &mut Ui, cx: &mut Cx, id: Id, today: impl FnOnce() -> NaiveDate) {
 	let body = ui.max_rect();
-	let snowfall: Option<Snowfall> = take_state(ui, id).unwrap_or_else(|| (today() < SNOW_ENDS).then(Snowfall::new));
+	let snowfall: Option<Snowfall> = take_state(ui, id).unwrap_or_else(|| {
+		let today = today();
+		matches!((today.month(), today.day()), (12, 15..) | (1, ..=15)).then(Snowfall::new)
+	});
 	let classes = Classes::default().with_class_if(SNOWY, snowfall.is_some());
 	let mut style: WelcomeStyle = theme::style(ui, &classes, WidgetState::Noninteractive);
 	style.layout.frame.inner_margin.bottom = panel::BODY_PADDING_BOTTOM as i8;
@@ -277,9 +279,13 @@ mod tests {
 	}
 
 	#[test]
-	fn the_winter_logotype_is_shown_before_january_8_2027_and_the_plain_one_after() {
-		assert_eq!(logotype(&welcome(date(2027, 1, 7))).0, "GraphiteLogotypeWinter");
-		assert_eq!(logotype(&welcome(date(2027, 1, 8))).0, "GraphiteLogotype");
+	fn the_winter_logotype_is_shown_from_december_15_through_january_15_every_year() {
+		for year in [2026, 2028] {
+			assert_eq!(logotype(&welcome(date(year, 12, 14))).0, "GraphiteLogotype");
+			assert_eq!(logotype(&welcome(date(year, 12, 15))).0, "GraphiteLogotypeWinter");
+			assert_eq!(logotype(&welcome(date(year + 1, 1, 15))).0, "GraphiteLogotypeWinter");
+			assert_eq!(logotype(&welcome(date(year + 1, 1, 16))).0, "GraphiteLogotype");
+		}
 	}
 
 	#[test]
@@ -315,8 +321,8 @@ mod tests {
 			assert!(snowflakes.iter().all(|&(index, clip_rect)| background < index && index < logotype && clip_rect == panel.rect));
 			snowflakes.len()
 		};
-		assert_eq!(painted(date(2027, 1, 7)), 55);
-		assert_eq!(painted(date(2027, 1, 8)), 0);
+		assert_eq!(painted(date(2026, 12, 14)), 0);
+		assert_eq!(painted(date(2026, 12, 15)), 55);
 	}
 
 	#[test]
@@ -326,8 +332,8 @@ mod tests {
 			harness.step();
 			harness.output().viewport_output[&ViewportId::ROOT].repaint_delay == Duration::ZERO
 		};
-		assert!(asks(date(2027, 1, 7)));
-		assert!(!asks(date(2027, 1, 8)));
+		assert!(asks(date(2027, 1, 15)));
+		assert!(!asks(date(2027, 1, 16)));
 	}
 
 	#[test]
