@@ -56,6 +56,7 @@ struct SizeOverrides {
 
 #[derive(Clone, Copy)]
 struct GutterDrag {
+	next_index: usize,
 	start_sizes: (f32, f32),
 	adjacent_total: f64,
 	start_pointer: f32,
@@ -80,6 +81,9 @@ fn show(ui: &mut Ui, cx: &mut Cx, subdivision: &PanelLayoutSubdivision, rect: Re
 			let split_id = Id::unique(("panel-split", split_path.as_slice()));
 			let overrides_id = split_id.with("overrides");
 			let mut overrides = take_state::<SizeOverrides>(ui, overrides_id).filter(|overrides| overrides.base.iter().eq(children.iter().map(|child| &child.size)));
+
+			// Apply the drag before laying out either panel so both follow the pointer in the same frame
+			drag_gutter(ui, cx, split_id, &mut overrides, horizontal, split_path);
 			let sizes: Vec<f64> = match &overrides {
 				Some(overrides) => overrides.sizes.clone(),
 				None => children.iter().map(|child| child.size).collect(),
@@ -200,7 +204,6 @@ fn show_gutter(
 		return;
 	}
 
-	let pointer_along = |position: Pos2| if horizontal { position.x } else { position.y };
 	if response.drag_started()
 		&& !response.drag_started_by(PointerButton::Secondary)
 		&& let Some(pointer) = ui.input(|input| input.pointer.press_origin()).or(response.interact_pointer_pos())
@@ -209,19 +212,30 @@ fn show_gutter(
 			base: children.iter().map(|child| child.size).collect(),
 			sizes: sizes.to_vec(),
 			drag: Some(GutterDrag {
+				next_index,
 				start_sizes: (lengths[prev_index], lengths[next_index]),
 				adjacent_total: sizes[prev_index] + sizes[next_index],
-				start_pointer: pointer_along(pointer),
+				start_pointer: if horizontal { pointer.x } else { pointer.y },
 				moved: false,
 			}),
 		});
 	}
+}
 
+fn drag_gutter(ui: &Ui, cx: &mut Cx, split_id: Id, overrides: &mut Option<SizeOverrides>, horizontal: bool, split_path: &[u32]) {
+	let Some(state) = overrides else { return };
+	let Some(drag) = &mut state.drag else { return };
+	let next_index = drag.next_index;
+	let prev_index = next_index - 1;
+	let Some(response) = ui.ctx().read_response(split_id.with(next_index)) else { return };
 	if !response.dragged() && !response.drag_stopped() {
 		return;
 	}
-	let Some(state) = overrides else { return };
-	let Some(drag) = &mut state.drag else { return };
+
+	if ui.input(|input| input.key_pressed(Key::Escape) || input.pointer.secondary_pressed()) {
+		*overrides = None;
+		return;
+	}
 
 	// The pointer may have moved on in the same frame as the release that ends the drag
 	let released_at = ui.input(|input| {
@@ -230,6 +244,7 @@ fn show_gutter(
 			_ => None,
 		})
 	});
+	let pointer_along = |position: Pos2| if horizontal { position.x } else { position.y };
 	if let Some(pointer) = released_at.or(response.interact_pointer_pos()).map(pointer_along)
 		&& (drag.moved || pointer != drag.start_pointer)
 	{
@@ -240,19 +255,8 @@ fn show_gutter(
 		delta = (next_start + delta).max(MIN_PANEL_SIZE) - next_start;
 		delta = previous_start - (previous_start - delta).max(MIN_PANEL_SIZE);
 		let adjacent_pixels = previous_start + next_start;
-		let previous = drag.adjacent_total * f64::from((previous_start - delta) / adjacent_pixels);
-		let next = drag.adjacent_total * f64::from((next_start + delta) / adjacent_pixels);
-		if (state.sizes[prev_index], state.sizes[next_index]) != (previous, next) {
-			state.sizes[prev_index] = previous;
-			state.sizes[next_index] = next;
-			ui.ctx().request_repaint();
-		}
-	}
-
-	let aborted = ui.input(|input| input.key_pressed(Key::Escape) || input.pointer.secondary_pressed());
-	if aborted {
-		*overrides = None;
-		return;
+		state.sizes[prev_index] = drag.adjacent_total * f64::from((previous_start - delta) / adjacent_pixels);
+		state.sizes[next_index] = drag.adjacent_total * f64::from((next_start + delta) / adjacent_pixels);
 	}
 
 	if response.drag_stopped() {
@@ -762,12 +766,43 @@ mod tests {
 
 		press_or_release(&mut harness, start, true);
 		harness.input_mut().events.push(Event::PointerMoved(start + vec2(1., 0.)));
-		harness.run_steps(2);
+		harness.step();
 		assert!((panels(&harness)[0].width() - before - 1.).abs() < 0.1);
 		assert!(harness.state().commands.is_empty(), "until it's released");
 
 		press_or_release(&mut harness, start + vec2(1., 0.), false);
 		assert_eq!(harness.state().commands.len(), 1);
+	}
+
+	#[test]
+	fn flicking_the_gap_between_panels_reaches_the_release_position_in_the_same_frame() {
+		let mut harness = split_window();
+		harness.ctx.add_plugin(crate::managers::clicks::ClickRules::default());
+		let start = gap(&harness);
+		let [left, right] = panels(&harness);
+		let middle = pos2((left.min.x + right.max.x) / 2., start.y);
+
+		press_or_release(&mut harness, start, true);
+		harness.input_mut().events.extend([
+			Event::PointerMoved(start + vec2(40., 0.)),
+			Event::PointerButton {
+				pos: middle,
+				button: PointerButton::Primary,
+				pressed: false,
+				modifiers: Modifiers::NONE,
+			},
+			Event::PointerMoved(middle + vec2(40., 0.)),
+		]);
+		harness.step();
+		assert!((gap(&harness).x - middle.x).abs() < 0.1);
+
+		harness.step();
+		assert!((gap(&harness).x - middle.x).abs() < 0.1);
+		let resized = EditorCommand::SetPanelGroupSizes {
+			split_path: Vec::new(),
+			sizes: vec![0.5, 0.5],
+		};
+		assert_eq!(harness.state().commands, [Message::from(resized)]);
 	}
 
 	#[test]
