@@ -352,7 +352,8 @@ jobs:
           rustflags: ""
           target: wasm32-unknown-unknown
 
-      - name: 💾 Restore Cargo cache
+      - &restore-desktop-cargo-cache
+        name: 💾 Restore Cargo cache
         id: cargo-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
@@ -409,7 +410,8 @@ jobs:
           cargo binstall --no-confirm --force "cargo-about@$env:CARGO_ABOUT_VERSION"
           cargo binstall --no-confirm --force "wasm-bindgen-cli@$env:WASM_BINDGEN_CLI_VERSION"
 
-      - name: 🕒 Restore timestamps for unchanged workspace files
+      - &restore-workspace-timestamps
+        name: 🕒 Restore timestamps for unchanged workspace files
         shell: bash
         run: |
           node <<'NODE'
@@ -451,7 +453,8 @@ jobs:
           CARGO_TERM_COLOR: always
         run: cargo run build desktop-${{ inputs.cef && 'cef' || 'egui' }}${{ inputs.debug && ' debug' || '' }}
 
-      - name: 💾 Save Cargo cache
+      - &save-desktop-cargo-cache
+        name: 💾 Save Cargo cache
         # Only master pushes save, since `!build` runs build unmerged PR code yet would save into master's cache scope
         if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -646,6 +649,7 @@ jobs:
           ref: ${{ inputs.checkout_ref || '' }}
 
       - name: 🦀 Install Rust
+        id: rust
         uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
@@ -654,15 +658,7 @@ jobs:
           rustflags: ""
           target: wasm32-unknown-unknown
 
-      - name: 💾 Restore Cargo cache
-        id: cargo-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+      - *restore-desktop-cargo-cache
 
       - name: 🟢 Install Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -703,21 +699,14 @@ jobs:
           cargo binstall --no-confirm --force "cargo-about@${CARGO_ABOUT_VERSION}"
           cargo binstall --no-confirm --force "wasm-bindgen-cli@${WASM_BINDGEN_CLI_VERSION}"
 
+      - *restore-workspace-timestamps
+
       - name: 🏗 Build Mac bundle
         env:
           CARGO_TERM_COLOR: always
         run: cargo run build desktop-${{ inputs.cef && 'cef' || 'egui' }}${{ inputs.debug && ' debug' || '' }}
 
-      - name: 💾 Save Cargo cache
-        # Only master pushes save, since `!build` runs build unmerged PR code yet would save into master's cache scope
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cargo-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      - *save-desktop-cargo-cache
 
       - name: 📁 Stage artifacts
         shell: bash
