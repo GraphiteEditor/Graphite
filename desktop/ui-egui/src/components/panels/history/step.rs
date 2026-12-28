@@ -188,7 +188,7 @@ pub(super) fn show_step_row(ui: &mut Ui, cx: &mut Cx, id: Id, top_left: Pos2, wi
 		match item {
 			TagItem::Marker(text) => paint_marker(&mut faded, rect, text),
 			TagItem::Tag(tag) => {
-				if place(&mut faded, rect, |ui| ui.add(Tag::new(id.with(("tag", *tag)), tag))).clicked() {
+				if place(&mut faded, rect, |ui| ui.add(Tag::new(id.with(("tag", *tag)), tag, width_of_text))).clicked() {
 					cx.send(EditorCommand::TagHistoryInteraction {
 						id: row.id.clone(),
 						tag: tag.to_string(),
@@ -274,7 +274,7 @@ fn layout_step<'a>(ui: &Ui, style: &HistoryRowStyle, text_width: f32, row: &'a H
 		.iter()
 		.map(|item| match item {
 			TagItem::Marker(text) => fixed(marker_size(ui, text)),
-			TagItem::Tag(tag) => fixed(tag_size(ui, tag)),
+			TagItem::Tag(tag) => fixed(tag_size(ui, tag, text_width)),
 			TagItem::Input => WrapItem {
 				width: style.tag_field.x,
 				height: style.tag_field.y,

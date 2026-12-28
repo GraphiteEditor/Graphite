@@ -18,6 +18,13 @@ pub(super) struct LastClick {
 	position: Pos2,
 }
 
+impl LastClick {
+	/// Whether pressing this may begin the second click of a double-click.
+	pub(super) fn may_repeat(&self, target: Target, position: Pos2) -> bool {
+		target == self.target && (position - self.position).abs().max_elem() <= MULTICLICK_ALLOWED_TRAVEL as f32
+	}
+}
+
 fn select_layer(state: &LayersState, cx: &mut Cx, row: usize, accel: bool, shift: bool) {
 	if state.editing_at(row, EditingKind::Layer).is_some() {
 		return;
@@ -170,5 +177,27 @@ fn double_click(state: &mut LayersState, cx: &mut Cx, frame: &ListFrame, target:
 			}
 		}
 		_ => {}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use egui::pos2;
+
+	#[test]
+	fn only_a_press_on_what_was_clicked_about_where_it_was_may_double_click() {
+		let click = LastClick {
+			target: Target::ChainRow {
+				row: 0,
+				node_index: 0,
+				part: ChainRowPart::Name,
+			},
+			time: 0.,
+			position: pos2(50., 50.),
+		};
+		assert!(click.may_repeat(click.target, pos2(51., 49.)));
+		assert!(!click.may_repeat(click.target, pos2(50., 90.)));
+		assert!(!click.may_repeat(Target::Outside, pos2(51., 49.)), "just off the edge of the list");
 	}
 }

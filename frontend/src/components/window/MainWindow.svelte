@@ -35,7 +35,7 @@
 	{#if $tooltip.visible}
 		<Tooltip />
 	{/if}
-	{#if import.meta.env.MODE === "native" && new Date() > new Date("2026-12-31")}
+	{#if import.meta.env.MODE === "native" && new Date() >= new Date("2027-04-01")}
 		<LayoutCol class="release-candidate-expiry">
 			<TextLabel>
 				<p>

@@ -12,7 +12,7 @@ use crate::stores::dialog::DialogStore;
 use crate::theme::{self, *};
 use egui::class::Classes;
 use egui::widget_style::{AtomLayoutStyle, StyleArgs, TextVisuals, WidgetState, WidgetStyle};
-use egui::{Align2, Atom, AtomExt, ContainerAtom, CornerRadius, EventFilter, Frame, Id, IdSalt, Margin, Pos2, Rect, Sense, TextWrapMode, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{Align2, Atom, AtomExt, ContainerAtom, CornerRadius, EventFilter, Frame, Id, IdSalt, Margin, Rect, Sense, TextWrapMode, Ui, UiBuilder, Vec2, vec2};
 use graphite_editor::messages::layout::utility_types::layout_widget::{Layout, LayoutGroup, LayoutTarget, Widget, WidgetInstance};
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::MenuDirection;
 
@@ -22,6 +22,7 @@ const TITLE_LINE_HEIGHT: f32 = 24.;
 const ICON_MARGIN: f32 = 12.;
 const CONTENT_MARGIN: f32 = -4.;
 const COLUMN_MARGIN: f32 = 48.;
+const WINDOW_EDGE_MARGIN: f32 = 6.;
 
 const ICON: &str = "icon";
 const BUTTONS: &str = "buttons";
@@ -124,32 +125,6 @@ pub(crate) fn show(ui: &Ui, cx: &mut Cx) {
 		let header_size = atoms::natural_size(ui, header_area(&cx.stores.dialog, &style));
 		let (header_rect, _) = ui.allocate_exact_size(vec2(0., header_size.y), Sense::hover());
 
-		let content_margin = style.content.total_margin();
-		let inner = ui.cursor().min + content_margin.left_top();
-		let has_column2 = !cx.stores.dialog.column2.0.is_empty();
-		let row_style = SpanStyle {
-			class: if cx.stores.dialog.title == "Demo Artwork" { SpanClass::Centered } else { SpanClass::Default },
-			..SpanStyle::default()
-		};
-		let first = show_column(ui, cx, inner, |stores| &mut stores.dialog.column1, LayoutTarget::DialogColumn1, row_style, style.details_max_size);
-		let second = has_column2.then(|| {
-			let span_style = SpanStyle {
-				class: SpanClass::DialogColumn2,
-				..row_style
-			};
-			show_column(
-				ui,
-				cx,
-				pos2(inner.x + first.x + style.column_margin, inner.y),
-				|stores| &mut stores.dialog.column2,
-				LayoutTarget::DialogColumn2,
-				span_style,
-				style.details_max_size,
-			)
-		});
-		let columns = second.map_or(first, |second| vec2(first.x + style.column_margin + second.x, first.y.max(second.y)));
-		let content_size = columns + content_margin.sum();
-
 		let span_style = SpanStyle {
 			class: SpanClass::DialogButtons,
 			..SpanStyle::default()
@@ -158,6 +133,43 @@ pub(crate) fn show(ui: &Ui, cx: &mut Cx) {
 		let buttons_width = widget_layout::natural_row_width(ui, &cx.stores.dialog.buttons, span_style);
 		let buttons = vec2(buttons_width, row_height);
 		let footer_size = atoms::natural_size(ui, footer_area(buttons, &style));
+
+		let content_margin = style.content.total_margin();
+		let inner = ui.cursor().min + content_margin.left_top();
+		let has_column2 = !cx.stores.dialog.column2.0.is_empty();
+		// Text wraps rather than widening the dialog past half the window
+		let room = window.width() / 2. - content_margin.sum().x;
+		// Columns too tall for the window scroll, keeping the buttons in reach
+		let room_height = (window.height() - 2. * WINDOW_EDGE_MARGIN - header_size.y - footer_size.y - content_margin.sum().y).max(0.);
+		let row_style = SpanStyle {
+			class: if cx.stores.dialog.title == "Demo Artwork" { SpanClass::Centered } else { SpanClass::Default },
+			..SpanStyle::default()
+		};
+		let column2_style = SpanStyle {
+			class: SpanClass::DialogColumn2,
+			..row_style
+		};
+		let beside_first = if has_column2 {
+			style.column_margin + widget_layout::natural_width(ui, &cx.stores.dialog.column2, column2_style)
+		} else {
+			0.
+		};
+		let first_room = Rect::from_min_size(inner, vec2(room - beside_first, room_height));
+		let first = show_column(ui, cx, first_room, |stores| &mut stores.dialog.column1, LayoutTarget::DialogColumn1, row_style, style.details_max_size);
+		let second = has_column2.then(|| {
+			let offset = first.x + style.column_margin;
+			show_column(
+				ui,
+				cx,
+				Rect::from_min_size(inner + vec2(offset, 0.), vec2(room - offset, room_height)),
+				|stores| &mut stores.dialog.column2,
+				LayoutTarget::DialogColumn2,
+				column2_style,
+				style.details_max_size,
+			)
+		});
+		let columns = second.map_or(first, |second| vec2(first.x + style.column_margin + second.x, first.y.max(second.y)));
+		let content_size = columns + content_margin.sum();
 
 		let used_width = even_ceil(header_size.x.max(content_size.x).max(footer_size.x));
 		let height = header_rect.height() + content_size.y + footer_size.y;
@@ -184,19 +196,41 @@ pub(crate) fn show(ui: &Ui, cx: &mut Cx) {
 	});
 }
 
-fn show_column(ui: &mut Ui, cx: &mut Cx, top_left: Pos2, layout: fn(&mut Stores) -> &mut Layout, target: LayoutTarget, style: SpanStyle, scrolling_max_size: Vec2) -> Vec2 {
+fn show_column(ui: &mut Ui, cx: &mut Cx, room: Rect, layout: fn(&mut Stores) -> &mut Layout, target: LayoutTarget, style: SpanStyle, scrolling_max_size: Vec2) -> Vec2 {
 	let (width, least, scrolls) = {
 		let layout = layout(cx.stores);
 		let scrolls = widgets(layout).any(|instance| matches!(&*instance.widget, Widget::TextLabel(label) if label.multiline && label.monospace));
-		let least = widget_layout::spans(layout)
-			.map(|widgets| widget_span::flex_items(ui, widgets, style).iter().map(|item| item.margin_left + item.min).sum::<f32>())
-			.fold(0., f32::max);
-		(widget_layout::natural_width(ui, layout, style), least, scrolls)
+		if scrolls {
+			let least = widget_layout::spans(layout)
+				.map(|widgets| widget_span::flex_items(ui, widgets, style).iter().map(|item| item.margin_left + item.min).sum::<f32>())
+				.fold(0., f32::max);
+			(widget_layout::natural_width(ui, layout, style), least, scrolls)
+		} else {
+			let (natural, least) = widget_layout::natural_and_least_widths(ui, layout, style);
+			(natural.min(room.width()).max(least), 0., scrolls)
+		}
 	};
-	let max_size = if scrolls { scrolling_max_size } else { vec2(width, f32::INFINITY) };
-	let mut column = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(top_left, max_size)));
+	let height_id = Id::unique(("dialog_column_height", target));
+	let too_tall = take_state::<f32>(ui, height_id).is_some_and(|height| height > room.height());
+	let max_size = if scrolls {
+		vec2(scrolling_max_size.x, scrolling_max_size.y.min(room.height()))
+	} else if too_tall {
+		vec2(width + Look::default().thickness(ui), room.height())
+	} else {
+		vec2(width, f32::INFINITY)
+	};
+	let scrolls = scrolls || too_tall;
+	let mut column = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(room.min, max_size)));
 	column.spacing_mut().item_spacing = Vec2::ZERO;
-	let mut show = |ui: &mut Ui| cx.with_layout(layout, |cx, layout| widget_layout::show(ui, cx, layout, target, style));
+	let mut show = |ui: &mut Ui| {
+		cx.with_layout(layout, |cx, layout| widget_layout::show(ui, cx, layout, target, style));
+
+		let height = ui.min_rect().height();
+		if !scrolls && height > room.height() {
+			ui.ctx().request_discard("A dialog too tall for the window scrolls");
+		}
+		keep_state(ui, height_id, height);
+	};
 	if !scrolls {
 		show(&mut column);
 		return vec2(width, column.min_rect().height());
@@ -258,6 +292,7 @@ mod tests {
 	use egui_kittest::Harness;
 	use egui_kittest::kittest::Queryable;
 	use graphite_editor::messages::layout::utility_types::widgets::button_widgets::TextButton;
+	use graphite_editor::messages::layout::utility_types::widgets::label_widgets::TextLabel;
 	use graphite_editor::messages::prelude::Message;
 
 	#[derive(Default)]
@@ -294,5 +329,69 @@ mod tests {
 		harness.key_press(Key::Enter);
 		harness.run();
 		assert_eq!(harness.state().commands.len(), 1);
+	}
+
+	fn dialog<'a>(widget: WidgetInstance) -> Harness<'a, Shown> {
+		let mut shown = Shown::default();
+		shown.stores.dialog.column1 = Layout(vec![LayoutGroup::row(vec![widget])]);
+		shown.stores.dialog.buttons = Layout(vec![LayoutGroup::row(vec![TextButton::new("Close").widget_instance()])]);
+
+		let mut harness = Harness::builder()
+			.with_size(vec2(600., 400.))
+			.with_context_setup(|ctx| {
+				ctx.set_fonts(theme::font_definitions());
+				theme::register(ctx);
+			})
+			.build_ui_state(
+				|ui, shown: &mut Shown| {
+					let mut cx = Cx {
+						stores: &mut shown.stores,
+						commands: &mut shown.commands,
+					};
+					show(ui, &mut cx);
+				},
+				shown,
+			);
+		harness.run();
+		harness
+	}
+
+	#[test]
+	fn text_wraps_within_half_the_window_even_within_a_long_word() {
+		for text in ["Several words ".repeat(20), "unbroken".repeat(20)] {
+			let harness = dialog(TextLabel::new(&text).multiline(true).widget_instance());
+			let label = harness.get_by_label(&text).rect();
+			assert!((label.width() - (300. - 2. * PADDING_X)).abs() < 1.);
+			assert!(label.height() > 2. * text_label::LINE_HEIGHT);
+		}
+	}
+
+	#[test]
+	fn the_buttons_stay_in_the_window_below_text_too_tall_for_it() {
+		let paragraph = "Several words ".repeat(20);
+		let name = "Line\n".repeat(40);
+		for text in [paragraph.repeat(10), name] {
+			let mut harness = dialog(TextLabel::new(&text).multiline(true).widget_instance());
+			harness.run_steps(2);
+
+			let button = harness.get_by_label("Close").rect();
+			assert!(button.max.y < 400. - WINDOW_EDGE_MARGIN, "{button:?}");
+			let label = harness.get_by_label(&text).rect();
+			assert!(label.height() > 400. && label.min.y > 0., "it scrolls from its top");
+		}
+	}
+
+	#[test]
+	fn text_on_one_line_keeps_its_room() {
+		let text = "Several words ".repeat(5);
+		let harness = dialog(TextLabel::new(&text).widget_instance());
+		assert!(harness.get_by_label(&text).rect().width() > 300.);
+	}
+
+	#[test]
+	fn a_button_keeps_its_room() {
+		let label = "A button with quite a long label for a dialog this narrow";
+		let harness = dialog(TextButton::new(label).widget_instance());
+		assert!(harness.get_by_label(label).rect().width() > 300.);
 	}
 }

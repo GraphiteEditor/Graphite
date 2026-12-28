@@ -31,8 +31,21 @@ struct TabBarState {
 struct Rename {
 	tab_id: Option<u64>,
 	tab_index: usize,
+	initial_name: String,
 	text: String,
 	focus: bool,
+}
+
+impl Rename {
+	fn new(tab_index: usize, label: &TabLabel) -> Self {
+		Self {
+			tab_id: label.id,
+			tab_index,
+			initial_name: label.name.clone(),
+			text: label.name.clone(),
+			focus: true,
+		}
+	}
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -51,13 +64,9 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 		&& let Some(tab_index) = props.begin_rename
 		&& let Some(label) = props.tab_labels.get(tab_index)
 	{
-		state.rename = Some(Rename {
-			tab_id: label.id,
-			tab_index,
-			text: label.name.clone(),
-			focus: true,
-		});
+		state.rename = Some(Rename::new(tab_index, label));
 	}
+	let name_before_rename = state.rename.as_ref().map(|rename| rename.initial_name.clone());
 
 	let group = tab_bar;
 	let (tab_gap, end_space) = (styles.tab_bar.tab_gap, styles.tab_bar.end_space);
@@ -170,7 +179,8 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 				field_input::FieldInput::new(
 					field_id,
 					FieldInputProps {
-						value: &label.name,
+						// The field takes on a changed value, but a name changed meanwhile shouldn't replace what's typed
+						value: &rename.initial_name,
 						rename: true,
 						inset: (inset, inset),
 						focus: std::mem::take(&mut rename.focus),
@@ -197,12 +207,7 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 		} else {
 			let text_box = part(TEXT);
 			if props.actions.rename && response.double_clicked() && response.interact_pointer_pos().is_some_and(|pointer| text_box.contains(pointer)) {
-				state.rename = Some(Rename {
-					tab_id: label.id,
-					tab_index: index,
-					text: label.name.clone(),
-					focus: true,
-				});
+				state.rename = Some(Rename::new(index, label));
 				ui.ctx().request_repaint();
 			}
 		}
@@ -223,6 +228,9 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 			}
 		}
 	}
+
+	// Leaving the name as it was shouldn't undo a rename made elsewhere meanwhile
+	output.renamed = output.renamed.take().filter(|(_, name)| Some(name) != name_before_rename.as_ref());
 
 	process_events(ui, cx, &mut state.drag, &bar, rename_input, output);
 	editor::frame(ui.ctx(), |frame| frame.abortable_drag |= state.drag.dragging);
@@ -524,6 +532,22 @@ mod tests {
 		let close_button = harness.get_all_by_label("Close Document").map(|button| button.rect().min.x).fold(f32::INFINITY, f32::min);
 		assert!(field.width() > 100., "it fills the room for the name");
 		assert!(field.max.x < close_button);
+	}
+
+	#[test]
+	fn a_name_changed_during_its_rename_keeps_what_was_typed() {
+		let mut harness = bar_harness(false);
+		harness.state_mut().rename = true;
+		harness.state_mut().begin_rename = Some(1);
+		harness.step();
+		harness.state_mut().begin_rename = None;
+		harness.step();
+
+		harness.event(Event::Text("Typed".into()));
+		harness.step();
+		harness.state_mut().names = Some(["One".to_string(), "Changed".to_string()]);
+		harness.step();
+		assert_eq!(harness.get_by_role(Role::TextInput).value().as_deref(), Some("Typed"));
 	}
 
 	fn closed_by_a_middle_click(harness: &mut Harness<Bar>, position: Pos2) -> Option<usize> {

@@ -203,7 +203,16 @@ pub(crate) fn flex_items(ui: &Ui, widgets: &[WidgetInstance], style: SpanStyle) 
 }
 
 pub(crate) fn natural_width(ui: &Ui, widgets: &[WidgetInstance], style: SpanStyle) -> f32 {
-	flex_items(ui, widgets, style).iter().map(|item| item.margin_left + item.natural()).sum()
+	natural_and_least_widths(ui, widgets, style).0
+}
+
+pub(crate) fn natural_and_least_widths(ui: &Ui, widgets: &[WidgetInstance], style: SpanStyle) -> (f32, f32) {
+	let items = flex_items(ui, widgets, style);
+	widgets.iter().zip(&items).fold((0., 0.), |(natural, least), (instance, item)| {
+		let wraps = matches!(&*instance.widget, Widget::TextLabel(label) if label.multiline);
+		let width = item.natural();
+		(natural + item.margin_left + width, least + item.margin_left + if wraps { item.min } else { width })
+	})
 }
 
 pub(crate) fn widget_height(ui: &Ui, instance: &WidgetInstance, target: LayoutTarget, width: f32, style: SpanStyle) -> f32 {

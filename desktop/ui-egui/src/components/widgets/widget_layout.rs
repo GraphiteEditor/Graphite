@@ -63,20 +63,26 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, layout: &Layout, target: LayoutTarg
 }
 
 pub(crate) fn natural_width(ui: &Ui, layout: &Layout, style: SpanStyle) -> f32 {
+	natural_and_least_widths(ui, layout, style).0
+}
+
+/// The natural width, and the width if text that wraps took up no room.
+pub(crate) fn natural_and_least_widths(ui: &Ui, layout: &Layout, style: SpanStyle) -> (f32, f32) {
+	let widest = |a: (f32, f32), b: (f32, f32)| (a.0.max(b.0), a.1.max(b.1));
+	let widths = |widgets: &[WidgetInstance]| widget_span::natural_and_least_widths(ui, widgets, style);
 	layout
 		.0
 		.iter()
 		.map(|group| match group {
-			LayoutGroup::Row(row) => widget_span::natural_width(ui, &row.widgets, style),
-			LayoutGroup::Column(column) => column
-				.widgets
-				.iter()
-				.map(|widget| widget_span::natural_width(ui, std::slice::from_ref(widget), style))
-				.fold(0., f32::max),
-			LayoutGroup::Table(table) => widget_table::natural_width(ui, table, TableStyle::of(ui, table)),
-			LayoutGroup::NodeSection(_) => 0.,
+			LayoutGroup::Row(row) => widths(&row.widgets),
+			LayoutGroup::Column(column) => column.widgets.iter().map(|widget| widths(std::slice::from_ref(widget))).fold((0., 0.), widest),
+			LayoutGroup::Table(table) => {
+				let width = widget_table::natural_width(ui, table, TableStyle::of(ui, table));
+				(width, width)
+			}
+			LayoutGroup::NodeSection(_) => (0., 0.),
 		})
-		.fold(0., f32::max)
+		.fold((0., 0.), widest)
 }
 
 pub(crate) fn natural_row_width(ui: &Ui, layout: &Layout, style: SpanStyle) -> f32 {
