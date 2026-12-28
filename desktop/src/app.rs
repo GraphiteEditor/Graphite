@@ -482,6 +482,9 @@ impl App {
 			DesktopFrontendMessage::WindowFullscreen => {
 				if let Some(window) = &mut self.window {
 					window.toggle_fullscreen();
+
+					// With an auto-hiding taskbar, maximized and fullscreen can be the same size, so the title bar can't rely on a resize event
+					self.resize();
 				}
 			}
 			DesktopFrontendMessage::WindowDrag => {
