@@ -229,7 +229,7 @@ pub(crate) fn widget_height(ui: &Ui, instance: &WidgetInstance, target: LayoutTa
 		Widget::ColorPresetsInput(input) => inputs::color_presets_input::height(ui, input),
 		Widget::ColorComparisonInput(input) => inputs::color_comparison_input::height(ui, input),
 		Widget::CornerRadiusInput(_) => inputs::corner_radius_input::height(ui, style.widget_height, style.class == SpanClass::CornersInTwoRows),
-		Widget::ImageLabel(label) => image_label::height(ui, label),
+		Widget::ImageLabel(label) => image_label::height(ui, label, width),
 		Widget::ImageButton(button) => buttons::image_button::height(ui, button),
 		Widget::IconLabel(label) => icon_label::height(ui, label, style.widget_height),
 		Widget::Separator(separator) => separator::height(ui, separator, style.widget_height),
@@ -405,7 +405,7 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 			place(ui, rect, |ui| progress_bar::ProgressBar::new(id, props.fraction).show(ui, props));
 		}
 		Widget::ImageLabel(props) => {
-			place(ui, rect, |ui| ui.add(image_label::ImageLabel::new(id, props)));
+			place(ui, rect, |ui| ui.add(image_label::ImageLabel::new(id, props, cx.stores.layout_generation)));
 		}
 		Widget::ImageButton(props) => {
 			if place(ui, rect, |ui| ui.add(buttons::image_button::ImageButton::new(id, props))).clicked() {

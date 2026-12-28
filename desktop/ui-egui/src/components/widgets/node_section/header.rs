@@ -342,6 +342,22 @@ mod tests {
 	}
 
 	#[test]
+	fn a_section_shows_its_buttons_under_a_press_only_if_the_press_began_in_it() {
+		for (pressed_in_the_section, shown) in [(true, 3), (false, 0)] {
+			let mut harness = inspector(None);
+			let name = harness.get_by_value("Blur").rect().center();
+			let start = if pressed_in_the_section { name } else { Pos2::new(name.x, 98.) };
+			harness.hover_at(start);
+			harness.run();
+			harness.drag_at(start);
+			harness.hover_at(name + vec2(4., 0.));
+			harness.step();
+			harness.step();
+			assert_eq!(harness.query_all_by_role(Role::Button).count(), shown, "pressed in the section: {pressed_in_the_section}");
+		}
+	}
+
+	#[test]
 	fn pressing_a_header_button_does_not_pick_up_a_reorderable_section() {
 		let press = |harness: &mut Harness<Inspector>, at: Pos2| {
 			harness.hover_at(at);

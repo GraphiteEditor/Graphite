@@ -67,7 +67,8 @@ impl Widget for ImageButton<'_> {
 		let (_, rect) = ui.allocate_space(ui.available_size());
 		let response = ui.interact(rect, id, Sense::click());
 
-		if let Some(texture) = image_label::texture(ui, &props.image, || image_bytes(&props.image).map(Cow::Borrowed)) {
+		let bytes = image_bytes(&props.image);
+		if let Some(texture) = image_label::texture(ui, Id::unique(&props.image), &props.image, bytes.and_then(image_label::dimensions), rect, || bytes.map(Cow::Borrowed)) {
 			let state = if response.hovered() { WidgetState::Hovered } else { WidgetState::Inactive };
 			let style = theme::style::<ImageButtonStyle>(ui, &Classes::default(), state);
 			image_label::paint(ui, &texture, rect, style.corner_radius);

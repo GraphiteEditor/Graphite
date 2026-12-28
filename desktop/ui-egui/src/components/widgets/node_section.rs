@@ -38,7 +38,12 @@ fn pointer_events(ui: &Ui, target: LayoutTarget) -> bool {
 }
 
 fn contains_pointer(ui: &Ui, target: LayoutTarget, rect: Rect) -> bool {
-	pointer_events(ui, target) && ui.rect_contains_pointer(rect)
+	pointer_events(ui, target) && editor::hovers(ui, rect)
+}
+
+/// Whether a section inside another takes the hover from it, as it also does while a press that began in it is dragged out.
+fn takes_hover(ui: &Ui, target: LayoutTarget, inner: Rect) -> bool {
+	contains_pointer(ui, target, inner) || editor::holds_press(ui, inner)
 }
 
 #[allow(clippy::too_many_arguments)]
