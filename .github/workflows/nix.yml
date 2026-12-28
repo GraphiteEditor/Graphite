@@ -22,6 +22,7 @@ jobs:
       - name: ❄ Install Nix
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         with:
+          summarize: false
           extra-conf: |
             extra-substituters = https://graphite.cachix.org https://graphite-dev.cachix.org
             extra-trusted-public-keys = graphite.cachix.org-1:B7Il1yMpkquN/dXM+5GRmz+4Xmu2aaCS1GcWNfFhsOo= graphite-dev.cachix.org-1:RppXYpiV1qO2TYKTkXXGHsAEQDOB5G51b3VlrN9QmbI=

@@ -193,7 +193,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 				node_type_metadata: NodeTypePersistentMetadata::layer(IVec2::new(0, 0)),
 				..Default::default()
 			},
-			description: Cow::Borrowed("Merges the provided content as a new item in the layer's compositing stack."),
+			description: Cow::Borrowed("Adds artwork to the top of a layer stack."),
 			inspector: None,
 		},
 		DocumentNodeDefinition {
@@ -669,7 +669,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 				..Default::default()
 			},
 			description: Cow::Borrowed(
-				r#"Finds a portion of the string matching a regular expression pattern. With "Match Index" at its default 0, it selects the first non-overlapping occurrence, but others may be selected. Capture groups, if any, are produced as a list in the "Captures" output."#,
+				"Finds the first match of a regular expression in a string. Use **Match Index** to choose another match. **Captures** lists the text matched by each capture group.",
 			),
 			inspector: None,
 		},
@@ -1035,11 +1035,8 @@ fn static_input_inspector() -> InputInspector {
 	map.insert(
 		"noise_inspector_scale".to_string(),
 		Box::new(|node_id, index, context| {
-			let (_, coherent_noise_active, _, _, _, _) = node_inspector::query_noise_pattern_state(node_id, context)?;
-			let scale = node_inspector::number_widget(
-				ParameterWidgetsInfo::at_index(node_id, index, true, context),
-				NumberInput::default().min(0.).disabled(!coherent_noise_active),
-			);
+			let noise = node_inspector::query_noise_pattern_state(node_id, context)?;
+			let scale = node_inspector::number_widget(ParameterWidgetsInfo::at_index(node_id, index, true, context), NumberInput::default().min(0.).disabled(!noise.coherent));
 			Ok(vec![scale.into()])
 		}),
 	);
@@ -1053,10 +1050,10 @@ fn static_input_inspector() -> InputInspector {
 	map.insert(
 		"noise_inspector_domain_warp_type".to_string(),
 		Box::new(|node_id, index, context| {
-			let (_, coherent_noise_active, _, _, _, _) = node_inspector::query_noise_pattern_state(node_id, context)?;
+			let noise = node_inspector::query_noise_pattern_state(node_id, context)?;
 			let domain_warp_type = enum_choice::<DomainWarpType>()
 				.for_socket(ParameterWidgetsInfo::at_index(node_id, index, true, context))
-				.disabled(!coherent_noise_active)
+				.disabled(!noise.coherent)
 				.inspector_row();
 			Ok(vec![domain_warp_type])
 		}),
@@ -1064,10 +1061,10 @@ fn static_input_inspector() -> InputInspector {
 	map.insert(
 		"noise_inspector_domain_warp_amplitude".to_string(),
 		Box::new(|node_id, index, context| {
-			let (_, coherent_noise_active, _, _, domain_warp_active, _) = node_inspector::query_noise_pattern_state(node_id, context)?;
+			let noise = node_inspector::query_noise_pattern_state(node_id, context)?;
 			let domain_warp_amplitude = node_inspector::number_widget(
 				ParameterWidgetsInfo::at_index(node_id, index, true, context),
-				NumberInput::default().min(0.).disabled(!coherent_noise_active || !domain_warp_active),
+				NumberInput::default().min(0.).disabled(!noise.domain_warp),
 			);
 			Ok(vec![domain_warp_amplitude.into(), LayoutGroup::row(Vec::new())])
 		}),
@@ -1075,10 +1072,10 @@ fn static_input_inspector() -> InputInspector {
 	map.insert(
 		"noise_inspector_fractal_type".to_string(),
 		Box::new(|node_id, index, context| {
-			let (_, coherent_noise_active, _, _, _, _) = node_inspector::query_noise_pattern_state(node_id, context)?;
+			let noise = node_inspector::query_noise_pattern_state(node_id, context)?;
 			let fractal_type_row = enum_choice::<FractalType>()
 				.for_socket(ParameterWidgetsInfo::at_index(node_id, index, true, context))
-				.disabled(!coherent_noise_active)
+				.disabled(!noise.coherent)
 				.inspector_row();
 			Ok(vec![fractal_type_row])
 		}),
@@ -1086,7 +1083,7 @@ fn static_input_inspector() -> InputInspector {
 	map.insert(
 		"noise_inspector_fractal_octaves".to_string(),
 		Box::new(|node_id, index, context| {
-			let (fractal_active, coherent_noise_active, _, _, _, domain_warp_only_fractal_type_wrongly_active) = node_inspector::query_noise_pattern_state(node_id, context)?;
+			let noise = node_inspector::query_noise_pattern_state(node_id, context)?;
 			let fractal_octaves = node_inspector::number_widget(
 				ParameterWidgetsInfo::at_index(node_id, index, true, context),
 				NumberInput::default()
@@ -1095,7 +1092,7 @@ fn static_input_inspector() -> InputInspector {
 					.max(10.)
 					.range_max(Some(4.))
 					.is_integer(true)
-					.disabled(!coherent_noise_active || !fractal_active || domain_warp_only_fractal_type_wrongly_active),
+					.disabled(!noise.octaves_and_gain),
 			);
 			Ok(vec![fractal_octaves.into()])
 		}),
@@ -1103,14 +1100,10 @@ fn static_input_inspector() -> InputInspector {
 	map.insert(
 		"noise_inspector_fractal_lacunarity".to_string(),
 		Box::new(|node_id, index, context| {
-			let (fractal_active, coherent_noise_active, _, _, _, domain_warp_only_fractal_type_wrongly_active) = node_inspector::query_noise_pattern_state(node_id, context)?;
+			let noise = node_inspector::query_noise_pattern_state(node_id, context)?;
 			let fractal_lacunarity = node_inspector::number_widget(
 				ParameterWidgetsInfo::at_index(node_id, index, true, context),
-				NumberInput::default()
-					.mode_range()
-					.min(0.)
-					.range_max(Some(10.))
-					.disabled(!coherent_noise_active || !fractal_active || domain_warp_only_fractal_type_wrongly_active),
+				NumberInput::default().mode_range().min(0.).range_max(Some(10.)).disabled(!noise.lacunarity),
 			);
 			Ok(vec![fractal_lacunarity.into()])
 		}),
@@ -1118,14 +1111,10 @@ fn static_input_inspector() -> InputInspector {
 	map.insert(
 		"noise_inspector_fractal_gain".to_string(),
 		Box::new(|node_id, index, context| {
-			let (fractal_active, coherent_noise_active, _, _, _, domain_warp_only_fractal_type_wrongly_active) = node_inspector::query_noise_pattern_state(node_id, context)?;
+			let noise = node_inspector::query_noise_pattern_state(node_id, context)?;
 			let fractal_gain = node_inspector::number_widget(
 				ParameterWidgetsInfo::at_index(node_id, index, true, context),
-				NumberInput::default()
-					.mode_range()
-					.min(0.)
-					.range_max(Some(10.))
-					.disabled(!coherent_noise_active || !fractal_active || domain_warp_only_fractal_type_wrongly_active),
+				NumberInput::default().mode_range().min(0.).range_max(Some(10.)).disabled(!noise.octaves_and_gain),
 			);
 			Ok(vec![fractal_gain.into()])
 		}),
@@ -1133,13 +1122,10 @@ fn static_input_inspector() -> InputInspector {
 	map.insert(
 		"noise_inspector_fractal_weighted_strength".to_string(),
 		Box::new(|node_id, index, context| {
-			let (fractal_active, coherent_noise_active, _, _, _, domain_warp_only_fractal_type_wrongly_active) = node_inspector::query_noise_pattern_state(node_id, context)?;
+			let noise = node_inspector::query_noise_pattern_state(node_id, context)?;
 			let fractal_weighted_strength = node_inspector::slider_widget(
 				ParameterWidgetsInfo::at_index(node_id, index, true, context),
-				NumberInput::default()
-					.min(0.)
-					.max(1.)
-					.disabled(!coherent_noise_active || !fractal_active || domain_warp_only_fractal_type_wrongly_active),
+				NumberInput::default().min(0.).max(1.).disabled(!noise.weighted_strength),
 				SliderRange { min: 0., max: 1., default: Some(0.) },
 			);
 			Ok(vec![fractal_weighted_strength.into()])
@@ -1148,14 +1134,10 @@ fn static_input_inspector() -> InputInspector {
 	map.insert(
 		"noise_inspector_ping_pong_strength".to_string(),
 		Box::new(|node_id, index, context| {
-			let (fractal_active, coherent_noise_active, _, ping_pong_active, _, domain_warp_only_fractal_type_wrongly_active) = node_inspector::query_noise_pattern_state(node_id, context)?;
+			let noise = node_inspector::query_noise_pattern_state(node_id, context)?;
 			let fractal_ping_pong_strength = node_inspector::number_widget(
 				ParameterWidgetsInfo::at_index(node_id, index, true, context),
-				NumberInput::default()
-					.mode_range()
-					.min(0.)
-					.range_max(Some(10.))
-					.disabled(!ping_pong_active || !coherent_noise_active || !fractal_active || domain_warp_only_fractal_type_wrongly_active),
+				NumberInput::default().mode_range().min(0.).range_max(Some(10.)).disabled(!noise.ping_pong),
 			);
 			Ok(vec![fractal_ping_pong_strength.into(), LayoutGroup::row(Vec::new())])
 		}),
@@ -1163,10 +1145,10 @@ fn static_input_inspector() -> InputInspector {
 	map.insert(
 		"noise_inspector_cellular_distance_function".to_string(),
 		Box::new(|node_id, index, context| {
-			let (_, coherent_noise_active, cellular_noise_active, _, _, _) = node_inspector::query_noise_pattern_state(node_id, context)?;
+			let noise = node_inspector::query_noise_pattern_state(node_id, context)?;
 			let cellular_distance_function_row = enum_choice::<CellularDistanceFunction>()
 				.for_socket(ParameterWidgetsInfo::at_index(node_id, index, true, context))
-				.disabled(!coherent_noise_active || !cellular_noise_active)
+				.disabled(!noise.cellular)
 				.inspector_row();
 			Ok(vec![cellular_distance_function_row])
 		}),
@@ -1174,10 +1156,10 @@ fn static_input_inspector() -> InputInspector {
 	map.insert(
 		"noise_inspector_cellular_return_type".to_string(),
 		Box::new(|node_id, index, context| {
-			let (_, coherent_noise_active, cellular_noise_active, _, _, _) = node_inspector::query_noise_pattern_state(node_id, context)?;
+			let noise = node_inspector::query_noise_pattern_state(node_id, context)?;
 			let cellular_return_type = enum_choice::<CellularReturnType>()
 				.for_socket(ParameterWidgetsInfo::at_index(node_id, index, true, context))
-				.disabled(!coherent_noise_active || !cellular_noise_active)
+				.disabled(!noise.cellular)
 				.inspector_row();
 			Ok(vec![cellular_return_type])
 		}),
@@ -1228,14 +1210,10 @@ fn static_input_inspector() -> InputInspector {
 	map.insert(
 		"noise_inspector_cellular_jitter".to_string(),
 		Box::new(|node_id, index, context| {
-			let (_, coherent_noise_active, cellular_noise_active, _, _, _) = node_inspector::query_noise_pattern_state(node_id, context)?;
+			let noise = node_inspector::query_noise_pattern_state(node_id, context)?;
 			let cellular_jitter = node_inspector::number_widget(
 				ParameterWidgetsInfo::at_index(node_id, index, true, context),
-				NumberInput::default()
-					.mode_range()
-					.range_min(Some(0.))
-					.range_max(Some(1.))
-					.disabled(!coherent_noise_active || !cellular_noise_active),
+				NumberInput::default().mode_range().range_min(Some(0.)).range_max(Some(1.)).disabled(!noise.cellular),
 			);
 			Ok(vec![cellular_jitter.into()])
 		}),

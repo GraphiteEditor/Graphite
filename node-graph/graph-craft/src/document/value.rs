@@ -47,6 +47,7 @@ macro_rules! for_each_item_type_default {
 /// `List<f64>` is absent because it stores as `TaggedValue::Numbers`.
 macro_rules! for_each_list_type_default {
 	($action:ident) => {
+		$action!(bool);
 		$action!(Graphic);
 		$action!(Artboard);
 		$action!(Image);

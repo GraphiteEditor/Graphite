@@ -1659,36 +1659,49 @@ pub fn query_mandelbrot_to_julia(node_id: NodeId, context: &NodeInspectorContext
 	)
 }
 
-pub fn query_noise_pattern_state(node_id: NodeId, context: &NodeInspectorContext) -> Result<(bool, bool, bool, bool, bool, bool), String> {
+/// Which groups of the 'Noise Pattern' node's parameters affect the pattern, given its chosen types. A type that's wired in could be any of them.
+pub struct NoisePatternState {
+	/// Every type but White Noise, which only reads the seed.
+	pub coherent: bool,
+	pub cellular: bool,
+	pub domain_warp: bool,
+	/// These set the layers of the noise or the warp. They also weaken a warp that isn't layered, since FastNoiseLite divides its amplitude by the layers' total strength whatever the fractal type.
+	pub octaves_and_gain: bool,
+	pub lacunarity: bool,
+	pub weighted_strength: bool,
+	pub ping_pong: bool,
+}
+
+pub fn query_noise_pattern_state(node_id: NodeId, context: &NodeInspectorContext) -> Result<NoisePatternState, String> {
 	let document_node = get_document_node(node_id, context)?;
-	let current_noise_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
+	let noise_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
 		Some(&TaggedValue::NoiseType(noise_type)) => Some(noise_type),
 		_ => None,
 	});
-	let current_fractal_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
+	let fractal_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
 		Some(&TaggedValue::FractalType(fractal_type)) => Some(fractal_type),
 		_ => None,
 	});
-	let current_domain_warp_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
+	let domain_warp_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
 		Some(&TaggedValue::DomainWarpType(domain_warp_type)) => Some(domain_warp_type),
 		_ => None,
 	});
-	let fractal_active = current_fractal_type != Some(FractalType::None);
-	let coherent_noise_active = current_noise_type != Some(NoiseType::WhiteNoise);
-	let cellular_noise_active = current_noise_type == Some(NoiseType::Cellular);
-	let ping_pong_active = current_fractal_type == Some(FractalType::PingPong);
-	let domain_warp_active = current_domain_warp_type != Some(DomainWarpType::None);
-	let domain_warp_only_fractal_type_wrongly_active =
-		!domain_warp_active && (current_fractal_type == Some(FractalType::DomainWarpIndependent) || current_fractal_type == Some(FractalType::DomainWarpProgressive));
 
-	Ok((
-		fractal_active,
-		coherent_noise_active,
-		cellular_noise_active,
-		ping_pong_active,
-		domain_warp_active,
-		domain_warp_only_fractal_type_wrongly_active,
-	))
+	let coherent = noise_type != Some(NoiseType::WhiteNoise);
+	let domain_warp = coherent && domain_warp_type != Some(DomainWarpType::None);
+
+	let layered_noise = coherent && matches!(fractal_type, None | Some(FractalType::FBm | FractalType::Ridged | FractalType::PingPong));
+	let layered_warp = domain_warp && matches!(fractal_type, None | Some(FractalType::DomainWarpProgressive | FractalType::DomainWarpIndependent));
+
+	Ok(NoisePatternState {
+		coherent,
+		cellular: matches!(noise_type, None | Some(NoiseType::Cellular)),
+		domain_warp,
+		octaves_and_gain: layered_noise || domain_warp,
+		lacunarity: layered_noise || layered_warp,
+		weighted_strength: layered_noise,
+		ping_pong: coherent && matches!(fractal_type, None | Some(FractalType::PingPong)),
+	})
 }
 
 fn query_vary_randomize(node_id: NodeId, context: &NodeInspectorContext, randomize: impl NodeParameter) -> Result<bool, String> {

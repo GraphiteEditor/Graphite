@@ -80,10 +80,21 @@ function webkitUserSelectPrefix(): PluginOption {
 function wasmEditorReload(): PluginOption {
 	const wasmPackageDir = normalizePath(path.resolve(projectRootDir, "wrapper/pkg")) + "/";
 	const wasmGluePath = `${wasmPackageDir}graphite_wasm_wrapper.js`;
+	const wasmBinaryPath = `${wasmPackageDir}graphite_wasm_wrapper_bg.wasm`;
 	const wasmSetupPaths = ["src/App.svelte", "src/utility-functions/wasm-loader.ts"].map((file) => normalizePath(path.resolve(projectRootDir, file)));
+
+	const hashWasmPackage = () => {
+		const hash = createHash("sha256");
+		[wasmGluePath, wasmBinaryPath].filter((file) => existsSync(file)).forEach((file) => hash.update(readFileSync(file)));
+		return hash.digest("hex");
+	};
+	let servedWasmPackage = "";
 
 	return {
 		name: "wasm-editor-reload",
+		configureServer() {
+			servedWasmPackage = hashWasmPackage();
+		},
 		hotUpdate({ file }) {
 			if (this.environment.name !== "client") return;
 
@@ -95,7 +106,12 @@ function wasmEditorReload(): PluginOption {
 			if (!file.startsWith(wasmPackageDir)) return;
 
 			// wasm-bindgen writes the JS glue after the Wasm binary, so its change means the whole package is ready to load
-			if (file === wasmGluePath) this.environment.hot.send({ type: "full-reload" });
+			if (file === wasmGluePath) {
+				// A rebuild that comes out the same has nothing new to load
+				const wasmPackage = hashWasmPackage();
+				if (wasmPackage !== servedWasmPackage) this.environment.hot.send({ type: "full-reload" });
+				servedWasmPackage = wasmPackage;
+			}
 
 			// Skip the default hot update for every file in the package
 			return [];
