@@ -164,9 +164,16 @@ jobs:
         with:
           version: ${{ env.SCCACHE_VERSION }}
 
-      # GitHub's runners have no GPU, so the editor's tests render on Mesa's software Vulkan driver
-      - name: 🎮 Install a software Vulkan driver
-        run: sudo apt-get update && sudo apt-get install --yes mesa-vulkan-drivers
+      # GitHub's runners have no GPU, so the tests and regression corpus render on Mesa's software Vulkan driver
+      - &install-lavapipe
+        name: 🎮 Install a software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes mesa-vulkan-drivers
+          # Load only Lavapipe. Parallel GPU tests can crash the Vulkan loader as it unloads unused drivers.
+          # https://github.com/KhronosGroup/Vulkan-Loader/pull/1866
+          icd=$(dpkg -L mesa-vulkan-drivers | grep '/icd\.d/lvp_icd.*\.json$')
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
 
       - name: 🦀 Fetch Rust dependencies
         run: cargo fetch --locked
@@ -258,9 +265,7 @@ jobs:
         with:
           version: ${{ env.SCCACHE_VERSION }}
 
-      # GitHub's runners have no GPU, so rendering falls back to Mesa's software Vulkan driver
-      - name: 🎮 Install a software Vulkan driver
-        run: sudo apt-get update && sudo apt-get install --yes mesa-vulkan-drivers
+      - *install-lavapipe
 
       - name: 🖼️ Check the corpus renders against its references
         run: cargo run --package regression -- --corpus target/regression-corpus check --output target/regression
