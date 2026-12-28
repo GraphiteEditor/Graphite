@@ -34,6 +34,10 @@ const BYTES_PER_PIXEL: f64 = 800.;
 /// The most memory a trace may take in the browser without the override, which is also the default limit everywhere.
 const BROWSER_MAX_MEGABYTES: f64 = 1000.;
 
+/// The most shapes a trace plans, which keeps a high detail from taking minutes on a textured photo. Images rarely reach it, and those that
+/// do lose the shapes that stand out least.
+const MAX_SHAPES: usize = 4000;
+
 /// Traces an image into a stack of filled and stroked shapes, drawn bottom to top as an artist would layer them.
 ///
 /// The trace runs in slices, one per evaluation, showing the shapes traced so far until it is done.
@@ -156,6 +160,7 @@ fn trace_slice(image: &Item<Image>, detail: f64, tolerance: f64, stages: ollev::
 		options.tolerance = tolerance;
 		options.detail = ollev::Detail::Scaled(detail);
 		options.max_pixels = max_pixels;
+		options.max_shapes = Some(MAX_SHAPES);
 		options.host = CAPABILITIES;
 		options.stages = stages;
 
