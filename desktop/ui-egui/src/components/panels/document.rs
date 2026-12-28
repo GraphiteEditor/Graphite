@@ -5,6 +5,7 @@ mod pickers;
 mod render_status;
 mod style;
 mod text_input;
+mod text_outlines;
 mod tool_shelf;
 mod viewport;
 

@@ -39,6 +39,10 @@ pub enum FrontendMessage {
 		line_height_ratio: f64,
 		#[serde(rename = "fontSize")]
 		font_size: f64,
+		#[serde(rename = "letterSpacing")]
+		letter_spacing: f64,
+		#[serde(rename = "letterTilt")]
+		letter_tilt: f64,
 		color: String,
 		#[serde(rename = "fontData")]
 		font_data: serde_bytes::ByteBuf,

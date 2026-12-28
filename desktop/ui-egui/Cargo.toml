@@ -28,6 +28,7 @@ winit = { workspace = true, features = ["serde"] }
 tracing = { workspace = true }
 bytemuck = { workspace = true }
 kurbo = { workspace = true }
+parley = { workspace = true }
 usvg = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
