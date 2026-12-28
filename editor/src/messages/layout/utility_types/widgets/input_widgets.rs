@@ -965,11 +965,11 @@ impl SliderMarker {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GradientSample {
 	/// Position (0..1) of the sample along the gradient, drawn as the SVG stop's `offset`.
-	position: f64,
+	pub position: f64,
 	/// `#rrggbb` hex of the sample's color, drawn as the SVG stop's `stop-color`.
-	color: String,
+	pub color: String,
 	/// Straight alpha (0..1) of the sample, drawn as the SVG stop's `stop-opacity`.
-	alpha: f32,
+	pub alpha: f32,
 }
 
 impl GradientSample {

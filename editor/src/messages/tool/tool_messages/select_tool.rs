@@ -475,7 +475,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Sele
 			ToolMessage::UpdateCursor => {
 				self.tool_data.hover(context);
 				let cursor = self.tool_data.cursor();
-				self.tool_data.cursor = cursor;
+				self.tool_data.cursor = cursor.clone();
 				responses.add(FrontendMessage::UpdateMouseCursor { cursor });
 			}
 			ToolMessage::Select(message) => self.tool_data.follow(message, context, responses),
@@ -612,7 +612,7 @@ impl SelectToolData {
 	/// The cursor for the press under way or for what's hovered.
 	fn cursor(&self) -> MouseCursorIcon {
 		match &self.press {
-			Some(press) => press.cursor().unwrap_or(self.cursor),
+			Some(press) => press.cursor().unwrap_or_else(|| self.cursor.clone()),
 			None => self.hovered.cursor(&self.gizmo_manager),
 		}
 	}
@@ -620,7 +620,7 @@ impl SelectToolData {
 	fn update_cursor(&mut self, responses: &mut VecDeque<Message>) {
 		let cursor = self.cursor();
 		if self.cursor != cursor {
-			self.cursor = cursor;
+			self.cursor = cursor.clone();
 			responses.add(FrontendMessage::UpdateMouseCursor { cursor });
 		}
 	}

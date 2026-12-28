@@ -520,7 +520,7 @@ impl Fsm for ArtboardToolFsmState {
 				responses.add(OverlaysMessage::Draw);
 
 				if tool_data.cursor != cursor {
-					tool_data.cursor = cursor;
+					tool_data.cursor = cursor.clone();
 					responses.add(FrontendMessage::UpdateMouseCursor { cursor });
 				}
 

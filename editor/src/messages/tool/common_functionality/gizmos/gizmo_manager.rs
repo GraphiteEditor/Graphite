@@ -132,7 +132,7 @@ impl GizmoManager {
 
 	/// The cursor for the handle under the pointer.
 	pub fn cursor(&self) -> Option<MouseCursorIcon> {
-		self.held.as_ref().map(|held| held.handle.cursor)
+		self.held.as_ref().map(|held| held.handle.cursor.clone())
 	}
 
 	/// Begins to drag the handle under the pointer.

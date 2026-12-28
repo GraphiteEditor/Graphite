@@ -269,7 +269,7 @@ impl Fsm for EyedropperToolFsmState {
 
 	fn update_cursor(&self, responses: &mut VecDeque<Message>) {
 		let cursor = match *self {
-			EyedropperToolFsmState::Ready => MouseCursorIcon::Default,
+			EyedropperToolFsmState::Ready => MouseCursorIcon::Eyedropper { samples: Vec::new() },
 			EyedropperToolFsmState::SamplingPrimary | EyedropperToolFsmState::SamplingSecondary => MouseCursorIcon::None,
 		};
 
@@ -280,6 +280,10 @@ impl Fsm for EyedropperToolFsmState {
 pub(crate) fn disable_cursor_preview(responses: &mut VecDeque<Message>, tool_data: &mut EyedropperToolData) {
 	tool_data.preview = false;
 	responses.add(PortfolioMessage::SampleArtwork { sample: None });
+	hide_magnifier(responses);
+}
+
+pub(crate) fn hide_magnifier(responses: &mut VecDeque<Message>) {
 	responses.add(FrontendMessage::UpdateEyedropperSamplingState {
 		image: None,
 		mouse_position: None,
@@ -325,8 +329,9 @@ pub(crate) fn show_cursor_preview(responses: &mut VecDeque<Message>, image: Eyed
 #[cfg(test)]
 mod test_eyedropper {
 	use super::pixel_under_pointer;
-	use crate::messages::frontend::utility_types::EyedropperPreviewImage;
+	use crate::messages::frontend::utility_types::{EyedropperPreviewImage, MouseCursorIcon};
 	use crate::messages::input_mapper::utility_types::pointer::EditorPointerState;
+	use crate::messages::layout::utility_types::widgets::input_widgets::GradientSample;
 	use crate::test_utils::QueuedSpawner;
 	pub use crate::test_utils::test_prelude::*;
 	use document_container::store::MemoryStore;
@@ -409,6 +414,17 @@ mod test_eyedropper {
 	/// Runs the runtime and the tasks it spawns until every requested sample is read back, giving them back.
 	/// Other tasks can stay pending, like the one waiting for as long as the window is open to hear from other windows.
 	async fn finish_sampling(editor: &mut EditorTestUtils, spawner: &QueuedSpawner) -> Vec<EyedropperPreviewImage> {
+		let messages = finish_sampling_messages(editor, spawner).await;
+		messages
+			.into_iter()
+			.filter_map(|message| match message {
+				FrontendMessage::UpdateEyedropperSamplingState { image, .. } => image,
+				_ => None,
+			})
+			.collect()
+	}
+
+	async fn finish_sampling_messages(editor: &mut EditorTestUtils, spawner: &QueuedSpawner) -> Vec<FrontendMessage> {
 		const TIME_LIMIT: Duration = Duration::from_secs(20);
 		let start = Instant::now();
 
@@ -430,12 +446,6 @@ mod test_eyedropper {
 		}
 
 		messages
-			.into_iter()
-			.filter_map(|message| match message {
-				FrontendMessage::UpdateEyedropperSamplingState { image, .. } => image,
-				_ => None,
-			})
-			.collect()
 	}
 
 	/// The pixel at an offset from the center of a sampled image, which the frontend takes as the sampled color.
@@ -631,10 +641,20 @@ mod test_eyedropper {
 		});
 		editor.dispatch(ColorPickerMessage::ToggleEyedropper);
 		hover(&mut editor, 40., 40.);
-		let previews = finish_sampling(&mut editor, &spawner).await;
-		assert_eq!(previews.iter().map(center).collect::<Vec<_>>(), [BLUE]);
+		let messages = finish_sampling_messages(&mut editor, &spawner).await;
+		let in_cursor = messages.iter().filter_map(|message| match message {
+			FrontendMessage::UpdateMouseCursor {
+				cursor: MouseCursorIcon::Eyedropper { samples },
+			} => Some(samples.clone()),
+			_ => None,
+		});
+		assert_eq!(in_cursor.collect::<Vec<_>>(), [vec![GradientSample::new(0., Color::BLUE)]]);
+		let magnified = |message: &FrontendMessage| matches!(message, FrontendMessage::UpdateEyedropperSamplingState { image: Some(_), .. });
+		assert!(!messages.iter().any(magnified), "the magnifier waits for a press");
 
 		press(&mut editor, 40., 40., ModifierKeys::empty());
+		let magnified = finish_sampling(&mut editor, &spawner).await;
+		assert_eq!(magnified.iter().map(center).collect::<Vec<_>>(), [BLUE]);
 		drag(&mut editor, 50., 50.);
 		release(&mut editor, 50., 50., ModifierKeys::empty());
 		finish_sampling(&mut editor, &spawner).await;

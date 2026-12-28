@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::messages::layout::utility_types::widget_prelude::GradientSample;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::utility_types::WorkspacePanelLayout;
 use crate::messages::prelude::*;
@@ -71,7 +72,7 @@ pub struct PersistedState {
 	pub crash_log: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MouseCursorIcon {
 	#[default]
 	Default,
@@ -96,6 +97,10 @@ pub enum MouseCursorIcon {
 	},
 	/// Selecting layers, with nothing in particular to act on under the pointer.
 	SelectLayers,
+	/// Sampling the paint under the pointer, with its colors along the tube from the tip, or none to show the tube white.
+	Eyedropper {
+		samples: Vec<GradientSample>,
+	},
 }
 
 impl MouseCursorIcon {
