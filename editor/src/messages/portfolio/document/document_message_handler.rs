@@ -189,6 +189,9 @@ pub struct DocumentMessageHandler {
 	/// Undo/redo state over the `Gsd` working copy.
 	#[serde(skip)]
 	history: DocumentHistory,
+	/// How many steps of history had been made as the last transaction started.
+	#[serde(skip)]
+	pub steps_before_transaction: usize,
 	/// A past step shown in place of the current state, which it keeps to return to.
 	#[serde(skip)]
 	history_preview: Option<HistoryPreview>,
@@ -302,6 +305,7 @@ impl Default for DocumentMessageHandler {
 			breadcrumb_network_path: Vec::new(),
 			selection_network_path: Vec::new(),
 			history: DocumentHistory::default(),
+			steps_before_transaction: 0,
 			history_preview: None,
 			container: None,
 			pending_remote: Default::default(),
@@ -893,6 +897,10 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					responses.add(NodeGraphMessage::UpdateNodeGraphWidth);
 				}
 				if open {
+					// A gesture on the canvas ends while its tool still hears of it
+					if opened && self.network_interface.has_gesture_step() {
+						responses.add(EventMessage::ToolAbort);
+					}
 					responses.add(ToolMessage::DeactivateTools);
 					responses.add(NavigationMessage::CanvasTiltSet { angle_radians: 0. });
 					responses.add(NodeGraphMessage::UpdateGraphBarRight);
@@ -1899,18 +1907,32 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				responses.add(NavigationMessage::FitViewportToSelection);
 				responses.add(DocumentMessage::ZoomCanvasTo100Percent);
 			}
+			DocumentMessage::FinishOpenTransaction => {
+				if self.network_interface.has_gesture_step() {
+					responses.add(EventMessage::ToolFinishDrag);
+				}
+				responses.add(DocumentMessage::EndTransaction);
+			}
+			// Whatever has a step under way finishes it before another begins
+			DocumentMessage::AddTransaction | DocumentMessage::StartTransaction | DocumentMessage::StartWidgetTransaction
+				if self.network_interface.transaction_status() != TransactionStatus::Finished =>
+			{
+				responses.add(DocumentMessage::FinishOpenTransaction);
+				responses.add(message);
+			}
 			DocumentMessage::AddTransaction => {
 				// Reverse order since they are added to the front
 				responses.add_front(DocumentMessage::CommitTransaction);
 				responses.add_front(DocumentMessage::StartTransaction);
 			}
 			// Note: A transaction should never be started in a scope that mutates the network interface, since it will only be run after that scope ends.
-			DocumentMessage::StartTransaction => {
+			DocumentMessage::StartTransaction | DocumentMessage::StartWidgetTransaction => {
 				self.continue_from_history_preview(document_id, viewport, &resource_storage.resources_mut(), responses);
 				self.stage_edits_outside_transaction(&resource_storage.resources_mut());
 				self.end_storage_interaction();
+				self.steps_before_transaction = self.history.steps_made();
 
-				self.network_interface.start_transaction();
+				self.network_interface.start_transaction(message == DocumentMessage::StartWidgetTransaction);
 				// Push the UpdateOpenDocumentsList message to the bus in order to update the save status of the open documents
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
@@ -1924,6 +1946,11 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				}
 				TransactionStatus::Finished => {}
 			},
+			DocumentMessage::EndWidgetTransaction => {
+				if self.network_interface.has_widget_step() {
+					responses.add_front(DocumentMessage::EndTransaction);
+				}
+			}
 			DocumentMessage::CancelTransaction => {
 				self.network_interface.finish_transaction();
 
@@ -1948,16 +1975,17 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					responses.add_front(DocumentMessage::CancelTransaction);
 				}
 				TransactionStatus::Modified => {
-					responses.add(DocumentMessage::RepeatedAbortTransaction { undo_count: 1 });
+					let steps_made = self.steps_before_transaction;
+					responses.add(DocumentMessage::AbortStepsSince { steps_made });
 				}
 				TransactionStatus::Finished => {}
 			},
-			DocumentMessage::RepeatedAbortTransaction { undo_count } => {
+			DocumentMessage::AbortStepsSince { steps_made } => {
 				if self.network_interface.transaction_status() == TransactionStatus::Finished {
 					return;
 				}
 
-				self.abort_steps(document_id, undo_count, &resource_storage.resources_mut(), responses);
+				self.abort_steps_since(document_id, steps_made, &resource_storage.resources_mut(), responses);
 
 				self.network_interface.finish_transaction();
 				responses.add(OverlaysMessage::Draw);
@@ -3354,14 +3382,14 @@ impl DocumentMessageHandler {
 		}
 	}
 
-	/// Takes back the open transaction along with the `undo_count - 1` steps before it, leaving nothing to redo.
-	fn abort_steps(&mut self, document_id: DocumentId, undo_count: usize, byte_store: &dyn ResourceStorage, responses: &mut VecDeque<Message>) {
+	/// Takes back the open transaction along with the steps made since there were `steps_made`, leaving nothing to redo.
+	fn abort_steps_since(&mut self, document_id: DocumentId, steps_made: usize, byte_store: &dyn ResourceStorage, responses: &mut VecDeque<Message>) {
 		let open_transaction_has_edits = self.network_interface.transaction_status() == TransactionStatus::Modified;
 		if open_transaction_has_edits {
 			// Staged so they are taken back with the steps before them
 			self.commit_storage_snapshot(byte_store);
 		}
-		let steps = if open_transaction_has_edits { undo_count } else { undo_count.saturating_sub(1) };
+		let steps = self.history.steps_made().saturating_sub(steps_made);
 
 		let stored_name = self.stored_name().map(str::to_string);
 		let in_session = self.is_in_session();

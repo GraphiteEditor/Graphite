@@ -81,6 +81,18 @@ impl WidgetRef {
 		}
 	}
 
+	/// Ends the step of history that the widget began.
+	pub(crate) fn end_transaction(&self, cx: &mut Cx) {
+		if !self.is_in_color_picker() {
+			cx.send(EditorCommand::EndTransaction {});
+		}
+	}
+
+	/// Whether the widget's changes are part of the color picker's own step, which goes on until that closes.
+	fn is_in_color_picker(&self) -> bool {
+		matches!(self.target, LayoutTarget::ColorPickerPickersAndGradient | LayoutTarget::ColorPickerDetails)
+	}
+
 	pub(crate) fn search(&self, cx: &mut Cx, search: MenuSearch) {
 		cx.send(EditorCommand::SearchMenu {
 			layout_target: self.target,
@@ -419,7 +431,9 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 			send_math_expression_input(cx, widget, props, output.events);
 		}
 		Widget::NumberInput(props) => {
-			let output = place(ui, rect, |ui| inputs::number_input::NumberInput::new(id, props).show(ui));
+			let output = place(ui, rect, |ui| {
+				inputs::number_input::NumberInput::new(id, props).leaves_transaction_open(widget.is_in_color_picker()).show(ui)
+			});
 			send_number_input(cx, widget, props, output.events);
 		}
 		Widget::ReferencePointInput(props) => {
@@ -562,7 +576,7 @@ fn send_corner_radius_input(cx: &mut Cx, widget: WidgetRef, events: Vec<CornerRa
 		match event {
 			CornerRadiusInputEvent::Update(update) => widget.update(cx, serde_json::to_value(update).unwrap_or(Value::Null), true),
 			CornerRadiusInputEvent::StartHistoryTransaction => widget.commit(cx, Value::Null),
-			CornerRadiusInputEvent::CommitHistoryTransaction => cx.send(EditorCommand::EndTransaction {}),
+			CornerRadiusInputEvent::CommitHistoryTransaction => widget.end_transaction(cx),
 			CornerRadiusInputEvent::PointerLock => cx.send(EditorCommand::AppWindowPointerLock {}),
 		}
 	}
@@ -597,7 +611,7 @@ fn send_math_expression_input(cx: &mut Cx, widget: WidgetRef, props: &input_widg
 			MathExpressionInputEvent::CommitText(text) => widget.commit_and_update(cx, json!(text), true),
 			MathExpressionInputEvent::UpdateText(text) => widget.update(cx, json!(text), true),
 			MathExpressionInputEvent::StartHistoryTransaction => widget.commit(cx, json!(props.value)),
-			MathExpressionInputEvent::CommitHistoryTransaction => cx.send(EditorCommand::EndTransaction {}),
+			MathExpressionInputEvent::CommitHistoryTransaction => widget.end_transaction(cx),
 			MathExpressionInputEvent::PointerLock => cx.send(EditorCommand::AppWindowPointerLock {}),
 		}
 	}
@@ -618,7 +632,7 @@ fn send_number_input(cx: &mut Cx, widget: WidgetRef, props: &input_widgets::Numb
 			NumberInputEvent::Value(value) => widget.update(cx, json!(value), true),
 			NumberInputEvent::CommitText(text) => widget.update(cx, json!(text), true),
 			NumberInputEvent::StartHistoryTransaction => widget.commit(cx, json!(props.value)),
-			NumberInputEvent::CommitHistoryTransaction => cx.send(EditorCommand::EndTransaction {}),
+			NumberInputEvent::CommitHistoryTransaction => widget.end_transaction(cx),
 			NumberInputEvent::IncrementCallback(IncrementDirection::Increase) => widget.commit_and_update(cx, json!({ "increment": "Increase" }), false),
 			NumberInputEvent::IncrementCallback(IncrementDirection::Decrease) => widget.commit_and_update(cx, json!({ "increment": "Decrease" }), false),
 			NumberInputEvent::PointerLock => cx.send(EditorCommand::AppWindowPointerLock {}),

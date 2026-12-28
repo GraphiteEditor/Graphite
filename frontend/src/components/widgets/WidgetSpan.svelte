@@ -76,6 +76,12 @@
 		editor.widgetValueDragDrop(layoutTarget, widgets[widgetIndex].widgetId);
 	}
 
+	function endTransaction() {
+		// One in the color picker is part of the picker's own step, which goes on until that closes
+		const isInColorPicker = layoutTarget === "ColorPickerPickersAndGradient" || layoutTarget === "ColorPickerDetails";
+		if (!isInColorPicker) editor.endTransaction();
+	}
+
 	async function widgetValueFileDrop(widgetIndex: number, file: File) {
 		// The layout may change while the file is read, so the widget is looked up first
 		const target = layoutTarget;
@@ -179,7 +185,7 @@
 				$$events: {
 					update: (e: CustomEvent) => widgetValueUpdate(index, e.detail, true),
 					startHistoryTransaction: () => widgetValueCommit(index, undefined),
-					commitHistoryTransaction: () => editor.endTransaction(),
+					commitHistoryTransaction: endTransaction,
 				},
 			}),
 		},
@@ -251,7 +257,7 @@
 					commitText: (e: CustomEvent) => widgetValueCommitAndUpdate(index, e.detail, true),
 					updateText: (e: CustomEvent) => widgetValueUpdate(index, e.detail, true),
 					startHistoryTransaction: () => widgetValueCommit(index, props.value),
-					commitHistoryTransaction: () => editor.endTransaction(),
+					commitHistoryTransaction: endTransaction,
 				},
 			}),
 		},
@@ -265,7 +271,7 @@
 					value: (e: CustomEvent) => widgetValueUpdate(index, e.detail, true),
 					commitText: (e: CustomEvent) => widgetValueUpdate(index, e.detail, true),
 					startHistoryTransaction: () => widgetValueCommit(index, props.value),
-					commitHistoryTransaction: () => editor.endTransaction(),
+					commitHistoryTransaction: endTransaction,
 				},
 			}),
 		},

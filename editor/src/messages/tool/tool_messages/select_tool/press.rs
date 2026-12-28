@@ -211,6 +211,14 @@ impl Press {
 		}
 	}
 
+	/// Leaves everything where it is for a command given partway through it. A press that has yet to become a drag isn't a click.
+	pub fn finished_partway(self, gizmo_manager: &mut GizmoManager, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) {
+		match self {
+			Self::Layers(drag) => drag.finished(context.pivot_gizmo, responses),
+			press => _ = press.released(false, gizmo_manager, &mut None, context, responses),
+		}
+	}
+
 	/// Puts everything back as it was before the press.
 	pub fn canceled(self, gizmo_manager: &mut GizmoManager, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) {
 		// A box or lasso has no step of history under way

@@ -5,7 +5,7 @@ use crate::messages::input_mapper::utility_types::pointer::PointerState;
 use crate::messages::portfolio::document::graph_operation::transform_utils::get_current_transform;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, resolve_proto_node_type};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
-use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, InputConnector, OutputConnector};
+use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, InputConnector, OutputConnector, TransactionStatus};
 use crate::messages::tool::common_functionality::color_selector::{ToolColorOptions, selection_changed_since_last_sync, solid};
 use crate::messages::tool::common_functionality::resize::viewport_zoom;
 use graph_craft::document::value::TaggedValue;
@@ -287,6 +287,7 @@ impl ToolTransition for BrushTool {
 	fn event_to_message_map(&self) -> EventToMessageMap {
 		EventToMessageMap {
 			tool_abort: Some(BrushToolMessage::Abort.into()),
+			tool_finish_drag: Some(BrushToolMessage::DragStop.into()),
 			selection_changed: Some(BrushToolMessage::SelectionChanged.into()),
 			working_color_changed: Some(BrushToolMessage::WorkingColorChanged.into()),
 			..Default::default()
@@ -512,7 +513,8 @@ impl Fsm for BrushToolFsmState {
 				let path = if in_added_layer { std::mem::take(&mut tool_data.path_while_adding_layer) } else { Vec::new() };
 				let press = path.first().copied().unwrap_or(input.mouse);
 
-				if !in_added_layer {
+				// A command given while the layer was being added has ended the step that did that
+				if !in_added_layer || document.network_interface.transaction_status() == TransactionStatus::Finished {
 					responses.add(DocumentMessage::StartTransaction);
 				}
 
@@ -827,6 +829,22 @@ mod test_brush {
 
 		assert!(stroke_positions(&editor).is_empty(), "nothing should have been drawn");
 		assert_eq!(editor.active_document().metadata().all_layers().count(), 1, "only the artboard should be left");
+	}
+
+	#[tokio::test]
+	async fn a_stroke_waiting_for_its_artboard_through_a_command_is_a_step_of_history_by_itself() {
+		let mut editor = drag_brush_in_unevaluated_artboard().await;
+		editor.dispatch(DocumentMessage::AddTransaction);
+		editor.eval_graph_until_finished().await.expect("The graph should evaluate");
+		assert_stroke_in_artboard(&editor, &[(100., 100.), (120., 160.), (150., 170.)]);
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert!(stroke_positions(&editor).is_empty(), "the stroke should be undone");
+		assert_eq!(
+			editor.active_document().metadata().all_layers().count(),
+			2,
+			"the artboard and the layer added for the stroke should be left"
+		);
 	}
 
 	#[tokio::test]

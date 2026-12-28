@@ -96,6 +96,8 @@ impl Default for SelectToolPointerKeys {
 pub enum SelectToolMessage {
 	// Standard messages
 	Abort,
+	/// Ends a drag where it is, for a command given partway through it.
+	FinishDrag,
 	SelectionChanged,
 	WorkingColorChanged,
 	Overlays {
@@ -539,6 +541,7 @@ impl ToolTransition for SelectTool {
 	fn event_to_message_map(&self) -> EventToMessageMap {
 		EventToMessageMap {
 			tool_abort: Some(SelectToolMessage::Abort.into()),
+			tool_finish_drag: Some(SelectToolMessage::FinishDrag.into()),
 			selection_changed: Some(SelectToolMessage::SelectionChanged.into()),
 			graph_changed: Some(SelectToolMessage::SelectionChanged.into()),
 			working_color_changed: Some(SelectToolMessage::WorkingColorChanged.into()),
@@ -778,6 +781,12 @@ impl SelectToolData {
 
 					// Escape with nothing under way puts back to sleep whatever resting the pointer had woken
 					context.snap_session.sleep_all();
+				}
+			}
+			SelectToolMessage::FinishDrag => {
+				// A box or lasso has no step of history under way
+				if let Some(press) = self.press.take_if(|press| !matches!(press, Press::Area(_))) {
+					press.finished_partway(&mut self.gizmo_manager, context, responses);
 				}
 			}
 			SelectToolMessage::SetPivot { position } => {
@@ -1427,6 +1436,109 @@ mod test_select_tool {
 	}
 
 	#[tokio::test]
+	async fn a_command_partway_through_a_drag_is_a_step_of_history_after_that_of_the_drag() {
+		let (start, size) = (DVec2::new(100., 100.), DVec2::splat(100.));
+		for (key, modifier_keys) in [(Key::Delete, ModifierKeys::empty()), (Key::KeyG, ModifierKeys::CONTROL)] {
+			for resizes in [false, true] {
+				let mut editor = EditorTestUtils::create();
+				editor.new_document().await;
+				editor.active_document_mut().snapping_state.snapping_enabled = false;
+				let layer = draw_rectangle(&mut editor, start, start + size).await;
+				editor.select_tool(ToolType::Select).await;
+
+				let travel = DVec2::new(60., 0.);
+				let (from, dragged) = if resizes {
+					(start + DVec2::new(100., 50.), [start, start + size + travel])
+				} else {
+					(start + 50., [start + travel, start + size + travel])
+				};
+				editor.move_mouse(from.x, from.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+				editor.left_mousedown(from.x, from.y, ModifierKeys::empty()).await;
+				for travel in [travel / 2., travel] {
+					editor.move_mouse(from.x + travel.x, from.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+				}
+				assert_bounds(&editor, layer, dragged);
+
+				let layers = |editor: &EditorTestUtils| editor.active_document().metadata().all_layers().count();
+				editor.press(key, modifier_keys).await;
+				assert_eq!(layers(&editor), if key == Key::Delete { 0 } else { 2 });
+
+				// The drag is over, though the button is still held
+				editor.move_mouse(from.x + 200., from.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+				editor.left_mouseup(from.x + 200., from.y, ModifierKeys::empty()).await;
+
+				editor.handle_message(DocumentMessage::Undo).await;
+				assert_eq!(layers(&editor), 1);
+				assert_bounds(&editor, layer, dragged);
+				editor.handle_message(DocumentMessage::Undo).await;
+				assert_bounds(&editor, layer, [start, start + size]);
+			}
+		}
+	}
+
+	#[tokio::test]
+	async fn a_drag_goes_on_after_an_option_with_a_step_of_history_that_never_ended() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.active_document_mut().snapping_state.snapping_enabled = false;
+		let (start, end) = (DVec2::new(100., 100.), DVec2::new(200., 200.));
+		let layer = draw_rectangle(&mut editor, start, end).await;
+		editor.select_tool(ToolType::Select).await;
+
+		// As the menu of stroke options sends it
+		editor.handle_message(DocumentMessage::StartWidgetTransaction).await;
+		let options = SelectOptionsUpdate::StrokeOption(StrokeOptionsUpdate::LineWeight(7.));
+		editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
+
+		let travel = DVec2::new(60., 0.);
+		drag(&mut editor, start + 50., start + 50. + travel, ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, [start + travel, end + travel]);
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_bounds(&editor, layer, [start, end]);
+
+		let weight = |editor: &EditorTestUtils| crate::messages::tool::common_functionality::graph_modification_utils::get_stroke_width(layer, &editor.active_document().network_interface);
+		assert_eq!(weight(&editor), Some(7.));
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_ne!(weight(&editor), Some(7.));
+	}
+
+	#[tokio::test]
+	async fn an_option_still_being_changed_is_kept_through_a_switch_of_tools_or_documents() {
+		use crate::messages::tool::common_functionality::graph_modification_utils::{get_stroke_id, get_stroke_width};
+		use graphene_std::NodeParameter;
+
+		for switches_documents in [false, true] {
+			for (from, to) in [(ToolType::Select, ToolType::Path), (ToolType::Path, ToolType::Select), (ToolType::Shape, ToolType::Select)] {
+				let mut editor = EditorTestUtils::create();
+				editor.new_document().await;
+				let layer = draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(200., 200.)).await;
+				let document_id = editor.portfolio_message_handler().active_document_id().unwrap();
+				editor.select_tool(from).await;
+
+				// As the weight's number input sends while it's dragged
+				editor.handle_message(DocumentMessage::StartWidgetTransaction).await;
+				let node = get_stroke_id(layer, &editor.active_document().network_interface).unwrap();
+				let (node_id, input_index) = (node, graphene_std::vector::stroke::WeightInput::INDEX);
+				let value = graph_craft::document::value::TaggedValue::Number(7.).into();
+				editor.handle_message(NodeGraphMessage::SetInputValue { node_id, input_index, value }).await;
+
+				if switches_documents {
+					editor.new_document().await;
+					editor.handle_message(PortfolioMessage::SelectDocument { document_id }).await;
+				}
+				editor.select_tool(to).await;
+				let weight = |editor: &EditorTestUtils| get_stroke_width(layer, &editor.active_document().network_interface);
+				assert_eq!(weight(&editor), Some(7.), "{from:?} to {to:?}, documents: {switches_documents}");
+
+				// Nothing is left open for undo to wait for
+				editor.handle_message(DocumentMessage::Undo).await;
+				assert_ne!(weight(&editor), Some(7.), "{from:?} to {to:?}, documents: {switches_documents}");
+				assert!(editor.active_document().metadata().layer_exists(layer));
+			}
+		}
+	}
+
+	#[tokio::test]
 	async fn a_drag_takes_on_nothing_selected_partway_and_leaves_what_is_deselected_where_it_is() {
 		for held in [ModifierKeys::empty(), ModifierKeys::ALT] {
 			for selects in [0, 1, 2] {
@@ -1711,14 +1823,18 @@ mod test_select_tool {
 		let beside = DVec2::new(600., 250.);
 		drag_pivot(&mut editor, (min + max) / 2. + ALONG_CROSSHAIR, beside + ALONG_CROSSHAIR).await;
 
+		// Whether by itself or while it's being turned, which the nudge ends
 		let nudge = DocumentMessage::NudgeSelectedLayers {
 			delta_x: 7.,
 			delta_y: 0.,
 			resize: Key::Alt,
 			resize_opposite: Key::Control,
 		};
+		editor.handle_message(nudge.clone()).await;
+		editor.handle_message(TransformLayerMessage::BeginRotate).await;
 		editor.handle_message(nudge).await;
-		let nudged = DVec2::new(7., 0.);
+		editor.press(Key::Escape, ModifierKeys::empty()).await;
+		let nudged = DVec2::new(14., 0.);
 		assert_bounds(&editor, layer, [min + nudged, max + nudged]);
 
 		type_a_quarter_turn(&mut editor).await;

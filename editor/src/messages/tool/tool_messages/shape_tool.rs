@@ -23,6 +23,7 @@ use crate::messages::tool::common_functionality::shapes::star_shape::Star;
 use crate::messages::tool::common_functionality::shapes::{Ellipse, Line, Rectangle};
 use crate::messages::tool::common_functionality::snap_session::{Drawn, PointOptions, SnapSession, SnapView, snapping_hints};
 use crate::messages::tool::common_functionality::stroke_options::{StrokeOptionsUpdate, apply_stroke_option, create_stroke_options_popover_widget};
+use crate::messages::tool::common_functionality::utility_functions::begin_gesture_step;
 use crate::messages::tool::utility_types::DocumentToolData;
 use graph_craft::document::NodeId;
 use graph_craft::document::value::TaggedValue;
@@ -149,7 +150,7 @@ fn create_sides_widget(vertices: u32) -> WidgetInstance {
 			}
 			.into()
 		})
-		.on_commit(|_| DocumentMessage::StartTransaction.into())
+		.on_commit(|_| DocumentMessage::StartWidgetTransaction.into())
 		.widget_instance()
 }
 
@@ -166,7 +167,7 @@ fn create_turns_widget(turns: f64) -> WidgetInstance {
 			}
 			.into()
 		})
-		.on_commit(|_| DocumentMessage::StartTransaction.into())
+		.on_commit(|_| DocumentMessage::StartWidgetTransaction.into())
 		.widget_instance()
 }
 
@@ -252,7 +253,7 @@ fn create_arrow_shaft_width_widget(shaft_width: f64) -> WidgetInstance {
 			}
 			.into()
 		})
-		.on_commit(|_| DocumentMessage::StartTransaction.into())
+		.on_commit(|_| DocumentMessage::StartWidgetTransaction.into())
 		.widget_instance()
 }
 
@@ -270,7 +271,7 @@ fn create_arrow_head_width_widget(head_width: f64) -> WidgetInstance {
 			}
 			.into()
 		})
-		.on_commit(|_| DocumentMessage::StartTransaction.into())
+		.on_commit(|_| DocumentMessage::StartWidgetTransaction.into())
 		.widget_instance()
 }
 
@@ -288,7 +289,7 @@ fn create_arrow_head_length_widget(head_length: f64) -> WidgetInstance {
 			}
 			.into()
 		})
-		.on_commit(|_| DocumentMessage::StartTransaction.into())
+		.on_commit(|_| DocumentMessage::StartWidgetTransaction.into())
 		.widget_instance()
 }
 
@@ -774,6 +775,7 @@ impl ToolTransition for ShapeTool {
 		EventToMessageMap {
 			overlay_provider: Some(|context| ShapeToolMessage::Overlays { context }.into()),
 			tool_abort: Some(ShapeToolMessage::Abort.into()),
+			tool_finish_drag: Some(ShapeToolMessage::DragStop.into()),
 			switched_to_another_tool: Some(ShapeToolMessage::SwitchedToAnotherTool.into()),
 			selection_changed: Some(ShapeToolMessage::SelectionChanged.into()),
 			graph_changed: Some(ShapeToolMessage::SelectionChanged.into()),
@@ -933,7 +935,7 @@ impl Fsm for ShapeToolFsmState {
 				let drawn = Drawn { parent, artboard: false };
 				tool_data.data.start(snap_session, SnapView::new(document, *document_id, input), drawn);
 
-				responses.add(DocumentMessage::StartTransaction);
+				begin_gesture_step(responses);
 				let shape = format!("{:?}", tool_data.current_shape);
 				let article = if shape.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" };
 				responses.add(DocumentMessage::NameInteraction {

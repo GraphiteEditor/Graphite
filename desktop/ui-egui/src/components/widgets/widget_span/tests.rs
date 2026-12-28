@@ -55,6 +55,7 @@ fn build_row<'a>(builder: HarnessBuilder<Row>, target: LayoutTarget, style: Span
 					commands: &mut row.commands,
 				};
 				show(ui, &mut cx, &row.widgets, Direction::Row, target, style);
+				editor::unmount_expired(ui, &mut cx);
 			},
 			Row {
 				stores: Stores::default(),
@@ -460,6 +461,35 @@ fn escape_while_dragging_a_number_puts_its_value_back() {
 	let (start, end) = number_commands(&harness, 2.);
 	let [dragged, restored] = [3., 2.].map(|value| update(&harness, 0, json!(value), true));
 	assert_eq!(harness.state().commands, [EditorCommand::AppWindowPointerLock {}.into(), start, dragged, restored, end]);
+}
+
+#[test]
+fn dragging_a_number_in_the_color_picker_leaves_the_pickers_step_of_history_open() {
+	let end: Message = EditorCommand::EndTransaction {}.into();
+	for (target, ends) in [(TARGET, true), (LayoutTarget::ColorPickerDetails, false), (LayoutTarget::ColorPickerPickersAndGradient, false)] {
+		for goes_away in [false, true] {
+			let mut harness = row_in(target, vec![NumberInput::new(Some(2.)).tooltip_label("Red").widget_instance()]);
+			let field = harness.get_by_role(Role::SpinButton).rect().center();
+			harness.hover_at(field);
+			harness.drag_at(field);
+			harness.run();
+			for step in 1..=2 {
+				harness.hover_at(field + vec2(10. * step as f32, 0.));
+				harness.event(Event::MouseMoved(vec2(10., 0.)));
+				harness.run();
+			}
+			assert!(harness.state().commands.len() > 1, "{:?}", harness.state().commands);
+
+			// The picker may also close partway through the drag
+			if goes_away {
+				harness.state_mut().widgets.clear();
+			} else {
+				harness.drop_at(field + vec2(20., 0.));
+			}
+			harness.run();
+			assert_eq!(harness.state().commands.contains(&end), ends, "{target:?}, goes away: {goes_away}");
+		}
+	}
 }
 
 /// Presses near the right edge of a number input, moves the pointer left, and presses Escape before letting go.

@@ -1,7 +1,6 @@
 use crate::consts::DEFAULT_STROKE_WIDTH;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
-use crate::messages::portfolio::document::utility_types::network_interface::TransactionStatus;
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::graph_modification_utils;
 use crate::messages::tool::utility_types::DocumentToolData;
@@ -527,8 +526,8 @@ pub fn apply_fill_only_color_pick(fill: &mut ToolColorOptions, fill_choice: Fill
 	fill.enabled = Some(true);
 	fill.tracks_working_color = false;
 	if has_paintable_selection(document) {
-		if document.network_interface.transaction_status() == TransactionStatus::Finished {
-			responses.add(DocumentMessage::StartTransaction);
+		if !document.network_interface.has_widget_step() {
+			responses.add(DocumentMessage::StartWidgetTransaction);
 		}
 		graph_modification_utils::set_fill_for_selected_layers(fill_choice, document, responses);
 	} else if let FillChoice::Solid(color) = fill_choice {
@@ -542,8 +541,8 @@ pub fn apply_stroke_color_pick(drawing: &mut DrawingToolState, color: Option<Col
 	drawing.stroke.enabled = Some(true);
 	drawing.stroke.tracks_working_color = false;
 	if has_paintable_selection(document) {
-		if document.network_interface.transaction_status() == TransactionStatus::Finished {
-			responses.add(DocumentMessage::StartTransaction);
+		if !document.network_interface.has_widget_step() {
+			responses.add(DocumentMessage::StartWidgetTransaction);
 		}
 		graph_modification_utils::set_stroke_color_for_selected_layers(color, drawing.effective_line_weight(), document, responses);
 	} else if let Some(color) = color {

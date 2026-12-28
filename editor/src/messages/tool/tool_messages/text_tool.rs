@@ -495,6 +495,7 @@ impl ToolTransition for TextTool {
 			selection_changed: Some(TextToolMessage::SelectionChanged.into()),
 			graph_changed: None,
 			tool_abort: Some(TextToolMessage::Abort.into()),
+			tool_finish_drag: Some(TextToolMessage::DragStop.into()),
 			switched_to_another_tool: Some(TextToolMessage::SwitchedToAnotherTool.into()),
 			working_color_changed: Some(TextToolMessage::WorkingColorChanged.into()),
 			overlay_provider: Some(|context| TextToolMessage::Overlays { context }.into()),

@@ -9,6 +9,8 @@ pub enum EventMessage {
 	InputChanged,
 	CanvasTransformed,
 	ToolAbort,
+	/// Something else begins a step of history partway through a drag or transform, which finishes where it is, for what it did to be a step before that one.
+	ToolFinishDrag,
 	SelectionChanged,
 	/// The document graph's nodes or wires changed, so state derived from the selection's chains may be stale
 	GraphChanged,

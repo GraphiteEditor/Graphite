@@ -99,6 +99,9 @@ pub struct NodeNetworkInterface {
 	pub resolved_types: ResolvedDocumentNodeTypes,
 	#[serde(skip)]
 	transaction_status: TransactionStatus,
+	/// Whether the transaction last started is of a change made in the interface around the canvas.
+	#[serde(skip)]
+	transaction_is_of_widget: bool,
 	/// What the writes since the last drain changed, in write order except that writing a value again keeps its first place, appended by `store.rs` alone.
 	///
 	/// Emitting here rather than in the mutators makes it impossible to write without saying what was
@@ -147,6 +150,7 @@ impl Clone for NodeNetworkInterface {
 			point_hits: Default::default(),
 			resolved_types: Default::default(),
 			transaction_status: TransactionStatus::Finished,
+			transaction_is_of_widget: false,
 			deltas: store::DeltaLog::default(),
 			transaction_edited_nodes: HashSet::new(),
 			transaction_edited_nodes_scanned: 0,

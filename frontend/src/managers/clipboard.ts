@@ -13,11 +13,10 @@ export function createClipboardManager(subscriptions: SubscriptionsRouter, edito
 	editorWrapper = editor;
 
 	subscriptions.subscribeFrontendMessage("TriggerSelectionRead", async (data) => {
-		const content = readAtCaret(data.cut);
-		// A text field with nothing selected has nothing to copy, rather than leaving the shortcut to act on the selected layers
-		if (content === undefined && targetIsTextField(window.document.activeElement || undefined)) return;
-
-		editor.readSelection(content, data.cut);
+		// A text field with nothing selected has nothing to copy, rather than leaving the shortcut to act on the selected layers.
+		// The editor waits for this answer, so it's always given one.
+		const withNoneSelected = targetIsTextField(window.document.activeElement || undefined) ? "" : undefined;
+		editor.readSelection(readAtCaret(data.cut) || withNoneSelected, data.cut);
 	});
 
 	subscriptions.subscribeFrontendMessage("TriggerSelectionWrite", async (data) => {

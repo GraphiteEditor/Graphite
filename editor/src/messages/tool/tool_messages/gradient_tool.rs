@@ -150,15 +150,12 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Grad
 				),
 			},
 			ToolMessage::Gradient(GradientToolMessage::StartTransactionForColorStop) => {
-				if self.data.color_picker_transaction_open {
-					responses.add(DocumentMessage::EndTransaction);
-				}
-				responses.add(DocumentMessage::StartTransaction);
+				responses.add(DocumentMessage::StartWidgetTransaction);
 				self.data.color_picker_transaction_open = true;
 			}
 			ToolMessage::Gradient(GradientToolMessage::CommitTransactionForColorStop) => {
 				if self.data.color_picker_transaction_open {
-					responses.add(DocumentMessage::EndTransaction);
+					responses.add(DocumentMessage::EndWidgetTransaction);
 					self.data.color_picker_transaction_open = false;
 				}
 			}
@@ -179,7 +176,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Grad
 			}
 			ToolMessage::Gradient(GradientToolMessage::CloseStopColorPicker) => {
 				if self.data.color_picker_transaction_open {
-					responses.add(DocumentMessage::EndTransaction);
+					responses.add(DocumentMessage::EndWidgetTransaction);
 					self.data.color_picker_transaction_open = false;
 				}
 				self.data.color_picker_editing_color_stop = None;
@@ -949,6 +946,7 @@ impl ToolTransition for GradientTool {
 	fn event_to_message_map(&self) -> EventToMessageMap {
 		EventToMessageMap {
 			tool_abort: Some(GradientToolMessage::Abort.into()),
+			tool_finish_drag: Some(GradientToolMessage::PointerUp.into()),
 			switched_to_another_tool: Some(GradientToolMessage::SwitchedToAnotherTool.into()),
 			selection_changed: Some(GradientToolMessage::SelectionChanged.into()),
 			working_color_changed: Some(GradientToolMessage::WorkingColorChanged.into()),
@@ -1200,7 +1198,7 @@ impl Fsm for GradientToolFsmState {
 			(GradientToolFsmState::Ready { .. }, GradientToolMessage::SelectionChanged) => {
 				if tool_data.color_picker_editing_color_stop.is_some() {
 					if tool_data.color_picker_transaction_open {
-						responses.add(DocumentMessage::EndTransaction);
+						responses.add(DocumentMessage::EndWidgetTransaction);
 						tool_data.color_picker_transaction_open = false;
 					}
 					tool_data.color_picker_editing_color_stop = None;
@@ -1239,7 +1237,7 @@ impl Fsm for GradientToolFsmState {
 							{
 								// Dismiss any existing color picker first
 								if tool_data.color_picker_editing_color_stop.is_some() && tool_data.color_picker_transaction_open {
-									responses.add(DocumentMessage::EndTransaction);
+									responses.add(DocumentMessage::EndWidgetTransaction);
 									tool_data.color_picker_transaction_open = false;
 								}
 
@@ -1913,7 +1911,7 @@ fn snap_press(snap_session: &mut SnapSession, view: SnapView) -> (DVec2, Option<
 fn dismiss_color_stop_color_picker(tool_data: &mut GradientToolData, responses: &mut VecDeque<Message>) {
 	if tool_data.color_picker_editing_color_stop.is_some() {
 		if tool_data.color_picker_transaction_open {
-			responses.add(DocumentMessage::EndTransaction);
+			responses.add(DocumentMessage::EndWidgetTransaction);
 			tool_data.color_picker_transaction_open = false;
 		}
 		tool_data.color_picker_editing_color_stop = None;

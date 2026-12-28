@@ -167,6 +167,16 @@ impl NodeNetworkInterface {
 		self.transaction_status
 	}
 
+	/// Whether a step of history is under way for a change made in the interface around the canvas, which takes in the other changes made there meanwhile.
+	pub fn has_widget_step(&self) -> bool {
+		self.transaction_status != TransactionStatus::Finished && self.transaction_is_of_widget
+	}
+
+	/// Whether a step of history is under way that a gesture is to finish.
+	pub fn has_gesture_step(&self) -> bool {
+		self.transaction_status != TransactionStatus::Finished && !self.transaction_is_of_widget
+	}
+
 	/// The document network nodes the open transaction has written to, as of the last [`Self::update_transaction_edited_nodes`].
 	pub fn transaction_edited_nodes(&self) -> &HashSet<NodeId> {
 		&self.transaction_edited_nodes

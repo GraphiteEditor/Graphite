@@ -52,6 +52,12 @@ impl PendingCopy {
 	}
 }
 
+/// Asks the frontend which text is selected, which a cut or copy takes over anything in the document.
+fn ask_for_selected_text(cut: bool, responses: &mut VecDeque<Message>) {
+	responses.add(FrontendMessage::TriggerSelectionRead { cut });
+	responses.add(DeferMessage::HoldInputForSelection);
+}
+
 #[message_handler_data]
 impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for ClipboardMessageHandler {
 	fn process_message(&mut self, message: ClipboardMessage, responses: &mut std::collections::VecDeque<Message>, context: ClipboardMessageContext) {
@@ -62,17 +68,20 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 		} = context;
 
 		match message {
-			ClipboardMessage::Cut => responses.add(FrontendMessage::TriggerSelectionRead { cut: true }),
-			ClipboardMessage::Copy => responses.add(FrontendMessage::TriggerSelectionRead { cut: false }),
+			ClipboardMessage::Cut => ask_for_selected_text(true, responses),
+			ClipboardMessage::Copy => ask_for_selected_text(false, responses),
 			ClipboardMessage::Paste => responses.add(FrontendMessage::TriggerClipboardRead { text_only: false }),
 			ClipboardMessage::PasteText => responses.add(FrontendMessage::TriggerClipboardRead { text_only: true }),
 			ClipboardMessage::ReadSelection { content, cut } => {
+				responses.add(DeferMessage::SelectionRead);
 				let path_tool_in_viewport = current_tool == &ToolType::Path && portfolio.active_document().is_some_and(|document| !document.graph_view_overlay_open());
 
 				if let Some(text) = content {
-					responses.add(ClipboardMessage::Write {
-						content: TransferData::Text(text).into(),
-					});
+					if !text.is_empty() {
+						responses.add(ClipboardMessage::Write {
+							content: TransferData::Text(text).into(),
+						});
+					}
 				}
 				// The Path tool copies the points it's editing in the viewport
 				else if path_tool_in_viewport {

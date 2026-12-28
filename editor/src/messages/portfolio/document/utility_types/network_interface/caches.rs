@@ -3,8 +3,9 @@ use super::*;
 // Public mutable getters for data that involves transient network metadata
 // Mutable methods never recalculate the transient metadata, they only unload it. Loading metadata should only be done by the getter.
 impl NodeNetworkInterface {
-	pub fn start_transaction(&mut self) {
+	pub fn start_transaction(&mut self, by_widget: bool) {
 		self.transaction_status = TransactionStatus::Started;
+		self.transaction_is_of_widget = by_widget;
 		self.clear_transaction_edited_nodes();
 		self.transaction_edited_nodes_scanned = self.deltas.seal();
 	}

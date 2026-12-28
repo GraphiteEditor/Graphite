@@ -626,6 +626,13 @@ impl ToolTransition for PathTool {
 	fn event_to_message_map(&self) -> EventToMessageMap {
 		EventToMessageMap {
 			tool_abort: Some(PathToolMessage::Abort.into()),
+			tool_finish_drag: Some(
+				PathToolMessage::DragStop {
+					extend_selection: Key::Shift,
+					shrink_selection: Key::Alt,
+				}
+				.into(),
+			),
 			selection_changed: Some(PathToolMessage::SelectionChanged.into()),
 			overlay_provider: Some(|context| PathToolMessage::Overlays { context }.into()),
 			..Default::default()
@@ -2628,6 +2635,7 @@ impl Fsm for PathToolFsmState {
 
 				PathToolFsmState::Ready
 			}
+			(PathToolFsmState::Ready, PathToolMessage::DragStop { .. }) => PathToolFsmState::Ready,
 			(_, PathToolMessage::DragStop { extend_selection, .. }) => {
 				tool_data.ghost_outline.clear();
 				let extend_selection = input.keyboard.get(extend_selection as usize);
@@ -3327,8 +3335,14 @@ impl Fsm for PathToolFsmState {
 				PathToolFsmState::Ready
 			}
 			(_, PathToolMessage::NudgeSelectedPoints { delta_x, delta_y }) => {
+				let mut positions = selected_positions_in_document(shape_editor, document).peekable();
+				if positions.peek().is_none() {
+					return PathToolFsmState::Ready;
+				}
+
 				// The move is given turned with the canvas tilt, like the nudge itself
-				let translation = nudge_translation(document, DVec2::new(delta_x, delta_y), selected_positions_in_document(shape_editor, document));
+				let translation = nudge_translation(document, DVec2::new(delta_x, delta_y), positions);
+				responses.add(DocumentMessage::AddTransaction);
 				let delta = DVec2::from_angle(document.document_ptz.tilt()).rotate(translation);
 
 				// Like a drag without Alt, a nudged handle turns its smooth partner without making it the same length

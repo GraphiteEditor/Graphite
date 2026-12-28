@@ -229,6 +229,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 			// Messages
 			PortfolioMessage::Init => {
+				// A frontend restarted after a crash doesn't know that the one before was asked for its selected text
+				responses.add(DeferMessage::SelectionRead);
+
 				// Tell frontend to load persistent preferences
 				responses.add(FrontendMessage::TriggerLoadPreferences);
 
@@ -800,6 +803,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(DocumentMessage::PTZUpdate);
 
 				if self.active_document().is_some() {
+					responses.add(DocumentMessage::EndWidgetTransaction);
 					responses.add(EventMessage::ToolAbort);
 					responses.add(NavigationMessage::CanvasPan { delta: (0., 0.).into() });
 				}
@@ -1299,6 +1303,19 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 
 				let mut reveal = None;
+
+				// What's under way in the document we are leaving can only end there: a gesture is canceled, and an option still being changed is kept as it is
+				if self.active_document_id != Some(document_id)
+					&& let Some(document) = self.active_document()
+					&& (document.network_interface.has_widget_step() || (document.network_interface.has_gesture_step() && !document.is_graph_overlay_open()))
+				{
+					if document.network_interface.has_gesture_step() {
+						responses.add(EventMessage::ToolAbort);
+					}
+					responses.add(DocumentMessage::FinishOpenTransaction);
+					responses.add(PortfolioMessage::SelectDocument { document_id });
+					return;
+				}
 
 				// The document we are leaving won't get the pointer up that ends a wire drag in its graph, so abort the drag there before switching
 				if self.active_document_id != Some(document_id)

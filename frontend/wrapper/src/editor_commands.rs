@@ -147,7 +147,7 @@ mod editor_commands {
 		}
 		// Close out a transaction that the widget's `on_commit` opened (if any), so a single click on widgets like the
 		// NumberInput's increment buttons collapses into one history step instead of leaving the transaction in `Modified`
-		messages.push(DocumentMessage::EndTransaction.into());
+		messages.push(DocumentMessage::EndWidgetTransaction.into());
 		Message::Batched { messages: messages.into() }
 	}
 
@@ -199,12 +199,12 @@ mod editor_commands {
 
 	/// Opens a transaction for a gesture made of several edits, like painting across the Layers panel's eye and lock buttons, which `end_transaction` closes as one history step
 	fn start_transaction() -> Message {
-		DocumentMessage::StartTransaction.into()
+		DocumentMessage::StartWidgetTransaction.into()
 	}
 
 	/// Closes out the current transaction (drag-end / text-commit end), so emits during a slider drag collapse into one history step instead of N
 	fn end_transaction() -> Message {
-		DocumentMessage::EndTransaction.into()
+		DocumentMessage::EndWidgetTransaction.into()
 	}
 
 	fn load_preferences(preferences: Option<String>) -> Message {

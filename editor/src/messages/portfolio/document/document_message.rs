@@ -302,8 +302,17 @@ pub enum DocumentMessage {
 		node_id: NodeId,
 	},
 	ShowSelectionInGraph,
+	/// Begins and commits the step of history of a command, whose edits follow.
 	AddTransaction,
+	/// Begins the step of history of a gesture, or of a command that ends it itself. A gesture that has one under way finishes it first.
 	StartTransaction,
+	/// Begins the step of history of a change made in the interface around the canvas, like a drag across a number input.
+	/// It has nothing to finish, so whatever begins a step next can end it.
+	StartWidgetTransaction,
+	/// Ends the step under way only if it's one that a [`Self::StartWidgetTransaction`] began.
+	EndWidgetTransaction,
+	/// Has whatever has a step of history under way finish it where it is.
+	FinishOpenTransaction,
 	EndTransaction,
 	CommitTransaction,
 	/// Stores changes to the document's own attributes, as one step in the history named `action`.
@@ -313,8 +322,9 @@ pub enum DocumentMessage {
 	},
 	CancelTransaction,
 	AbortTransaction,
-	RepeatedAbortTransaction {
-		undo_count: usize,
+	/// Takes back the step under way along with any made since `steps_made` was the count of them.
+	AbortStepsSince {
+		steps_made: usize,
 	},
 	ToggleLayerExpansion {
 		tree_path: Vec<NodeId>,

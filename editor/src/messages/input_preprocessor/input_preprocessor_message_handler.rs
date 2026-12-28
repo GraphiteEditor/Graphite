@@ -121,6 +121,7 @@ impl<'a> MessageHandler<InputPreprocessorMessage, InputPreprocessorMessageContex
 				}
 
 				self.keyboard.unset(key as usize);
+				self.key_repeat = false;
 				if !key_repeat {
 					responses.add(InputMapperMessage::KeyUpNoRepeat(key));
 				}

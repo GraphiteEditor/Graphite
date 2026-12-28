@@ -47,12 +47,13 @@ pub(super) struct State {
 	pub(super) mark_hovered: bool,
 	pub(super) cumulative_drag_delta: f64,
 	pub(super) transaction_in_progress: bool,
+	pub(super) leaves_transaction_open: bool,
 	pub(super) ignored_first_movement: bool,
 }
 
 impl Unmount for State {
 	fn unmount(self, _: &Ui, cx: &mut Cx, _: Id) {
-		if self.transaction_in_progress {
+		if self.transaction_in_progress && !self.leaves_transaction_open {
 			cx.send(EditorCommand::EndTransaction {});
 		}
 	}

@@ -39,6 +39,8 @@ pub struct TransformLayerMessageContext<'a> {
 	pub snap_session: &'a mut SnapSession,
 	pub pivot_gizmo: &'a mut PivotGizmo,
 	pub viewport: &'a ViewportMessageHandler,
+	/// Whether a change to the document is being rendered.
+	pub awaits_change: bool,
 }
 
 #[derive(Debug, Clone, Default, ExtractField)]
@@ -100,8 +102,8 @@ pub struct TransformLayerMessageHandler {
 	grab_target: DocumentPosition,
 	ptz: PTZ,
 	initial_transform: DAffine2,
-	/// How many transforms the chain has, each a step of history that canceling them takes back.
-	operation_count: usize,
+	/// How many steps of history had been made before the first of a chain of transforms, which canceling them goes back to.
+	steps_before: Option<usize>,
 	/// The pivot as it was before the first of a chain of transforms, which canceling them goes back to.
 	pivot_before: Option<pivot::Pivot>,
 	was_grabbing: bool,
@@ -129,6 +131,7 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 			snap_session,
 			pivot_gizmo,
 			viewport,
+			awaits_change,
 		} = context;
 		let view = SnapView::new(document, document_id, input);
 
@@ -321,6 +324,9 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 				let held = selected.held();
 				selected.original_transforms.clear();
 				self.typing.clear();
+				if !final_transform {
+					self.steps_before.get_or_insert(document.steps_before_transaction);
+				}
 
 				if using_pen_tool {
 					selected.pen_handle = None;
@@ -431,6 +437,15 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 			TransformLayerMessage::BeginGRS { .. } if selected_layers.is_empty() && !using_pen_tool => {}
 			// A key that's held counts as one press
 			TransformLayerMessage::BeginGRS { .. } if !using_pen_tool && input.key_repeat => {}
+			// What it's about and snaps by is measured once the last change has rendered
+			TransformLayerMessage::BeginGRS { .. } if !using_pen_tool && awaits_change => {
+				responses.add(DeferMessage::AfterGraphRunHoldingInput { messages: vec![message.into()] });
+			}
+			// A drag under way is finished before anything is measured
+			TransformLayerMessage::BeginGRS { .. } if !using_pen_tool && self.transform_operation == TransformOperation::None && document.network_interface.has_gesture_step() => {
+				responses.add(DocumentMessage::FinishOpenTransaction);
+				responses.add(DeferMessage::AfterGraphRunHoldingInput { messages: vec![message.into()] });
+			}
 			TransformLayerMessage::BeginGRS { operation: transform_type } => {
 				let selected_points: Vec<&ManipulatorPointId> = shape_editor.selected_points().collect();
 
@@ -504,7 +519,6 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 				}
 
 				self.state.is_transforming_in_local_space = false;
-				self.operation_count += 1;
 
 				let chain_operation = self.transform_operation != TransformOperation::None;
 				if chain_operation {
@@ -528,8 +542,8 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 				responses.add(if using_pen_tool {
 					PenToolMessage::Abort.into()
 				} else {
-					let undo_count = self.operation_count;
-					Message::from(DocumentMessage::RepeatedAbortTransaction { undo_count })
+					let steps_made = self.steps_before.unwrap_or(document.steps_before_transaction);
+					Message::from(DocumentMessage::AbortStepsSince { steps_made })
 				});
 				responses.add(ToolMessage::UpdateHints);
 
@@ -972,14 +986,17 @@ fn break_handles_no_longer_smooth(selected_layers: &[LayerNodeIdentifier], docum
 
 #[cfg(test)]
 mod test_transform_layer {
+	use crate::messages::input_mapper::utility_types::pointer::EditorPointerState;
 	use crate::messages::portfolio::document::graph_operation::transform_utils;
 	use crate::messages::portfolio::document::graph_operation::utility_types::ModifyInputsContext;
 	use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 	use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
 	use crate::messages::portfolio::document::utility_types::transformation::TransformOperation;
 	use crate::messages::prelude::Message;
+	use crate::messages::tool::common_functionality::graph_modification_utils;
 	use crate::messages::tool::common_functionality::layer_origin::own_axes;
 	use crate::messages::tool::common_functionality::pivot::PivotGizmoType;
+	use crate::messages::tool::tool_messages::path_tool::PathToolMessage;
 	use crate::messages::tool::tool_messages::select_tool::SelectOptionsUpdate;
 	use crate::messages::tool::transform_layer::transform_layer_message_handler::{TransformLayerMessageHandler, VectorModificationType};
 	use crate::test_utils::test_prelude::*;
@@ -1962,6 +1979,9 @@ mod test_transform_layer {
 		editor.new_document().await;
 		let layer = draw_rectangle(&mut editor, moved(DVec2::ZERO)[0], moved(DVec2::ZERO)[1]).await;
 		editor.select_tool(tool).await;
+		if tool == ToolType::Path {
+			editor.handle_message(PathToolMessage::SelectAll).await;
+		}
 
 		begin_at(&mut editor, TransformLayerMessage::BeginGrab, DVec2::new(150., 140.)).await;
 		move_pointer(&mut editor, DVec2::new(190., 140.), ModifierKeys::empty()).await;
@@ -1988,6 +2008,87 @@ mod test_transform_layer {
 
 		editor.handle_message(DocumentMessage::Undo).await;
 		assert_bounds(&editor, layer, moved(DVec2::ZERO));
+	}
+
+	#[tokio::test]
+	async fn a_command_during_a_grab_finishes_it_as_a_step_before_its_own() {
+		for tool in [ToolType::Select, ToolType::Shape, ToolType::Path] {
+			let (mut editor, layer) = grab_rectangle(tool).await;
+
+			editor.press(Key::ArrowRight, ModifierKeys::empty()).await;
+			assert!(!transform_layer_handler(&editor).is_transforming());
+
+			// The pointer doesn't take it along anymore, and there's nothing left to cancel
+			move_pointer(&mut editor, DVec2::new(250., 140.), ModifierKeys::empty()).await;
+			editor.press(Key::Escape, ModifierKeys::empty()).await;
+			assert_bounds(&editor, layer, moved(DVec2::new(41., 0.)));
+
+			for by in [40., 0.] {
+				editor.handle_message(DocumentMessage::Undo).await;
+				assert_bounds(&editor, layer, moved(DVec2::new(by, 0.)));
+			}
+		}
+	}
+
+	#[tokio::test]
+	async fn canceling_a_chain_takes_back_just_its_own_steps_though_one_of_them_changed_nothing() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_rectangle(&mut editor, moved(DVec2::ZERO)[0], moved(DVec2::ZERO)[1]).await;
+		editor.select_tool(ToolType::Select).await;
+		editor.press(Key::ArrowRight, ModifierKeys::empty()).await;
+		let nudged = moved(DVec2::X);
+		assert_bounds(&editor, layer, nudged);
+
+		// Any one of them may be what's left as it began
+		for unmoved in 0..3 {
+			let grip = DVec2::new(180., 160.);
+			for (index, begin) in [TransformLayerMessage::BeginGrab, TransformLayerMessage::BeginRotate, TransformLayerMessage::BeginScale]
+				.into_iter()
+				.enumerate()
+			{
+				begin_at(&mut editor, begin, grip).await;
+				if index != unmoved {
+					move_pointer(&mut editor, grip + DVec2::new(11., 37.), ModifierKeys::empty()).await;
+				}
+			}
+			editor.press(Key::Escape, ModifierKeys::empty()).await;
+			assert_bounds(&editor, layer, nudged);
+		}
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_bounds(&editor, layer, moved(DVec2::ZERO));
+	}
+
+	#[tokio::test]
+	async fn what_a_widget_or_picker_does_during_a_grab_leaves_escape_able_to_cancel_it() {
+		use crate::messages::color_picker::ColorPickerMessage;
+		use graphene_std::vector::style::FillChoice;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_rectangle(&mut editor, moved(DVec2::ZERO)[0], moved(DVec2::ZERO)[1]).await;
+		editor.select_tool(ToolType::Select).await;
+
+		// A color is picked, and the picker is still open as the grab begins
+		let options = SelectOptionsUpdate::FillColor(FillChoice::Solid(Color::RED));
+		editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
+		begin_at(&mut editor, TransformLayerMessage::BeginGrab, DVec2::new(150., 140.)).await;
+		move_pointer(&mut editor, DVec2::new(170., 140.), ModifierKeys::empty()).await;
+		editor.handle_message(ColorPickerMessage::Close).await;
+
+		// As any widget does once it's clicked
+		editor.handle_message(DocumentMessage::EndWidgetTransaction).await;
+		move_pointer(&mut editor, DVec2::new(190., 140.), ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, moved(DVec2::new(40., 0.)));
+
+		editor.press(Key::Escape, ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, moved(DVec2::ZERO));
+		let fill = |editor: &EditorTestUtils| graph_modification_utils::get_fill_color(layer, &editor.active_document().network_interface);
+		assert_eq!(fill(&editor), Some(Color::RED));
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_ne!(fill(&editor), Some(Color::RED));
 	}
 
 	#[tokio::test]
@@ -2050,6 +2151,35 @@ mod test_transform_layer {
 		}
 	}
 
+	#[tokio::test]
+	async fn a_scale_chained_to_a_grab_that_has_yet_to_render_goes_about_where_that_put_the_layer() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_rectangle(&mut editor, moved(DVec2::ZERO)[0], moved(DVec2::ZERO)[1]).await;
+		editor.active_document_mut().snapping_state.snapping_enabled = false;
+		editor.select_tool(ToolType::Select).await;
+		begin_at(&mut editor, TransformLayerMessage::BeginGrab, DVec2::new(150., 140.)).await;
+
+		// Nothing from here on waits for a render
+		editor.dispatch(InputPreprocessorMessage::PointerMove {
+			editor_mouse_state: EditorPointerState {
+				editor_position: DVec2::new(190., 140.),
+				..Default::default()
+			},
+			modifier_keys: ModifierKeys::empty(),
+			earlier: Vec::new(),
+		});
+		editor.dispatch(TransformLayerMessage::BeginScale);
+		editor.dispatch(TransformLayerMessage::TypeDigit { digit: 2 });
+		editor.handle_message(TransformLayerMessage::ApplyTransformOperation { final_transform: true }).await;
+		assert_bounds(&editor, layer, [DVec2::new(90., 60.), DVec2::new(290., 220.)]);
+
+		for expected in [moved(DVec2::new(40., 0.)), moved(DVec2::ZERO)] {
+			editor.handle_message(DocumentMessage::Undo).await;
+			assert_bounds(&editor, layer, expected);
+		}
+	}
+
 	#[test]
 	fn a_layer_flat_up_to_rounding_has_no_axes_of_its_own() {
 		// Squashed in a view turned by 10 degrees
@@ -2105,5 +2235,63 @@ mod test_transform_layer {
 
 		editor.press(Key::Escape, ModifierKeys::empty()).await;
 		assert!(middle(&editor).distance(anchors[1]) < 1e-6, "{}", middle(&editor));
+	}
+
+	#[tokio::test]
+	async fn a_transform_begun_during_a_drag_finishes_that_first() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_rectangle(&mut editor, moved(DVec2::ZERO)[0], moved(DVec2::ZERO)[1]).await;
+		editor.select_tool(ToolType::Select).await;
+
+		editor.left_mousedown(120., 120., ModifierKeys::empty()).await;
+		editor.move_mouse(160., 120., ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.press(Key::KeyG, ModifierKeys::empty()).await;
+		editor.move_mouse(160., 150., ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(160., 150., ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, moved(DVec2::new(40., 30.)));
+
+		// The release of the button leaves the grab to be canceled by itself
+		editor.press(Key::Escape, ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, moved(DVec2::new(40., 0.)));
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_bounds(&editor, layer, moved(DVec2::ZERO));
+	}
+
+	#[tokio::test]
+	async fn a_grab_ends_with_what_aborts_a_tool_and_as_its_document_is_left() {
+		use crate::messages::portfolio::document::overlays::utility_types::OverlaysType;
+
+		let (visible, overlays_type) = (false, Some(OverlaysType::Pivot));
+		for aborts in [DocumentMessage::SetOverlaysVisibility { visible, overlays_type }, DocumentMessage::GraphViewOverlay { open: true }] {
+			let (mut editor, layer) = grab_rectangle(ToolType::Select).await;
+			editor.handle_message(aborts).await;
+			assert!(!transform_layer_handler(&editor).is_transforming());
+			assert_bounds(&editor, layer, moved(DVec2::ZERO));
+		}
+
+		let (mut editor, layer) = grab_rectangle(ToolType::Select).await;
+		let document_id = editor.portfolio_message_handler().active_document_id().unwrap();
+		editor.new_document().await;
+		assert!(!transform_layer_handler(&editor).is_transforming());
+		editor.handle_message(PortfolioMessage::SelectDocument { document_id }).await;
+		assert!(!editor.active_document().network_interface.has_gesture_step());
+		assert_bounds(&editor, layer, moved(DVec2::ZERO));
+	}
+
+	#[tokio::test]
+	async fn a_grab_begun_while_a_line_is_drawn_can_be_canceled() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.select_tool(ToolType::Line).await;
+		editor.left_mousedown(100., 100., ModifierKeys::empty()).await;
+		editor.move_mouse(200., 160., ModifierKeys::empty(), MouseKeys::LEFT).await;
+		let layer = editor.get_selected_layer().await.unwrap();
+
+		editor.handle_message(TransformLayerMessage::BeginGrab).await;
+		assert!(editor.active_document().network_interface.has_gesture_step());
+		editor.move_mouse(240., 190., ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.press(Key::Escape, ModifierKeys::empty()).await;
+		assert_bounds(&editor, layer, [DVec2::new(100., 100.), DVec2::new(200., 160.)]);
 	}
 }
