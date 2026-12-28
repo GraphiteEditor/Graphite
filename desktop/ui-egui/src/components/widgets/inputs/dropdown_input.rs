@@ -5,6 +5,7 @@ use crate::components::layout::flex::FlexItem;
 use crate::components::layout::floating_menu;
 use crate::components::widgets::labels::{icon_label, text_label};
 use crate::components::widgets::widget_span;
+use crate::managers::file_drop;
 use crate::stores::menu_search::MenuSearchReply;
 use crate::stores::tooltip::TooltipContent;
 use crate::theme::{self, *};
@@ -210,13 +211,13 @@ pub(crate) enum DropdownInputEvent {
 	Preview(u32),
 	Revert(u32),
 	Commit(u32),
-	FileDrop { name: String, data: Vec<u8> },
 	Search(MenuSearch),
 }
 
 pub(crate) struct DropdownInputOutput {
 	pub response: Response,
 	pub events: Vec<DropdownInputEvent>,
+	pub file_dragged_over: bool,
 }
 
 pub(crate) struct DropdownInput<'a> {
@@ -293,7 +294,10 @@ impl<'a> DropdownInput<'a> {
 
 		let response = response.on_hover_tooltip(|| TooltipContent::new(&props.tooltip_label, &props.tooltip_description, &props.tooltip_shortcut));
 
-		file_drop(ui, &mut events, rect, props, &style);
+		let file_dragged_over = props.takes_file_drop && !props.disabled && file_drop::files_over(ui, rect);
+		if file_dragged_over {
+			paint_file_drag_outline(ui, rect, &style);
+		}
 
 		if state.open && !state.was_open {
 			state.initial_selected_index = props.selected_index;
@@ -333,7 +337,7 @@ impl<'a> DropdownInput<'a> {
 		keep_state(ui, state_id, state);
 
 		response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, !props.disabled, label));
-		DropdownInputOutput { response, events }
+		DropdownInputOutput { response, events, file_dragged_over }
 	}
 }
 
@@ -371,37 +375,19 @@ fn revert_preview(events: &mut Vec<DropdownInputEvent>, state: &mut DropdownStat
 	state.previewed_index = None;
 }
 
-fn file_drop(ui: &Ui, events: &mut Vec<DropdownInputEvent>, rect: Rect, props: &Props, style: &DropdownInputStyle) {
-	if !props.takes_file_drop || props.disabled {
-		return;
-	}
-	let pointer_over = ui.input(|input| input.pointer.latest_pos()).is_some_and(|pointer| rect.contains(pointer));
-	if !pointer_over {
-		return;
-	}
+fn paint_file_drag_outline(ui: &Ui, rect: Rect, style: &DropdownInputStyle) {
+	let stroke = style.file_drop_outline;
+	let half = stroke.width / 2.;
+	let outline = rect.expand(style.file_drop_outline_reach - half);
 
-	if ui.input(|input| !input.raw.hovered_files.is_empty()) {
-		let stroke = style.file_drop_outline;
-		let half = stroke.width / 2.;
-		let outline = rect.expand(style.file_drop_outline_reach - half);
-		let mut points = Vec::new();
-		path::rounded_rectangle(&mut points, RoundedRect::new(outline, style.file_drop_outline_radius - half));
-		points.extend(points.first().copied());
+	let mut points = Vec::new();
+	path::rounded_rectangle(&mut points, RoundedRect::new(outline, style.file_drop_outline_radius - half));
+	points.extend(points.first().copied());
 
-		// Shown in full beside a dropdown at the edge of a row that cuts off what's too wide for it
-		let mut painter = ui.painter().clone();
-		painter.set_clip_rect(ui.clip_rect().expand2(vec2(style.file_drop_outline_reach, 0.)));
-		painter.add(Shape::dashed_line(&points, stroke, 3., 3.));
-	}
-
-	let dropped = ui.input(|input| input.raw.dropped_files.first().cloned());
-	if let Some(file) = dropped {
-		let name = file.path().file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
-		match file.bytes() {
-			Ok(data) => events.push(DropdownInputEvent::FileDrop { name, data }),
-			Err(error) => tracing::error!("Failed to read the file dropped on a dropdown: {error}"),
-		}
-	}
+	// Shown in full beside a dropdown at the edge of a row that cuts off what's too wide for it
+	let mut painter = ui.painter().clone();
+	painter.set_clip_rect(ui.clip_rect().expand2(vec2(style.file_drop_outline_reach, 0.)));
+	painter.add(Shape::dashed_line(&points, stroke, 3., 3.));
 }
 
 #[cfg(test)]

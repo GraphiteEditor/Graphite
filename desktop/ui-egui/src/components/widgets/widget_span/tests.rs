@@ -1,5 +1,6 @@
 use super::*;
 use crate::components::editor;
+use crate::managers::file_drop::IncomingDrag;
 use crate::stores::Stores;
 use crate::theme;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Role, Shape};
@@ -1296,4 +1297,22 @@ fn deleting_a_word_selected_in_the_same_frame_deletes_only_that() {
 	key(&mut harness, Key::Enter);
 	let expected = commit_and_update(&harness, 0, json!("1.25 "), true);
 	assert_eq!(harness.state().commands, [expected]);
+}
+
+fn drag_files_over_a_dropdown(dropdown: DropdownInput, has_files: bool) -> Option<DropTarget> {
+	let mut harness = row(vec![dropdown.tooltip_label("File").widget_instance()]);
+	let position = harness.get_by_role(Role::ComboBox).rect().center();
+	editor::frame(&harness.ctx, |frame| frame.incoming_drag = Some(IncomingDrag { position, has_files }));
+	harness.run();
+	editor::frame(&harness.ctx, |frame| frame.claimed_drop.clone())
+}
+
+#[test]
+fn only_an_enabled_dropdown_that_takes_files_claims_the_files_dragged_over_it() {
+	let dropdown = || DropdownInput::new(vec![vec![entry("a")]]);
+	let taking_files = || dropdown().on_file_drop(|_| Message::NoOp);
+	assert!(matches!(drag_files_over_a_dropdown(taking_files(), true), Some(DropTarget::Widget { layout_target: TARGET, .. })));
+	assert_eq!(drag_files_over_a_dropdown(taking_files(), false), None, "dragging something other than files");
+	assert_eq!(drag_files_over_a_dropdown(taking_files().disabled(true), true), None, "disabled");
+	assert_eq!(drag_files_over_a_dropdown(dropdown(), true), None, "taking no files");
 }

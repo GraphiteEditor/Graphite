@@ -18,11 +18,12 @@ pub(crate) use style::{button_style, row_style, style};
 use crate::components::editor::{self, Cx, Unmount, keep_mounted, mounted, take_state};
 use crate::components::window::panel;
 use crate::managers::drag_toggle::DragToggle;
+use crate::managers::file_drop::DropTarget;
 use crate::utility_functions::auto_scroll::AutoScroller;
 use bars::{Droppable, lay_out_bottom_bar, show_bottom_bar, show_control_bar};
 use chain_drag::{ChainDragState, ChainDrop};
 use click::LastClick;
-use drag::{DraggingData, InternalDragState, abort_drags, dragging_pointer_move};
+use drag::{DraggingData, InternalDragState, abort_drags, dragging_pointer_move, incoming_drag_move};
 use egui::emath::GuiRounding;
 use egui::{CursorIcon, Event, Id, Pos2, Rect, Ui, pos2};
 use graph_craft::document::NodeId;
@@ -162,7 +163,8 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 	if let Some((row, kind)) = state.pending_edit.take() {
 		start_editing(&mut state, &styles, id, list_area, row, kind);
 	}
-	let scrolled_by_auto_scroller = update_scroll(ui, id, &mut state, style, &input, list_area);
+	let previous_scroll_top = state.scroll_top;
+	update_scroll(ui, id, &mut state, style, &input, list_area);
 	if state.scroll_top.round_to_pixels(pixels_per_point) != shown_scroll_top {
 		state.hover_paused_by_scroll = true;
 	}
@@ -180,16 +182,24 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 			frame.drag_toggle_targets.extend(drag_toggle_targets);
 		});
 
-		process_events(&mut state, cx, &frame, &input);
-		if scrolled_by_auto_scroller && let Some(pointer) = state.last_drag_pointer {
+		// Scrolling puts other rows under a still pointer, which a release has to go by
+		if state.scroll_top != previous_scroll_top
+			&& let Some(pointer) = state.last_drag_pointer
+		{
 			dragging_pointer_move(&mut state, cx, &frame, pointer);
 		}
+		process_events(&mut state, cx, &frame, &input);
 		if !input.primary_down {
 			abort_drags(&mut state);
 			if !(state.middle_drag_toggling() && input.middle_down && input.focused) {
 				let engaged = state.drag_toggle.cancel();
 				drag_toggle_ended(cx, engaged);
 			}
+		}
+
+		let incoming_drag = editor::frame(ui.ctx(), |frame| frame.incoming_drag);
+		if let Some(action) = incoming_drag_move(&mut state, &frame, incoming_drag) {
+			editor::frame(ui.ctx(), |frame| frame.claimed_drop = Some(DropTarget::Ingest(action)));
 		}
 
 		let target = input.pointer.map_or(Target::Outside, |pointer| frame.target_at(pointer));
@@ -251,5 +261,179 @@ impl Unmount for LayersState {
 		if self.hovered_layer_sent.is_some() {
 			cx.send(EditorCommand::SetLayersPanelHoveredLayer { id: None });
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::managers::file_drop::IncomingDrag;
+	use crate::stores::Stores;
+	use crate::theme::{self, COLOR_E_NEARWHITE};
+	use egui::{Context, Shape, UiBuilder};
+	use graphite_editor::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
+	use graphite_editor::messages::portfolio::document::utility_types::nodes::{LayerPanelEntry, LayerStructureEntry};
+	use graphite_editor::messages::portfolio::ingest::utility_types::IngestAction;
+
+	const PANEL_BODY: Rect = Rect::from_min_max(pos2(0., 0.), pos2(300., 400.));
+
+	fn listing(id: u64, children: Vec<LayerStructureEntry>) -> LayerStructureEntry {
+		LayerStructureEntry {
+			layer_id: NodeId(id),
+			children_present: !children.is_empty(),
+			children,
+			descendant_selected: false,
+			selected: false,
+			visible: true,
+			unlocked: true,
+			chain_rows: 0,
+		}
+	}
+
+	fn entry(id: u64, children_allowed: bool) -> LayerPanelEntry {
+		LayerPanelEntry {
+			id: NodeId(id),
+			implementation_name: String::new(),
+			icon_name: String::new(),
+			chain_nodes: Vec::new(),
+			chain_expanded: false,
+			tool_target_description: None,
+			edit_in_progress: false,
+			tool_target_insertion: None,
+			alias: String::new(),
+			in_selected_network: true,
+			children_allowed,
+			visible: true,
+			unlocked: true,
+			selected: false,
+			descendant_of_selected: false,
+			clipped: false,
+			clippable: false,
+		}
+	}
+
+	struct Panel {
+		ctx: Context,
+		stores: Stores,
+	}
+
+	impl Panel {
+		/// Lists a folder at the top with one layer in it.
+		fn new() -> Self {
+			let ctx = Context::default();
+			ctx.set_fonts(theme::font_definitions());
+			theme::register(&ctx);
+
+			let mut stores = Stores::default();
+			stores.portfolio.layer_structure = vec![listing(1, vec![listing(2, Vec::new())])];
+			stores.portfolio.layer_cache = [entry(1, true), entry(2, false)].into_iter().map(|entry| (entry.id, entry)).collect();
+			Self { ctx, stores }
+		}
+
+		/// Gives where the drag would be dropped and whether the insertion marker is shown.
+		fn drag(&mut self, incoming_drag: Option<IncomingDrag>) -> (Option<DropTarget>, bool) {
+			let mut commands = Vec::new();
+			editor::frame(&self.ctx, |frame| frame.incoming_drag = incoming_drag);
+			let mut output = self.ctx.run_ui(egui::RawInput::default(), |ui| {
+				let mut cx = Cx {
+					stores: &mut self.stores,
+					commands: &mut commands,
+				};
+				show(&mut ui.new_child(UiBuilder::new().max_rect(PANEL_BODY)), &mut cx, Id::unique("layers"));
+			});
+			output.textures_delta.clear();
+
+			let is_marker = |shape: &Shape| matches!(shape, Shape::Rect(rect) if rect.fill == COLOR_E_NEARWHITE && rect.rect.height() == 5.);
+			let marker_shown = output.shapes.iter().any(|clipped| is_marker(&clipped.shape));
+			(editor::frame(&self.ctx, |frame| frame.claimed_drop.clone()), marker_shown)
+		}
+
+		fn drag_files(&mut self, x: f32, y: f32) -> (Option<DropTarget>, bool) {
+			self.drag(Some(IncomingDrag {
+				position: pos2(x, y),
+				has_files: true,
+			}))
+		}
+	}
+
+	fn into_folder(insert_index: u32) -> Option<DropTarget> {
+		let parent = LayerNodeIdentifier::new_unchecked(NodeId(1));
+		Some(DropTarget::Ingest(IngestAction::DropOnLayers { parent, insert_index }))
+	}
+
+	#[test]
+	fn files_dragged_over_the_list_are_inserted_where_the_marker_shows() {
+		let mut panel = Panel::new();
+		assert_eq!(panel.drag_files(100., 20.), (into_folder(0), false), "the middle of the folder, which is outlined instead");
+		assert_eq!(panel.drag_files(100., 42.), (into_folder(0), true), "above the layer in the folder");
+		assert_eq!(panel.drag_files(100., 65.), (into_folder(1), true), "below the layer in the folder");
+		assert_eq!(panel.drag_files(100., 300.), (Some(DropTarget::Ingest(IngestAction::Paste)), true), "below every layer");
+	}
+
+	#[test]
+	fn the_marker_goes_away_once_the_files_leave_the_list_or_are_dropped() {
+		let mut panel = Panel::new();
+		assert!(panel.drag_files(100., 42.).1);
+		assert_eq!(panel.drag_files(500., 42.), (None, false), "left");
+		assert!(panel.drag_files(100., 42.).1);
+		assert_eq!(panel.drag(None), (None, false), "dropped");
+	}
+
+	#[test]
+	fn the_marker_goes_away_beside_the_list_where_files_cant_be_dropped() {
+		let mut panel = Panel::new();
+		assert!(panel.drag_files(100., 42.).1);
+		assert_eq!(panel.drag_files(100., 1.), (None, false), "the padding above the list");
+	}
+
+	#[test]
+	fn files_held_near_the_bottom_of_a_list_too_short_to_scroll_stop_asking_for_repaints() {
+		let mut panel = Panel::new();
+		for _ in 0..60 {
+			panel.drag_files(100., 390.);
+		}
+		assert!(!panel.ctx.has_requested_repaint());
+		assert!(panel.drag_files(100., 390.).1, "still about to be dropped there");
+	}
+
+	#[test]
+	fn dragged_text_is_not_taken_by_the_list() {
+		let text = IncomingDrag {
+			position: pos2(100., 42.),
+			has_files: false,
+		};
+		assert_eq!(Panel::new().drag(Some(text)), (None, false));
+	}
+
+	#[test]
+	fn files_dragged_over_the_list_leave_the_panels_own_drag_alone() {
+		let mut panel = Panel::new();
+		panel.drag(None);
+
+		let press = |position, pressed| egui::Event::PointerButton {
+			pos: position,
+			button: egui::PointerButton::Primary,
+			pressed,
+			modifiers: egui::Modifiers::NONE,
+		};
+		let from = pos2(100., 65.);
+		let mut commands = Vec::new();
+		let events = vec![egui::Event::PointerMoved(from), press(from, true), egui::Event::PointerMoved(pos2(100., 42.))];
+		editor::frame(&panel.ctx, |frame| {
+			frame.incoming_drag = Some(IncomingDrag {
+				position: pos2(100., 300.),
+				has_files: true,
+			})
+		});
+		let input = egui::RawInput { events, ..Default::default() };
+		let mut output = panel.ctx.run_ui(input, |ui| {
+			let mut cx = Cx {
+				stores: &mut panel.stores,
+				commands: &mut commands,
+			};
+			show(&mut ui.new_child(UiBuilder::new().max_rect(PANEL_BODY)), &mut cx, Id::unique("layers"));
+		});
+		output.textures_delta.clear();
+		assert!(editor::frame(&panel.ctx, |frame| frame.abortable_drag && frame.claimed_drop.is_none()));
 	}
 }

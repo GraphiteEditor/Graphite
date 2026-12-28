@@ -28,6 +28,16 @@ impl InputEvent {
 			action,
 		})
 	}
+
+	/// Something from another application being dragged over the window.
+	pub fn drag(position: PhysicalPosition<f64>, has_files: bool) -> InputEventBuilder {
+		InputEventBuilder::new(InputEventKind::Drag(DragAction::Over { position, has_files }))
+	}
+
+	/// The end of a drag, by being dropped or by leaving the window.
+	pub fn drag_ended() -> InputEventBuilder {
+		InputEventBuilder::new(InputEventKind::Drag(DragAction::End))
+	}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -212,6 +222,7 @@ pub enum InputEventKind {
 		text: Option<SmolStr>,
 		action: KeyAction,
 	},
+	Drag(DragAction),
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -238,6 +249,12 @@ pub enum PointerAction {
 		coasting: bool,
 	},
 	Zoom(f64),
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub enum DragAction {
+	Over { position: PhysicalPosition<f64>, has_files: bool },
+	End,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

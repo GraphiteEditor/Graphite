@@ -1,6 +1,9 @@
+use crate::managers::file_drop::IncomingDrag;
 use crate::utility_functions::keyboard_entry::{localized_scan_code, modifier_keys};
 use egui::{Event, Key as EguiKey, Modifiers as EguiModifiers, MouseWheelUnit, PointerButton, Pos2, pos2, vec2};
-use graphite_desktop_ui_types::{InputEvent, InputEventKind, KeyAction, Modifiers, MouseButton, PINCH_ZOOM_SPEED, PointerAction, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED};
+use graphite_desktop_ui_types::{
+	DragAction, InputEvent, InputEventKind, KeyAction, Modifiers, MouseButton, PINCH_ZOOM_SPEED, PointerAction, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED,
+};
 use graphite_editor::messages::input_mapper::utility_types::keyboard::ModifierKeys;
 use graphite_editor::messages::input_mapper::utility_types::pointer::MouseKeys;
 use winit::keyboard::{Key, NamedKey, PhysicalKey};
@@ -10,6 +13,7 @@ pub(crate) struct InputTranslator {
 	pub(crate) events: Vec<Event>,
 	/// The host's click count for each of the presses and releases in the events.
 	pub(crate) click_counts: Vec<u32>,
+	pub(crate) incoming_drag: Option<IncomingDrag>,
 	modifiers: EguiModifiers,
 	pointer: Option<Pos2>,
 	buttons: MouseKeys,
@@ -205,6 +209,16 @@ impl InputTranslator {
 					repeat,
 					modifiers: if down { keys | modifier_of_key(&key) } else { keys - modifier_of_key(&key) },
 				})
+			}
+			InputEventKind::Drag(action) => {
+				self.incoming_drag = match action {
+					DragAction::Over { position, has_files } => Some(IncomingDrag {
+						position: pos2(position.x as f32 / scale, position.y as f32 / scale),
+						has_files,
+					}),
+					DragAction::End => None,
+				};
+				None
 			}
 		}
 	}

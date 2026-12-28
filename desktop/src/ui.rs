@@ -1,3 +1,4 @@
+use crate::data_transfer::TransferTarget;
 use crate::wrapper::WgpuContext;
 use crate::wrapper::messages::{DesktopWrapperMessage, FrontendMessage};
 
@@ -44,6 +45,9 @@ pub(crate) enum UiEvent {
 		focused: bool,
 		answered_presses: usize,
 	},
+	/// Where the drag over the window would be dropped, or none to refuse it there.
+	#[cfg_attr(not(feature = "ui_egui"), allow(dead_code))]
+	DropTarget(Option<TransferTarget>),
 	Message(DesktopWrapperMessage),
 	Crashed,
 }

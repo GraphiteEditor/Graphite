@@ -22,6 +22,9 @@ pub(super) fn handle_desktop_wrapper_message(dispatcher: &mut DesktopWrapperMess
 		DesktopWrapperMessage::Ingest { content, action } => {
 			dispatcher.queue_editor_message(IngestMessage::Ingest { content, action });
 		}
+		DesktopWrapperMessage::DropOnWidget { layout_target, widget_id, file } => {
+			dispatcher.queue_editor_message(LayoutMessage::WidgetValueFileDrop { layout_target, widget_id, file });
+		}
 		DesktopWrapperMessage::SaveFileDialogResult { path, context } => match (path, context) {
 			(Some(path), SaveFileDialogContext::Document { document_id, content }) => {
 				let document_id = Some(document_id);

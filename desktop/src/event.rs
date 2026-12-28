@@ -1,3 +1,4 @@
+use crate::data_transfer::TransferTarget;
 use crate::ui::Cursor;
 use crate::wrapper::Texture;
 use crate::wrapper::messages::{DataTransfer, DesktopWrapperMessage, IngestAction};
@@ -9,6 +10,7 @@ pub(crate) enum AppEvent {
 		focused: bool,
 		answered_presses: usize,
 	},
+	DropTargetChange(Option<TransferTarget>),
 	UiInitialized,
 	DesktopWrapperMessage(DesktopWrapperMessage),
 	ViewportTexture {

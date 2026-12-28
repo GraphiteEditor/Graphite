@@ -2,7 +2,7 @@ mod consts;
 mod input;
 
 pub use consts::{MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED};
-pub use input::{InputEvent, InputEventBuilder, InputEventKind, KeyAction, Modifiers, MouseButton, PointerAction, PointerInputEventBuilder, PointerPosition, UnknownPosition};
+pub use input::{DragAction, InputEvent, InputEventBuilder, InputEventKind, KeyAction, Modifiers, MouseButton, PointerAction, PointerInputEventBuilder, PointerPosition, UnknownPosition};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Cursor {

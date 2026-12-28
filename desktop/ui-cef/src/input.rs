@@ -84,6 +84,8 @@ pub(crate) fn process(state: &mut InputState, browser: &Browser, event: &InputEv
 				}
 			}
 		}
+		// Drops aren't passed on to the browser
+		InputEventKind::Drag(_) => {}
 		InputEventKind::Key {
 			key,
 			key_without_modifiers,

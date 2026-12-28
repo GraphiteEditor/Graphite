@@ -4,6 +4,7 @@ use crate::components::panels::inspector::{ReorderableSection, SectionHeader};
 use crate::components::widgets::inputs::checkbox_input::LabelState;
 use crate::components::widgets::inputs::field_input::TextField;
 use crate::components::window::main_window;
+use crate::managers::file_drop::{DropTarget, IncomingDrag};
 use crate::stores::Stores;
 use crate::stores::dropdown_menus::Spawner;
 use crate::stores::panel_drag::PanelBounds;
@@ -74,6 +75,11 @@ pub(crate) struct FrameState {
 	pub escape_cancels_press: bool,
 	pub drag_out: Option<DragOutButton>,
 	pub dragged_out: Option<Id>,
+	pub incoming_drag: Option<IncomingDrag>,
+	/// The body of the document or welcome panel, which imports what's dropped on it.
+	pub drop_area: Option<Rect>,
+	/// Where the drag goes if it's over something that takes drops in a way of its own.
+	pub claimed_drop: Option<DropTarget>,
 }
 
 impl FrameState {
@@ -129,6 +135,7 @@ impl Plugin for Frames {
 		self.this.scroll_latch = self.last.scroll_latch.next_pass();
 		self.this.presses = self.last.presses + presses;
 		self.this.first_press = ui.input(|input| self.last.first_press.next_pass(&input.events));
+		self.this.incoming_drag = self.last.incoming_drag;
 	}
 }
 

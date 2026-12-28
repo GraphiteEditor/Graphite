@@ -10,13 +10,13 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use winit::application::ApplicationHandler;
-use winit::data_transfer::TypeHint;
+use winit::data_transfer::{DataTransferId, TypeHint};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DndAction, EventLoop};
 use winit::window::WindowId;
 
-use crate::data_transfer::{self, TransferReads};
+use crate::data_transfer::{self, TransferReads, TransferTarget};
 use crate::dirs;
 use crate::event::{AppEvent, AppEventScheduler};
 use crate::frame_clock::{FrameClock, FrameTick};
@@ -49,6 +49,7 @@ pub(crate) struct App {
 	/// Where the pointer is in the window while dragging it, which stays the same as the window follows.
 	window_drag_position: Option<PhysicalPosition<f64>>,
 	transfer_reads: TransferReads,
+	incoming_drag: Option<IncomingDrag>,
 	input_state: InputState,
 	press_hold: PressHold,
 	app_event_receiver: Receiver<AppEvent>,
@@ -162,6 +163,7 @@ impl App {
 			left_press_position: None,
 			window_drag_position: None,
 			transfer_reads: TransferReads::default(),
+			incoming_drag: None,
 			input_state: InputState::new(),
 			press_hold: PressHold::default(),
 			app_event_receiver,
@@ -601,7 +603,7 @@ impl App {
 			}
 			AppEvent::ClipboardRead(action) => match event_loop.clipboard() {
 				Ok(Some(id)) => {
-					if let Err(e) = self.transfer_reads.start(event_loop, id, action) {
+					if let Err(e) = self.transfer_reads.start(event_loop, id, TransferTarget::Ingest(action)) {
 						tracing::error!("Failed to read from clipboard: {e}");
 					}
 				}
@@ -617,6 +619,14 @@ impl App {
 				if let Some(window) = &mut self.window {
 					window.set_cursor(event_loop, cursor);
 				}
+			}
+			AppEvent::DropTargetChange(target) => {
+				let Some(drag) = &mut self.incoming_drag else { return };
+
+				if target.is_some() != drag.target.is_some() {
+					set_accepts_drag(event_loop, drag.id, target.is_some());
+				}
+				drag.target = target;
 			}
 			AppEvent::Exit => {
 				tracing::info!("Exiting main event loop");
@@ -668,6 +678,18 @@ impl App {
 				self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::MenuEvent { id });
 			}
 		}
+	}
+
+	fn drag_over(&self, position: PhysicalPosition<f64>) {
+		let Some(drag) = &self.incoming_drag else { return };
+		let input = InputEvent::drag(position, drag.has_files).modifiers(self.input_state.modifiers()).build();
+		self.ui.send(UiCommand::Input(input));
+	}
+
+	fn end_drag(&mut self) -> Option<IncomingDrag> {
+		let drag = self.incoming_drag.take()?;
+		self.ui.send(UiCommand::Input(InputEvent::drag_ended().modifiers(self.input_state.modifiers()).build()));
+		Some(drag)
 	}
 
 	fn moved_enough_to_drag_window(&self, position: PhysicalPosition<f64>) -> bool {
@@ -781,23 +803,38 @@ impl ApplicationHandler for App {
 					self.frame_pacer.drawn();
 				}
 			}
-			WindowEvent::DragEntered { id, .. } => {
-				let accepts = event_loop.data_transfer(id).is_ok_and(|data_transfer| {
-					data_transfer.has_type(&TypeHint::UriList) || data_transfer.has_type(&TypeHint::Image { extension_hint: None }) || data_transfer.has_type(&TypeHint::Plaintext)
+			WindowEvent::DragEntered { id, position } => {
+				let data_transfer = event_loop.data_transfer(id);
+				let has_type = |hint: TypeHint| data_transfer.as_ref().is_ok_and(|data_transfer| data_transfer.has_type(&hint));
+				let has_files = has_type(TypeHint::UriList) || has_type(TypeHint::Image { extension_hint: None });
+				let accepts = has_files || has_type(TypeHint::Plaintext);
+
+				set_accepts_drag(event_loop, id, accepts);
+				self.incoming_drag = accepts.then_some(IncomingDrag {
+					id,
+					has_files,
+					target: Some(TransferTarget::Ingest(IngestAction::Import)),
 				});
-				let actions: &[DndAction] = if accepts { &[DndAction::Copy] } else { &[] };
-				if let Err(e) = event_loop.set_valid_dnd_actions(id, actions) {
-					tracing::error!("Failed to set valid drag and drop actions: {e}");
+
+				if let Some(position) = position {
+					self.drag_over(position);
 				}
 			}
+			WindowEvent::DragPosition { position, .. } => self.drag_over(position),
+			WindowEvent::DragLeft { .. } => {
+				self.end_drag();
+			}
 			WindowEvent::DragDropped { id, .. } => {
-				if let Err(e) = self.transfer_reads.start(event_loop, id, IngestAction::Import) {
+				if let Some(target) = self.end_drag().and_then(|drag| drag.target)
+					&& let Err(e) = self.transfer_reads.start(event_loop, id, target)
+				{
 					tracing::error!("Failed to fetch dropped data: {e}");
 				}
 			}
 			WindowEvent::DataTransferReceived { serial, ref value, .. } => {
-				if let Some((content, action)) = self.transfer_reads.receive(serial, value.as_ref()) {
-					let message = DesktopWrapperMessage::Ingest { content, action };
+				if let Some((content, target)) = self.transfer_reads.receive(serial, value.as_ref())
+					&& let Some(message) = target.receive(content)
+				{
 					self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(message));
 				}
 			}
@@ -836,6 +873,21 @@ impl ApplicationHandler for App {
 		self.ticks_since_wait = 0;
 		self.advance_frame();
 		event_loop.set_control_flow(self.frame_pacer.deadline().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+	}
+}
+
+/// What another application is dragging over the window.
+struct IncomingDrag {
+	id: DataTransferId,
+	has_files: bool,
+	/// Where it would be dropped, which stays an import if the UI doesn't report it, or none where the UI refuses it.
+	target: Option<TransferTarget>,
+}
+
+fn set_accepts_drag(event_loop: &dyn ActiveEventLoop, id: DataTransferId, accepts: bool) {
+	let actions: &[DndAction] = if accepts { &[DndAction::Copy] } else { &[] };
+	if let Err(e) = event_loop.set_valid_dnd_actions(id, actions) {
+		tracing::error!("Failed to set valid drag and drop actions: {e}");
 	}
 }
 

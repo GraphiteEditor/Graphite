@@ -11,11 +11,12 @@ use super::inputs::visual_color_pickers_input::VisualColorPickersInputEvent;
 use super::inputs::working_colors_input::WorkingColorsInputEvent;
 use super::labels::{icon_label, image_label, progress_bar, separator, shortcut_label, text_label};
 use super::widget_layout::{self, SpanClass, SpanStyle};
-use crate::components::editor::Cx;
+use crate::components::editor::{self, Cx};
 use crate::components::floating_menus::color_picker;
 use crate::components::floating_menus::menu_list::MenuSearch;
 use crate::components::layout::flex::{self, FlexItem};
 use crate::components::layout::place;
+use crate::managers::file_drop::DropTarget;
 use crate::stores::color_picker::{ColorPickerEvent, EYEDROPPER_CONFIRMATION_TIMEOUT};
 use crate::utility_functions::{drag_out, widget_click};
 use egui::{Id, Rect, Sense, Ui, pos2, vec2};
@@ -368,6 +369,13 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 					.search_reply(cx.stores.menu_search.reply.as_ref())
 					.show(ui)
 			});
+			if output.file_dragged_over {
+				let target = DropTarget::Widget {
+					layout_target: widget.target,
+					widget_id: widget.id,
+				};
+				editor::frame(ui.ctx(), |frame| frame.claimed_drop = Some(target));
+			}
 			send_dropdown_input(cx, widget, output.events);
 		}
 		Widget::ParameterChainToggle(props) => {
@@ -565,13 +573,6 @@ fn send_dropdown_input(cx: &mut Cx, widget: WidgetRef, events: Vec<DropdownInput
 		match event {
 			DropdownInputEvent::Preview(index) | DropdownInputEvent::Revert(index) => widget.update(cx, json!(index), false),
 			DropdownInputEvent::Commit(index) => widget.commit_and_update(cx, json!(index), true),
-			DropdownInputEvent::FileDrop { name, data } => cx.send(EditorCommand::WidgetValueFileDrop {
-				layout_target: widget.target,
-				widget_id: widget.id.0,
-				name,
-				mime_type: String::new(),
-				data,
-			}),
 			DropdownInputEvent::Search(search) => widget.search(cx, search),
 		}
 	}
