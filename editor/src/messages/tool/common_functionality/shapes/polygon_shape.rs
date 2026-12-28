@@ -139,18 +139,7 @@ impl Polygon {
 
 		if let Some([start, end]) = shape_tool_data.data.calculate_points(snap_session, view, center, lock_ratio, &vertices) {
 			// TODO: We need to determine how to allow the polygon node to make irregular shapes
-			let dimensions = (start - end).abs();
-
-			// We keep the smaller dimension's scale at 1 and scale the other dimension accordingly
-			let mut aspect = DVec2::ONE;
-			let radius = if dimensions.x > dimensions.y {
-				aspect.x = dimensions.x / dimensions.y;
-				dimensions.y / 2.
-			} else {
-				aspect.y = dimensions.y / dimensions.x;
-				dimensions.x / 2.
-			};
-
+			let (radius, aspect) = radius_and_aspect((start - end).abs());
 			let radius = radius / viewport_zoom(document);
 			let radius = if flipped { -radius } else { radius };
 

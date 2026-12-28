@@ -91,6 +91,8 @@ pub struct PointOptions {
 	pub snapping: Option<usize>,
 	/// The features that make up a box being moved or stretched, which can then even out its gaps and match the sizes of the boxes beside it.
 	pub box_features: Option<BoxFeatures>,
+	/// A snap of the gesture's own, for the feature its key names.
+	pub offered: Option<Candidate>,
 	/// Whether the grid is left out, as for a turn, which the grid would otherwise step at odd angles.
 	pub ignores_grid: bool,
 }
@@ -287,7 +289,7 @@ impl SnapSession {
 		}
 
 		// Where a box would even out its gaps to the boxes beside it, or come to the size of one of them
-		let mut particular = Vec::new();
+		let mut particular: Vec<Candidate> = options.offered.into_iter().filter(|_| !silenced).collect();
 		if let Some(spaced) = &spaced {
 			if document.snapping_state.bounding_box.distribute_evenly {
 				find_spacing(&context, spaced, &mut particular);
