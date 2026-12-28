@@ -234,8 +234,20 @@ pub(crate) fn code_job(code: String, color: Color32, wrap_width: f32) -> LayoutJ
 	job
 }
 
-pub(crate) fn embolden(galley: &mut Arc<Galley>, spans: &[(String, SpanStyle)]) {
-	let bold: Vec<bool> = spans.iter().flat_map(|(text, style)| text.chars().map(|_| style.bold)).collect();
+/// Draws what the fonts and the layout leave out of a paragraph, given what its job was made from: the weight of bold code and the boxes behind inline code.
+pub(crate) fn decorate(galley: &mut Arc<Galley>, spans: &[(String, SpanStyle)], monospace: bool) {
+	embolden(galley, spans, monospace);
+	if !monospace {
+		paint_code_backgrounds(galley, spans);
+	}
+}
+
+/// Thickens the bold text that's in the code font, which has no bold weight.
+fn embolden(galley: &mut Arc<Galley>, spans: &[(String, SpanStyle)], monospace: bool) {
+	let bold: Vec<bool> = spans.iter().flat_map(|(text, style)| text.chars().map(|_| style.bold && (monospace || style.code))).collect();
+	if !bold.contains(&true) {
+		return;
+	}
 	let galley = Arc::make_mut(galley);
 	let mut first_char = 0;
 	for placed in &mut galley.rows {
@@ -265,7 +277,7 @@ pub(crate) fn embolden(galley: &mut Arc<Galley>, spans: &[(String, SpanStyle)]) 
 	}
 }
 
-pub(crate) fn paint_code_backgrounds(galley: &mut Arc<Galley>, spans: &[(String, SpanStyle)]) {
+fn paint_code_backgrounds(galley: &mut Arc<Galley>, spans: &[(String, SpanStyle)]) {
 	let code: Vec<bool> = spans.iter().flat_map(|(text, style)| text.chars().map(|_| style.code)).collect();
 	if !code.contains(&true) {
 		return;
@@ -314,6 +326,7 @@ pub(crate) fn paint_code_backgrounds(galley: &mut Arc<Galley>, spans: &[(String,
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use epaint::text::{Fonts, TextOptions};
 
 	fn spans(markdown: &str) -> Vec<(String, bool, bool, bool)> {
 		match parse_markdown(markdown).into_iter().next() {
@@ -351,6 +364,21 @@ mod tests {
 			[("a ".into(), false, true, false), ("b".into(), true, true, false), (" c".into(), false, true, false)],
 			"italic around bold"
 		);
+	}
+
+	#[test]
+	fn code_within_bold_text_is_thickened() {
+		let mut fonts = Fonts::new(TextOptions::default(), font_definitions());
+		let mut fonts = fonts.with_pixels_per_point(1.);
+		let mut vertices = |markdown: &str| {
+			let Some(Block::Paragraph(spans)) = parse_markdown(markdown).into_iter().next() else {
+				panic!("one paragraph")
+			};
+			let mut galley = fonts.layout_job(job(&spans, Color32::WHITE, Color32::WHITE, false, f32::INFINITY));
+			decorate(&mut galley, &spans, false);
+			galley.rows[0].visuals.mesh.vertices.len()
+		};
+		assert_eq!(vertices("**`x` y**"), vertices("`x` y") + 4, "the code is drawn twice, and the rest is in a bold font");
 	}
 
 	#[test]

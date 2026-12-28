@@ -235,12 +235,17 @@ fn show_column(ui: &mut Ui, cx: &mut Cx, room: Rect, layout: fn(&mut Stores) -> 
 		show(&mut column);
 		return vec2(width, column.min_rect().height());
 	}
+	let id = Id::unique(("dialog_details", target));
+	let scrolled = scrollbar::scrolled_by_keys(&column, id);
 	scrollbar::show_area(
 		&mut column,
-		Id::unique(("dialog_details", target)),
+		id,
 		Look::default(),
 		true,
-		|area| area,
+		|area| match scrolled {
+			Some(offset) => area.scroll_offset(offset),
+			None => area,
+		},
 		|ui| {
 			ui.set_width(width.min(ui.available_width()).max(least));
 			show(ui);

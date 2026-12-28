@@ -1,4 +1,5 @@
 use crate::components::layout::scroll_latch::ScrollLatch;
+use crate::components::layout::scrollbar::Revealed;
 use crate::components::panels::inspector::{ReorderableSection, SectionHeader};
 use crate::components::widgets::inputs::checkbox_input::LabelState;
 use crate::components::widgets::inputs::field_input::TextField;
@@ -8,6 +9,7 @@ use crate::stores::dropdown_menus::Spawner;
 use crate::stores::panel_drag::PanelBounds;
 use crate::stores::tooltip::TooltipContent;
 use crate::utility_functions::drag_out::DragOutButton;
+use crate::utility_functions::first_press::FirstPress;
 use egui::{Context, Event, Id, Plugin, PointerButton, Pos2, Rect, SurrenderFocusOn, Ui};
 use graphite_editor::messages::layout::utility_types::layout_widget::Layout;
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::CheckboxId;
@@ -31,6 +33,8 @@ pub(crate) struct FrameState {
 	pub window_frame: Option<Rect>,
 	pub kept_wheel: Vec<Rect>,
 	pub scroll_latch: ScrollLatch,
+	pub first_press: FirstPress,
+	pub revealed: Option<Revealed>,
 	pub open_floating_menus: usize,
 	/// Whether an open menu stays open when the pointer strays from it, or presses the canvas, which leaves the menus it's nested in open too.
 	pub kept_open_on_stray: bool,
@@ -124,6 +128,7 @@ impl Plugin for Frames {
 		self.last = std::mem::take(&mut self.this);
 		self.this.scroll_latch = self.last.scroll_latch.next_pass();
 		self.this.presses = self.last.presses + presses;
+		self.this.first_press = ui.input(|input| self.last.first_press.next_pass(&input.events));
 	}
 }
 

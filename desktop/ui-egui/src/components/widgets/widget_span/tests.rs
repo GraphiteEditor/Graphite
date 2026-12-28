@@ -13,7 +13,7 @@ use graphite_editor::messages::layout::utility_types::widgets::button_widgets::{
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{
 	CheckboxId, CheckboxInput, CornerRadiusInput, DropdownInput, MathExpressionInput, MenuListEntry, NumberInput, RadioEntryData, RadioInput, TextAreaInput, TextInput,
 };
-use graphite_editor::messages::layout::utility_types::widgets::label_widgets::TextLabel;
+use graphite_editor::messages::layout::utility_types::widgets::label_widgets::{Separator, SeparatorStyle, TextLabel};
 use graphite_editor::messages::prelude::Message;
 use graphite_wasm_wrapper::editor_commands::FillChoiceSRGBA8;
 
@@ -30,8 +30,14 @@ fn row<'a>(widgets: Vec<WidgetInstance>) -> Harness<'a, Row> {
 }
 
 fn row_in<'a>(target: LayoutTarget, widgets: Vec<WidgetInstance>) -> Harness<'a, Row> {
+	row_styled(target, SpanStyle::default(), widgets)
+}
+
+fn row_styled<'a>(target: LayoutTarget, style: SpanStyle, widgets: Vec<WidgetInstance>) -> Harness<'a, Row> {
+	let has_only_lines = widgets.iter().all(|instance| matches!(&*instance.widget, Widget::Separator(_)));
 	Harness::builder()
 		.with_size(vec2(600., 300.))
+		.with_accessibility_check(!has_only_lines)
 		.with_context_setup(|ctx| {
 			ctx.set_fonts(theme::font_definitions());
 			theme::register(ctx);
@@ -42,7 +48,7 @@ fn row_in<'a>(target: LayoutTarget, widgets: Vec<WidgetInstance>) -> Harness<'a,
 					stores: &mut row.stores,
 					commands: &mut row.commands,
 				};
-				show(ui, &mut cx, &row.widgets, Direction::Row, target, SpanStyle::default());
+				show(ui, &mut cx, &row.widgets, Direction::Row, target, style);
 			},
 			Row {
 				stores: Stores::default(),
@@ -186,6 +192,34 @@ fn clicking_an_icon_button_commits_it() {
 	harness.run();
 	let expected = commit_and_update(&harness, 0, Value::Null, true);
 	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn a_small_icon_button_is_as_tall_as_the_widgets_beside_it() {
+	let harness = row(vec![IconButton::new("SwapHorizontal", 16).tooltip_label("Swap").widget_instance()]);
+	assert_eq!(harness.get_by_label("Swap").rect().size(), vec2(16., 24.));
+
+	let short = SpanStyle {
+		row_height: 16.,
+		widget_height: 16.,
+		..SpanStyle::default()
+	};
+	let harness = row_styled(TARGET, short, vec![IconButton::new("SwapVertical", 16).tooltip_label("Swap").widget_instance()]);
+	assert_eq!(harness.get_by_label("Swap").rect().size(), vec2(16., 16.), "below the working colors");
+}
+
+#[test]
+fn a_line_between_sections_ends_as_far_from_the_edges_of_any_row() {
+	let line_height = |row_height| {
+		let style = SpanStyle { row_height, ..SpanStyle::default() };
+		let harness = row_styled(TARGET, style, vec![Separator::new(SeparatorStyle::Section).widget_instance()]);
+		harness.output().shapes.iter().find_map(|clipped| match &clipped.shape {
+			Shape::Rect(line) if line.fill == theme::COLOR_5_DULLGRAY => Some(line.rect.height()),
+			_ => None,
+		})
+	};
+	assert_eq!(line_height(32.), Some(24.), "in the tool options");
+	assert_eq!(line_height(24.), Some(16.), "in the status bar");
 }
 
 #[test]
@@ -964,6 +998,28 @@ fn copy_after_dragging_over(harness: &mut Harness<Row>, rect: Rect, width: f32) 
 		egui::OutputCommand::CopyText(text) => Some(text.clone()),
 		_ => None,
 	})
+}
+
+#[test]
+fn holding_space_clicks_once_when_it_is_released() {
+	for (widget, label) in [
+		(TextButton::new("Apply").widget_instance(), "Apply"),
+		(CheckboxInput::new(false).tooltip_label("Snap").widget_instance(), "Snap"),
+	] {
+		let mut harness = row_in(LayoutTarget::DialogColumn1, vec![widget]);
+		harness.get_by_label(label).click();
+		harness.run();
+
+		for _ in 0..3 {
+			harness.key_down(Key::Space);
+			harness.run();
+		}
+		assert_eq!(harness.state().commands.len(), 1, "{label} while held");
+
+		harness.key_up(Key::Space);
+		harness.run();
+		assert_eq!(harness.state().commands.len(), 2, "{label} once released");
+	}
 }
 
 #[test]

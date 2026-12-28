@@ -1,9 +1,10 @@
 use super::indices::{slice, unit_of_char};
 use super::{Instance, TextRange, paint_field};
 use crate::components::editor::{self, TooltipExt};
+use crate::components::layout::scrollbar;
 use crate::components::widgets::inputs::field_input::{self, text_editing, words};
 use crate::stores::tooltip::TooltipContent;
-use egui::text::LayoutJob;
+use egui::text::{CCursorRange, LayoutJob};
 use egui::{Align2, Color32, Frame, Pos2, Rect, Response, Sense, TextBuffer, TextEdit, Ui, UiBuilder, vec2};
 
 impl Instance<'_> {
@@ -93,6 +94,9 @@ impl Instance<'_> {
 
 		self.paint_text(ui, output.cursor_range);
 		self.paint_caret(ui, output.cursor_range);
+		if self.given_focus {
+			self.reveal(ui, output.cursor_range);
+		}
 		let response = self.tooltips(ui);
 
 		self.show_completions(ui, menu_events);
@@ -120,6 +124,20 @@ impl Instance<'_> {
 			}
 		}
 		response
+	}
+
+	/// Scrolls the field into view, or only the caret's row of a field too tall to be seen whole.
+	fn reveal(&mut self, ui: &Ui, cursor_range: Option<CCursorRange>) {
+		let (field, text_top) = (self.field, self.text_origin().y);
+		let revealed = match cursor_range {
+			Some(range) if field.height() > ui.clip_rect().height() => {
+				let layout = self.layout();
+				let (row_top, row_bottom) = layout.row_span(layout.galley.layout_from_cursor(range.primary).row);
+				Rect::from_x_y_ranges(field.x_range(), text_top + row_top..=text_top + row_bottom)
+			}
+			_ => field,
+		};
+		scrollbar::reveal(ui, revealed);
 	}
 
 	fn show_text_edit(&mut self, ui: &mut Ui) -> egui::text_edit::TextEditOutput {

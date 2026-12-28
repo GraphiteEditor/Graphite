@@ -228,6 +228,10 @@ pub(crate) enum GradientAxis {
 }
 
 pub(crate) fn paint_gradient(painter: &Painter, rect: Rect, radius: f32, axis: GradientAxis, cuts: &[f32], color: impl Fn(f32, f32) -> Color32) {
+	paint_gradient_columns(painter, rect, radius, axis, cuts, |position| [[color(position, 0.), color(position, 1.)]]);
+}
+
+fn paint_gradient_columns<C: IntoIterator<Item = [Color32; 2]>>(painter: &Painter, rect: Rect, radius: f32, axis: GradientAxis, cuts: &[f32], columns: impl Fn(f32) -> C) {
 	let pixels_per_point = painter.pixels_per_point();
 	let rect = rect.round_to_pixels(pixels_per_point);
 	let feather = 0.5 / pixels_per_point;
@@ -250,10 +254,10 @@ pub(crate) fn paint_gradient(painter: &Painter, rect: Rect, radius: f32, axis: G
 		positions.extend([distance, 1. - distance]);
 	}
 	positions.sort_by(f32::total_cmp);
-	positions.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
+	positions.dedup();
 
 	let mut mesh = Mesh::default();
-	for (index, &position) in positions.iter().enumerate() {
+	for position in positions {
 		let distance = (position * length).min((1. - position) * length);
 		let inset = if distance < radius {
 			radius - (radius * radius - (radius - distance).powi(2)).max(0.).sqrt()
@@ -269,13 +273,17 @@ pub(crate) fn paint_gradient(painter: &Painter, rect: Rect, radius: f32, axis: G
 			GradientAxis::Vertical => pos2(across, at),
 		};
 
-		mesh.colored_vertex(point(near - feather), Color32::TRANSPARENT);
-		mesh.colored_vertex(point((near + feather).min(middle)), color(position, 0.));
-		mesh.colored_vertex(point((far - feather).max(middle)), color(position, 1.));
-		mesh.colored_vertex(point(far + feather), Color32::TRANSPARENT);
+		for (index, [near_color, far_color]) in columns(position).into_iter().enumerate() {
+			let current = mesh.vertices.len() as u32;
+			mesh.colored_vertex(point(near - feather), Color32::TRANSPARENT);
+			mesh.colored_vertex(point((near + feather).min(middle)), near_color);
+			mesh.colored_vertex(point((far - feather).max(middle)), far_color);
+			mesh.colored_vertex(point(far + feather), Color32::TRANSPARENT);
 
-		if index > 0 {
-			let current = 4 * index as u32;
+			// The two sides of a hard stop share a position but belong to separate triangles
+			if current == 0 || index > 0 {
+				continue;
+			}
 			let previous = current - 4;
 			for band in 0..3 {
 				mesh.add_triangle(previous + band, previous + band + 1, current + band);
@@ -322,22 +330,27 @@ pub(crate) fn gradient_stops(samples: &[GradientSample]) -> Vec<GradientStop> {
 }
 
 pub(crate) fn gradient_color_at(stops: &[GradientStop], position: f32) -> Color32 {
-	let straight = |color: [f32; 3], alpha: f32| Color32::from_rgba_unmultiplied(color[0].round() as u8, color[1].round() as u8, color[2].round() as u8, (alpha * 255.).round() as u8);
+	gradient_colors_at(stops, position).0
+}
 
-	let Some(first) = stops.first() else { return Color32::TRANSPARENT };
-	if position <= first.position {
-		return straight(first.color, first.alpha);
+/// Returns the color approaching a position and, at a hard stop, the color leaving it.
+fn gradient_colors_at(stops: &[GradientStop], position: f32) -> (Color32, Option<Color32>) {
+	let straight = |color: [f32; 3], alpha: f32| Color32::from_rgba_unmultiplied(color[0].round() as u8, color[1].round() as u8, color[2].round() as u8, (alpha * 255.).round() as u8);
+	let color = |stop: &GradientStop| straight(stop.color, stop.alpha);
+
+	let (before, after) = stops.split_at(stops.partition_point(|stop| stop.position < position));
+	let Some(to) = after.first() else {
+		return (before.last().map_or(Color32::TRANSPARENT, color), None);
+	};
+	if to.position == position {
+		let last = after[1..].iter().take_while(|stop| stop.position == position).last();
+		return (color(to), last.map(color));
 	}
-	for pair in stops.windows(2) {
-		let (from, to) = (pair[0], pair[1]);
-		if position <= to.position {
-			let span = to.position - from.position;
-			let t = if span > 0. { (position - from.position) / span } else { 1. };
-			let channel = |index: usize| from.color[index] + (to.color[index] - from.color[index]) * t;
-			return straight([channel(0), channel(1), channel(2)], from.alpha + (to.alpha - from.alpha) * t);
-		}
-	}
-	stops.last().map_or(Color32::TRANSPARENT, |last| straight(last.color, last.alpha))
+
+	let Some(from) = before.last() else { return (color(to), None) };
+	let t = (position - from.position) / (to.position - from.position);
+	let channel = |index: usize| from.color[index] + (to.color[index] - from.color[index]) * t;
+	(straight([channel(0), channel(1), channel(2)], from.alpha + (to.alpha - from.alpha) * t), None)
 }
 
 pub(crate) fn paint_gradient_stops(painter: &Painter, rect: Rect, radius: u8, stops: &[GradientStop]) {
@@ -357,7 +370,10 @@ pub(crate) fn paint_gradient_stops(painter: &Painter, rect: Rect, radius: u8, st
 	}
 	cuts.extend(stops.last().map(|stop| stop.position));
 
-	paint_gradient(painter, rect, f32::from(radius), GradientAxis::Horizontal, &cuts, |along, _| gradient_color_at(stops, along));
+	paint_gradient_columns(painter, rect, f32::from(radius), GradientAxis::Horizontal, &cuts, |position| {
+		let (left, right) = gradient_colors_at(stops, position);
+		std::iter::once([left; 2]).chain(right.map(|color| [color; 2]))
+	});
 }
 
 #[cfg(test)]
@@ -403,5 +419,42 @@ mod tests {
 		assert_eq!(gradient_color_at(&stops, 0.), Color32::BLACK);
 		assert_eq!(gradient_color_at(&stops, 1.), Color32::TRANSPARENT);
 		assert_eq!(gradient_color_at(&stops, 0.5), Color32::from_rgba_unmultiplied(128, 128, 128, 128));
+	}
+
+	#[test]
+	fn coincident_stops_keep_hard_edges_in_the_gradient_strip_and_swatch() {
+		// The picker paints its caps separately, while the swatch includes them in the same mesh
+		for (radius, inset) in [(0, 0.), (2, 4.), (0, 64.)] {
+			let rect = Rect::from_min_size(Pos2::ZERO, vec2(256., 24.));
+			let start = inset / rect.width();
+			let end = 1. - start;
+			let stops = [
+				GradientStop::new(start, [0, 255, 223], 1.),
+				GradientStop::new(start, [0, 0, 0], 1.),
+				GradientStop::new(end, [255, 255, 255], 1.),
+				GradientStop::new(end, [255, 0, 0], 1.),
+			];
+			let harness = egui_kittest::Harness::builder().build_ui(move |ui| paint_gradient_stops(ui.painter(), rect, radius, &stops));
+			let mesh = harness
+				.output()
+				.shapes
+				.iter()
+				.find_map(|shape| match &shape.shape {
+					Shape::Mesh(mesh) => Some(mesh),
+					_ => None,
+				})
+				.unwrap();
+
+			let mut colors = Vec::new();
+			for triangle in mesh.indices.chunks_exact(3) {
+				let vertices = triangle.iter().map(|&index| &mesh.vertices[index as usize]);
+				let center = vertices.clone().map(|vertex| vertex.pos.x).sum::<f32>() / 3.;
+				if (inset..rect.width() - inset).contains(&center) {
+					colors.extend(vertices.map(|vertex| vertex.color).filter(|color| *color != Color32::TRANSPARENT));
+				}
+			}
+			assert!(colors.contains(&Color32::BLACK) && colors.contains(&Color32::WHITE));
+			assert!(colors.iter().all(|color| matches!(*color, Color32::BLACK | Color32::WHITE)));
+		}
 	}
 }

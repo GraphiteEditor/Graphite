@@ -256,7 +256,7 @@ impl<'a> MathExpressionInput<'a> {
 
 		let edit_id = id.with("editor");
 		editor::frame(ui.ctx(), |frame| frame.text_field_rects.push(rect.intersect(ui.clip_rect())));
-		let focused_by_tab = field_input::register_text_field(ui, edit_id, props.disabled);
+		let given_focus = field_input::register_text_field(ui, edit_id, props.disabled);
 		let ctx = ui.ctx().clone();
 		let now = ui.input(|input| input.time);
 		let pass = ctx.cumulative_pass_nr();
@@ -267,6 +267,7 @@ impl<'a> MathExpressionInput<'a> {
 			store,
 			state,
 			edit_id,
+			given_focus,
 			id,
 			field: rect.round_to_pixels(ui.pixels_per_point()),
 			editor: Rect::NOTHING,
@@ -278,7 +279,7 @@ impl<'a> MathExpressionInput<'a> {
 			now,
 			pass,
 		};
-		if focused_by_tab {
+		if given_focus {
 			instance.set_selection(TextRange::caret(0));
 		}
 		let response = instance.show(ui);
@@ -321,6 +322,7 @@ struct Instance<'a> {
 	state: State,
 	id: Id,
 	edit_id: Id,
+	given_focus: bool,
 	field: Rect,
 	editor: Rect,
 	width: f32,
@@ -335,7 +337,8 @@ struct Instance<'a> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use egui::pos2;
+	use crate::components::layout::scrollbar::{self, Look};
+	use egui::{RawInput, Sense, UiBuilder, pos2};
 
 	pub(super) fn themed(run: impl FnMut(&mut Ui)) {
 		let ctx = Context::default();
@@ -352,6 +355,54 @@ mod tests {
 			assert_eq!((field_height(0, &look), field_height(1, &look), field_height(3, &look)), (24., 24., 60.));
 			assert_eq!(atoms::natural_size(ui, container(vec2(50.5, 24.), &look)), vec2(66.5, 24.));
 		});
+	}
+
+	#[test]
+	fn tab_scrolls_to_the_caret_of_a_field_taller_than_the_view() {
+		let ctx = Context::default();
+		ctx.set_fonts(crate::theme::font_definitions());
+		crate::theme::register(&ctx);
+		let props = Props::new(["1"; 20].join("\n"));
+		let store = MathExpressionStore::default();
+		let another_field = Id::unique("another_field");
+		let view = Rect::from_min_size(pos2(0., 0.), vec2(200., 100.));
+
+		let pass = || {
+			let mut first_row = Rect::NOTHING;
+			ctx.run_ui(RawInput::default(), |ui| {
+				let mut area_ui = ui.new_child(UiBuilder::new().max_rect(view));
+				area_ui.shrink_clip_rect(view);
+				area_ui.spacing_mut().item_spacing = Vec2::ZERO;
+				field_input::register_text_field(&area_ui, another_field, false);
+
+				let output = scrollbar::show_area(
+					&mut area_ui,
+					Id::unique("area"),
+					Look::SCROLLABLE,
+					[false, true],
+					|area| area.auto_shrink(false),
+					|ui| {
+						ui.add_space(2. * view.height());
+						let id = Id::unique("expression");
+						let (rect, _) = ui.allocate_exact_size(vec2(180., height(ui, id, &props, 180.)), Sense::hover());
+						assert!(rect.height() > 2. * view.height(), "the field is far taller than the view");
+						crate::components::layout::place(ui, rect, |ui| MathExpressionInput::new(id, &props, WidgetId(1), &store).show(ui));
+						rect.with_max_y(rect.top() + field_height(1, &look(ui, false)))
+					},
+				);
+				first_row = output.inner;
+			})
+			.textures_delta
+			.clear();
+			first_row
+		};
+
+		pass();
+		assert!(pass().top() > view.bottom(), "the field starts below the view");
+		field_input::move_tab_focus(&ctx, another_field, false);
+		pass();
+		pass();
+		assert!(view.contains_rect(pass()), "Tab places the caret on the first row");
 	}
 
 	#[test]

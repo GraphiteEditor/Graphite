@@ -314,6 +314,30 @@ mod tests {
 	}
 
 	#[test]
+	fn the_cursor_indicator_stays_while_a_press_begun_on_the_canvas_is_dragged_outside_it() {
+		let mut panel = Panel::new(Stores::default());
+		let in_the_viewport = panel.corner().max + vec2(100., 100.);
+		let on_the_left_ruler = pos2(panel.corner().center().x, in_the_viewport.y);
+		let indicators = |panel: &mut Panel, events: Vec<Event>| {
+			let drawn = |shape: &&ClippedShape| matches!(&shape.shape, Shape::LineSegment { stroke, .. } if stroke.color == COLOR_8_UPPERGRAY);
+			panel.pass(events).iter().filter(drawn).count()
+		};
+		let dragged_off_the_canvas = vec![Event::PointerMoved(in_the_viewport), left_button(in_the_viewport, true), Event::PointerMoved(on_the_left_ruler)];
+		assert_eq!(indicators(&mut panel, dragged_off_the_canvas), 2);
+
+		let right_button = |pressed: bool| Event::PointerButton {
+			pos: on_the_left_ruler,
+			button: PointerButton::Secondary,
+			pressed,
+			modifiers: Modifiers::NONE,
+		};
+		assert_eq!(indicators(&mut panel, vec![right_button(true), right_button(false)]), 2, "another button clicked meanwhile");
+		let moved_along_the_ruler = vec![Event::PointerMoved(on_the_left_ruler + vec2(0., 1.))];
+		assert_eq!(indicators(&mut panel, moved_along_the_ruler), 2);
+		assert_eq!(indicators(&mut panel, vec![left_button(on_the_left_ruler, false)]), 0, "released off the canvas");
+	}
+
+	#[test]
 	fn a_press_begun_beside_the_corner_does_not_hover_it_while_dragged_over_it() {
 		let mut panel = Panel::new(Stores::default());
 		let corner = panel.corner();

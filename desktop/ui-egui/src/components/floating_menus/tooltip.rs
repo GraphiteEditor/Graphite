@@ -1,10 +1,11 @@
 use crate::components::editor::{self, Cx};
 use crate::components::layout::atoms;
+use crate::components::layout::flex::{self, FlexItem};
 use crate::components::layout::floating_menu::{FloatingMenu, MenuType};
 use crate::components::widgets::labels::shortcut_label::{self, KEY_LABEL_HEIGHT, ShortcutStyle};
 use crate::stores::tooltip::TooltipContent;
 use crate::theme::{self, *};
-use crate::utility_functions::markdown::{self, parse_markdown};
+use crate::utility_functions::markdown::{self, SpanStyle, parse_markdown};
 use egui::class::Classes;
 use egui::text::LayoutJob;
 use egui::widget_style::{StyleArgs, WidgetState, WidgetStyle};
@@ -89,14 +90,14 @@ fn show_menu(ui: &Ui, content: &TooltipContent, menu: FloatingMenu) {
 	let mut fonts = |job| ui.ctx().fonts_mut(|fonts| fonts.layout_job(job));
 	let shortcut_width = content.shortcut.as_ref().map(|shortcut| shortcut_label::width(ui, shortcut, ShortcutStyle::Default));
 	let header = Header::new(content, &style, shortcut_width, &mut fonts);
-	let header_width = atoms::natural_size(ui, header.container(&style, 0.)).x;
+	let header_width = atoms::natural_size(ui, header.container(&style)).x;
 	let Some(layout) = Layout::new(content, &style, header, header_width, fonts) else { return };
 
 	menu.show(ui, &mut true, |ui| {
 		let (rect, _) = ui.allocate_exact_size(atoms::natural_size(ui, layout.container(ui, &style)), Sense::hover());
 		let custom = layout.container(ui, &style).measure(ui, rect.size()).paint_at(ui, rect);
 		let Some(header) = atoms::custom_rect(&custom, IdSalt::new(HEADER)) else { return };
-		let custom = layout.header.container(&style, header_width - header.width()).measure(ui, header.size()).paint_at(ui, header);
+		let custom = layout.header.container(&style).measure(ui, header.size()).paint_at(ui, header);
 		if let Some(shortcut) = &content.shortcut
 			&& let Some(slot) = atoms::custom_rect(&custom, IdSalt::new(SHORTCUT))
 		{
@@ -115,42 +116,98 @@ enum Block {
 	Rule,
 }
 
+struct HeaderText {
+	spans: Vec<(String, SpanStyle)>,
+	color: Color32,
+	strong_color: Color32,
+	monospace: bool,
+}
+
+impl HeaderText {
+	fn new(text: &str, color: Color32, strong_color: Color32, monospace: bool) -> Self {
+		let spans = parse_markdown(text.trim())
+			.into_iter()
+			.flat_map(|block| match block {
+				markdown::Block::Paragraph(spans) => spans,
+				_ => Vec::new(),
+			})
+			.collect();
+		Self {
+			spans,
+			color,
+			strong_color,
+			monospace,
+		}
+	}
+
+	fn is_empty(&self) -> bool {
+		self.spans.is_empty()
+	}
+
+	fn job(&self, width: f32) -> LayoutJob {
+		markdown::job(&self.spans, self.color, self.strong_color, self.monospace, width)
+	}
+
+	fn lay_out(&self, width: f32, layout: &mut impl FnMut(LayoutJob) -> Arc<Galley>) -> Arc<Galley> {
+		let mut galley = layout(self.job(width));
+		markdown::decorate(&mut galley, &self.spans, self.monospace);
+		galley
+	}
+
+	fn natural_width(&self, layout: &mut impl FnMut(LayoutJob) -> Arc<Galley>) -> f32 {
+		if self.is_empty() { 0. } else { layout(self.job(f32::INFINITY)).size().x }
+	}
+}
+
 struct Header {
-	label: Option<Arc<Galley>>,
+	label: Option<(Arc<Galley>, f32)>,
 	shortcut: Option<f32>,
-	code: Option<Arc<Galley>>,
+	code: Option<(Arc<Galley>, f32)>,
 }
 
 impl Header {
 	fn new(content: &TooltipContent, style: &TooltipStyle, shortcut: Option<f32>, layout: &mut impl FnMut(LayoutJob) -> Arc<Galley>) -> Self {
-		let mut paragraph = |text: &str, color: Color32, strong_color: Color32, monospace: bool| {
-			let spans: Vec<_> = parse_markdown(text.trim())
-				.into_iter()
-				.flat_map(|block| match block {
-					markdown::Block::Paragraph(spans) => spans,
-					_ => Vec::new(),
-				})
-				.collect();
-			(!spans.is_empty()).then(|| {
-				let mut galley = layout(markdown::job(&spans, color, strong_color, monospace, style.max_width));
-				if monospace {
-					markdown::embolden(&mut galley, &spans);
-				} else {
-					markdown::paint_code_backgrounds(&mut galley, &spans);
-				}
-				galley
-			})
+		let label = HeaderText::new(&content.label, style.label, style.label, false);
+		let code = HeaderText::new(&content.code, style.code, style.code_strong, true);
+
+		let shortcut_margin = if shortcut.is_some() && !label.is_empty() { style.shortcut_margin_left } else { 0. };
+		let code_margin = if code.is_empty() { 0. } else { style.code_frame.total_margin().sum().x };
+		let items = [
+			FlexItem::hug(label.natural_width(layout)),
+			FlexItem {
+				margin_left: shortcut_margin,
+				..FlexItem::fixed(shortcut.unwrap_or(0.))
+			},
+			FlexItem {
+				margin_left: code_margin,
+				..FlexItem::hug(code.natural_width(layout))
+			},
+		];
+
+		// The label and the code each shrink and wrap where they don't fit beside each other
+		let natural_width: f32 = items.iter().map(|item| item.margin_left + item.natural()).sum();
+		let (label_width, code_width) = if natural_width > style.max_width {
+			let widths = flex::resolve(&items, style.max_width);
+			(widths[0], widths[2])
+		} else {
+			(items[0].basis, items[2].basis)
 		};
-		let label = paragraph(&content.label, style.label, style.label, false);
-		let code = paragraph(&content.code, style.code, style.code_strong, true);
-		Self { label, shortcut, code }
+
+		let mut wrapped = |text: &HeaderText, width: f32| (!text.is_empty()).then(|| (text.lay_out(width, layout), width));
+		Self {
+			label: wrapped(&label, label_width),
+			shortcut,
+			code: wrapped(&code, code_width),
+		}
 	}
 
-	fn container<'a>(&self, style: &TooltipStyle, overflow: f32) -> ContainerAtom<'a> {
+	fn container<'a>(&self, style: &TooltipStyle) -> ContainerAtom<'a> {
 		let row = || ContainerAtom::new(()).gap(0.).align2(Align2::LEFT_TOP).wrap_mode(TextWrapMode::Extend);
+		let text = |galley: &Arc<Galley>, width: f32| Atom::from(galley.clone()).atom_size(vec2(width, galley.size().y)).atom_align(Align2::LEFT_TOP);
+
 		let mut container = row().fallback_text_color(style.label);
-		if let Some(label) = &self.label {
-			container.push_right(Atom::from(label.clone()).atom_align(Align2::LEFT_TOP));
+		if let Some((label, width)) = &self.label {
+			container.push_right(text(label, *width));
 		}
 		if let Some(width) = self.shortcut {
 			if self.label.is_some() {
@@ -158,10 +215,10 @@ impl Header {
 			}
 			container.push_right(Atom::custom(IdSalt::new(SHORTCUT), vec2(width, KEY_LABEL_HEIGHT)));
 		}
-		if let Some(code) = &self.code {
-			container.push_right(if overflow > 0. { Atom::default().atom_size(vec2(-overflow, 0.)) } else { Atom::grow() });
+		if let Some((code, width)) = &self.code {
+			container.push_right(Atom::grow());
 			let mut end = row().frame(style.code_frame).fallback_text_color(style.code);
-			end.push_right(Atom::from(code.clone()).atom_align(Align2::LEFT_TOP));
+			end.push_right(text(code, *width));
 			container.push_right(Atom::container(end));
 		}
 		container
@@ -197,7 +254,7 @@ impl Layout {
 			.map(|block| match block {
 				markdown::Block::Paragraph(spans) => {
 					let mut galley = layout(markdown::job(&spans, style.description, style.description, false, width));
-					markdown::paint_code_backgrounds(&mut galley, &spans);
+					markdown::decorate(&mut galley, &spans, false);
 					Block::Text(galley)
 				}
 				markdown::Block::Code(code) => Block::Code(layout(markdown::code_job(code, style.description, width - pre_margin))),
@@ -214,7 +271,7 @@ impl Layout {
 			.gap(style.description_margin_top)
 			.align2(Align2::LEFT_TOP)
 			.wrap_mode(TextWrapMode::Extend);
-		let header = self.header.container(style, 0.);
+		let header = self.header.container(style);
 		if !header.is_empty() {
 			let size = vec2(self.width, atoms::natural_size(ui, header).y);
 			container.push_right(Atom::custom(IdSalt::new(HEADER), size).atom_align(Align2::LEFT_TOP));
@@ -290,6 +347,30 @@ mod tests {
 				assert_eq!(layout.width, natural, "{description:?} at {pixels_per_point}");
 			}
 		}
+	}
+
+	#[test]
+	fn a_title_and_the_code_beside_it_wrap_where_both_do_not_fit() {
+		let mut fonts = Fonts::new(TextOptions::default(), crate::theme::font_definitions());
+		let mut fonts = fonts.with_pixels_per_point(1.);
+		let content = TooltipContent {
+			label: "Spherical Linear Interpolation".into(),
+			code: "slerp(a, b, t) → values".into(),
+			..TooltipContent::default()
+		};
+		let mut header = |max_width: f32| {
+			let style = TooltipStyle { max_width, ..style() };
+			let header = Header::new(&content, &style, None, &mut |job| fonts.layout_job(job));
+			(header.label.unwrap(), header.code.unwrap())
+		};
+
+		let ((label, _), (code, _)) = header(400.);
+		assert_eq!((label.rows.len(), code.rows.len()), (1, 1), "in a wide window");
+
+		let ((label, label_width), (code, code_width)) = header(220.);
+		assert!(label.rows.len() > 1 && code.rows.len() > 1, "in a narrow window");
+		assert!(label.size().x <= label_width + 0.5 && code.size().x <= code_width + 0.5, "each keeps to its own part");
+		assert!((label_width + CODE_PADDING_LEFT + code_width - 220.).abs() < 0.5, "both together fill the tooltip");
 	}
 
 	#[test]

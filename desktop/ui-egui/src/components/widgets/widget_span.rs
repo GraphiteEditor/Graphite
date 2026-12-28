@@ -17,11 +17,12 @@ use crate::components::floating_menus::menu_list::MenuSearch;
 use crate::components::layout::flex::{self, FlexItem};
 use crate::components::layout::place;
 use crate::stores::color_picker::{ColorPickerEvent, EYEDROPPER_CONFIRMATION_TIMEOUT};
-use crate::utility_functions::drag_out;
+use crate::utility_functions::{drag_out, widget_click};
 use egui::{Id, Rect, Sense, Ui, pos2, vec2};
 use graphite_editor::messages::layout::utility_types::layout_widget::{LayoutTarget, Widget, WidgetId, WidgetInstance};
 use graphite_editor::messages::layout::utility_types::widgets::button_widgets::ColorInput;
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{self, ColorPresetsInputUpdate};
+use graphite_editor::messages::layout::utility_types::widgets::label_widgets::SeparatorDirection;
 use graphite_wasm_wrapper::EditorCommand;
 use serde_json::{Value, json};
 
@@ -298,9 +299,14 @@ pub(crate) fn show_items(ui: &mut Ui, cx: &mut Cx, widgets: &[WidgetInstance], p
 pub(crate) fn show_in_slot(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, slot: Rect, target: LayoutTarget, style: SpanStyle) {
 	let padding = bold_hint_padding(&instance.widget, style);
 	let width = slot.width() - 2. * padding;
-	let height = widget_height(ui, instance, target, width, style);
+	let height = match &*instance.widget {
+		// Its line has its own margins within the row
+		Widget::Separator(separator) if separator.direction == SeparatorDirection::Horizontal => style.row_height,
+		_ => widget_height(ui, instance, target, width, style),
+	};
 	let top = match &*instance.widget {
 		Widget::TextLabel(label) if label.multiline => slot.min.y + style.margin() - text_label::MULTILINE_MARGIN,
+		Widget::Separator(separator) if separator.direction == SeparatorDirection::Horizontal => slot.min.y,
 		_ => slot.min.y + ((style.row_height - height) / 2.).max(style.margin()),
 	};
 	show_widget(ui, cx, instance, Rect::from_min_size(pos2(slot.min.x + padding, top), vec2(width, height)), target, style);
@@ -375,7 +381,7 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 			}
 		}
 		Widget::IconButton(props) => {
-			let response = place(ui, rect, |ui| ui.add(icon_button::IconButton::new(id, props)));
+			let response = place(ui, rect, |ui| ui.add(icon_button::IconButton::new(id, props).min_height(style.widget_height)));
 			let dragged_out = props.drags_out && !props.disabled && drag_out::offer(ui, &response, || widget.commit_and_update_command(Value::Null, true));
 			if response.clicked() && !dragged_out {
 				widget.commit_and_update(cx, Value::Null, true);
@@ -481,8 +487,9 @@ pub(crate) fn show_widget(ui: &mut Ui, cx: &mut Cx, instance: &WidgetInstance, r
 					.searchable(instance.widget_id, cx.stores.menu_search.reply.as_ref())
 					.show(ui)
 			});
+			let clicked = widget_click::clicked(ui, &output.response, true);
 			let dragged_out = props.drags_out && !props.disabled && drag_out::offer(ui, &output.response, || widget.commit_and_update_command(json!([]), true));
-			if output.response.clicked() && props.menu_list_children.is_empty() && !dragged_out {
+			if clicked && props.menu_list_children.is_empty() && !dragged_out {
 				focus_if_in_dialog(ui, target, id);
 				widget.commit_and_update(cx, json!([]), true);
 			}
