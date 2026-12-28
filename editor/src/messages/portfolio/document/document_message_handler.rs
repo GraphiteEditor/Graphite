@@ -3556,7 +3556,7 @@ impl DocumentMessageHandler {
 	/// What saving compares to tell whether the document changed since it was saved: its graph and its guides.
 	pub fn current_hash(&self) -> u64 {
 		let mut hasher = std::hash::DefaultHasher::new();
-		std::hash::Hash::hash(&self.network_interface.document_network().current_hash(), &mut hasher);
+		std::hash::Hash::hash(&self.network_interface.document_network_hash(), &mut hasher);
 		self.guides.hash_into(&mut hasher);
 		std::hash::Hasher::finish(&hasher)
 	}
@@ -5697,6 +5697,39 @@ mod document_message_handler_tests {
 				assert_eq!(DocumentMessageHandler::get_calculated_insert_index(metadata, &selected, parent), expected);
 			}
 		}
+	}
+
+	#[tokio::test]
+	async fn the_hash_kept_of_the_network_is_that_of_the_network_as_it_is() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let mut hashes = Vec::new();
+		let mut check = |editor: &EditorTestUtils| {
+			let network_interface = &editor.active_document().network_interface;
+			for _ in 0..2 {
+				assert_eq!(network_interface.document_network_hash(), network_interface.document_network().current_hash());
+			}
+			hashes.push(network_interface.document_network_hash());
+		};
+
+		check(&editor);
+		editor.draw_rect(100., 100., 200., 200.).await;
+		check(&editor);
+		editor
+			.handle_message(DocumentMessage::NudgeSelectedLayers {
+				delta_x: 5.,
+				delta_y: 0.,
+				resize: Key::Alt,
+				resize_opposite: Key::Control,
+			})
+			.await;
+		check(&editor);
+		editor.handle_message(DocumentMessage::ToggleSelectedVisibility).await;
+		check(&editor);
+		editor.handle_message(DocumentMessage::Undo).await;
+		check(&editor);
+		assert!(hashes.windows(2).all(|pair| pair[0] != pair[1]), "{hashes:?}");
+		assert_eq!(hashes[4], hashes[2]);
 	}
 
 	#[tokio::test]

@@ -4,6 +4,7 @@ use super::path::{CurveType, Path, curve_type_at, curve_types_of};
 use super::vector_attributes::{PointId, SegmentId};
 use core_types::list::{ATTR_ID, List};
 use glam::DVec2;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// A segment's place in the weave: the span of one path between two consecutive anchors.
 /// Segments are never stored, so this is how one is named.
@@ -82,6 +83,19 @@ pub fn segment_id_of(paths: &List<Path>, span: Span) -> Option<SegmentId> {
 /// The span a segment ID names, found by scanning every span in O(references).
 pub fn span_of_segment_id(paths: &List<Path>, segment: SegmentId) -> Option<Span> {
 	resolved_spans(paths).find(|resolved| resolved.id == Some(segment)).map(|resolved| resolved.span)
+}
+
+/// The span each of the segment IDs names, as [`span_of_segment_id`] finds one, all in one scan of the spans.
+pub fn spans_of_segment_ids(paths: &List<Path>, segments: impl IntoIterator<Item = SegmentId>) -> FxHashMap<SegmentId, Span> {
+	let wanted: FxHashSet<SegmentId> = segments.into_iter().collect();
+
+	let mut spans = FxHashMap::with_capacity_and_hasher(wanted.len(), Default::default());
+	for resolved in resolved_spans(paths) {
+		if let Some(id) = resolved.id.filter(|id| wanted.contains(id)) {
+			spans.entry(id).or_insert(resolved.span);
+		}
+	}
+	spans
 }
 
 /// The pool points a span runs between.
@@ -222,10 +236,16 @@ mod tests {
 		assert_eq!(all.len(), 3);
 		assert_eq!(all[2], Span { path: 1, index: 0 });
 
-		for span in all {
+		for &span in &all {
 			let id = segment_id_of(&paths, span).expect("every span was named");
 			assert_eq!(span_of_segment_id(&paths, id), Some(span));
 		}
+
+		// Those asked about together are found as each by itself is, leaving out any that isn't there
+		let asked: Vec<_> = all.iter().rev().take(2).filter_map(|&span| segment_id_of(&paths, span)).chain([SegmentId::generate()]).collect();
+		let found = spans_of_segment_ids(&paths, asked.iter().copied());
+		assert_eq!(found.len(), 2);
+		assert!(asked.iter().all(|&id| found.get(&id).copied() == span_of_segment_id(&paths, id)));
 	}
 
 	#[test]

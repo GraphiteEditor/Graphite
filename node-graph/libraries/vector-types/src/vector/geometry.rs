@@ -71,6 +71,12 @@ impl VectorGeometry {
 		self.vector.anchor_endpoints(&self.paths)
 	}
 
+	/// The ID and position of each anchor that [`Self::anchor_endpoints`] gives, found in one pass over the paths.
+	pub fn loose_ends(&self) -> impl Iterator<Item = (PointId, DVec2)> + '_ {
+		let endpoints = self.vector.anchor_endpoint_indices(&self.paths);
+		endpoints.filter_map(|index| Some((self.vector.point_id_at(index)?, self.vector.position(index as usize)?)))
+	}
+
 	/// The ID and position of every anchor and free point, found in one pass over the paths.
 	pub fn anchors(&self) -> impl Iterator<Item = (PointId, DVec2)> + '_ {
 		let anchor_indices = self.vector.anchor_indices(&self.paths);
@@ -218,6 +224,10 @@ impl VectorGeometry {
 
 	pub fn adjacent_segment(&self, manipulator_id: &ManipulatorPointId) -> Option<(PointId, SegmentId)> {
 		self.vector.adjacent_segment(&self.paths, manipulator_id)
+	}
+
+	pub fn adjacent_segments(&self, manipulators: impl IntoIterator<Item = ManipulatorPointId>) -> Vec<(PointId, SegmentId)> {
+		self.vector.adjacent_segments(&self.paths, manipulators)
 	}
 
 	pub fn auto_join_paths(&self) -> Vec<FoundSubpath> {

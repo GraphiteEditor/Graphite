@@ -69,11 +69,11 @@ use graphene_std::math::quad::Quad;
 use graphene_std::registry::MULTI_OUTPUT_NODES;
 use graphene_std::transform::Footprint;
 use graphene_std::vector::click_target::{ClickTarget, ClickTargetType, FreePoint};
-use graphene_std::vector::{Vector, VectorModificationType};
+use graphene_std::vector::{Vector, VectorGeometry, VectorModificationType};
 use kurbo::BezPath;
 use memo_network::MemoNetwork;
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::ops::Deref;
@@ -91,6 +91,9 @@ pub struct NodeNetworkInterface {
 	/// Stores the document network's structural topology. Should automatically kept in sync by the setter methods when changes to the document network are made.
 	#[serde(skip)]
 	document_metadata: DocumentMetadata,
+	/// The geometry last given by [`Self::compute_modified_vector`].
+	#[serde(skip)]
+	modified_vectors: RefCell<ModifiedVectors>,
 	/// The answers last given by [`Self::is_point_on`] and [`Self::is_point_within`].
 	#[serde(skip)]
 	point_hits: RefCell<PointHits>,
@@ -128,6 +131,24 @@ pub struct NodeNetworkInterface {
 	carried_definitions: HashMap<NetworkId, CopiedDefinition>,
 }
 
+/// Each layer's geometry with the changes its Path node makes, for as long as neither the network nor what a render reported changes.
+#[derive(Debug, Default)]
+struct ModifiedVectors {
+	/// The revision of the network and the generation of the metadata they were worked out at.
+	made_at: (u64, u64),
+	by_layer: HashMap<LayerNodeIdentifier, ModifiedVector>,
+}
+
+/// What's known of a layer's geometry, each worked out the first time it's needed.
+#[derive(Debug, Default)]
+struct ModifiedVector {
+	/// The visible Path node in the layer's chain.
+	path_node: OnceCell<Option<NodeId>>,
+	geometry: OnceCell<Option<Arc<VectorGeometry>>>,
+	/// What [`NodeNetworkInterface::local_transform_feeds`] answers.
+	local_transform_feeds: OnceCell<bool>,
+}
+
 /// Which layers one point is on, whether or not they're shown, for as long as those stay where they are in the same view.
 #[derive(Debug, Default)]
 struct PointHits {
@@ -147,6 +168,7 @@ impl Clone for NodeNetworkInterface {
 			network: self.network.clone(),
 			network_metadata: self.network_metadata.clone(),
 			document_metadata: Default::default(),
+			modified_vectors: Default::default(),
 			point_hits: Default::default(),
 			resolved_types: Default::default(),
 			transaction_status: TransactionStatus::Finished,

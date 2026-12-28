@@ -671,6 +671,7 @@ mod test_freehand {
 	use glam::{DAffine2, DMat2, DVec2};
 	use graphene_std::vector::VectorGeometry;
 	use graphene_std::vector::style::StrokeCap;
+	use std::sync::Arc;
 
 	async fn get_vector_and_transform_list(editor: &mut EditorTestUtils) -> Vec<(VectorGeometry, DAffine2)> {
 		let document = editor.active_document();
@@ -684,7 +685,7 @@ mod test_freehand {
 
 				let vector = document.network_interface.compute_modified_vector(layer)?;
 				let transform = document.metadata().transform_to_viewport(layer);
-				Some((vector, transform))
+				Some((Arc::unwrap_or_clone(vector), transform))
 			})
 			.collect()
 	}

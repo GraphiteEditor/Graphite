@@ -18,6 +18,45 @@ use graphene_std::{NodeParameter, ParameterRef};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+/// The edits the message makes to a layer's paths, or the message itself if it isn't one that does.
+pub fn vector_edits(message: Message) -> Result<(LayerNodeIdentifier, Vec<VectorModificationType>), Message> {
+	match message {
+		Message::Portfolio(PortfolioMessage::Document(DocumentMessage::GraphOperation(GraphOperationMessage::Vector { layer, modification_type }))) => Ok((layer, vec![modification_type])),
+		Message::Portfolio(PortfolioMessage::Document(DocumentMessage::GraphOperation(GraphOperationMessage::VectorEdits { layer, modification_types }))) => Ok((layer, modification_types)),
+		message => Err(message),
+	}
+}
+
+/// Makes one message of the edits to each layer's paths wherever there's a run of those, which spares storing and submitting the whole path again for every edit.
+pub fn batch_vector_edits(messages: &mut VecDeque<Message>) {
+	// Edits to different layers come out the same in either order, so a run is sorted by layer
+	let mut run: Vec<(LayerNodeIdentifier, Vec<VectorModificationType>)> = Vec::new();
+	let end_run = |run: &mut Vec<(LayerNodeIdentifier, Vec<VectorModificationType>)>, batched: &mut VecDeque<Message>| {
+		for (layer, modification_types) in run.drain(..) {
+			batched.add(GraphOperationMessage::VectorEdits { layer, modification_types });
+		}
+	};
+
+	let mut batched = VecDeque::with_capacity(messages.len());
+	for message in messages.drain(..) {
+		let (layer, edits) = match vector_edits(message) {
+			Ok(edits) => edits,
+			Err(message) => {
+				end_run(&mut run, &mut batched);
+				batched.push_back(message);
+				continue;
+			}
+		};
+		match run.iter_mut().find(|(edited, _)| *edited == layer) {
+			Some((_, earlier)) => earlier.extend(edits),
+			None => run.push((layer, edits)),
+		}
+	}
+	end_run(&mut run, &mut batched);
+
+	*messages = batched;
+}
+
 /// Returns the ID of the first Spline node in the horizontal flow which is not followed by a `Path` node, or `None` if none exists.
 pub fn find_spline(document: &DocumentMessageHandler, layer: LayerNodeIdentifier) -> Option<NodeId> {
 	document
@@ -1308,5 +1347,43 @@ impl<'a> ProtoNodeParameters<'a> {
 	/// The stored value of the given parameter, if that input currently holds a value rather than a wire.
 	pub fn value(&self, parameter: impl Into<ParameterRef>) -> Option<&'a TaggedValue> {
 		self.input(parameter)?.as_value()
+	}
+}
+
+#[cfg(test)]
+mod test_batch_vector_edits {
+	use super::*;
+	use graphene_std::vector::PointId;
+
+	#[test]
+	fn a_run_of_edits_becomes_one_message_for_each_layer_in_place() {
+		let [first, second] = [NodeId(1), NodeId(2)].map(LayerNodeIdentifier::new_unchecked);
+		let ids: Vec<PointId> = (0..5).map(|_| PointId::generate()).collect();
+		let remove = |point: usize| VectorModificationType::RemovePoint { id: ids[point] };
+		let edit = |layer, point| GraphOperationMessage::Vector {
+			layer,
+			modification_type: remove(point),
+		};
+		let batch = |layer, points: &[usize]| GraphOperationMessage::VectorEdits {
+			layer,
+			modification_types: points.iter().map(|&point| remove(point)).collect(),
+		};
+
+		let mut messages = VecDeque::new();
+		messages.add(DocumentMessage::StartTransaction);
+		messages.add(edit(first, 0));
+		messages.add(edit(second, 1));
+		messages.add(batch(first, &[2, 3]));
+		messages.add(OverlaysMessage::Draw);
+		messages.add(edit(first, 4));
+		batch_vector_edits(&mut messages);
+
+		let mut expected = VecDeque::new();
+		expected.add(DocumentMessage::StartTransaction);
+		expected.add(batch(first, &[0, 2, 3]));
+		expected.add(batch(second, &[1]));
+		expected.add(OverlaysMessage::Draw);
+		expected.add(batch(first, &[4]));
+		assert_eq!(messages, expected);
 	}
 }

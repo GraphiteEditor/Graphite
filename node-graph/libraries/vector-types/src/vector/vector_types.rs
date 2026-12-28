@@ -445,13 +445,15 @@ impl Vector {
 
 	/// Anchor points at the ends of open chains, where exactly one segment end meets the point.
 	pub fn anchor_endpoints(&self, paths: &List<Path>) -> impl Iterator<Item = PointId> {
-		let connectivity = self.connectivity(paths);
-		let endpoints: Vec<_> = (0..self.0.len() as u32)
-			.filter(|&index| connectivity.spokes(index) == 1)
-			.filter_map(|index| self.point_id_at(index))
-			.collect();
+		let endpoints: Vec<_> = self.anchor_endpoint_indices(paths).filter_map(|index| self.point_id_at(index)).collect();
 
 		endpoints.into_iter()
+	}
+
+	/// The pool indices of those that [`Self::anchor_endpoints`] gives.
+	pub fn anchor_endpoint_indices(&self, paths: &List<Path>) -> impl Iterator<Item = u32> + use<> {
+		let connectivity = self.connectivity(paths);
+		(0..self.0.len() as u32).filter(move |&index| connectivity.spokes(index) == 1)
 	}
 
 	// Each per-point query below builds its own connectivity index, O(points + references) with three allocations.
@@ -649,19 +651,35 @@ impl Vector {
 
 	/// The neighboring segment sharing the anchor the given handle sits on.
 	pub fn adjacent_segment(&self, paths: &List<Path>, manipulator_id: &ManipulatorPointId) -> Option<(PointId, SegmentId)> {
-		let (segment_id, at_start) = match manipulator_id {
-			ManipulatorPointId::PrimaryHandle(segment_id) => (*segment_id, true),
-			ManipulatorPointId::EndHandle(segment_id) => (*segment_id, false),
-			ManipulatorPointId::Anchor(_) => return None,
-		};
-
+		let (segment_id, at_start) = segment_and_side(*manipulator_id)?;
 		let span = addressing::span_of_segment_id(paths, segment_id)?;
+		self.segment_beside(paths, &self.connectivity(paths), segment_id, span, at_start)
+	}
+
+	/// What [`Self::adjacent_segment`] gives for each of the handles in turn, leaving out those with none.
+	/// Takes O(points + references) time, and for each handle, O(segments) in how many meet at its anchor.
+	pub fn adjacent_segments(&self, paths: &List<Path>, manipulators: impl IntoIterator<Item = ManipulatorPointId>) -> Vec<(PointId, SegmentId)> {
+		let handles: Vec<(SegmentId, bool)> = manipulators.into_iter().filter_map(segment_and_side).collect();
+		if handles.is_empty() {
+			return Vec::new();
+		}
+
+		let connectivity = self.connectivity(paths);
+		let spans = addressing::spans_of_segment_ids(paths, handles.iter().map(|&(segment, _)| segment));
+		handles
+			.into_iter()
+			.filter_map(|(segment_id, at_start)| self.segment_beside(paths, &connectivity, segment_id, *spans.get(&segment_id)?, at_start))
+			.collect()
+	}
+
+	/// The anchor at the start or end of the segment with this ID and span, and another segment meeting it there.
+	fn segment_beside(&self, paths: &List<Path>, connectivity: &Connectivity, segment_id: SegmentId, span: addressing::Span, at_start: bool) -> Option<(PointId, SegmentId)> {
 		let (start, end) = addressing::span_endpoints(paths, span)?;
 		let anchor = if at_start { start } else { end };
 		let anchor_id = self.point_id_at(anchor)?;
 
 		// Prefer the segment meeting this one head-on, since a smooth tangent pairs across the anchor
-		let occurrences = addressing::spans_at(anchor, paths, &self.connectivity(paths));
+		let occurrences = addressing::spans_at(anchor, paths, connectivity);
 		let other = |wanted_arriving: bool| {
 			occurrences.iter().find_map(|&(other, arriving)| {
 				let id = addressing::segment_id_of(paths, other)?;
@@ -670,6 +688,15 @@ impl Vector {
 		};
 
 		other(at_start).or_else(|| other(!at_start)).map(|id| (anchor_id, id))
+	}
+}
+
+/// The segment a handle belongs to, and whether it's the one at its start.
+fn segment_and_side(manipulator: ManipulatorPointId) -> Option<(SegmentId, bool)> {
+	match manipulator {
+		ManipulatorPointId::PrimaryHandle(segment_id) => Some((segment_id, true)),
+		ManipulatorPointId::EndHandle(segment_id) => Some((segment_id, false)),
+		ManipulatorPointId::Anchor(_) => None,
 	}
 }
 
@@ -982,6 +1009,45 @@ mod tests {
 
 	fn lone_anchor(position: DVec2) -> Vector {
 		<Vector as core_types::ops::FromAnchorPosition>::from_anchor_position(position)
+	}
+
+	#[test]
+	fn the_segments_beside_many_handles_are_those_beside_each() {
+		use crate::vector::VectorGeometry;
+
+		// A closed loop, an open path, and one of a single segment, then segments that make the first two branch
+		let bezpath = BezPath::from_svg("M0 0C10 0 20 10 20 20C20 30 10 40 0 40C-10 30 -10 10 0 0Z M50 0C60 0 60 10 60 20L70 30C80 30 90 40 90 50 M0 90C10 80 20 80 30 90").unwrap();
+		let mut geometry = VectorGeometry::from_item(&Vector::item_from_bezpath(&bezpath));
+		let anchors: Vec<PointId> = geometry.anchor_points().collect();
+		for ends in [[0, 5], [2, 4], [1, 6]] {
+			let [start, end] = ends.map(|index| anchors[index]);
+			geometry.push(SegmentId::generate(), start, end, (Some(DVec2::new(30., 60.)), Some(DVec2::new(40., 60.))));
+		}
+
+		let segments: Vec<_> = geometry.segment_iter().collect();
+		let beside = |segment: SegmentId, at_start: bool| {
+			let &(_, _, start, end) = segments.iter().find(|&&(id, ..)| id == segment).unwrap();
+			let anchor = if at_start { start } else { end };
+			let others = || segments.iter().filter(move |&&(id, ..)| id != segment);
+			let arriving = others().filter(|&&(_, _, _, end)| end == anchor).map(|&(id, ..)| id).collect::<Vec<_>>();
+			let leaving = others().filter(|&&(_, _, start, _)| start == anchor).map(|&(id, ..)| id).collect::<Vec<_>>();
+			let [head_on, other] = if at_start { [arriving, leaving] } else { [leaving, arriving] };
+			(anchor, if head_on.is_empty() { other } else { head_on })
+		};
+
+		let points = segments
+			.iter()
+			.flat_map(|&(id, _, start, _)| [ManipulatorPointId::Anchor(start), ManipulatorPointId::EndHandle(id), ManipulatorPointId::PrimaryHandle(id)]);
+		let points: Vec<_> = points.chain([ManipulatorPointId::EndHandle(SegmentId::generate())]).collect();
+		let one_by_one: Vec<_> = points.iter().filter_map(|point| Some((*point, geometry.adjacent_segment(point)?))).collect();
+		assert_eq!(geometry.adjacent_segments(points.iter().copied()), one_by_one.iter().map(|&(_, found)| found).collect::<Vec<_>>());
+		assert!(one_by_one.len() > segments.len(), "most handles should have a segment beside them");
+
+		for (point, (anchor, found)) in one_by_one {
+			let handle = point.as_handle().unwrap();
+			let (expected_anchor, candidates) = beside(handle.segment, matches!(point, ManipulatorPointId::PrimaryHandle(_)));
+			assert!(anchor == expected_anchor && candidates.contains(&found), "{point:?}");
+		}
 	}
 
 	#[test]

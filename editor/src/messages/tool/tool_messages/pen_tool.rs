@@ -27,6 +27,7 @@ use graphene_std::vector::misc::{HandleId, ManipulatorPointId, dvec2_to_point};
 use graphene_std::vector::style::FillChoice;
 use graphene_std::vector::{PointId, SegmentId, VectorGeometry, VectorModificationType};
 use kurbo::{BezPath, CubicBez, PathSeg};
+use std::sync::Arc;
 
 #[derive(Default, ExtractField)]
 pub struct PenTool {
@@ -2041,7 +2042,7 @@ impl Fsm for PenToolFsmState {
 						// We have the point. Join the 2 vertices and check if any path is closed.
 						if let Some(end) = closest_point {
 							let segment_id = SegmentId::generate();
-							vector.push(segment_id, start, end, (Some(handle_start), Some(handle_end)));
+							Arc::make_mut(&mut vector).push(segment_id, start, end, (Some(handle_start), Some(handle_end)));
 
 							let grouped_segments = vector.auto_join_paths();
 							let closed_paths = grouped_segments.iter().filter(|path| path.is_closed() && path.contains(segment_id));
@@ -2283,7 +2284,7 @@ impl Fsm for PenToolFsmState {
 
 				let vector = layer.and_then(|layer| document.network_interface.compute_modified_vector(layer));
 				if tapped {
-					tool_data.toggle_handle_smoothness(vector.as_ref());
+					tool_data.toggle_handle_smoothness(vector.as_deref());
 				}
 				let Some(vector) = vector else { return self };
 
@@ -2611,6 +2612,7 @@ mod test_pen_tool {
 	use glam::{DAffine2, DVec2};
 	use graphene_std::vector::misc::{BooleanOperation, HandleId, ManipulatorPointId};
 	use graphene_std::vector::{PointId, SegmentId, VectorGeometry};
+	use std::sync::Arc;
 
 	fn assert_expected_anchors(editor: &EditorTestUtils, expected_anchors: &[DVec2]) {
 		let (layer, vector) = drawn_path(editor).expect("Expected a drawn path");
@@ -2627,7 +2629,7 @@ mod test_pen_tool {
 	}
 
 	/// The single Pen-drawn path layer and its vector, or `None` once the layer has been undone away.
-	fn drawn_path(editor: &EditorTestUtils) -> Option<(LayerNodeIdentifier, VectorGeometry)> {
+	fn drawn_path(editor: &EditorTestUtils) -> Option<(LayerNodeIdentifier, Arc<VectorGeometry>)> {
 		let document = editor.active_document();
 		let path_identifier = DefinitionIdentifier::ProtoNode(graphene_std::vector::path::IDENTIFIER);
 		let mut path_layers = document
