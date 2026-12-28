@@ -1,5 +1,4 @@
 use super::{UiBackend, UiCommand, UiError, UiEvent};
-use crate::preferences::{Acceleration, DesktopPreferences};
 use crate::wrapper::WgpuContext;
 use crate::wrapper::messages::DesktopWrapperMessage;
 use graphite_desktop_ui_cef as cef;
@@ -13,6 +12,10 @@ use std::sync::Mutex;
 pub(crate) struct Ui {
 	instance: cef::UiInstance,
 }
+
+const CONFIG: cef::UiConfig = cef::UiConfig {
+	acceleration: cef::Acceleration::Disabled,
+};
 
 static SETUP: Mutex<Option<cef::UiContext<cef::Setup>>> = Mutex::new(None);
 
@@ -31,12 +34,12 @@ pub(crate) fn setup() -> Option<ExitCode> {
 }
 
 impl UiBackend for Ui {
-	fn start(preferences: &DesktopPreferences, wgpu_context: &WgpuContext) -> Result<Self, UiError> {
+	fn start(wgpu_context: &WgpuContext) -> Result<Self, UiError> {
 		let setup = SETUP.lock().unwrap().take().ok_or("The UI was started before it was set up")?;
 
 		clear_dir(&cef::temp_dir_root());
 
-		let context = setup.start(config(preferences))?;
+		let context = setup.start(CONFIG)?;
 		let instance = context.instance(&wgpu_context.device, &wgpu_context.queue)?;
 		Ok(Self { instance })
 	}
@@ -47,6 +50,7 @@ impl UiBackend for Ui {
 			UiCommand::Resized { width, height } => cef::UiCommand::Resized { width, height },
 			UiCommand::ScaleChanged(scale) => cef::UiCommand::ScaleChanged(scale),
 			UiCommand::Refresh => cef::UiCommand::Refresh,
+			UiCommand::BeginFrame => cef::UiCommand::BeginFrame,
 			UiCommand::Message(messages) => {
 				let Some(bytes) = encode_frontend_messages(messages) else {
 					tracing::error!("Failed to serialize frontend messages");
@@ -81,21 +85,13 @@ impl UiBackend for Ui {
 		}
 	}
 
-	fn restart(&self, preferences: &DesktopPreferences) -> Result<(), UiError> {
-		Ok(self.instance.restart(config(preferences))?)
+	fn restart(&self) -> Result<(), UiError> {
+		Ok(self.instance.restart(CONFIG)?)
 	}
 
 	fn shutdown(&self) {
 		self.instance.shutdown();
 	}
-}
-
-fn config(preferences: &DesktopPreferences) -> cef::UiConfig {
-	let acceleration = match preferences.acceleration {
-		Acceleration::Auto => cef::Acceleration::Auto,
-		Acceleration::Disabled => cef::Acceleration::Disabled,
-	};
-	cef::UiConfig { acceleration }
 }
 
 fn clear_dir(path: &PathBuf) {

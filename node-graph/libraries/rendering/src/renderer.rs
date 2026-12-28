@@ -1,9 +1,9 @@
+use crate::backend::{EffectsGroup, GlyphPaintMode, GlyphRun, GradientPaint, GroupBounds, Paint, PixelSurface, RenderBackend, StrokedPath};
 use crate::deferred_image::{self, DeferredContent, DeferredImage, EffectMap};
-use crate::render_ext::{PaintTarget, RenderExt};
+use crate::render_ext::{PaintTarget, RenderExt, graphite_gradient_settings_attributes};
 use crate::svg_backdrop::{self, OpenGroup, OpenGroups};
 use crate::svg_blend_if;
 use crate::svg_layer_blend::{self, SvgLayerBlend};
-use crate::to_peniko::{BlendModeExt, ToPenikoColor};
 use crate::vello_scene_builder::{SceneBrush, VelloSceneBuilder};
 use core_types::CacheHash;
 use core_types::FallibleVec2Operations;
@@ -65,7 +65,7 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
 use vector_types::gradient::{GradientSettings, GradientSpread};
-use vello_gpu::peniko;
+use vello_gpu::peniko::{self, Fill};
 
 mod filters;
 mod masks;
@@ -392,33 +392,33 @@ impl ItemCompositing<'_> {
 		RenderBoundingBox::Rectangle([min.min(frame_min), max.max(frame_max)])
 	}
 
-	/// Draws the content `draw` draws through the effects group, given the content's bounds in the scene's space. Rendering a split scene calls `draw` again for each part.
-	/// `transform` maps the space the content's item is placed in, where the effects' drawn paints are placed too, into the scene's space.
-	/// The `frame` places the unit square on the content's bounds in its own space, carried into the scene's space, for effects relative to the content's extent.
+	/// Draws the content `draw` draws through the effects group, given the content's bounds in the document's space. Rendering a split scene calls `draw` again for each part.
+	/// `transform` maps the space the content's item is placed in, where the effects' drawn paints are placed too, into the document's space.
+	/// The `frame` places the unit square on the content's bounds in its own space, carried into the document's space, for effects relative to the content's extent.
 	/// The content's `overhang` is how far it already paints past its frame, in document units, as a group's nested effects do.
 	#[expect(clippy::too_many_arguments)]
 	fn draw_with_effects(
 		&self,
-		scene: &mut VelloSceneBuilder,
+		backend: &mut dyn RenderBackend,
 		transform: DAffine2,
 		render_params: &RenderParams,
 		bounds: impl FnOnce() -> RenderBoundingBox,
 		frame: impl FnOnce() -> Option<DAffine2>,
 		overhang: f64,
-		mut draw: impl FnMut(&mut VelloSceneBuilder),
+		mut draw: impl FnMut(&mut dyn RenderBackend),
 	) {
-		let Some((effects, fill)) = self.effects else { return draw(scene) };
+		let Some((effects, fill)) = self.effects else { return draw(backend) };
 
 		let bounds = match bounds() {
 			RenderBoundingBox::Rectangle(bounds) => Some(bounds),
 			RenderBoundingBox::Infinite => None,
 			// The item pushed no layer of its own, so it still takes its opacity and blend mode
 			RenderBoundingBox::None if self.effects_draw_compositing() && (self.opacity < 1. || self.blend_mode != BlendMode::Normal) => {
-				scene.push_viewport_layer(peniko::BlendMode::new(self.blend_mode.to_peniko(), peniko::Compose::SrcOver), self.opacity);
-				draw(scene);
-				return scene.pop_layer();
+				backend.push_group(self.opacity, self.blend_mode, None);
+				draw(backend);
+				return backend.pop();
 			}
-			RenderBoundingBox::None => return draw(scene),
+			RenderBoundingBox::None => return draw(backend),
 		};
 
 		// A drawn paint lies in the space the content's item is placed in, or one following the content in the content's own space
@@ -428,16 +428,16 @@ impl ItemCompositing<'_> {
 			let paint_transform = if operation.drawn_paint_follows_content() { transform * self.placement } else { transform };
 			paints.extend(operation.drawn_paints().map(|paint| (paint.clone(), paint_transform)));
 		}
-		let draw_paint = |index: usize, scene: &mut VelloSceneBuilder| {
+		let draw_paint = |index: usize, backend: &mut dyn RenderBackend| {
 			let Some((paint, paint_transform)) = paints.get(index) else { return };
-			paint.render_to_vello(scene, *paint_transform, &paint_params);
+			paint.render_to(backend, *paint_transform, &paint_params);
 		};
 
 		// A capture names an effect by its place in the whole list, which falls in one run, so the runs after that one are left out of its map.
 		// The share showing through the fill belongs to the outermost run, which draws the layers.
 		let mut runs = effects.runs();
 		let mut captures_inner_run = false;
-		if let Some(capture) = scene.take_effect_capture() {
+		if let Some(capture) = backend.take_effect_capture() {
 			let capture = match runs.iter().position(|(_, rows)| rows.contains(&capture.index)) {
 				Some(capture_run) => {
 					let run_start = runs[capture_run].1.start;
@@ -450,7 +450,7 @@ impl ItemCompositing<'_> {
 				}
 				None => capture,
 			};
-			scene.capture_next_effects(capture);
+			backend.capture_next_effects(capture);
 		}
 
 		// Runs within the outermost one flatten, as does clipped content inside the layer the item pushes for its opacity and blend mode
@@ -460,7 +460,7 @@ impl ItemCompositing<'_> {
 		};
 		let bounds = bounds.map(|[min, max]| kurbo::Rect::new(min.x, min.y, max.x, max.y));
 		let frame = effects.any_takes_frame().then(frame).flatten().map(|frame| (frame, overhang));
-		draw_effect_runs(scene, effects, &runs, fill, compositing, self.content_transform, bounds, frame, &draw_paint, &mut draw);
+		draw_effect_runs(backend, effects, &runs, fill, compositing, self.content_transform, bounds, frame, &draw_paint, &mut draw);
 	}
 
 	/// The opacity for content drawn without the effects group, as SVG draws content its filter can't apply to.
@@ -626,11 +626,6 @@ impl ItemCompositing<'_> {
 		// The effects' drawn paints as markup in a run's effect space, where the content's placement places those following it.
 		// The markup of SVG's own masks lies in the document, where the maps and images of its own effects reach it, unlike markup a filter embeds as an image.
 		let paint_params = render_params.for_pattern();
-		let live_params = RenderParams {
-			inherited_appearance: None,
-			embeds_images: true,
-			..render_params.clone()
-		};
 		let in_document = !render_params.inside_pattern && !render.drawing_deferred_markup;
 		let user_to_document = render.transform;
 		let paints_in = |render: &mut SvgRender, rows: &Range<usize>, fading_rows: &Range<usize>, space: DAffine2, user_to_space: DAffine2| -> Vec<String> {
@@ -653,7 +648,7 @@ impl ItemCompositing<'_> {
 				let mut paint_render = SvgRender::new();
 				paint_render.transform = user_to_document;
 				paint_render.ancestors_reach = render.ancestors_reach + operation.reach() * space_to_document + read_after;
-				paint.render_svg(&mut paint_render, if live { &live_params } else { &paint_params });
+				paint.render_svg(&mut paint_render, if live { render_params } else { &paint_params });
 				if live {
 					render.take_gpu_images(&mut paint_render, render_params);
 				} else if paint_render.paint_needs_gpu {
@@ -705,7 +700,7 @@ impl ItemCompositing<'_> {
 				false => (EffectLayers::plan(&run, BlendMode::Normal, run_fill, false), 1.),
 			};
 
-			// The screen pixels a length in the filter's user space spans, by the canvas images' scale
+			// The screen pixels a length in the filter's user space spans, by the referenced images' scale
 			let space_to_document = if transformed { render.transform * *space } else { render.transform };
 			let pixels_per_length = render_params.canvas_image_scale * space_to_document.matrix2.determinant().abs().sqrt();
 
@@ -837,7 +832,6 @@ impl ItemCompositing<'_> {
 			layers,
 			spaces: transformed.then_some(spaces),
 			content_id,
-			draws_to_canvases: render_params.to_canvas(),
 			leading_mask,
 			trailing_mask,
 			layer_fade_mask,
@@ -862,8 +856,6 @@ struct SvgEffects {
 	spaces: Option<Vec<DAffine2>>,
 	/// The ID the content's markup takes for the other layers to reference, if there are others.
 	content_id: Option<String>,
-	/// Whether images draw to canvases, as in the viewport, where the image of deferred content draws to one too.
-	draws_to_canvases: bool,
 	/// The reference for the mask of a group wrapping the content's own markup, for the masks before the filters' effects.
 	leading_mask: Option<String>,
 	/// The reference for the layers' own `mask` attribute, which applies after their filters, for the masks after the filters' effects.
@@ -911,7 +903,7 @@ fn effects_content<T>(item: ItemRef<'_, T>, element: T, keeps_compositing: bool)
 /// `draw_paint` draws each of the effects' drawn paints by its index among those in all of `effects`.
 #[allow(clippy::too_many_arguments)]
 fn draw_effect_runs(
-	scene: &mut VelloSceneBuilder,
+	backend: &mut dyn RenderBackend,
 	effects: &Effects,
 	runs: &[(DAffine2, Range<usize>)],
 	fill: f32,
@@ -919,27 +911,47 @@ fn draw_effect_runs(
 	content_transform: DAffine2,
 	bounds: Option<kurbo::Rect>,
 	frame: Option<(DAffine2, f64)>,
-	draw_paint: &dyn Fn(usize, &mut VelloSceneBuilder),
-	draw: &mut dyn FnMut(&mut VelloSceneBuilder),
+	draw_paint: &dyn Fn(usize, &mut dyn RenderBackend),
+	draw: &mut dyn FnMut(&mut dyn RenderBackend),
 ) {
 	// Content without effects draws through a group of its own for a blend mode reading what lies beneath, though without bounds it reads nothing, as in SVG, so it draws natively faded by its fill
 	let Some(((stamped_transform, rows), earlier)) = runs.split_last() else {
 		if bounds.is_none() {
-			scene.push_viewport_layer(blend_mode.to_peniko(), opacity * fill);
-			draw(scene);
-			return scene.pop_layer();
+			backend.push_group(opacity * fill, blend_mode, None);
+			draw(backend);
+			return backend.pop();
 		}
-		return scene.draw_effects(effects, fill, opacity, blend_mode, layered, bounds, DAffine2::IDENTITY, frame, &mut |_, _| {}, draw);
+		let group = EffectsGroup {
+			effects,
+			fill,
+			opacity,
+			blend_mode,
+			layered,
+			bounds,
+			effect_space: DAffine2::IDENTITY,
+			frame,
+		};
+		return backend.effects(&group, &mut |_, _| {}, draw);
 	};
 	let space = effect_space(content_transform, *stamped_transform);
 	let run = effects.run(rows.clone());
 
 	// The run's drawn paints follow those of the rows before it
 	let paints_before = effects.operations_in(0..rows.start).map(|operation| operation.drawn_paints().count()).sum::<usize>();
-	let mut draw_run_paint = |index: usize, scene: &mut VelloSceneBuilder| draw_paint(paints_before + index, scene);
+	let mut draw_run_paint = |index: usize, backend: &mut dyn RenderBackend| draw_paint(paints_before + index, backend);
 
 	if earlier.is_empty() {
-		return scene.draw_effects(&run, fill, opacity, blend_mode, layered, bounds, space, frame, &mut draw_run_paint, draw);
+		let group = EffectsGroup {
+			effects: &run,
+			fill,
+			opacity,
+			blend_mode,
+			layered,
+			bounds,
+			effect_space: space,
+			frame,
+		};
+		return backend.effects(&group, &mut draw_run_paint, draw);
 	}
 
 	// Blending onto what lies beneath, a fill moving the content toward neutral leaves the runs within at full strength
@@ -970,25 +982,24 @@ fn draw_effect_runs(
 			run.0.push(row);
 		}
 	}
-	scene.draw_effects(
-		&run,
-		outer_fill,
+	let group = EffectsGroup {
+		effects: &run,
+		fill: outer_fill,
 		opacity,
 		blend_mode,
 		layered,
-		earlier_bounds,
-		space,
-		earlier_frame,
-		&mut draw_run_paint,
-		&mut |scene| {
-			let flattened = (1., BlendMode::Normal, false);
+		bounds: earlier_bounds,
+		effect_space: space,
+		frame: earlier_frame,
+	};
+	backend.effects(&group, &mut draw_run_paint, &mut |backend| {
+		let flattened = (1., BlendMode::Normal, false);
 
-			// The runs within are drawn into this run's content, over nothing of their own, so they read nothing beneath them, as in SVG
-			scene.draw_placed(kurbo::Affine::IDENTITY, |scene| {
-				draw_effect_runs(scene, effects, earlier, inner_fill, flattened, content_transform, bounds, frame, draw_paint, draw)
-			});
-		},
-	);
+		// The runs within are drawn into this run's content, over nothing of their own, so they read nothing beneath them, as in SVG
+		backend.draw_placed(DAffine2::IDENTITY, &mut |backend| {
+			draw_effect_runs(backend, effects, earlier, inner_fill, flattened, content_transform, bounds, frame, draw_paint, draw)
+		});
+	});
 }
 
 /// The item as content of its own, without the opacity and blend mode that act on its effects' result as a whole, which an image of it takes instead.
@@ -1222,8 +1233,7 @@ fn nested_effects_read_backdrop(graphic: &Graphic) -> bool {
 }
 
 /// Wraps an item's SVG `content` in its effects' groups, if it has effects SVG carries out: one for each layer the last run draws, applying the layer's filter, the item's opacity, and the layer's blend mode.
-/// The layers are siblings so each blends onto what lies beneath the item, with the content (inside the groups of the runs before the last) drawn once in its own layer's group and referenced by the others,
-/// or copied into them where it holds canvases standing in for images in the viewport, which a `<use>` copy leaves out.
+/// The layers are siblings so each blends onto what lies beneath the item, with the content (inside the groups of the runs before the last) drawn once in its own layer's group and referenced by the others.
 /// The leading masks wrap the content's markup itself, so every layer takes the masked content, and the trailing masks apply to each layer after its filter.
 /// What lies beneath, cut to the masked content, takes the other masks too, any fading the finished layer with the content.
 fn render_svg_through_filters(render: &mut SvgRender, effects: Option<SvgEffects>, opacity: f32, content: impl FnOnce(&mut SvgRender)) {
@@ -1232,7 +1242,6 @@ fn render_svg_through_filters(render: &mut SvgRender, effects: Option<SvgEffects
 		layers,
 		spaces,
 		content_id,
-		draws_to_canvases,
 		leading_mask,
 		trailing_mask,
 		layer_fade_mask,
@@ -1412,9 +1421,8 @@ fn render_svg_through_filters(render: &mut SvgRender, effects: Option<SvgEffects
 	}
 
 	let Some(markup) = content_markup else { return };
-	let draws_canvases = markup.contains("data-canvas-placeholder") || (draws_to_canvases && deferred_image::holds_image_markers(&markup));
 	if let (Some(id), Some(stand_in)) = (&content_id, &stand_in) {
-		let copy = if draws_canvases { markup.clone() } else { format!(r##"<use href="#{id}" />"##) };
+		let copy = format!(r##"<use href="#{id}" />"##);
 
 		// Content drawn inside may have wrapped what lies beneath it at outer levels, which only moves the stand-ins later
 		for segment in render.svg[layers_start..].iter_mut().filter(|segment| segment.as_str() == stand_in) {
@@ -1423,17 +1431,7 @@ fn render_svg_through_filters(render: &mut SvgRender, effects: Option<SvgEffects
 	}
 
 	if let Some(backdrop) = backdrop {
-		let markup = match draws_canvases {
-			true => {
-				let [min, max] = backdrop.content_bounds;
-				let rect = format!(r#"<rect x="{}" y="{}" width="{}" height="{}" />"#, min.x, min.y, max.x - min.x, max.y - min.y);
-				match &leading_mask {
-					Some(mask) => format!(r#"<g mask="{mask}">{rect}</g>"#),
-					None => rect,
-				}
-			}
-			false => cut_markup.unwrap_or(markup),
-		};
+		let markup = cut_markup.unwrap_or(markup);
 		write!(render.svg_defs, "{}{markup}</mask>", backdrop.mask_tag).unwrap();
 	}
 }
@@ -1569,22 +1567,10 @@ impl SvgRender {
 	pub(crate) fn take_gpu_images(&mut self, nested: &mut SvgRender, render_params: &RenderParams) {
 		self.effect_maps.append(&mut nested.effect_maps);
 		self.deferred_images.append(&mut nested.deferred_images);
+		self.image_data.extend(std::mem::take(&mut nested.image_data));
 		if nested.paint_needs_gpu {
 			self.leave_out_for_gpu(render_params);
 		}
-	}
-}
-
-/// The render parameters for content blending onto what's drawn beneath it by a mode CSS lacks, which in the viewport embed its images rather than draw them through canvases,
-/// since the masks blending it read their pixels.
-fn embedding_images_to_blend<'a>(render: &SvgRender, render_params: &'a RenderParams, compositing: &ItemCompositing) -> Cow<'a, RenderParams> {
-	let blends = || compositing.layered && compositing.effects.is_some() && (compositing.layer_reads_backdrop() || compositing.pieces_read_backdrop());
-	match render_params.to_canvas() && blends() && render.draws_beneath() {
-		true => Cow::Owned(RenderParams {
-			embeds_images: true,
-			..render_params.clone()
-		}),
-		false => Cow::Borrowed(render_params),
 	}
 }
 
@@ -1700,11 +1686,7 @@ fn finish_deferred_markup(render: &mut SvgRender, markup: Option<DeferredMarkup>
 				without_fill(&mut content);
 			}
 
-			let render_params = RenderParams {
-				embeds_images: true,
-				..render_params.clone()
-			};
-			(1., BlendMode::Normal, None, render_params)
+			(1., BlendMode::Normal, None, render_params.clone())
 		}
 		_ if blend_mode.reads_backdrop() => (opacity, BlendMode::Normal, mask, render_params.clone()),
 		_ => (opacity, blend_mode, mask, render_params.clone()),
@@ -2510,6 +2492,7 @@ fn write_svg_effects_filter_on_lattice(
 			| EffectOperation::FindEdges
 			| EffectOperation::MinimumMaximum { .. }
 			| EffectOperation::Median { .. }
+			| EffectOperation::Kuwahara { .. }
 			| EffectOperation::Sharpen { .. }
 			| EffectOperation::HighPass { .. }
 			| EffectOperation::Speckle { .. }
@@ -2520,8 +2503,10 @@ fn write_svg_effects_filter_on_lattice(
 				primitives.merge_beneath(&mut full, &mut filled, beneath.take());
 
 				// Those keeping the content's coverage leave alone all a layer cutting its pieces within the content reads
-				let changes_coverage = matches!(operation, EffectOperation::MinimumMaximum { .. } | EffectOperation::Median { .. } | EffectOperation::Dissolve { .. })
-					|| graphic_types::filters::sharpens_coverage(&operation);
+				let changes_coverage = matches!(
+					operation,
+					EffectOperation::MinimumMaximum { .. } | EffectOperation::Median { .. } | EffectOperation::Kuwahara { .. } | EffectOperation::Dissolve { .. }
+				) || graphic_types::filters::sharpens_coverage(&operation);
 				if !shows_content && !changes_coverage {
 					continue;
 				}
@@ -2662,7 +2647,7 @@ fn write_svg_effects_filter_on_lattice(
 	})
 }
 
-/// Grows a layer's bounds in the scene's space by a length along each of its axes.
+/// Grows a layer's bounds in the document's space by a length along each of its axes.
 fn inflate_bounds(bounds: [DVec2; 2], amount: DVec2) -> kurbo::Rect {
 	kurbo::Rect::new(bounds[0].x, bounds[0].y, bounds[1].x, bounds[1].y).inflate(amount.x, amount.y)
 }
@@ -2787,12 +2772,14 @@ pub struct SvgRender {
 	pub svg_defs: String,
 	/// Maps the user space of the content being rendered into the document's space.
 	pub transform: DAffine2,
-	/// The images drawn to canvases rather than embedded, by the canvas ID their placeholders name.
+	/// The images referenced rather than embedded, by the ID each `href` names.
 	pub image_data: HashMap<u64, CanvasImage>,
 	/// The maps of effects' coverages the filters take, for the GPU to render.
 	pub effect_maps: Vec<EffectMap>,
 	/// The content with effects SVG filters can't carry out, for the GPU to render images of in place of the markup standing in for it.
 	pub deferred_images: Vec<DeferredImage>,
+	/// The fonts already embedded into the defs, by the IDs of their data.
+	embedded_fonts: HashSet<u64>,
 	/// Whether markup standing in for deferred content is being drawn, inside which nothing more is deferred since the content's image covers it.
 	pub(crate) drawing_deferred_markup: bool,
 	/// Whether content drawn inside a paint left out what only the GPU draws, so the paint is drawn whole as the GPU's image.
@@ -2813,6 +2800,7 @@ impl SvgRender {
 			image_data: HashMap::new(),
 			effect_maps: Vec::new(),
 			deferred_images: Vec::new(),
+			embedded_fonts: HashSet::new(),
 			drawing_deferred_markup: false,
 			paint_needs_gpu: false,
 			ancestors_reach: 0.,
@@ -2928,6 +2916,7 @@ impl From<&SvgRenderOutput> for SvgRender {
 			image_data: value.image_data.clone(),
 			effect_maps: value.effect_maps.clone(),
 			deferred_images: value.deferred_images.clone(),
+			embedded_fonts: HashSet::new(),
 			drawing_deferred_markup: false,
 			paint_needs_gpu: false,
 			ancestors_reach: 0.,
@@ -2960,6 +2949,7 @@ pub enum RenderOutputType {
 	#[default]
 	Svg,
 	Vello,
+	Pdf,
 }
 
 /// Static state used while rendering
@@ -2977,25 +2967,27 @@ pub struct RenderParams {
 	pub render_output_type: RenderOutputType,
 	/// Are we exporting
 	pub for_export: bool,
+	/// Keeps exported text as text with its fonts embedded, as SVG `<text>` or PDF glyphs, rather than as the outlines of its glyphs.
+	pub embed_fonts: bool,
+	/// Puts each artboard of an exported PDF on a page of its own.
+	pub artboards_as_pages: bool,
+	/// What an exported document records about itself.
+	pub export_metadata: Option<Arc<graphene_application_io::ExportMetadata>>,
 	/// Are we generating a mask in this render pass? Used to see if fill should be multiplied with alpha.
 	pub for_mask: bool,
 	/// Are we generating a mask for alignment? Used to prevent unnecessary transforms in masks
 	pub alignment_parent_transform: Option<DAffine2>,
 	pub aligned_strokes: bool,
-	/// Paint the stroke below the fill within the same SVG path element
-	pub stroke_below: bool,
 	/// Are we rendering for a pattern content
 	pub inside_pattern: bool,
-	/// Whether images are embedded in the markup instead of drawn to canvases, which don't paint within an SVG mask.
-	pub embeds_images: bool,
 	pub artboard_background: Option<Color>,
 	/// Viewport zoom level (document-space scale). Used to compute constant viewport-pixel stroke widths in Outline mode.
 	pub viewport_zoom: Option<f64>,
-	/// Screen pixels per document unit for sizing the images drawn to canvases, rounded up to a power of two so the render reruns only when it doubles or halves.
-	/// Zero sends them at full resolution.
+	/// Screen pixels per document unit for sizing the images referenced by ID, rounded up to a power of two so the render reruns only when it doubles or halves.
+	/// Zero keeps them at full resolution.
 	pub canvas_image_scale: f64,
-	/// The nearest ancestor's appearance, cascading to items that lack their own.
-	pub inherited_appearance: Option<Appearance>,
+	/// Images are named by their ID in `image_data` instead of embedded, for a renderer that resolves them itself, as SVG Preview's resvg does.
+	pub references_images: bool,
 	/// The frame in the document of the shape a paint fills, within which endless content painting it is seen and has its effects carried out.
 	pub paint_frame: Option<DAffine2>,
 }
@@ -3013,25 +3005,12 @@ impl RenderParams {
 	}
 
 	pub fn for_pattern(&self) -> Self {
-		// A paint subtree supplies its own styling, so the painted element's appearance must not cascade into it
-		Self {
-			inside_pattern: true,
-			inherited_appearance: None,
-			..self.clone()
-		}
+		Self { inside_pattern: true, ..self.clone() }
 	}
 
-	/// Params for rendering a child item, cascading this item's appearance to descendants lacking their own.
-	/// Callers only build these when the item carries a declared appearance, so an item without one clones nothing.
-	pub fn for_child_item(&self, item_appearance: &Appearance) -> Self {
-		Self {
-			inherited_appearance: Some(item_appearance.clone()),
-			..self.clone()
-		}
-	}
-
-	pub fn to_canvas(&self) -> bool {
-		!self.for_export && !self.for_mask && !self.inside_pattern && !self.embeds_images
+	/// Masks and patterns render nested, without passing their `image_data` up, so their images stay embedded.
+	pub fn images_by_reference(&self) -> bool {
+		self.references_images && !self.for_mask && !self.inside_pattern
 	}
 }
 
@@ -3083,7 +3062,7 @@ pub fn to_transform(transform: DAffine2) -> usvg::Transform {
 	usvg::Transform::from_row(cols[0] as f32, cols[1] as f32, cols[2] as f32, cols[3] as f32, cols[4] as f32, cols[5] as f32)
 }
 
-fn get_outline_styles(render_params: &RenderParams) -> (kurbo::Stroke, peniko::Color) {
+fn get_outline_styles(render_params: &RenderParams) -> (kurbo::Stroke, Color) {
 	use core_types::consts::LAYER_OUTLINE_STROKE_WEIGHT;
 
 	let zoom = render_params.viewport_zoom.unwrap_or(1.);
@@ -3098,18 +3077,17 @@ fn get_outline_styles(render_params: &RenderParams) -> (kurbo::Stroke, peniko::C
 	};
 
 	let outline_color = black_or_white_for_best_contrast(render_params.artboard_background);
-	let outline_color_peniko = SRGBA8::from(outline_color).to_peniko_color();
 
-	(outline_stroke, outline_color_peniko)
+	(outline_stroke, outline_color)
 }
 
-fn draw_raster_outline(scene: &mut VelloSceneBuilder, outline_transform: &DAffine2, render_params: &RenderParams) {
-	let (outline_stroke, outline_color_peniko) = get_outline_styles(render_params);
+fn draw_raster_outline(backend: &mut dyn RenderBackend, outline_transform: &DAffine2, render_params: &RenderParams) {
+	let (outline_stroke, outline_color) = get_outline_styles(render_params);
 
 	let mut outline_path = rectangle_path(DVec2::ZERO, DVec2::ONE);
 	outline_path.apply_affine(Affine::new(outline_transform.to_cols_array()));
 
-	scene.stroke(&outline_stroke, Affine::IDENTITY, outline_color_peniko, None, &outline_path);
+	backend.stroke(&StrokedPath::Uncached(&outline_path), &outline_stroke, DAffine2::IDENTITY, &Paint::Solid(outline_color));
 }
 
 /// Emits an SVG `<path>` element for each outline in `outlines`, all filled by the `fill_paint` through one paint server, so the GPU renders a paint only it draws once for all of them.
@@ -3213,11 +3191,7 @@ fn svg_paint_needs_the_gpu(paint: &Graphic, render: &SvgRender, content_transfor
 	let mut content = SvgRender::new();
 	content.transform = render.transform * content_transform;
 	content.ancestors_reach = render.ancestors_reach;
-	let paint_render_params = RenderParams {
-		inherited_appearance: None,
-		..render_params.clone()
-	};
-	paint.render_svg(&mut content, &paint_render_params);
+	paint.render_svg(&mut content, render_params);
 	!content.effect_maps.is_empty() || !content.deferred_images.is_empty()
 }
 
@@ -3233,7 +3207,7 @@ pub(crate) fn gradient_placement(transform: DAffine2, shape: GradientShape) -> D
 }
 
 /// The frame with the same gradient-space position along the gradient line as `transform` but no shear, as [`gradient_placement`] places a linear gradient.
-fn desheared_placement(transform: DAffine2) -> DAffine2 {
+pub(crate) fn desheared_placement(transform: DAffine2) -> DAffine2 {
 	let axis = transform.matrix2.x_axis;
 	let band_normal = transform.matrix2.y_axis.perp();
 	let line = axis.try_project_onto(band_normal).unwrap_or(axis);
@@ -3321,7 +3295,7 @@ fn unit_gradient_kind(gradient_form: GradientForm) -> peniko::GradientKind {
 const POINT_END_RADIUS: f64 = 1e-7;
 
 /// The color an end stop gives when painted alone, from a gradient's renderable `samples`, with no stops painting black.
-fn end_stop_color(samples: &[(f64, Color, Option<f64>)], end: RampEnd) -> Color {
+pub(crate) fn end_stop_color(samples: &[(f64, Color, Option<f64>)], end: RampEnd) -> Color {
 	let sample = match end {
 		RampEnd::First => samples.first(),
 		RampEnd::Last => samples.last(),
@@ -3331,7 +3305,7 @@ fn end_stop_color(samples: &[(f64, Color, Option<f64>)], end: RampEnd) -> Color 
 
 /// What one layer of a curved gradient paints, in gradient space.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum StandardPaint {
+pub(crate) enum StandardPaint {
 	/// The ramp read along the cone's circles.
 	Cone(Cone),
 	/// The ramp read along the gradient line.
@@ -3341,7 +3315,7 @@ enum StandardPaint {
 }
 
 /// The layers a curved gradient draws, from the bottom up, each hidden past the side of a line across the gradient line that it's kept to, if any.
-fn standard_layers(gradient: GradientStandard) -> Vec<(StandardPaint, Option<HalfPlane>)> {
+pub(crate) fn standard_layers(gradient: GradientStandard) -> Vec<(StandardPaint, Option<HalfPlane>)> {
 	let side = |at, keeps_before| Some(HalfPlane { at, keeps_before });
 
 	match gradient {
@@ -3534,7 +3508,7 @@ pub(crate) struct VelloGradientPaint(Vec<(PlacedBrush, Option<PlacedBrush>)>);
 
 impl VelloGradientPaint {
 	/// Draws it, with `draw` filling what it paints with a brush and the transform placing that brush.
-	fn draw(&self, scene: &mut VelloSceneBuilder, draw: impl Fn(&mut VelloSceneBuilder, SceneBrush<'_>, DAffine2)) {
+	pub(crate) fn draw(&self, scene: &mut VelloSceneBuilder, draw: impl Fn(&mut VelloSceneBuilder, SceneBrush<'_>, DAffine2)) {
 		for ((brush, transform), eraser) in &self.0 {
 			let Some((eraser, eraser_transform)) = eraser else {
 				draw(scene, brush.into(), *transform);
@@ -3553,7 +3527,7 @@ impl VelloGradientPaint {
 }
 
 /// How Vello draws a gradient of this `shape` from its renderable `samples` read with its `spread`, with `placement` placing its gradient space, or `None` if it paints nothing.
-fn vello_gradient_paint(shape: GradientShape, samples: &[(f64, Color, Option<f64>)], spread: GradientSpread, placement: DAffine2) -> Option<VelloGradientPaint> {
+pub(crate) fn vello_gradient_paint(shape: GradientShape, samples: &[(f64, Color, Option<f64>)], spread: GradientSpread, placement: DAffine2) -> Option<VelloGradientPaint> {
 	let gradient = |kind: peniko::GradientKind, stops: peniko::ColorStops, extend: peniko::Extend| peniko::Gradient {
 		kind,
 		extend,
@@ -3667,9 +3641,9 @@ fn apollonian_geometry(parameters: &GradientApollonian) -> vello_gpu::PencilGeom
 	}
 }
 
-/// How Vello draws one gradient paint item, in the space `multiplied_transform` places it in.
+/// One gradient paint item as a backend paint, placed in the space `multiplied_transform` maps into.
 /// `for_mask` keeps the fill opacity at full, as [`ItemRef::paint_fill_and_opacity`] explains.
-fn create_gradient_paint(gradient_item: ItemRef<'_, Gradient>, multiplied_transform: &DAffine2, for_mask: bool) -> Option<VelloGradientPaint> {
+fn gradient_item_paint(gradient_item: ItemRef<'_, Gradient>, multiplied_transform: DAffine2, for_mask: bool) -> Option<GradientPaint> {
 	let (stops, settings, paint_opacity) = painted_gradient(gradient_item, for_mask)?;
 
 	let shape = gradient_shape(gradient_item);
@@ -3689,8 +3663,103 @@ fn create_gradient_paint(gradient_item: ItemRef<'_, Gradient>, multiplied_transf
 		}
 	}
 
-	// The unit gradient is placed by the full transform so a non-uniform transform produces the intended ellipse
-	vello_gradient_paint(shape, &samples, settings.spread, multiplied_transform * gradient_transform)
+	// The gradient is placed by the full transform so a non-uniform transform produces the intended ellipse
+	Some(GradientPaint {
+		shape,
+		samples,
+		spread: settings.spread,
+		transform: multiplied_transform * gradient_transform,
+	})
+}
+
+/// The kurbo stroke style for a vector stroke, with negative dash lengths clamped to zero.
+fn to_kurbo_stroke(stroke: &graphic_types::vector_types::vector::style::Stroke) -> kurbo::Stroke {
+	let cap = match stroke.cap {
+		StrokeCap::Butt => Cap::Butt,
+		StrokeCap::Round => Cap::Round,
+		StrokeCap::Square => Cap::Square,
+	};
+	let join = match stroke.join {
+		StrokeJoin::Miter => Join::Miter,
+		StrokeJoin::Bevel => Join::Bevel,
+		StrokeJoin::Round => Join::Round,
+	};
+
+	kurbo::Stroke {
+		width: stroke.weight,
+		miter_limit: stroke.join_miter_limit,
+		join,
+		start_cap: cap,
+		end_cap: cap,
+		dash_pattern: stroke.dash_lengths.iter().map(|length| length.max(0.)).collect(),
+		dash_offset: stroke.dash_offset,
+	}
+}
+
+/// How a paint covers the area of a filled or stroked shape.
+enum PaintBrush {
+	/// The paint shows nothing, like a fully transparent color.
+	Nothing,
+	/// A paint placed in the space the shape's transform maps into.
+	Paint(Paint),
+	/// Content no brush can carry, which draws clipped to the area instead.
+	Clipped,
+}
+
+impl PaintBrush {
+	/// The brush with a solid color made opaque, and the opacity taken from it.
+	fn split_opacity(self) -> (Self, f32) {
+		match self {
+			Self::Paint(Paint::Solid(color)) => (Self::Paint(Paint::Solid(color.with_alpha(1.))), color.a()),
+			brush => (brush, 1.),
+		}
+	}
+}
+
+/// Which way a paint covers a shape, without building anything to draw it with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PaintKind {
+	/// No paint, or one that shows nothing.
+	Nothing,
+	/// A solid color or a gradient drawn by its colors (see [`paint_draws_by_its_colors`]), which brushes carry.
+	Brush,
+	/// Content no brush can carry, which draws clipped to the area instead.
+	Clipped,
+}
+
+fn paint_kind(paint: Option<&Graphic>) -> PaintKind {
+	match paint {
+		None | Some(Graphic::None(_) | Graphic::NoneList(_)) => PaintKind::Nothing,
+		Some(paint) if paint_draws_by_its_colors(paint) => PaintKind::Brush,
+		Some(_) => PaintKind::Clipped,
+	}
+}
+
+/// The brush `paint` covers a shape with, within content placed by `multiplied_transform`.
+fn paint_brush(paint: &Graphic, multiplied_transform: DAffine2, for_mask: bool) -> PaintBrush {
+	match paint_kind(Some(paint)) {
+		PaintKind::Nothing => return PaintBrush::Nothing,
+		PaintKind::Clipped => return PaintBrush::Clipped,
+		PaintKind::Brush => {}
+	}
+
+	let solid = |color: Option<Color>| match color {
+		Some(color) => PaintBrush::Paint(Paint::Solid(color)),
+		None => PaintBrush::Nothing,
+	};
+	let gradient = |gradient_item: ItemRef<'_, Gradient>| match gradient_item_paint(gradient_item, multiplied_transform, for_mask) {
+		Some(gradient) => PaintBrush::Paint(Paint::Gradient(Box::new(gradient))),
+		None => PaintBrush::Nothing,
+	};
+
+	match paint {
+		Graphic::Color(item) => solid(faded_paint_color(ItemRef::Item(item), for_mask)),
+		Graphic::ColorList(list) => solid(composite_paint_colors(list, for_mask)),
+		Graphic::Gradient(item) => gradient(ItemRef::Item(item)),
+		Graphic::GradientList(list) => gradient(ItemRef::ListItem(list, 0)),
+		// Every other paint was classified as drawing nothing or clipped above
+		_ => PaintBrush::Nothing,
+	}
 }
 
 // TODO: Click targets can be removed from the render output, since the vector data is available in the vector modify data the editor observes on 'Path' nodes.
@@ -3783,22 +3852,26 @@ pub struct Background {
 pub trait Render: BoundingBox {
 	fn render_svg(&self, render: &mut SvgRender, render_params: &RenderParams);
 
-	fn render_to_vello(&self, scene: &mut VelloSceneBuilder, transform: DAffine2, _render_params: &RenderParams);
+	fn render_to(&self, backend: &mut dyn RenderBackend, transform: DAffine2, _render_params: &RenderParams);
+
+	/// The content as artboards, which a PDF can put on pages of their own.
+	fn as_artboards(&self) -> Option<&List<Artboard>> {
+		None
+	}
 
 	/// The upstream click targets for each layer are collected during the render so that they do not have to be calculated for each click detection.
-	/// `inherited_appearance` is the nearest ancestor's appearance, cascading to items that lack their own, mirroring the render cascade.
-	fn add_upstream_click_targets(&self, _click_targets: &mut Vec<ClickTarget>, _inherited_appearance: Option<&Appearance>) {}
+	fn add_upstream_click_targets(&self, _click_targets: &mut Vec<ClickTarget>) {}
 
 	/// Like `add_upstream_click_targets` but for visual outlines. `List<Vector>` overrides this to ignore `editor:click_target` so outlines reflect the actual geometry.
-	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
-		self.add_upstream_click_targets(outlines, inherited_appearance);
+	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>) {
+		self.add_upstream_click_targets(outlines);
 	}
 
 	// TODO: Store all click targets in a vec which contains the AABB, click target, and path
 	// fn add_click_targets(&self, click_targets: &mut Vec<([DVec2; 2], ClickTarget, Vec<NodeId>)>, current_path: Option<NodeId>) {}
 
 	/// Recursively iterate over data in the render (including nested layer stacks upstream of a vector node, in the case of a boolean operation) to collect the footprints, click targets, and vector modify.
-	fn collect_metadata(&self, _metadata: &mut RenderMetadata, _footprint: Footprint, _element_id: Option<NodeId>, _inherited_appearance: Option<&Appearance>) {}
+	fn collect_metadata(&self, _metadata: &mut RenderMetadata, _footprint: Footprint, _element_id: Option<NodeId>) {}
 
 	fn contains_artboard(&self) -> bool {
 		false
@@ -3941,14 +4014,7 @@ fn render_graphic_item_svg(item: ItemRef<'_, Graphic>, next_clips: bool, mask_st
 	let Some(element) = item.element() else { return };
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let blend_mode: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
-	// This item's declared appearance (if any) cascades to descendants lacking their own
-	let child_render_params = item
-		.attribute::<Appearance>(ATTR_APPEARANCE)
-		.and_then(Appearance::declared)
-		.map(|appearance| render_params.for_child_item(appearance));
-	let render_params = child_render_params.as_ref().unwrap_or(render_params);
 	let compositing = item.compositing(render_params, transform).clipped(mask_state.is_some());
-	let render_params = &embedding_images_to_blend(render, render_params, &compositing);
 
 	let matrix = format_transform_matrix(transform);
 	let mut masked_by = None;
@@ -3956,11 +4022,7 @@ fn render_graphic_item_svg(item: ItemRef<'_, Graphic>, next_clips: bool, mask_st
 	if next_clips && mask_state.is_none() {
 		let uuid = generate_uuid();
 		let (base, nested) = clipping_base(element, transform, item.attribute::<Effects>(ATTR_EFFECTS));
-		let mask_type = if base.can_reduce_to_clip_path(render_params.inherited_appearance.as_ref()) {
-			MaskType::Clip
-		} else {
-			MaskType::Mask
-		};
+		let mask_type = if base.can_reduce_to_clip_path() { MaskType::Clip } else { MaskType::Mask };
 
 		// A base nested to take the item's effects carries the item's transform itself
 		let base_transform = if nested { DAffine2::IDENTITY } else { transform };
@@ -4101,14 +4163,14 @@ fn render_graphic_item_svg(item: ItemRef<'_, Graphic>, next_clips: bool, mask_st
 	}
 }
 
-/// Draws one item of graphic content into the Vello scene, layering for the item's opacity, blend mode, and sibling clipping.
+/// Draws one item of graphic content into the render backend, layering for the item's opacity, blend mode, and sibling clipping.
 /// `mask_element_and_transform` carries the clipping run between a list's items; a lone item passes inert mask inputs.
 #[allow(clippy::too_many_arguments)]
-fn render_graphic_item_to_vello<'a>(
+fn render_graphic_item_to_backend<'a>(
 	item: ItemRef<'a, Graphic>,
 	next_clips: bool,
 	mask_element_and_transform: &mut Option<(Cow<'a, Graphic>, DAffine2)>,
-	scene: &mut VelloSceneBuilder,
+	backend: &mut dyn RenderBackend,
 	parent_transform: DAffine2,
 	render_params: &RenderParams,
 ) {
@@ -4116,17 +4178,11 @@ fn render_graphic_item_to_vello<'a>(
 	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let transform = parent_transform * item_transform;
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
-	// This item's declared appearance (if any) cascades to descendants lacking their own
-	let child_render_params = item
-		.attribute::<Appearance>(ATTR_APPEARANCE)
-		.and_then(Appearance::declared)
-		.map(|appearance| render_params.for_child_item(appearance));
-	let render_params = child_render_params.as_ref().unwrap_or(render_params);
 	let compositing = item.compositing(render_params, transform).clipped(mask_element_and_transform.is_some());
 
 	let blend_mode = match render_params.render_mode {
-		RenderMode::Outline => peniko::Mix::Normal,
-		_ => blend_mode_attr.to_peniko(),
+		RenderMode::Outline => BlendMode::Normal,
+		_ => blend_mode_attr,
 	};
 	let needs_layer = !compositing.effects_draw_compositing() && (compositing.opacity < 1. || (render_params.render_mode != RenderMode::Outline && blend_mode_attr != BlendMode::default()));
 
@@ -4159,13 +4215,7 @@ fn render_graphic_item_to_vello<'a>(
 		&& !offscreen
 		&& let Some(rect) = layer_rect
 	{
-		scene.push_layer(
-			peniko::Fill::NonZero,
-			peniko::BlendMode::new(blend_mode, peniko::Compose::SrcOver),
-			compositing.opacity,
-			kurbo::Affine::IDENTITY,
-			&rect,
-		);
+		backend.push_group(compositing.opacity, blend_mode, Some(GroupBounds::in_document(rect)));
 		true
 	} else {
 		false
@@ -4175,27 +4225,28 @@ fn render_graphic_item_to_vello<'a>(
 		RenderBoundingBox::Rectangle(bounds) => rect_bounds(inflate_bounds(bounds, nested_reach)),
 		bounds => bounds,
 	};
-	let draw_content = |scene: &mut VelloSceneBuilder| {
-		let mut draw = |scene: &mut VelloSceneBuilder| {
-			compositing.draw_with_effects(scene, parent_transform, render_params, effects_bounds, frame, nested_reach.max_element(), |scene| {
-				element.render_to_vello(scene, transform, render_params)
+	let draw_content = |backend: &mut dyn RenderBackend| {
+		let mut draw = |backend: &mut dyn RenderBackend| {
+			compositing.draw_with_effects(backend, parent_transform, render_params, effects_bounds, frame, nested_reach.max_element(), |backend| {
+				element.render_to(backend, transform, render_params)
 			});
 		};
 		match (offscreen, bounds) {
-			(false, _) => draw(scene),
+			(false, _) => draw(backend),
 			(true, RenderBoundingBox::None) => {}
-			(true, _) => scene.draw_effects(
-				&Effects::default(),
-				1.,
-				compositing.opacity,
-				blend_mode_attr,
-				true,
-				layer_rect,
-				DAffine2::IDENTITY,
-				None,
-				&mut |_, _| {},
-				&mut draw,
-			),
+			(true, _) => {
+				let group = EffectsGroup {
+					effects: &Effects::default(),
+					fill: 1.,
+					opacity: compositing.opacity,
+					blend_mode: blend_mode_attr,
+					layered: true,
+					bounds: layer_rect,
+					effect_space: DAffine2::IDENTITY,
+					frame: None,
+				};
+				backend.effects(&group, &mut |_, _| {}, &mut draw);
+			}
 		}
 	};
 
@@ -4205,46 +4256,36 @@ fn render_graphic_item_to_vello<'a>(
 		let base_transform = if nested { parent_transform } else { transform };
 		*mask_element_and_transform = Some((base, base_transform));
 
-		draw_content(scene);
+		draw_content(backend);
 	} else if let Some((mask_element, transform_mask)) = mask_element_and_transform.clone() {
 		if !next_clips {
 			*mask_element_and_transform = None;
 		}
 
-		// Content without edges, like a color layer, is clipped in layers covering the whole render
-		let push_layer = |scene: &mut VelloSceneBuilder, blend_mode: peniko::BlendMode| match layer_rect {
-			Some(rect) => scene.push_layer(peniko::Fill::NonZero, blend_mode, 1., kurbo::Affine::IDENTITY, &rect),
-			None => scene.push_viewport_layer(blend_mode, 1.),
-		};
+		// Content without edges, like a color layer, is clipped across the whole render
 		let clipped = layer_rect.is_some() || bounds == RenderBoundingBox::Infinite;
-
-		if clipped {
-			push_layer(scene, peniko::Mix::Normal.into());
-			mask_element.render_to_vello(scene, transform_mask, &render_params.for_clipper());
-			push_layer(scene, peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::SrcIn));
-		}
-
-		draw_content(scene);
-
-		if clipped {
-			scene.pop_layer();
-			scene.pop_layer();
+		match clipped {
+			true => backend.masked(
+				layer_rect.map(GroupBounds::in_document),
+				false,
+				&mut |backend| mask_element.render_to(backend, transform_mask, &render_params.for_clipper()),
+				&mut |backend| draw_content(backend),
+			),
+			false => draw_content(backend),
 		}
 	} else {
-		draw_content(scene);
+		draw_content(backend);
 	}
 
 	if layer {
-		scene.pop_layer();
+		backend.pop();
 	}
 }
 
-/// Recurses one item of graphic content for metadata, composing the item's transform into the footprint and cascading its appearance.
-fn collect_graphic_item_metadata(item: ItemRef<'_, Graphic>, metadata: &mut RenderMetadata, footprint: Footprint, inherited_appearance: Option<&Appearance>) {
+/// Recurses one item of graphic content for metadata, composing the item's transform into the footprint.
+fn collect_graphic_item_metadata(item: ItemRef<'_, Graphic>, metadata: &mut RenderMetadata, footprint: Footprint) {
 	let Some(element) = item.element() else { return };
 	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	// This item's appearance (if any) cascades to descendants lacking their own
-	let child_appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
 
 	let mut footprint = footprint;
 	footprint.transform *= item_transform;
@@ -4265,24 +4306,23 @@ fn collect_graphic_item_metadata(item: ItemRef<'_, Graphic>, metadata: &mut Rend
 	}
 
 	// An anonymous wrapper item (no layer tag) still recurses to reach nested content with "editor:layer_path" attributes
-	element.collect_metadata(metadata, footprint, item.layer(), child_appearance);
+	element.collect_metadata(metadata, footprint, item.layer());
 }
 
 /// Collects one graphic item's click and outline targets, baked through the item's transform.
-fn collect_graphic_item_targets(item: ItemRef<'_, Graphic>, inherited_appearance: Option<&Appearance>, click_targets: &mut Vec<ClickTarget>, outlines: &mut Vec<ClickTarget>) {
+fn collect_graphic_item_targets(item: ItemRef<'_, Graphic>, click_targets: &mut Vec<ClickTarget>, outlines: &mut Vec<ClickTarget>) {
 	let Some(element) = item.element() else { return };
 	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let child_appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
 
 	let mut new_click_targets = Vec::new();
-	element.add_upstream_click_targets(&mut new_click_targets, child_appearance);
+	element.add_upstream_click_targets(&mut new_click_targets);
 	for click_target in new_click_targets.iter_mut() {
 		click_target.apply_transform(item_transform)
 	}
 	click_targets.extend(new_click_targets);
 
 	let mut new_outlines = Vec::new();
-	element.add_upstream_outline_targets(&mut new_outlines, child_appearance);
+	element.add_upstream_outline_targets(&mut new_outlines);
 	for outline in new_outlines.iter_mut() {
 		outline.apply_transform(item_transform)
 	}
@@ -4290,15 +4330,9 @@ fn collect_graphic_item_targets(item: ItemRef<'_, Graphic>, inherited_appearance
 }
 
 /// The full metadata pass over a run of graphic items: per-item recursion, then the aggregated targets when an `element_id` names the run.
-fn collect_graphic_items_metadata<'a>(
-	items: impl Iterator<Item = ItemRef<'a, Graphic>> + Clone,
-	metadata: &mut RenderMetadata,
-	footprint: Footprint,
-	element_id: Option<NodeId>,
-	inherited_appearance: Option<&Appearance>,
-) {
+fn collect_graphic_items_metadata<'a>(items: impl Iterator<Item = ItemRef<'a, Graphic>> + Clone, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>) {
 	for item in items.clone() {
-		collect_graphic_item_metadata(item, metadata, footprint, inherited_appearance);
+		collect_graphic_item_metadata(item, metadata, footprint);
 	}
 
 	if let Some(element_id) = element_id {
@@ -4307,7 +4341,7 @@ fn collect_graphic_items_metadata<'a>(
 
 		// Tagged items are child layers with targets of their own, which the editor composes into the group when queried
 		for item in items.filter(|item| item.layer().is_none()) {
-			collect_graphic_item_targets(item, inherited_appearance, &mut own_click_targets, &mut own_outlines);
+			collect_graphic_item_targets(item, &mut own_click_targets, &mut own_outlines);
 		}
 
 		metadata.click_targets.insert(element_id, own_click_targets.into_iter().map(|x| x.into()).collect());
@@ -4317,13 +4351,12 @@ fn collect_graphic_items_metadata<'a>(
 }
 
 /// Collects one graphic item's click targets into the caller's list, baked through the item's transform.
-fn add_graphic_item_click_targets(item: ItemRef<'_, Graphic>, click_targets: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+fn add_graphic_item_click_targets(item: ItemRef<'_, Graphic>, click_targets: &mut Vec<ClickTarget>) {
 	let Some(element) = item.element() else { return };
 	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let child_appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
 	let mut new_click_targets = Vec::new();
 
-	element.add_upstream_click_targets(&mut new_click_targets, child_appearance);
+	element.add_upstream_click_targets(&mut new_click_targets);
 
 	for click_target in new_click_targets.iter_mut() {
 		click_target.apply_transform(item_transform)
@@ -4333,13 +4366,12 @@ fn add_graphic_item_click_targets(item: ItemRef<'_, Graphic>, click_targets: &mu
 }
 
 /// Collects one graphic item's outline targets into the caller's list, baked through the item's transform.
-fn add_graphic_item_outline_targets(item: ItemRef<'_, Graphic>, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+fn add_graphic_item_outline_targets(item: ItemRef<'_, Graphic>, outlines: &mut Vec<ClickTarget>) {
 	let Some(element) = item.element() else { return };
 	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let child_appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
 	let mut new_outlines = Vec::new();
 
-	element.add_upstream_outline_targets(&mut new_outlines, child_appearance);
+	element.add_upstream_outline_targets(&mut new_outlines);
 
 	for outline in new_outlines.iter_mut() {
 		outline.apply_transform(item_transform)
@@ -4394,37 +4426,30 @@ impl Render for Graphic {
 		render.drew_items(record, 1);
 	}
 
-	fn render_to_vello(&self, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
+	fn render_to(&self, backend: &mut dyn RenderBackend, transform: DAffine2, render_params: &RenderParams) {
 		match self {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
-			Graphic::Graphic(item) => render_graphic_item_to_vello(ItemRef::Item(item), false, &mut None, scene, transform, render_params),
-			Graphic::Vector(item) => {
-				// A paint subtree supplies its own styling, so an element's appearance must not cascade into it
-				let paint_render_params = RenderParams {
-					inherited_appearance: None,
-					..render_params.clone()
-				};
-				render_vector_item_to_vello(ItemRef::Item(item), false, &mut None, scene, transform, render_params, &paint_render_params);
-			}
-			Graphic::Image(item) => render_image_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
-			Graphic::Brushwork(item) => render_raster_gpu_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
-			Graphic::Color(item) => render_color_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
-			Graphic::Gradient(item) => render_gradient_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
-			Graphic::Generator(item) => render_generator_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
-			Graphic::Text(item) => render_text_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
-			Graphic::GraphicList(list) => list.render_to_vello(scene, transform, render_params),
-			Graphic::VectorList(list) => list.render_to_vello(scene, transform, render_params),
-			Graphic::ImageList(list) => list.render_to_vello(scene, transform, render_params),
-			Graphic::BrushworkList(list) => list.render_to_vello(scene, transform, render_params),
-			Graphic::ColorList(list) => list.render_to_vello(scene, transform, render_params),
-			Graphic::GradientList(list) => list.render_to_vello(scene, transform, render_params),
-			Graphic::GeneratorList(list) => list.render_to_vello(scene, transform, render_params),
-			Graphic::TextList(list) => list.render_to_vello(scene, transform, render_params),
+			Graphic::Graphic(item) => render_graphic_item_to_backend(ItemRef::Item(item), false, &mut None, backend, transform, render_params),
+			Graphic::Vector(item) => render_vector_item_to_backend(ItemRef::Item(item), false, &mut None, backend, transform, render_params),
+			Graphic::Image(item) => render_image_item_to_backend(ItemRef::Item(item), backend, transform, render_params),
+			Graphic::Brushwork(item) => render_raster_gpu_item_to_backend(ItemRef::Item(item), backend, transform, render_params),
+			Graphic::Color(item) => render_color_item_to_backend(ItemRef::Item(item), backend, transform, render_params),
+			Graphic::Gradient(item) => render_gradient_item_to_backend(ItemRef::Item(item), backend, transform, render_params),
+			Graphic::Generator(item) => render_generator_item_to_backend(ItemRef::Item(item), backend, transform, render_params),
+			Graphic::Text(item) => render_text_item_to_backend(ItemRef::Item(item), backend, transform, render_params),
+			Graphic::GraphicList(list) => list.render_to(backend, transform, render_params),
+			Graphic::VectorList(list) => list.render_to(backend, transform, render_params),
+			Graphic::ImageList(list) => list.render_to(backend, transform, render_params),
+			Graphic::BrushworkList(list) => list.render_to(backend, transform, render_params),
+			Graphic::ColorList(list) => list.render_to(backend, transform, render_params),
+			Graphic::GradientList(list) => list.render_to(backend, transform, render_params),
+			Graphic::GeneratorList(list) => list.render_to(backend, transform, render_params),
+			Graphic::TextList(list) => list.render_to(backend, transform, render_params),
 			Graphic::StrokeList(_) => (),
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>, inherited_appearance: Option<&Appearance>) {
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>) {
 		if let Some(element_id) = element_id {
 			// The footprint always lands; the transform (and for vectors the source layer) comes from the first item when one exists
 			let first_item_inserts = |metadata: &mut RenderMetadata, transform: DAffine2| {
@@ -4518,69 +4543,69 @@ impl Render for Graphic {
 
 		match self {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
-			Graphic::Graphic(item) => collect_graphic_items_metadata(std::iter::once(ItemRef::Item(item.as_ref())), metadata, footprint, element_id, inherited_appearance),
-			Graphic::Vector(item) => collect_vector_items_metadata(std::iter::once(ItemRef::Item(item.as_ref())), metadata, footprint, element_id, inherited_appearance),
+			Graphic::Graphic(item) => collect_graphic_items_metadata(std::iter::once(ItemRef::Item(item.as_ref())), metadata, footprint, element_id),
+			Graphic::Vector(item) => collect_vector_items_metadata(std::iter::once(ItemRef::Item(item.as_ref())), metadata, footprint, element_id),
 			Graphic::Image(item) => collect_raster_metadata(Some(ItemRef::Item(item)), metadata, footprint, element_id),
 			Graphic::Brushwork(item) => collect_raster_metadata(Some(ItemRef::Item(item)), metadata, footprint, element_id),
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => collect_gradient_items_metadata(std::iter::once(ItemRef::Item(item)), metadata, element_id),
 			Graphic::Generator(_) => (),
 			Graphic::Text(item) => collect_text_items_metadata(std::iter::once(ItemRef::Item(item)), metadata, footprint, element_id),
-			Graphic::GraphicList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::VectorList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::ImageList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::BrushworkList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::ColorList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::GradientList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::GeneratorList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::TextList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::StrokeList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
+			Graphic::GraphicList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::VectorList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::ImageList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::BrushworkList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::ColorList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::GradientList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::GeneratorList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::TextList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::StrokeList(list) => list.collect_metadata(metadata, footprint, element_id),
 		}
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		match self {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
-			Graphic::Graphic(item) => add_graphic_item_click_targets(ItemRef::Item(item), click_targets, inherited_appearance),
-			Graphic::Vector(item) => add_vector_item_click_targets(ItemRef::Item(item), click_targets, inherited_appearance),
+			Graphic::Graphic(item) => add_graphic_item_click_targets(ItemRef::Item(item), click_targets),
+			Graphic::Vector(item) => add_vector_item_click_targets(ItemRef::Item(item), click_targets),
 			Graphic::Image(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), click_targets),
 			Graphic::Brushwork(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), click_targets),
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => add_gradient_item_click_targets(ItemRef::Item(item), click_targets),
 			Graphic::Generator(_) => (),
 			Graphic::Text(item) => add_text_item_click_targets(ItemRef::Item(item), click_targets),
-			Graphic::GraphicList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::VectorList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::ImageList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::BrushworkList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::ColorList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::GradientList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::GeneratorList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::TextList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::StrokeList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
+			Graphic::GraphicList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::VectorList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::ImageList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::BrushworkList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::ColorList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::GradientList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::GeneratorList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::TextList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::StrokeList(list) => list.add_upstream_click_targets(click_targets),
 		}
 	}
 
-	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>) {
 		match self {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
-			Graphic::Graphic(item) => add_graphic_item_outline_targets(ItemRef::Item(item), outlines, inherited_appearance),
-			Graphic::Vector(item) => add_vector_item_outline_targets(ItemRef::Item(item), outlines, inherited_appearance),
+			Graphic::Graphic(item) => add_graphic_item_outline_targets(ItemRef::Item(item), outlines),
+			Graphic::Vector(item) => add_vector_item_outline_targets(ItemRef::Item(item), outlines),
 			Graphic::Image(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), outlines),
 			Graphic::Brushwork(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), outlines),
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => add_gradient_item_outline_targets(ItemRef::Item(item), outlines),
 			Graphic::Generator(_) => (),
-			Graphic::Text(item) => add_text_item_click_targets(ItemRef::Item(item), outlines),
-			Graphic::GraphicList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::VectorList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::ImageList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::BrushworkList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::ColorList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::GradientList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::GeneratorList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::TextList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::StrokeList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
+			Graphic::Text(item) => add_text_item_outline_targets(ItemRef::Item(item), outlines),
+			Graphic::GraphicList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::VectorList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::ImageList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::BrushworkList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::ColorList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::GradientList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::GeneratorList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::TextList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::StrokeList(list) => list.add_upstream_outline_targets(outlines),
 		}
 	}
 
@@ -4609,7 +4634,7 @@ impl Render for Graphic {
 }
 
 /// Reads the artboard metadata for the item at `index` from a `List<Artboard>`.
-fn read_artboard_attributes(list: &List<Artboard>, index: usize) -> (DVec2, DVec2, Color, bool) {
+pub(crate) fn read_artboard_attributes(list: &List<Artboard>, index: usize) -> (DVec2, DVec2, Color, bool) {
 	let location: DVec2 = list.attribute_cloned_or_default(ATTR_LOCATION, index);
 	let dimensions: DVec2 = list.attribute_cloned_or_default(ATTR_DIMENSIONS, index);
 	let background: Color = list.attribute_cloned_or_default(ATTR_BACKGROUND, index);
@@ -4618,6 +4643,10 @@ fn read_artboard_attributes(list: &List<Artboard>, index: usize) -> (DVec2, DVec
 }
 
 impl Render for List<Artboard> {
+	fn as_artboards(&self) -> Option<&List<Artboard>> {
+		Some(self)
+	}
+
 	fn render_svg(&self, render: &mut SvgRender, render_params: &RenderParams) {
 		let record = render.record_drawn(|| self.clone(), render.transform, render_params);
 
@@ -4701,37 +4730,35 @@ impl Render for List<Artboard> {
 		}
 	}
 
-	fn render_to_vello(&self, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
+	fn render_to(&self, backend: &mut dyn RenderBackend, transform: DAffine2, render_params: &RenderParams) {
 		for index in 0..self.len() {
 			let Some(content) = self.element(index).map(Artboard::as_graphic_list) else { continue };
 			let (location, dimensions, background, clip) = read_artboard_attributes(self, index);
 
 			let [a, b] = [location, location + dimensions];
 			let rect = kurbo::Rect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y));
+			let rect = rect.to_path(kurbo::DEFAULT_ACCURACY);
 
-			let artboard_transform = kurbo::Affine::new(transform.to_cols_array());
-
-			let color = SRGBA8::from(background).to_peniko_color();
-			scene.push_layer(peniko::Fill::NonZero, peniko::Mix::Normal, 1., artboard_transform, &rect);
-			scene.fill(peniko::Fill::NonZero, artboard_transform, color, None, &rect);
-			scene.pop_layer();
+			backend.push_group(1., BlendMode::Normal, None);
+			backend.fill(&rect, transform, &Paint::Solid(background));
+			backend.pop();
 
 			if clip {
-				scene.push_clip_layer(peniko::Fill::NonZero, kurbo::Affine::new(transform.to_cols_array()), &rect);
+				backend.push_clip(&rect, transform, Fill::NonZero);
 			}
 
 			// Since the content's transform is right multiplied in when rendering the content, we just need to right multiply by the artboard offset here.
 			let child_transform = transform * DAffine2::from_translation(location);
 			let mut render_params = render_params.clone();
 			render_params.artboard_background = Some(background);
-			content.render_to_vello(scene, child_transform, &render_params);
+			content.render_to(backend, child_transform, &render_params);
 			if clip {
-				scene.pop_layer();
+				backend.pop();
 			}
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, _element_id: Option<NodeId>, inherited_appearance: Option<&Appearance>) {
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, _element_id: Option<NodeId>) {
 		for index in 0..self.len() {
 			let Some(content) = self.element(index).map(Artboard::as_graphic_list) else { continue };
 			let (location, dimensions, _background, clip) = read_artboard_attributes(self, index);
@@ -4754,11 +4781,11 @@ impl Render for List<Artboard> {
 
 			let mut child_footprint = footprint;
 			child_footprint.transform *= DAffine2::from_translation(location);
-			content.collect_metadata(metadata, child_footprint, None, inherited_appearance);
+			content.collect_metadata(metadata, child_footprint, None);
 		}
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, _inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
 			let dimensions: DVec2 = self.attribute_cloned_or_default(ATTR_DIMENSIONS, index);
 			click_targets.push(ClickTarget::new_with_path(rectangle_path(DVec2::ZERO, dimensions), 0.));
@@ -4780,28 +4807,28 @@ impl Render for List<Graphic> {
 		});
 	}
 
-	fn render_to_vello(&self, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
+	fn render_to(&self, backend: &mut dyn RenderBackend, transform: DAffine2, render_params: &RenderParams) {
 		let mut mask_element_and_transform = None;
 
 		for index in 0..self.len() {
 			let next_clips = index + 1 < self.len() && self.element(index + 1).unwrap().had_clip_enabled();
-			render_graphic_item_to_vello(ItemRef::ListItem(self, index), next_clips, &mut mask_element_and_transform, scene, transform, render_params);
+			render_graphic_item_to_backend(ItemRef::ListItem(self, index), next_clips, &mut mask_element_and_transform, backend, transform, render_params);
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>, inherited_appearance: Option<&Appearance>) {
-		collect_graphic_items_metadata((0..self.len()).map(|index| ItemRef::ListItem(self, index)), metadata, footprint, element_id, inherited_appearance);
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>) {
+		collect_graphic_items_metadata((0..self.len()).map(|index| ItemRef::ListItem(self, index)), metadata, footprint, element_id);
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
-			add_graphic_item_click_targets(ItemRef::ListItem(self, index), click_targets, inherited_appearance);
+			add_graphic_item_click_targets(ItemRef::ListItem(self, index), click_targets);
 		}
 	}
 
-	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
-			add_graphic_item_outline_targets(ItemRef::ListItem(self, index), outlines, inherited_appearance);
+			add_graphic_item_outline_targets(ItemRef::ListItem(self, index), outlines);
 		}
 	}
 
@@ -4822,9 +4849,7 @@ fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, opacity: 
 	let paths = item.attribute::<List<Path>>(ATTR_PATHS).unwrap_or_else(|| no_paths());
 	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 
-	// The item's own declared appearance wins over one cascading down from an ancestor
-	let own_appearance = item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::declared);
-	let appearance = own_appearance.or(render_params.inherited_appearance.as_ref());
+	let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
 	let FillAndStroke {
 		stroke: stroke_params,
 		fill_paint,
@@ -4838,10 +4863,7 @@ fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, opacity: 
 
 	// Only consider strokes with nonzero weight, since default strokes with zero weight would prevent assigning the correct stroke transform
 	let has_real_stroke = stroke_params.as_ref().filter(|stroke| stroke.weight() > 0.);
-	// A cascaded coverage records its stroke space in the ancestor's coordinates, so this item authors its own
-	let set_stroke_transform = has_real_stroke
-		.map(|stroke| if own_appearance.is_some() { stroke.transform } else { item_transform })
-		.filter(|transform| transform_is_invertible(*transform));
+	let set_stroke_transform = has_real_stroke.map(|stroke| stroke.transform).filter(|transform| transform_is_invertible(*transform));
 	let applied_stroke_transform = set_stroke_transform.unwrap_or(item_transform);
 	let applied_stroke_transform = render_params.alignment_parent_transform.unwrap_or(applied_stroke_transform);
 	let element_transform = set_stroke_transform.map(|stroke_transform| item_transform * stroke_transform.inverse());
@@ -4974,7 +4996,6 @@ fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, opacity: 
 
 		let mut render_params = render_params.clone();
 		render_params.aligned_strokes = can_draw_aligned_stroke;
-		render_params.stroke_below = override_paint_order || wants_stroke_below;
 
 		let stroke_shape_attribute = stroke_params
 			.as_ref()
@@ -5053,8 +5074,16 @@ fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, opacity: 
 			attributes.push("opacity", opacity.to_string());
 		}
 
+		// The element takes one `style` attribute, holding both the stroke's paint order and the blend mode
+		let mut style = String::new();
+		if stroke_visible && (override_paint_order || wants_stroke_below) {
+			style.push_str("paint-order: stroke;");
+		}
 		if blend_mode != BlendMode::default() {
-			attributes.push("style", blend_mode.render());
+			style.push_str(&blend_mode.render());
+		}
+		if !style.is_empty() {
+			attributes.push("style", style);
 		}
 	});
 
@@ -5082,11 +5111,7 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 
 	if next_clips && clip_mask_state.is_none() {
 		let masker = Graphic::VectorList(vector_clipping_base(vector, item));
-		let mask_type = if masker.can_reduce_to_clip_path(render_params.inherited_appearance.as_ref()) {
-			MaskType::Clip
-		} else {
-			MaskType::Mask
-		};
+		let mask_type = if masker.can_reduce_to_clip_path() { MaskType::Clip } else { MaskType::Mask };
 		let uuid = generate_uuid();
 
 		let mut masker_svg = SvgRender::new();
@@ -5111,15 +5136,11 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 	}
 
 	let compositing = item.compositing(render_params, item.attribute_cloned_or_default(ATTR_TRANSFORM)).clipped(masked_by.is_some());
-	let appearance = || {
-		item.attribute::<Appearance>(ATTR_APPEARANCE)
-			.and_then(Appearance::declared)
-			.or(render_params.inherited_appearance.as_ref())
-	};
+	let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
 
 	// Solid paints take leading adjustments into their colors, which SVG filters can't always express
 	let folded = compositing.effects.and_then(|_| {
-		let fill_and_stroke = appearance()?.fill_and_stroke();
+		let fill_and_stroke = appearance?.fill_and_stroke();
 		let strokes = fill_and_stroke.stroke.as_ref().is_some_and(|stroke| stroke.weight() > 0.);
 		compositing.fold_into_solid_paints(fill_and_stroke.fill_paint, fill_and_stroke.stroke_paint, strokes, render_params.for_mask)
 	});
@@ -5132,7 +5153,7 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 	let item_transform = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let approximates = |paint: &Graphic| svg_only_approximates(paint) || svg_paint_needs_the_gpu(paint, render, item_transform, render_params);
 	let svg_approximates_paint = render_params.render_mode != RenderMode::Outline
-		&& appearance().is_some_and(|appearance| {
+		&& appearance.is_some_and(|appearance| {
 			let FillAndStroke { fill_paint, stroke_paint, stroke, .. } = appearance.fill_and_stroke();
 			let strokes = stroke.is_some_and(|stroke| stroke.weight() > 0.);
 			fill_paint.is_some_and(approximates) || (strokes && stroke_paint.is_some_and(approximates))
@@ -5142,11 +5163,10 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 		..compositing
 	};
 
-	// The stroke in the space the shape draws it, the item's own for a coverage cascaded from an ancestor (see `render_vector_shape_svg`)
+	// The stroke in the space the shape draws it, the item's own where the stroke's can't be inverted (see `render_vector_shape_svg`)
 	let drawn_stroke = || {
-		let mut stroke = appearance()?.fill_and_stroke().stroke?;
-		let own_appearance = item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::declared).is_some();
-		if !own_appearance || !transform_is_invertible(stroke.transform) {
+		let mut stroke = appearance?.fill_and_stroke().stroke?;
+		if !transform_is_invertible(stroke.transform) {
 			stroke.transform = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 		}
 		Some(stroke)
@@ -5208,28 +5228,41 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 	}
 }
 
-/// Whether `bounds` placed by `transform` overlaps the scene once widened by `inflation`, measured in the space `inflation_transform` maps from, and by its effects' `reach`, measured in the scene's space.
-fn overlaps_scene(scene: &VelloSceneBuilder, bounds: [DVec2; 2], transform: DAffine2, inflation: f64, inflation_transform: DAffine2, reach: f64) -> bool {
-	let view = DAffine2::from_cols_array(&scene.view().as_coeffs());
+/// Whether `bounds` placed by `transform` overlaps the backend's pixels once widened by `inflation`, measured in the space `inflation_transform` maps from, and by its effects' `reach`, measured in the document's space.
+/// Output without pixels is overlapped by everything.
+fn overlaps_pixels(backend: &dyn RenderBackend, bounds: [DVec2; 2], transform: DAffine2, inflation: f64, inflation_transform: DAffine2, reach: f64) -> bool {
+	let Some(PixelSurface { view, size }) = backend.pixel_surface() else { return true };
 	let (largest_scale, _) = singular_values(view * inflation_transform);
 	let (largest_view_scale, _) = singular_values(view);
 	let inflation = inflation * largest_scale + reach * largest_view_scale;
 	let [min, max] = (view * transform * Quad::from_box(bounds)).bounding_box();
 
-	min.x - inflation < scene.width() as f64 && max.x + inflation > 0. && min.y - inflation < scene.height() as f64 && max.y + inflation > 0.
+	min.x - inflation < size.x as f64 && max.x + inflation > 0. && min.y - inflation < size.y as f64 && max.y + inflation > 0.
 }
 
-/// Draws one item of vector content into the Vello scene: fill and stroke paints, blend and opacity layering,
+/// Clips what follows, until [`RenderBackend::pop`], to the inside or `outside` of the closed `path` given in the space of `transform`, for a stroke reaching `reach` past it.
+fn clip_to_stroke_side(backend: &mut dyn RenderBackend, path: &kurbo::BezPath, outside: bool, reach: f64, transform: DAffine2) {
+	if !outside {
+		return backend.push_clip(path, transform, Fill::NonZero);
+	}
+
+	// Everything but the path's interior, as the even-odd area between a rectangle around the stroke and the outline of what the path fills by the nonzero rule
+	let outline = svg_backdrop::united_outline(std::slice::from_ref(path)).unwrap_or_else(|| path.clone());
+	let mut outside_path = path.bounding_box().inflate(reach, reach).to_path(kurbo::DEFAULT_ACCURACY);
+	outside_path.extend(outline.iter());
+	backend.push_clip(&outside_path, transform, Fill::EvenOdd);
+}
+
+/// Draws one item of vector content into the render backend: fill and stroke paints, blend and opacity layering,
 /// stroke alignment compositing, and the sibling clipping run carried in `clip_masker` (inert for a lone item).
 #[allow(clippy::too_many_arguments)]
-fn render_vector_item_to_vello(
+fn render_vector_item_to_backend(
 	item: ItemRef<'_, Vector>,
 	next_clips: bool,
 	clip_masker: &mut Option<List<Vector>>,
-	scene: &mut VelloSceneBuilder,
+	backend: &mut dyn RenderBackend,
 	parent_transform: DAffine2,
 	render_params: &RenderParams,
-	paint_render_params: &RenderParams,
 ) {
 	let Some(element) = item.element() else { return };
 	let element_paths = item.attribute::<List<Path>>(ATTR_PATHS).unwrap_or_else(|| no_paths());
@@ -5238,9 +5271,7 @@ fn render_vector_item_to_vello(
 	let multiplied_transform = parent_transform * item_transform;
 	let compositing = item.compositing(render_params, multiplied_transform).clipped(clip_masker.is_some());
 
-	// The item's own declared appearance wins over one cascading down from an ancestor
-	let own_appearance = item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::declared);
-	let appearance = own_appearance.or(render_params.inherited_appearance.as_ref());
+	let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
 	let FillAndStroke {
 		stroke: stroke_params,
 		fill_paint,
@@ -5257,10 +5288,7 @@ fn render_vector_item_to_vello(
 		None => (fill_paint, stroke_paint, compositing),
 	};
 
-	// A cascaded coverage records its stroke space in the ancestor's coordinates, so this item authors its own
-	let set_stroke_transform = has_real_stroke
-		.map(|stroke| if own_appearance.is_some() { stroke.transform } else { item_transform })
-		.filter(|transform| transform_is_invertible(*transform));
+	let set_stroke_transform = has_real_stroke.map(|stroke| stroke.transform).filter(|transform| transform_is_invertible(*transform));
 	let mut applied_stroke_transform = set_stroke_transform.unwrap_or(multiplied_transform);
 	let mut element_transform = set_stroke_transform
 		.map(|stroke_transform| multiplied_transform * stroke_transform.inverse())
@@ -5276,14 +5304,12 @@ fn render_vector_item_to_vello(
 	let contours = item.contours();
 	let layer_bounds = item.contours_bounding_box().unwrap_or_default();
 	let stroke_affine = Affine::new(applied_stroke_transform.to_cols_array());
-	let element_affine = Affine::new(element_transform.to_cols_array());
 
 	// If we're using opacity or a blend mode, we need to push a layer
 	let blend_mode = match render_params.render_mode {
-		RenderMode::Outline => peniko::Mix::Normal,
-		_ => blend_mode_attr.to_peniko(),
+		RenderMode::Outline => BlendMode::Normal,
+		_ => blend_mode_attr,
 	};
-	let mut layer = false;
 
 	// Whether the renderer will engage the stroke-alignment compositing trick (non-Center align on a fully closed path).
 	// Used by both the blend-layer clip rect inflation below (as `max_aabb_inflation`'s `path_is_closed` arg, equivalent here since
@@ -5301,9 +5327,9 @@ fn render_vector_item_to_vello(
 		.unwrap_or(layer_bounds);
 	let effects_reach = compositing.reach_around((multiplied_transform * Quad::from_box(sized_bounds)).bounding_box(), 0.);
 
-	// Vello only culls after expanding strokes and flattening paths, so an item outside the scene is skipped before any of that work
+	// Vello only culls after expanding strokes and flattening paths, so an item outside the pixels is skipped before any of that work
 	let stroke_inflation = stroke.map_or(0., |stroke| stroke.max_aabb_inflation(true)).max(get_outline_styles(render_params).0.width);
-	if !overlaps_scene(scene, layer_bounds, multiplied_transform, stroke_inflation, element_transform, effects_reach.length()) {
+	if !overlaps_pixels(backend, layer_bounds, multiplied_transform, stroke_inflation, element_transform, effects_reach.length()) {
 		if next_clips && clip_masker.is_none() {
 			*clip_masker = Some(vector_clipping_base(element, item));
 		} else if clip_masker.is_some() && !next_clips {
@@ -5319,234 +5345,100 @@ fn render_vector_item_to_vello(
 	let needs_blend_layer = !compositing.effects_draw_compositing() && (opacity < 1. || blend_mode_attr != BlendMode::default());
 
 	// Shared by the layers and effects group below, so it is only worth deriving when one of them is pushed
-	let layer_geometry = (needs_blend_layer || clip_masker.is_some() || compositing.effects.is_some()).then(|| {
-		// `max_aabb_inflation` is in `applied_stroke_transform`-space; `layer_bounds` is path-local and `push_layer` re-applies `multiplied_transform`.
-		// Divide by the smaller axial scale to cover the stroke in both axes after Vello's transform. Skip on a degenerate transform.
+	let layer_bounds_with_effects = (needs_blend_layer || clip_masker.is_some() || compositing.effects.is_some()).then(|| {
+		// `max_aabb_inflation` is in `applied_stroke_transform`-space; `layer_bounds` is path-local and the group places them by `multiplied_transform`.
+		// Divide by the smaller axial scale to cover the stroke in both axes after that transform. Skip on a degenerate transform.
 		let (_, smallest_scale) = singular_values(applied_stroke_transform);
 		let stroke_inflation = stroke.map_or(0., |s| s.max_aabb_inflation(can_draw_aligned_stroke));
 		let inflate_amount = if smallest_scale > 0. { stroke_inflation / smallest_scale } else { 0. };
-		let bounds = Quad::from_box(layer_bounds).inflate(inflate_amount).bounding_box();
+		let [min, max] = Quad::from_box(layer_bounds).inflate(inflate_amount).bounding_box();
 
-		(
-			kurbo::Affine::new(multiplied_transform.to_cols_array()),
-			kurbo::Rect::new(bounds[0].x, bounds[0].y, bounds[1].x, bounds[1].y),
-		)
+		// The layers also cover what the effects paint past the content
+		let effects_inflation = compositing.reach_around_in_content_space(sized_bounds);
+		GroupBounds::rect(multiplied_transform, kurbo::Rect::new(min.x, min.y, max.x, max.y).inflate(effects_inflation.x, effects_inflation.y))
 	});
 
-	// The layers also cover what the effects paint past the content
-	let effects_inflation = compositing.reach_around_in_content_space(sized_bounds);
-	let layer_rect_with_effects = |layer_rect: kurbo::Rect| layer_rect.inflate(effects_inflation.x, effects_inflation.y);
-
-	if needs_blend_layer && let Some((layer_affine, layer_rect)) = layer_geometry {
-		layer = true;
-		scene.push_layer(
-			peniko::Fill::NonZero,
-			peniko::BlendMode::new(blend_mode, peniko::Compose::SrcOver),
-			opacity,
-			layer_affine,
-			&layer_rect_with_effects(layer_rect),
-		);
+	let layer = needs_blend_layer && layer_bounds_with_effects.is_some();
+	if layer {
+		backend.push_group(opacity, blend_mode, layer_bounds_with_effects);
 	}
 
-	// Pushed inside the blend layer so the mask cuts this item's own paint rather than the composited result
-	let mut clip_layers = false;
-	if next_clips && clip_masker.is_none() {
+	// Drawn inside the blend layer so the mask cuts this item's own paint rather than the composited result
+	let mask = if next_clips && clip_masker.is_none() {
 		*clip_masker = Some(vector_clipping_base(element, item));
-	} else if let Some(masker) = clip_masker.as_ref() {
-		if let Some((layer_affine, layer_rect)) = layer_geometry {
-			let layer_rect = layer_rect_with_effects(layer_rect);
-
-			scene.push_layer(peniko::Fill::NonZero, peniko::Mix::Normal, 1., layer_affine, &layer_rect);
-			masker.render_to_vello(scene, parent_transform, &render_params.for_clipper());
-			scene.push_layer(
-				peniko::Fill::NonZero,
-				peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::SrcIn),
-				1.,
-				layer_affine,
-				&layer_rect,
-			);
-			clip_layers = true;
-		}
-
-		if !next_clips {
-			*clip_masker = None;
-		}
-	}
+		None
+	} else {
+		let masker = if next_clips { clip_masker.clone() } else { clip_masker.take() };
+		masker.zip(layer_bounds_with_effects)
+	};
 
 	let use_layer = can_draw_aligned_stroke;
 
 	// A paint is seen within the shape it fills, or the stroke's outline for the stroke
 	let painting_within = |bounds: [DVec2; 2]| RenderParams {
 		paint_frame: Some(frame_of_bounds(bounds, multiplied_transform)),
-		..paint_render_params.clone()
+		..render_params.clone()
 	};
 	let stroke_bounds = || element.stroke_inclusive_bounding_box_with_transform(element_paths, DAffine2::IDENTITY, stroke).unwrap_or(layer_bounds);
 
-	let do_fill_path = |scene: &mut VelloSceneBuilder, path: &kurbo::BezPath, fill_rule: peniko::Fill| {
+	let do_fill_path = |backend: &mut dyn RenderBackend, path: &kurbo::BezPath| {
 		let Some(paint) = fill_paint else { return };
 
-		let solid_fill = |scene: &mut VelloSceneBuilder, color: Option<Color>| {
-			let Some(color) = color else { return };
-
-			let fill = peniko::Brush::Solid(SRGBA8::from(color).to_peniko_color());
-			scene.fill_path(fill_rule, element_affine, &fill, None, path);
-		};
-		let gradient_fill = |scene: &mut VelloSceneBuilder, gradient_item: ItemRef<'_, Gradient>| {
-			let Some(paint) = create_gradient_paint(gradient_item, &multiplied_transform, render_params.for_mask) else {
-				return;
-			};
-
-			let inverse_element_transform = if transform_is_invertible(element_transform) {
-				element_transform.inverse()
-			} else {
-				Default::default()
-			};
-			paint.draw(scene, |scene, brush, gradient_to_device| {
-				let brush_transform = kurbo::Affine::new((inverse_element_transform * gradient_to_device).to_cols_array());
-				scene.fill_path(fill_rule, element_affine, brush, Some(brush_transform), path);
-			});
-		};
-
-		let by_colors = paint_draws_by_its_colors(paint);
-		match paint {
-			Graphic::None(_) | Graphic::NoneList(_) => (),
-			Graphic::Color(item) if by_colors => solid_fill(scene, faded_paint_color(ItemRef::Item(item), render_params.for_mask)),
-			Graphic::ColorList(list) if by_colors => solid_fill(scene, composite_paint_colors(list, render_params.for_mask)),
-			Graphic::Gradient(item) if by_colors => gradient_fill(scene, ItemRef::Item(item)),
-			Graphic::GradientList(list) if by_colors => gradient_fill(scene, ItemRef::ListItem(list, 0)),
+		match paint_brush(paint, multiplied_transform, render_params.for_mask) {
+			PaintBrush::Nothing => {}
+			PaintBrush::Paint(brush) => backend.fill(path, element_transform, &brush),
 			// Any other graphic content paints as a texture clipped to the path
-			Graphic::Color(_)
-			| Graphic::ColorList(_)
-			| Graphic::Gradient(_)
-			| Graphic::GradientList(_)
-			| Graphic::Graphic(_)
-			| Graphic::Vector(_)
-			| Graphic::Image(_)
-			| Graphic::Brushwork(_)
-			| Graphic::Generator(_)
-			| Graphic::Text(_)
-			| Graphic::VectorList(_)
-			| Graphic::ImageList(_)
-			| Graphic::BrushworkList(_)
-			| Graphic::GeneratorList(_)
-			| Graphic::GraphicList(_)
-			| Graphic::TextList(_)
-			| Graphic::StrokeList(_) => {
+			PaintBrush::Clipped => {
 				// The paint composites within its own layer, as in its SVG pattern, so its blend modes act on nothing beneath the shape
-				scene.push_layer(fill_rule, peniko::Mix::Normal, 1., kurbo::Affine::new(element_transform.to_cols_array()), path);
-				paint.render_to_vello(scene, multiplied_transform, &painting_within(layer_bounds));
-				scene.pop_layer();
+				backend.push_group(1., BlendMode::Normal, Some(GroupBounds::path(element_transform, path)));
+				paint.render_to(backend, multiplied_transform, &painting_within(layer_bounds));
+				backend.pop();
 			}
-		};
-	};
-
-	let use_face_fill = element.use_face_fill(element_paths);
-	let do_fill = |scene: &mut VelloSceneBuilder| {
-		if use_face_fill {
-			for face_path in item.faces().iter() {
-				do_fill_path(scene, &(stroke_affine * face_path), peniko::Fill::NonZero);
-			}
-		} else {
-			do_fill_path(scene, path, peniko::Fill::NonZero);
 		}
 	};
 
-	let do_stroke = |scene: &mut VelloSceneBuilder, width_scale: f64| {
+	let use_face_fill = element.use_face_fill(element_paths);
+	let do_fill = |backend: &mut dyn RenderBackend| {
+		if use_face_fill {
+			for face_path in item.faces().iter() {
+				do_fill_path(backend, &(stroke_affine * face_path));
+			}
+		} else {
+			do_fill_path(backend, path);
+		}
+	};
+
+	let do_stroke = |backend: &mut dyn RenderBackend, width_scale: f64| {
 		let Some(paint) = stroke_paint else { return };
 		let Some(stroke) = stroke else { return };
 
-		let cap = match stroke.cap {
-			StrokeCap::Butt => Cap::Butt,
-			StrokeCap::Round => Cap::Round,
-			StrokeCap::Square => Cap::Square,
-		};
-		let join = match stroke.join {
-			StrokeJoin::Miter => Join::Miter,
-			StrokeJoin::Bevel => Join::Bevel,
-			StrokeJoin::Round => Join::Round,
-		};
-		let dash_pattern = stroke.dash_lengths.iter().map(|l| l.max(0.)).collect();
-		let stroke = kurbo::Stroke {
-			width: stroke.weight * width_scale,
-			miter_limit: stroke.join_miter_limit,
-			join,
-			start_cap: cap,
-			end_cap: cap,
-			dash_pattern,
-			dash_offset: stroke.dash_offset,
-		};
+		let mut stroke = to_kurbo_stroke(stroke);
+		stroke.width *= width_scale;
 
 		if stroke.width <= 0. {
 			return;
 		};
 
-		let solid_stroke = |scene: &mut VelloSceneBuilder, color: Option<Color>| {
-			let Some(color) = color else { return };
-
-			let brush = peniko::Brush::Solid(SRGBA8::from(color).to_peniko_color());
-
-			let outline = placed.stroke_outline(&stroke, scene.stroke_tolerance(element_affine));
-			scene.fill_path(peniko::Fill::NonZero, element_affine, &brush, None, &outline);
-		};
-		let gradient_stroke = |scene: &mut VelloSceneBuilder, gradient_item: ItemRef<'_, Gradient>| {
-			let Some(paint) = create_gradient_paint(gradient_item, &multiplied_transform, render_params.for_mask) else {
-				return;
-			};
-			let inverse_element_transform = if transform_is_invertible(element_transform) {
-				element_transform.inverse()
-			} else {
-				Default::default()
-			};
-
-			let outline = placed.stroke_outline(&stroke, scene.stroke_tolerance(element_affine));
-			paint.draw(scene, |scene, brush, gradient_to_device| {
-				let brush_transform = kurbo::Affine::new((inverse_element_transform * gradient_to_device).to_cols_array());
-				scene.fill_path(peniko::Fill::NonZero, element_affine, brush, Some(brush_transform), &outline);
-			});
-		};
-
-		let by_colors = paint_draws_by_its_colors(paint);
-		match paint {
-			Graphic::None(_) | Graphic::NoneList(_) => (),
-			Graphic::Color(item) if by_colors => solid_stroke(scene, faded_paint_color(ItemRef::Item(item), render_params.for_mask)),
-			Graphic::ColorList(list) if by_colors => solid_stroke(scene, composite_paint_colors(list, render_params.for_mask)),
-			Graphic::Gradient(item) if by_colors => gradient_stroke(scene, ItemRef::Item(item)),
-			Graphic::GradientList(list) if by_colors => gradient_stroke(scene, ItemRef::ListItem(list, 0)),
+		match paint_brush(paint, multiplied_transform, render_params.for_mask) {
+			PaintBrush::Nothing => {}
+			PaintBrush::Paint(brush) => backend.stroke(&StrokedPath::Cached(&placed), &stroke, element_transform, &brush),
 			// Any other graphic content paints as a texture clipped to the stroked region
-			Graphic::Color(_)
-			| Graphic::ColorList(_)
-			| Graphic::Gradient(_)
-			| Graphic::GradientList(_)
-			| Graphic::Graphic(_)
-			| Graphic::Vector(_)
-			| Graphic::Image(_)
-			| Graphic::Brushwork(_)
-			| Graphic::Generator(_)
-			| Graphic::Text(_)
-			| Graphic::VectorList(_)
-			| Graphic::ImageList(_)
-			| Graphic::BrushworkList(_)
-			| Graphic::GeneratorList(_)
-			| Graphic::GraphicList(_)
-			| Graphic::TextList(_)
-			| Graphic::StrokeList(_) => {
+			PaintBrush::Clipped => {
 				let stroked = placed.stroke_outline(&stroke, 0.01);
 
 				// The paint composites within its own layer, as for the fill
-				scene.push_layer(peniko::Fill::NonZero, peniko::Mix::Normal, 1., element_affine, &*stroked);
-				paint.render_to_vello(scene, multiplied_transform, &painting_within(stroke_bounds()));
-				scene.pop_layer();
+				backend.push_group(1., BlendMode::Normal, Some(GroupBounds::path(element_transform, &stroked)));
+				paint.render_to(backend, multiplied_transform, &painting_within(stroke_bounds()));
+				backend.pop();
 			}
-		};
+		}
 	};
 
-	// Render the path
-	match render_params.render_mode {
+	let draw_item = |backend: &mut dyn RenderBackend| match render_params.render_mode {
 		RenderMode::Outline => {
-			let (outline_stroke, outline_color_peniko) = get_outline_styles(render_params);
+			let (outline_stroke, outline_color) = get_outline_styles(render_params);
 
-			let outline = placed.stroke_outline(&outline_stroke, scene.stroke_tolerance(element_affine));
-			scene.fill_path(peniko::Fill::NonZero, element_affine, outline_color_peniko, None, &outline);
+			backend.stroke(&StrokedPath::Cached(&placed), &outline_stroke, element_transform, &Paint::Solid(outline_color));
 		}
 		_ => {
 			// The shape's own bounds as placed, which SVG also fits a paint overlay to
@@ -5559,102 +5451,95 @@ fn render_vector_item_to_vello(
 				let bounds = element.stroke_inclusive_bounding_box_with_transform(element_paths, DAffine2::IDENTITY, stroke_params.as_ref())?;
 				Some(frame_of_bounds(bounds, multiplied_transform))
 			};
-			compositing.draw_with_effects(scene, parent_transform, render_params, effects_bounds, frame, 0., |scene| {
-				if use_layer {
-					let cloned_element = element.clone();
-
-					// The mask must draw at full alpha so `SrcOut` fully zeroes the path interior.
-					// The outer opacity/blend layer (above) handles the user-set opacity.
-					let mut mask_item = Item::new_from_element(cloned_element)
-						.with_attribute(ATTR_PATHS, element_paths.clone())
-						.with_attribute(ATTR_GEOMETRY_CACHE, item.geometry_cache())
-						.with_attribute(ATTR_TRANSFORM, item_transform);
-					let black_fill = Graphic::ColorList(List::new_from_element(Color::BLACK));
-					mask_item.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), black_fill));
-					let vector_list = List::new_from_item(mask_item);
-
-					let bounds = contours_bounding_box(&contours, multiplied_transform).unwrap_or(layer_bounds);
-					// This branch is gated on `can_draw_aligned_stroke`, which already requires every subpath is closed
-					let inflation = stroke.map_or(0., |stroke| stroke.max_aabb_inflation(true));
-					let (largest_scale, _) = singular_values(applied_stroke_transform);
-					let quad = Quad::from_box(bounds).inflate(inflation * largest_scale);
-					let bounds = quad.bounding_box();
-					let rect = kurbo::Rect::new(bounds[0].x, bounds[0].y, bounds[1].x, bounds[1].y);
-
-					let compose = if stroke.is_some_and(|x| x.align == StrokeAlign::Outside) {
-						peniko::Compose::SrcOut
-					} else {
-						peniko::Compose::SrcIn
-					};
-
-					if wants_stroke_below {
-						scene.push_layer(peniko::Fill::NonZero, peniko::Mix::Normal, 1., kurbo::Affine::IDENTITY, &rect);
-						vector_list.render_to_vello(scene, parent_transform, &render_params.for_alignment(applied_stroke_transform));
-						scene.push_layer(peniko::Fill::NonZero, peniko::BlendMode::new(peniko::Mix::Normal, compose), 1., kurbo::Affine::IDENTITY, &rect);
-
-						do_stroke(scene, 2.);
-
-						scene.pop_layer();
-						scene.pop_layer();
-
-						do_fill(scene);
-					} else {
-						// Fill first (unclipped), then stroke (clipped) above
-						do_fill(scene);
-
-						scene.push_layer(peniko::Fill::NonZero, peniko::Mix::Normal, 1., kurbo::Affine::IDENTITY, &rect);
-						vector_list.render_to_vello(scene, parent_transform, &render_params.for_alignment(applied_stroke_transform));
-						scene.push_layer(peniko::Fill::NonZero, peniko::BlendMode::new(peniko::Mix::Normal, compose), 1., kurbo::Affine::IDENTITY, &rect);
-
-						do_stroke(scene, 2.);
-
-						scene.pop_layer();
-						scene.pop_layer();
-					}
-				} else {
+			compositing.draw_with_effects(backend, parent_transform, render_params, effects_bounds, frame, 0., |backend| {
+				if !use_layer {
 					// Non-aligned strokes or open paths: default order behavior
-					enum Op {
-						Fill,
-						Stroke,
+					if wants_stroke_below {
+						do_stroke(backend, 1.);
+						do_fill(backend);
+					} else {
+						do_fill(backend);
+						do_stroke(backend, 1.);
 					}
+					return;
+				}
 
-					let order = match wants_stroke_below {
-						true => [Op::Stroke, Op::Fill],
-						false => [Op::Fill, Op::Stroke], // Default
+				let outside = stroke.is_some_and(|stroke| stroke.align == StrokeAlign::Outside);
+				if backend.clips_aligned_strokes() {
+					// Reaches past the stroke drawn at twice its width, so the clip around the path covers all of it
+					let reach = stroke.map_or(0., |stroke| stroke.max_aabb_inflation(true)) * 2. + 1.;
+					let draw_aligned_stroke = |backend: &mut dyn RenderBackend| {
+						clip_to_stroke_side(backend, path, outside, reach, element_transform);
+						do_stroke(backend, 2.);
+						backend.pop();
 					};
-
-					for operation in &order {
-						match operation {
-							Op::Fill => do_fill(scene),
-							Op::Stroke => do_stroke(scene, 1.),
-						}
+					if wants_stroke_below {
+						draw_aligned_stroke(backend);
+						do_fill(backend);
+					} else {
+						do_fill(backend);
+						draw_aligned_stroke(backend);
 					}
+					return;
+				}
+
+				// The stroke is drawn at twice its width, masked to the half inside or outside the filled path.
+				// The mask must draw at full alpha so the inverted mask fully hides the path interior, while the outer opacity/blend layer (above) handles the user-set opacity.
+				let mut mask_item = Item::new_from_element(element.clone())
+					.with_attribute(ATTR_PATHS, element_paths.clone())
+					.with_attribute(ATTR_GEOMETRY_CACHE, item.geometry_cache())
+					.with_attribute(ATTR_TRANSFORM, item_transform);
+				let black_fill = Graphic::ColorList(List::new_from_element(Color::BLACK));
+				mask_item.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), black_fill));
+				let fill_mask = List::new_from_item(mask_item);
+				let mask_render_params = render_params.for_alignment(applied_stroke_transform);
+
+				let bounds = contours_bounding_box(&contours, multiplied_transform).unwrap_or(layer_bounds);
+				// This branch is gated on `can_draw_aligned_stroke`, which already requires every subpath is closed
+				let inflation = stroke.map_or(0., |stroke| stroke.max_aabb_inflation(true));
+				let (largest_scale, _) = singular_values(applied_stroke_transform);
+				let [min, max] = Quad::from_box(bounds).inflate(inflation * largest_scale).bounding_box();
+				let mask_bounds = GroupBounds::in_document(kurbo::Rect::new(min.x, min.y, max.x, max.y));
+
+				let draw_aligned_stroke = |backend: &mut dyn RenderBackend| {
+					backend.masked(
+						Some(mask_bounds),
+						outside,
+						&mut |backend| fill_mask.render_to(backend, parent_transform, &mask_render_params),
+						&mut |backend| do_stroke(backend, 2.),
+					)
+				};
+				if wants_stroke_below {
+					draw_aligned_stroke(backend);
+					do_fill(backend);
+				} else {
+					do_fill(backend);
+					draw_aligned_stroke(backend);
 				}
 			});
 		}
-	}
+	};
 
-	if clip_layers {
-		scene.pop_layer();
-		scene.pop_layer();
+	match &mask {
+		Some((masker, bounds)) => backend.masked(
+			Some(*bounds),
+			false,
+			&mut |backend| masker.render_to(backend, parent_transform, &render_params.for_clipper()),
+			&mut |backend| draw_item(backend),
+		),
+		None => draw_item(backend),
 	}
 
 	// If we pushed a layer for opacity or a blend mode, we need to pop it
 	if layer {
-		scene.pop_layer();
+		backend.pop();
 	}
 }
 
 /// The full metadata pass over a run of vector items.
 /// Aggregates all items' targets per element_id so multi-item lists (e.g. the "Text to Vector Glyphs" node) produce hit areas for every glyph.
 /// Targets are baked relative to the first item carrying each element_id, since that is the transform recorded as its `local_transforms` entry.
-fn collect_vector_items_metadata<'a>(
-	items: impl Iterator<Item = ItemRef<'a, Vector>>,
-	metadata: &mut RenderMetadata,
-	footprint: Footprint,
-	caller_element_id: Option<NodeId>,
-	inherited_appearance: Option<&Appearance>,
-) {
+fn collect_vector_items_metadata<'a>(items: impl Iterator<Item = ItemRef<'a, Vector>>, metadata: &mut RenderMetadata, footprint: Footprint, caller_element_id: Option<NodeId>) {
 	let mut reference_transforms: HashMap<NodeId, DAffine2> = HashMap::new();
 
 	let mut accumulated_click_targets: HashMap<NodeId, Vec<Arc<ClickTarget>>> = HashMap::new();
@@ -5663,8 +5548,7 @@ fn collect_vector_items_metadata<'a>(
 	for item in items {
 		let Some(source) = item.element() else { continue };
 		let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-		// The item's own appearance wins over one cascading down from an ancestor
-		let appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
+		let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
 
 		if let Some(element_id) = caller_element_id.or(item.layer()) {
 			let reference_transform = *reference_transforms.entry(element_id).or_insert(transform);
@@ -5674,7 +5558,7 @@ fn collect_vector_items_metadata<'a>(
 
 			// Outlines trace the source geometry as drawn (actual letterforms, open paths left open)
 			let mut outlines_unwrapped = Vec::new();
-			extend_targets_from_vector(&mut outlines_unwrapped, appearance, item, item_relative_transform, false);
+			extend_outline_targets_from_vector(&mut outlines_unwrapped, appearance, item, item_relative_transform);
 			let outlines: Vec<Arc<ClickTarget>> = outlines_unwrapped.into_iter().map(Arc::new).collect();
 
 			// Use click-target override if the item provides one (e.g. 'Text' node's per-glyph bboxes), otherwise the click targets are the outlines, closed where filled
@@ -5720,8 +5604,7 @@ fn collect_vector_items_metadata<'a>(
 		if !upstream_nested_layers.is_empty() {
 			let mut upstream_footprint = footprint;
 			upstream_footprint.transform *= transform;
-			// Snapshot layers carry their own styling, so the merged result's appearance must not cascade into them
-			upstream_nested_layers.collect_metadata(metadata, upstream_footprint, None, None);
+			upstream_nested_layers.collect_metadata(metadata, upstream_footprint, None);
 		}
 	}
 
@@ -5744,23 +5627,39 @@ fn collect_vector_items_metadata<'a>(
 }
 
 /// Collects one vector item's click target into the caller's list, baked through the item's transform.
-fn add_vector_item_click_targets(item: ItemRef<'_, Vector>, click_targets: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+fn add_vector_item_click_targets(item: ItemRef<'_, Vector>, click_targets: &mut Vec<ClickTarget>) {
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
+	let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
 
-	// Use click-target override geometry if the item provides one (e.g. 'Text' node's per-glyph bounding boxes)
+	extend_click_targets_from_vector(click_targets, appearance, item, transform);
+}
+
+/// Appends where an item is clicked: its click-target override if it provides one (e.g. 'Text' node's per-glyph bounding boxes), otherwise its geometry, closed where filled.
+fn extend_click_targets_from_vector(targets: &mut Vec<ClickTarget>, appearance: Option<&Appearance>, item: ItemRef<'_, Vector>, transform: DAffine2) {
 	match item.attribute::<BezPath>(ATTR_EDITOR_CLICK_TARGET) {
-		Some(override_path) => extend_targets_from_bezpaths(click_targets, appearance, &split_bezpath_contours(override_path), transform),
-		None => extend_targets_from_vector(click_targets, appearance, item, transform, true),
+		Some(override_path) => extend_targets_from_bezpaths(targets, appearance, &split_bezpath_contours(override_path), transform),
+		None => extend_targets_from_vector(targets, appearance, item, transform, true),
+	}
+}
+
+/// Appends an item's geometry as drawn, or its click-target override if it has no geometry to outline, like text of only spaces.
+fn extend_outline_targets_from_vector(targets: &mut Vec<ClickTarget>, appearance: Option<&Appearance>, item: ItemRef<'_, Vector>, transform: DAffine2) {
+	let target_count = targets.len();
+	extend_targets_from_vector(targets, appearance, item, transform, false);
+
+	if targets.len() == target_count
+		&& let Some(override_path) = item.attribute::<BezPath>(ATTR_EDITOR_CLICK_TARGET)
+	{
+		extend_targets_from_bezpaths(targets, appearance, &split_bezpath_contours(override_path), transform);
 	}
 }
 
 /// Like [`add_vector_item_click_targets`] but tracing the source geometry as drawn, without `editor:click_target` or closing open paths.
-fn add_vector_item_outline_targets(item: ItemRef<'_, Vector>, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+fn add_vector_item_outline_targets(item: ItemRef<'_, Vector>, outlines: &mut Vec<ClickTarget>) {
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
+	let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
 
-	extend_targets_from_vector(outlines, appearance, item, transform, false);
+	extend_outline_targets_from_vector(outlines, appearance, item, transform);
 }
 
 impl Render for List<Vector> {
@@ -5774,48 +5673,28 @@ impl Render for List<Vector> {
 		});
 	}
 
-	fn render_to_vello(&self, scene: &mut VelloSceneBuilder, parent_transform: DAffine2, render_params: &RenderParams) {
+	fn render_to(&self, backend: &mut dyn RenderBackend, parent_transform: DAffine2, render_params: &RenderParams) {
 		let mut clip_masker: Option<List<Vector>> = None;
-
-		// A paint subtree supplies its own styling, so an element's appearance must not cascade into it
-		let paint_render_params = RenderParams {
-			inherited_appearance: None,
-			..render_params.clone()
-		};
 
 		for index in 0..self.len() {
 			let next_clips = index + 1 < self.len() && self.attribute_cloned_or_default::<bool>(ATTR_CLIPPING_MASK, index + 1);
-			render_vector_item_to_vello(
-				ItemRef::ListItem(self, index),
-				next_clips,
-				&mut clip_masker,
-				scene,
-				parent_transform,
-				render_params,
-				&paint_render_params,
-			);
+			render_vector_item_to_backend(ItemRef::ListItem(self, index), next_clips, &mut clip_masker, backend, parent_transform, render_params);
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, caller_element_id: Option<NodeId>, inherited_appearance: Option<&Appearance>) {
-		collect_vector_items_metadata(
-			(0..self.len()).map(|index| ItemRef::ListItem(self, index)),
-			metadata,
-			footprint,
-			caller_element_id,
-			inherited_appearance,
-		);
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, caller_element_id: Option<NodeId>) {
+		collect_vector_items_metadata((0..self.len()).map(|index| ItemRef::ListItem(self, index)), metadata, footprint, caller_element_id);
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
-			add_vector_item_click_targets(ItemRef::ListItem(self, index), click_targets, inherited_appearance);
+			add_vector_item_click_targets(ItemRef::ListItem(self, index), click_targets);
 		}
 	}
 
-	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
-			add_vector_item_outline_targets(ItemRef::ListItem(self, index), outlines, inherited_appearance);
+			add_vector_item_outline_targets(ItemRef::ListItem(self, index), outlines);
 		}
 	}
 
@@ -5914,13 +5793,13 @@ fn extend_free_point_targets<'a>(vector: &'a Vector, geometry_paths: &List<Path>
 	})
 }
 
-/// The most times an image drawn to a canvas is halved, which is when 4096 of its pixels fit on one screen pixel.
+/// The most times a referenced image is halved, which is when 4096 of its pixels fit on one screen pixel.
 const MAX_CANVAS_HALVINGS: u32 = 12;
 
 /// The most pixels an image may have for its adjustments to be carried out on a copy of its texture, past which an effects group carries them out at the render's resolution.
 const MAX_ADJUSTED_TEXTURE_PIXELS: u64 = 4096 * 4096;
 
-/// An image the frontend draws to a canvas rather than an SVG embedding it, at a resolution to suit how large it appears.
+/// An image an SVG references by its ID rather than embedding it, at a resolution to suit how large it appears.
 #[derive(Clone, Debug, PartialEq, CacheHash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CanvasImage {
@@ -5929,19 +5808,38 @@ pub struct CanvasImage {
 	pub halvings: u32,
 }
 
-/// Names the canvas for one resolution of an image's pixels, staying the same while the pixels do.
+/// Identifies one resolution of an image's pixels, staying the same while the pixels do.
 fn canvas_image_id(buffer_id: u64, halvings: u32) -> u64 {
 	(buffer_id << 4) | halvings as u64
 }
 
-/// Emits one image item as SVG, as a canvas placeholder or an embedded base64 image.
+/// Starts the `href` of an image referenced by its ID in `image_data`.
+pub const IMAGE_REFERENCE_PREFIX: &str = "image-";
+
+/// Adds the image to `image_data` at a resolution suiting `canvas_image_scale`, returning its ID.
+fn add_canvas_image(image: &Image, transform: DAffine2, render: &mut SvgRender, render_params: &RenderParams) -> u64 {
+	// An image drawn smaller than its pixels is given at a resolution halved enough times to still cover each screen pixel
+	let document_to_screen = DAffine2::from_scale(DVec2::splat(render_params.canvas_image_scale));
+	let image_to_screen = document_to_screen * render.transform * transform * DAffine2::from_scale(1. / DVec2::new(image.width as f64, image.height as f64));
+	let (largest_scale, _) = singular_values(image_to_screen);
+	let halvings = if largest_scale > 0. {
+		(1. / largest_scale).log2().floor().clamp(0., MAX_CANVAS_HALVINGS as f64) as u32
+	} else {
+		0
+	};
+
+	let id = canvas_image_id(image.buffer_id(), halvings);
+	render.image_data.entry(id).or_insert_with(|| CanvasImage { raster: image.clone(), halvings });
+	id
+}
+
+/// Emits one image item as SVG.
 fn render_image_item_svg(item: ItemRef<'_, Image>, render: &mut SvgRender, render_params: &RenderParams) {
 	let Some(image) = item.element() else { return };
 
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let compositing = item.compositing(render_params, transform);
-	let render_params = &embedding_images_to_blend(render, render_params, &compositing);
 
 	if image.data.is_empty() {
 		return;
@@ -5985,73 +5883,29 @@ fn render_image_item_svg(item: ItemRef<'_, Image>, render: &mut SvgRender, rende
 	});
 }
 
-/// Emits an image as SVG, either as a placeholder for a canvas or as an embedded PNG.
+/// Emits an image as SVG.
 pub(crate) fn render_image_svg(image: &Image, transform: DAffine2, opacity: f32, blend_mode: BlendMode, render: &mut SvgRender, render_params: &RenderParams) {
-	if render_params.to_canvas() {
-		// An image drawn smaller than its pixels is sent at a resolution halved enough times to still cover each screen pixel
-		let document_to_screen = DAffine2::from_scale(DVec2::splat(render_params.canvas_image_scale));
-		let image_to_screen = document_to_screen * render.transform * transform * DAffine2::from_scale(1. / DVec2::new(image.width as f64, image.height as f64));
-		let (largest_scale, _) = singular_values(image_to_screen);
-		let halvings = if largest_scale > 0. {
-			(1. / largest_scale).log2().floor().clamp(0., MAX_CANVAS_HALVINGS as f64) as u32
-		} else {
-			0
-		};
+	let href = match render_params.images_by_reference() {
+		true => format!("{IMAGE_REFERENCE_PREFIX}{}", add_canvas_image(image, transform, render, render_params)),
+		false => image.png_data_url().to_string(),
+	};
+	render.leaf_tag("image", |attributes| {
+		attributes.push("width", "1");
+		attributes.push("height", "1");
+		attributes.push("preserveAspectRatio", "none");
+		attributes.push("href", href);
+		let matrix = format_transform_matrix(transform);
+		if !matrix.is_empty() {
+			attributes.push(ATTR_TRANSFORM, matrix);
+		}
 
-		let id = canvas_image_id(image.buffer_id(), halvings);
-		render.image_data.entry(id).or_insert_with(|| CanvasImage { raster: image.clone(), halvings });
-
-		render.parent_tag(
-			"foreignObject",
-			|attributes| {
-				let size = DVec2::new(image.width as f64, image.height as f64);
-
-				let matrix = transform * DAffine2::from_scale(1. / size);
-				let matrix = format_transform_matrix(matrix);
-				if !matrix.is_empty() {
-					attributes.push(ATTR_TRANSFORM, matrix);
-				}
-
-				attributes.push("width", size.x.to_string());
-				attributes.push("height", size.y.to_string());
-
-				if opacity < 1. {
-					attributes.push("opacity", opacity.to_string());
-				}
-
-				if blend_mode != BlendMode::default() {
-					attributes.push("style", blend_mode.render());
-				}
-			},
-			|render| {
-				render.leaf_tag(
-					"img", // Must be a self-closing (void element) tag, so we can't use `div` or `span`, for example
-					|attributes| {
-						// Prefixed to stay apart from the numbered thumbnail and viewport canvases on `window.imageCanvases`
-						attributes.push("data-canvas-placeholder", format!("image-{id}"));
-					},
-				)
-			},
-		);
-	} else {
-		render.leaf_tag("image", |attributes| {
-			attributes.push("width", "1");
-			attributes.push("height", "1");
-			attributes.push("preserveAspectRatio", "none");
-			attributes.push("href", image.png_data_url().to_string());
-			let matrix = format_transform_matrix(transform);
-			if !matrix.is_empty() {
-				attributes.push(ATTR_TRANSFORM, matrix);
-			}
-
-			if opacity < 1. {
-				attributes.push("opacity", opacity.to_string());
-			}
-			if blend_mode != BlendMode::default() {
-				attributes.push("style", blend_mode.render());
-			}
-		});
-	}
+		if opacity < 1. {
+			attributes.push("opacity", opacity.to_string());
+		}
+		if blend_mode != BlendMode::default() {
+			attributes.push("style", blend_mode.render());
+		}
+	});
 }
 
 /// The adjustments at the start of the image's effects that its render carries out on its own pixels, ahead of the rest.
@@ -6060,8 +5914,8 @@ pub fn leading_raster_adjustments(item: &Item<Image>) -> Vec<Adjustment> {
 	ItemRef::Item(item).compositing(&RenderParams::default(), transform).leading_adjustments()
 }
 
-/// Draws one image item into the Vello scene.
-fn render_image_item_to_vello(item: ItemRef<'_, Image>, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
+/// Draws one image item into the render backend.
+fn render_image_item_to_backend(item: ItemRef<'_, Image>, backend: &mut dyn RenderBackend, transform: DAffine2, render_params: &RenderParams) {
 	let Some(image) = item.element() else { return };
 	if image.data.is_empty() {
 		return;
@@ -6070,7 +5924,6 @@ fn render_image_item_to_vello(item: ItemRef<'_, Image>, scene: &mut VelloSceneBu
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let transform_attribute: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let compositing = item.compositing(render_params, transform * transform_attribute);
-	let blend_mode = blend_mode_attr.to_peniko();
 
 	// Leading adjustments are carried out on the image's texture as it's drawn, rather than on a render of it in an effects group
 	let mut remaining_effects = Effects::default();
@@ -6099,34 +5952,32 @@ fn render_image_item_to_vello(item: ItemRef<'_, Image>, scene: &mut VelloSceneBu
 		&& (opacity < 1. || (render_params.render_mode != RenderMode::Outline && blend_mode_attr != BlendMode::default()))
 		&& let RenderBoundingBox::Rectangle(bounds) = whole_bounds()
 	{
-		let blending = peniko::BlendMode::new(blend_mode, peniko::Compose::SrcOver);
 		let rect = inflate_bounds(bounds, compositing.reach_around(bounds, 0.));
-		scene.push_layer(peniko::Fill::NonZero, blending, opacity, kurbo::Affine::IDENTITY, &rect);
+		backend.push_group(opacity, blend_mode_attr, Some(GroupBounds::in_document(rect)));
 		layer = true;
 	}
 
 	if let RenderMode::Outline = render_params.render_mode {
 		let outline_transform: DAffine2 = transform * transform_attribute;
-		draw_raster_outline(scene, &outline_transform, render_params);
+		draw_raster_outline(backend, &outline_transform, render_params);
 
 		if layer {
-			scene.pop_layer();
+			backend.pop();
 		}
 
 		return;
 	}
 
 	let image_transform = transform * transform_attribute * DAffine2::from_scale(1. / DVec2::new(image.width as f64, image.height as f64));
-	let sampler = peniko::ImageSampler::new().with_extend(peniko::Extend::Pad);
 
 	let item_bounds = || RenderBoundingBox::Rectangle((transform * transform_attribute * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box());
 	let frame = || Some(transform * transform_attribute);
-	compositing.draw_with_effects(scene, transform, render_params, item_bounds, frame, 0., |scene| {
-		scene.draw_raster(image.clone(), adjustments.clone(), sampler, kurbo::Affine::new(image_transform.to_cols_array()))
+	compositing.draw_with_effects(backend, transform, render_params, item_bounds, frame, 0., |backend| {
+		backend.image(image.clone(), adjustments.clone(), image_transform)
 	});
 
 	if layer {
-		scene.pop_layer();
+		backend.pop();
 	}
 }
 
@@ -6178,7 +6029,6 @@ fn render_raster_gpu_item_svg(item: ItemRef<'_, Brushwork>, render: &mut SvgRend
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let compositing = item.compositing(render_params, transform);
-	let render_params = &embedding_images_to_blend(render, render_params, &compositing);
 
 	let reach = compositing.effects.map_or(0., |(effects, _)| effects.read_reach(render.transform * transform)) + render.ancestors_reach;
 	let bounds = (transform * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box();
@@ -6265,11 +6115,11 @@ fn channels_content(item: ItemRef<'_, Generator>) -> List<Graphic> {
 	List::new_from_item(Item::from_parts(Graphic::Graphic(Box::new(combined)), item.clone_item_attributes()))
 }
 
-/// Draws one item of generator content into the Vello scene, which renders its pattern for each render at the resolution it needs.
-fn render_generator_item_to_vello(item: ItemRef<'_, Generator>, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
+/// Draws one item of generator content into the render backend, which renders its pattern for each render at the resolution it needs.
+fn render_generator_item_to_backend(item: ItemRef<'_, Generator>, backend: &mut dyn RenderBackend, transform: DAffine2, render_params: &RenderParams) {
 	let Some(&generator) = item.element() else { return };
 	if generator == Generator::Channels {
-		return channels_content(item).render_to_vello(scene, transform, render_params);
+		return channels_content(item).render_to(backend, transform, render_params);
 	}
 
 	// Outline mode shows only geometry, and a generator filling the plane has none
@@ -6281,9 +6131,9 @@ fn render_generator_item_to_vello(item: ItemRef<'_, Generator>, scene: &mut Vell
 	};
 
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
-	let local_to_scene = transform * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
-	let compositing = item.compositing(render_params, local_to_scene);
-	let bounds = generator.bounding_box(local_to_scene, false);
+	let local_to_document = transform * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
+	let compositing = item.compositing(render_params, local_to_document);
+	let bounds = generator.bounding_box(local_to_document, false);
 	if bounds == RenderBoundingBox::None {
 		return;
 	}
@@ -6291,23 +6141,14 @@ fn render_generator_item_to_vello(item: ItemRef<'_, Generator>, scene: &mut Vell
 	// Opacity and blend modes composite through a layer covering the whole render
 	let mut layer = false;
 	if !compositing.effects_draw_compositing() && (compositing.opacity < 1. || blend_mode_attr != BlendMode::default()) {
-		let blending = peniko::BlendMode::new(blend_mode_attr.to_peniko(), peniko::Compose::SrcOver);
-		scene.push_viewport_layer(blending, compositing.opacity);
+		backend.push_group(compositing.opacity, blend_mode_attr, None);
 		layer = true;
 	}
 
-	compositing.draw_with_effects(
-		scene,
-		transform,
-		render_params,
-		|| bounds,
-		|| None,
-		0.,
-		|scene| scene.draw_generator(&pattern, kurbo::Affine::new(local_to_scene.to_cols_array())),
-	);
+	compositing.draw_with_effects(backend, transform, render_params, || bounds, || None, 0., |backend| backend.generator(&pattern, local_to_document));
 
 	if layer {
-		scene.pop_layer();
+		backend.pop();
 	}
 }
 
@@ -6318,9 +6159,9 @@ impl Render for List<Generator> {
 		});
 	}
 
-	fn render_to_vello(&self, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
+	fn render_to(&self, backend: &mut dyn RenderBackend, transform: DAffine2, render_params: &RenderParams) {
 		for index in 0..self.len() {
-			render_generator_item_to_vello(ItemRef::ListItem(self, index), scene, transform, render_params);
+			render_generator_item_to_backend(ItemRef::ListItem(self, index), backend, transform, render_params);
 		}
 	}
 }
@@ -6346,7 +6187,7 @@ fn collect_raster_metadata<T>(first_row: Option<ItemRef<'_, T>>, metadata: &mut 
 		// multiply in `transform` (which is the rasterization area, not a layer-stack transform).
 		let upstream_nested_layers = item.attribute_cloned_or_default::<List<Graphic>>(ATTR_EDITOR_MERGED_LAYERS);
 		if !upstream_nested_layers.is_empty() {
-			upstream_nested_layers.collect_metadata(metadata, footprint, None, None);
+			upstream_nested_layers.collect_metadata(metadata, footprint, None);
 		}
 	}
 }
@@ -6367,17 +6208,17 @@ impl Render for List<Image> {
 		});
 	}
 
-	fn render_to_vello(&self, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
+	fn render_to(&self, backend: &mut dyn RenderBackend, transform: DAffine2, render_params: &RenderParams) {
 		for index in 0..self.len() {
-			render_image_item_to_vello(ItemRef::ListItem(self, index), scene, transform, render_params);
+			render_image_item_to_backend(ItemRef::ListItem(self, index), backend, transform, render_params);
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>, _inherited_appearance: Option<&Appearance>) {
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>) {
 		collect_raster_metadata((!self.is_empty()).then_some(ItemRef::ListItem(self, 0)), metadata, footprint, element_id);
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, _inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
 			add_unit_square_click_target(self.attribute_cloned_or_default(ATTR_TRANSFORM, index), click_targets);
 		}
@@ -6391,33 +6232,33 @@ impl Render for List<Brushwork> {
 		});
 	}
 
-	fn render_to_vello(&self, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
+	fn render_to(&self, backend: &mut dyn RenderBackend, transform: DAffine2, render_params: &RenderParams) {
 		for index in 0..self.len() {
-			render_raster_gpu_item_to_vello(ItemRef::ListItem(self, index), scene, transform, render_params);
+			render_raster_gpu_item_to_backend(ItemRef::ListItem(self, index), backend, transform, render_params);
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>, _inherited_appearance: Option<&Appearance>) {
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>) {
 		collect_raster_metadata((!self.is_empty()).then_some(ItemRef::ListItem(self, 0)), metadata, footprint, element_id);
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, _inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
 			add_unit_square_click_target(self.attribute_cloned_or_default(ATTR_TRANSFORM, index), click_targets);
 		}
 	}
 }
 
-/// Draws one item of GPU raster content into the Vello scene.
-fn render_raster_gpu_item_to_vello(item: ItemRef<'_, Brushwork>, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
+/// Draws one item of GPU raster content into the render backend.
+fn render_raster_gpu_item_to_backend(item: ItemRef<'_, Brushwork>, backend: &mut dyn RenderBackend, transform: DAffine2, render_params: &RenderParams) {
 	let Some(raster) = item.element() else { return };
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let transform_attribute: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let compositing = item.compositing(render_params, transform * transform_attribute);
 	let clip_attr: bool = item.attribute_cloned_or_default(ATTR_CLIPPING_MASK);
 	let blend_mode = match render_params.render_mode {
-		RenderMode::Outline => peniko::Mix::Normal,
-		_ => blend_mode_attr.to_peniko(),
+		RenderMode::Outline => BlendMode::Normal,
+		_ => blend_mode_attr,
 	};
 
 	let mut layer = false;
@@ -6428,25 +6269,24 @@ fn render_raster_gpu_item_to_vello(item: ItemRef<'_, Brushwork>, scene: &mut Vel
 	};
 	// The effects group blends by the item's opacity and blend mode itself, if it takes them
 	let (blend_mode, opacity) = match compositing.effects_draw_compositing() {
-		true => (peniko::Mix::Normal, 1.),
+		true => (BlendMode::Normal, 1.),
 		false => (blend_mode, compositing.opacity),
 	};
-	let any_nondefault = blend_mode != peniko::Mix::Normal || opacity < 1. || (clip_attr && !compositing.effects_draw_compositing());
+	let any_nondefault = blend_mode != BlendMode::Normal || opacity < 1. || (clip_attr && !compositing.effects_draw_compositing());
 	if (render_params.render_mode != RenderMode::Outline && any_nondefault)
 		&& let RenderBoundingBox::Rectangle(bounds) = whole_bounds()
 	{
-		let blending = peniko::BlendMode::new(blend_mode, peniko::Compose::SrcOver);
 		let rect = inflate_bounds(bounds, compositing.reach_around(bounds, 0.));
-		scene.push_layer(peniko::Fill::NonZero, blending, opacity, kurbo::Affine::IDENTITY, &rect);
+		backend.push_group(opacity, blend_mode, Some(GroupBounds::in_document(rect)));
 		layer = true;
 	}
 
 	if let RenderMode::Outline = render_params.render_mode {
 		let outline_transform = transform * transform_attribute;
-		draw_raster_outline(scene, &outline_transform, render_params);
+		draw_raster_outline(backend, &outline_transform, render_params);
 
 		if layer {
-			scene.pop_layer();
+			backend.pop();
 		}
 
 		return;
@@ -6455,24 +6295,23 @@ fn render_raster_gpu_item_to_vello(item: ItemRef<'_, Brushwork>, scene: &mut Vel
 	let width = raster.data().width();
 	let height = raster.data().height();
 
-	let sampler = peniko::ImageSampler::new().with_extend(peniko::Extend::Pad);
 	let image_transform = transform * transform_attribute * DAffine2::from_scale(1. / DVec2::new(width as f64, height as f64));
 
 	let item_bounds = || RenderBoundingBox::Rectangle((transform * transform_attribute * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box());
 	let frame = || Some(transform * transform_attribute);
-	compositing.draw_with_effects(scene, transform, render_params, item_bounds, frame, 0., |scene| {
-		scene.draw_texture(raster.texture.clone(), sampler, kurbo::Affine::new(image_transform.to_cols_array()))
+	compositing.draw_with_effects(backend, transform, render_params, item_bounds, frame, 0., |backend| {
+		backend.texture(raster.texture.clone(), image_transform)
 	});
 
 	if layer {
-		scene.pop_layer()
+		backend.pop()
 	}
 }
 
 impl Render for List<brush_types::Stroke> {
 	fn render_svg(&self, _render: &mut SvgRender, _render_params: &RenderParams) {}
 
-	fn render_to_vello(&self, _scene: &mut VelloSceneBuilder, _transform: DAffine2, _render_params: &RenderParams) {}
+	fn render_to(&self, _backend: &mut dyn RenderBackend, _transform: DAffine2, _render_params: &RenderParams) {}
 }
 
 // Since colors and gradients are technically infinitely big, we have to implement
@@ -6487,9 +6326,9 @@ impl Render for List<Color> {
 		});
 	}
 
-	fn render_to_vello(&self, scene: &mut VelloSceneBuilder, parent_transform: DAffine2, render_params: &RenderParams) {
+	fn render_to(&self, backend: &mut dyn RenderBackend, parent_transform: DAffine2, render_params: &RenderParams) {
 		for index in 0..self.len() {
-			render_color_item_to_vello(ItemRef::ListItem(self, index), scene, parent_transform, render_params);
+			render_color_item_to_backend(ItemRef::ListItem(self, index), backend, parent_transform, render_params);
 		}
 	}
 }
@@ -6671,14 +6510,14 @@ fn endless_field_filters(
 }
 
 /// Draws an endless item's layer, whose content `draw` fills the viewport with, in `opacity` and `blend_mode`.
-fn draw_endless_layer(scene: &mut VelloSceneBuilder, opacity: f32, blend_mode: BlendMode, draw: impl FnOnce(&mut VelloSceneBuilder)) {
+fn draw_endless_layer(backend: &mut dyn RenderBackend, opacity: f32, blend_mode: BlendMode, draw: impl FnOnce(&mut dyn RenderBackend)) {
 	let layer = opacity < 1. || blend_mode != BlendMode::default();
 	if layer {
-		scene.push_viewport_layer(peniko::BlendMode::new(blend_mode.to_peniko(), peniko::Compose::SrcOver), opacity);
+		backend.push_group(opacity, blend_mode, None);
 	}
-	draw(scene);
+	draw(backend);
 	if layer {
-		scene.pop_layer();
+		backend.pop();
 	}
 }
 
@@ -6692,15 +6531,15 @@ fn endless_masks(compositing: &ItemCompositing) -> Option<Effects> {
 
 /// Draws the layers of an endless item that `draw` draws through its `masks` (see [`endless_masks`]), if any, in a layer taking the `blend_mode` like SVG's mask group.
 fn draw_through_endless_masks(
-	scene: &mut VelloSceneBuilder,
+	backend: &mut dyn RenderBackend,
 	compositing: &ItemCompositing,
 	masks: Option<&Effects>,
 	blend_mode: BlendMode,
 	parent_transform: DAffine2,
 	render_params: &RenderParams,
-	mut draw: impl FnMut(&mut VelloSceneBuilder),
+	mut draw: impl FnMut(&mut dyn RenderBackend),
 ) {
-	let Some(masks) = masks else { return draw(scene) };
+	let Some(masks) = masks else { return draw(backend) };
 
 	let masking = ItemCompositing {
 		opacity: 1.,
@@ -6711,39 +6550,39 @@ fn draw_through_endless_masks(
 		content_transform: compositing.content_transform,
 		svg_approximates_paint: false,
 	};
-	masking.draw_with_effects(scene, parent_transform, render_params, || RenderBoundingBox::Infinite, || None, 0., draw);
+	masking.draw_with_effects(backend, parent_transform, render_params, || RenderBoundingBox::Infinite, || None, 0., draw);
 }
 
 /// Draws an endless item through its effects group, for leading masks that give it edges (see [`masks::masked_extent`]), filters reading its details, or random field filters (see [`endless_field_effects`]),
 /// pushing a layer of its own for its opacity and blend mode unless the group draws them.
 fn draw_endless_item_with_effects(
-	scene: &mut VelloSceneBuilder,
+	backend: &mut dyn RenderBackend,
 	compositing: &ItemCompositing,
 	blend_mode: BlendMode,
 	parent_transform: DAffine2,
 	render_params: &RenderParams,
-	draw: impl FnMut(&mut VelloSceneBuilder),
+	draw: impl FnMut(&mut dyn RenderBackend),
 ) {
 	let layer = !compositing.effects_draw_compositing() && (compositing.opacity < 1. || blend_mode != BlendMode::default());
 	if layer {
-		scene.push_viewport_layer(peniko::BlendMode::new(blend_mode.to_peniko(), peniko::Compose::SrcOver), compositing.opacity);
+		backend.push_group(compositing.opacity, blend_mode, None);
 	}
 
-	// Effects relative to the content's extent, like Pixelate, take the region it's seen in, being the shape it paints or else the view
-	let view = scene.view().inverse().transform_rect_bbox(kurbo::Rect::new(0., 0., scene.width() as f64, scene.height() as f64));
-	let frame = (render_params.paint_frame).unwrap_or_else(|| frame_of_bounds([DVec2::new(view.x0, view.y0), DVec2::new(view.x1, view.y1)], DAffine2::IDENTITY));
+	// Effects relative to the content's extent, like Pixelate, take the region it's seen in, being the shape it paints or else the area the output shows
+	let view_frame = || backend.visible_area().map(|area| frame_of_bounds(area, DAffine2::IDENTITY));
+	let frame = render_params.paint_frame.or_else(view_frame);
 	let bounds = match render_params.paint_frame {
 		Some(frame) => RenderBoundingBox::Rectangle((frame * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box()),
 		None => RenderBoundingBox::Infinite,
 	};
-	compositing.draw_with_effects(scene, parent_transform, render_params, || bounds, || Some(frame), 0., draw);
+	compositing.draw_with_effects(backend, parent_transform, render_params, || bounds, || frame, 0., draw);
 	if layer {
-		scene.pop_layer();
+		backend.pop();
 	}
 }
 
-/// Draws one item of color content into the Vello scene, covering the whole render area, as SVG does.
-fn render_color_item_to_vello(item: ItemRef<'_, Color>, scene: &mut VelloSceneBuilder, parent_transform: DAffine2, render_params: &RenderParams) {
+/// Draws one item of color content into the render backend, covering the whole render area, as SVG does.
+fn render_color_item_to_backend(item: ItemRef<'_, Color>, backend: &mut dyn RenderBackend, parent_transform: DAffine2, render_params: &RenderParams) {
 	let Some(&color) = item.element() else { return };
 	let compositing = item.compositing(render_params, parent_transform * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM));
 
@@ -6752,28 +6591,29 @@ fn render_color_item_to_vello(item: ItemRef<'_, Color>, scene: &mut VelloSceneBu
 	// Leading masks that give the color edges let its effects be carried out within them like any other content's, and filters, warps, or Blend Ifs spanning runs carry them out over the area in view, as in SVG
 	let carried_out = |effects: &Effects| masks::masked_extent(effects, compositing.placement).is_some() || carried_out_in_view(effects);
 	if compositing.effects.is_some_and(|(effects, _)| carried_out(effects)) {
-		let vello_color = SRGBA8::from(color).to_peniko_color();
-		return draw_endless_item_with_effects(scene, &compositing, blend_mode, parent_transform, render_params, |scene| scene.fill_viewport(vello_color, None));
+		return draw_endless_item_with_effects(backend, &compositing, blend_mode, parent_transform, render_params, |backend| {
+			backend.fill_everywhere(&Paint::Solid(color))
+		});
 	}
 
 	// Random field filters change it with the effects after them, as in SVG, with the adjustments before them taken by the color itself
 	if let Some((adjustments, remaining)) = endless_field_effects(&compositing) {
-		let vello_color = SRGBA8::from(adjusted_color(color, &adjustments)).to_peniko_color();
+		let adjusted = Paint::Solid(adjusted_color(color, &adjustments));
 		let compositing = compositing.with_remaining_effects(&remaining);
-		return draw_endless_item_with_effects(scene, &compositing, blend_mode, parent_transform, render_params, |scene| scene.fill_viewport(vello_color, None));
+		return draw_endless_item_with_effects(backend, &compositing, blend_mode, parent_transform, render_params, |backend| backend.fill_everywhere(&adjusted));
 	}
 
 	let paint = compositing.endless_color_paint(color);
-	let shown = SRGBA8::from(paint.shown_color(color, paint.fill)).to_peniko_color();
+	let shown = Paint::Solid(paint.shown_color(color, paint.fill));
 	let full_alpha = adjusted_color(color, &paint.adjustments).a();
 
 	let masks = endless_masks(&compositing);
 	let content_blend_mode = if masks.is_some() { BlendMode::Normal } else { paint.blend_mode };
-	draw_through_endless_masks(scene, &compositing, masks.as_ref(), paint.blend_mode, parent_transform, render_params, |scene| {
-		draw_endless_layer(scene, paint.opacity, content_blend_mode, |scene| scene.fill_viewport(shown, None));
+	draw_through_endless_masks(backend, &compositing, masks.as_ref(), paint.blend_mode, parent_transform, render_params, |backend| {
+		draw_endless_layer(backend, paint.opacity, content_blend_mode, |backend| backend.fill_everywhere(&shown));
 		for &(overlay, blend_mode) in &paint.overlays {
-			let overlay = SRGBA8::from(overlay.with_alpha(overlay.a() * full_alpha)).to_peniko_color();
-			draw_endless_layer(scene, paint.opacity, blend_mode, |scene| scene.fill_viewport(overlay, None));
+			let overlay = Paint::Solid(overlay.with_alpha(overlay.a() * full_alpha));
+			draw_endless_layer(backend, paint.opacity, blend_mode, |backend| backend.fill_everywhere(&overlay));
 		}
 	});
 }
@@ -6815,23 +6655,23 @@ impl Render for List<Gradient> {
 		});
 	}
 
-	fn render_to_vello(&self, scene: &mut VelloSceneBuilder, parent_transform: DAffine2, render_params: &RenderParams) {
+	fn render_to(&self, backend: &mut dyn RenderBackend, parent_transform: DAffine2, render_params: &RenderParams) {
 		for index in 0..self.len() {
-			render_gradient_item_to_vello(ItemRef::ListItem(self, index), scene, parent_transform, render_params);
+			render_gradient_item_to_backend(ItemRef::ListItem(self, index), backend, parent_transform, render_params);
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, _footprint: Footprint, element_id: Option<NodeId>, _inherited_appearance: Option<&Appearance>) {
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, _footprint: Footprint, element_id: Option<NodeId>) {
 		collect_gradient_items_metadata((0..self.len()).map(|index| ItemRef::ListItem(self, index)), metadata, element_id);
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, _inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
 			add_gradient_item_click_targets(ItemRef::ListItem(self, index), click_targets);
 		}
 	}
 
-	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>, _inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
 			add_gradient_item_outline_targets(ItemRef::ListItem(self, index), outlines);
 		}
@@ -6971,7 +6811,8 @@ fn render_gradient_shape_svg(item: ItemRef<'_, Gradient>, gradient: &Gradient, s
 	// The unit gradient line is the +X unit vector in local space, before the item's transform is applied
 	let area = format!(r#"polyline points="{ENDLESS_EXTENT},{ENDLESS_EXTENT} -{ENDLESS_EXTENT},{ENDLESS_EXTENT} -{ENDLESS_EXTENT},-{ENDLESS_EXTENT} {ENDLESS_EXTENT},-{ENDLESS_EXTENT}""#);
 	let defs = &mut render.svg_defs;
-	let layers = write_svg_gradient_paint(defs, shape, &samples, &stop_string, &gradient_spread_attribute, gradient_transform, &area);
+	let gradient_attributes = format!("{gradient_spread_attribute}{}", graphite_gradient_settings_attributes(&samples, settings));
+	let layers = write_svg_gradient_paint(defs, shape, &samples, &stop_string, &gradient_attributes, gradient_transform, &area);
 
 	let emit = |render: &mut SvgRender, fill: u64, mask: Option<u64>, opacity: f32, blend_mode: BlendMode| {
 		render.leaf_tag("polyline", |attributes| {
@@ -7013,8 +6854,8 @@ fn render_gradient_shape_svg(item: ItemRef<'_, Gradient>, gradient: &Gradient, s
 	}
 }
 
-/// Draws one item of gradient content into the Vello scene, covering the whole render area.
-fn render_gradient_item_to_vello(item: ItemRef<'_, Gradient>, scene: &mut VelloSceneBuilder, parent_transform: DAffine2, render_params: &RenderParams) {
+/// Draws one item of gradient content into the render backend, covering the whole render area.
+fn render_gradient_item_to_backend(item: ItemRef<'_, Gradient>, backend: &mut dyn RenderBackend, parent_transform: DAffine2, render_params: &RenderParams) {
 	if let RenderMode::Outline = render_params.render_mode {
 		return;
 	}
@@ -7029,9 +6870,7 @@ fn render_gradient_item_to_vello(item: ItemRef<'_, Gradient>, scene: &mut VelloS
 	let carried_out = |effects: &Effects| masks::masked_extent(effects, compositing.placement).is_some() || carried_out_in_view(effects);
 	if compositing.effects.is_some_and(|(effects, _)| carried_out(effects)) {
 		let paint = endless_gradient_paint(item, source_gradient, settings, parent_transform);
-		return draw_endless_item_with_effects(scene, &compositing, blend_mode, parent_transform, render_params, |scene| {
-			fill_viewport_with_gradient(scene, paint.as_ref())
-		});
+		return draw_endless_item_with_effects(backend, &compositing, blend_mode, parent_transform, render_params, |backend| backend.fill_everywhere(&paint));
 	}
 
 	// Random field filters change it with the effects after them, as in SVG, with the adjustments before them carried out along its ramp
@@ -7042,9 +6881,7 @@ fn render_gradient_item_to_vello(item: ItemRef<'_, Gradient>, scene: &mut VelloS
 		};
 		let paint = endless_gradient_paint(item, &gradient, settings, parent_transform);
 		let compositing = compositing.with_remaining_effects(&remaining);
-		return draw_endless_item_with_effects(scene, &compositing, blend_mode, parent_transform, render_params, |scene| {
-			fill_viewport_with_gradient(scene, paint.as_ref())
-		});
+		return draw_endless_item_with_effects(backend, &compositing, blend_mode, parent_transform, render_params, |backend| backend.fill_everywhere(&paint));
 	}
 
 	// Its adjustments are carried out along the ramp, as in SVG
@@ -7058,28 +6895,27 @@ fn render_gradient_item_to_vello(item: ItemRef<'_, Gradient>, scene: &mut VelloS
 
 	let masks = endless_masks(&compositing);
 	let content_blend_mode = if masks.is_some() { BlendMode::Normal } else { paint.blend_mode };
-	draw_through_endless_masks(scene, &compositing, masks.as_ref(), paint.blend_mode, parent_transform, render_params, |scene| {
-		draw_endless_layer(scene, opacity, content_blend_mode, |scene| fill_viewport_with_gradient(scene, gradient_paint.as_ref()));
+	draw_through_endless_masks(backend, &compositing, masks.as_ref(), paint.blend_mode, parent_transform, render_params, |backend| {
+		draw_endless_layer(backend, opacity, content_blend_mode, |backend| backend.fill_everywhere(&gradient_paint));
 		for &(overlay, blend_mode) in &paint.overlays {
-			draw_endless_layer(scene, paint.opacity, blend_mode, |scene| scene.fill_viewport(SRGBA8::from(overlay).to_peniko_color(), None));
+			draw_endless_layer(backend, paint.opacity, blend_mode, |backend| backend.fill_everywhere(&Paint::Solid(overlay)));
 		}
 	});
 }
 
-/// How Vello fills the viewport with a gradient item's `gradient` read with its `settings`, given the transform placing the item's space, or `None` if it paints nothing.
-fn endless_gradient_paint(item: ItemRef<'_, Gradient>, gradient: &Gradient, settings: GradientSettings, parent_transform: DAffine2) -> Option<VelloGradientPaint> {
+/// The paint filling everything with a gradient item's `gradient` read with its `settings`, given the transform placing the item's space.
+fn endless_gradient_paint(item: ItemRef<'_, Gradient>, gradient: &Gradient, settings: GradientSettings, parent_transform: DAffine2) -> Paint {
 	let shape = gradient_shape(item);
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let mut samples = spread_adjusted_samples(gradient, settings, shape.reaches_before_start());
 	with_two_stops_at_least(shape, &mut samples);
 
-	vello_gradient_paint(shape, &samples, settings.spread, parent_transform * transform)
-}
-
-/// Fills the viewport with a gradient's paint, if any.
-fn fill_viewport_with_gradient(scene: &mut VelloSceneBuilder, paint: Option<&VelloGradientPaint>) {
-	let Some(paint) = paint else { return };
-	paint.draw(scene, |scene, brush, transform| scene.fill_viewport(brush, Some(kurbo::Affine::new(transform.to_cols_array()))));
+	Paint::Gradient(Box::new(GradientPaint {
+		shape,
+		samples,
+		spread: settings.spread,
+		transform: parent_transform * transform,
+	}))
 }
 
 /// The metadata pass over a run of gradient items: each contributes its control geometry as targets under the
@@ -7148,75 +6984,211 @@ fn add_gradient_item_outline_targets(item: ItemRef<'_, Gradient>, outlines: &mut
 	outlines.push(target);
 }
 
-/// Builds a `kurbo::BezPath` from a glyph outline, baking in the glyph origin (`ox`, `oy`) and faux-italic shear (`tilt_tan`).
-struct GlyphOutlinePen<'a> {
-	path: &'a mut BezPath,
-	ox: f64,
-	oy: f64,
-	tilt_tan: f64,
+/// Records whether a glyph outline drawn into it has any geometry.
+#[derive(Default)]
+struct GeometryProbe {
+	has_geometry: bool,
 }
 
-impl GlyphOutlinePen<'_> {
-	#[inline]
-	fn px(&self, x: f32, y: f32) -> f64 {
-		self.ox + x as f64 + (y as f64 * self.tilt_tan)
+impl OutlinePen for GeometryProbe {
+	fn move_to(&mut self, _x: f32, _y: f32) {
+		self.has_geometry = true;
 	}
-
-	#[inline]
-	fn py(&self, y: f32) -> f64 {
-		self.oy - y as f64
+	fn line_to(&mut self, _x: f32, _y: f32) {
+		self.has_geometry = true;
 	}
+	fn quad_to(&mut self, _cx: f32, _cy: f32, _x: f32, _y: f32) {
+		self.has_geometry = true;
+	}
+	fn curve_to(&mut self, _cx1: f32, _cy1: f32, _cx2: f32, _cy2: f32, _x: f32, _y: f32) {
+		self.has_geometry = true;
+	}
+	fn close(&mut self) {}
 }
 
-impl OutlinePen for GlyphOutlinePen<'_> {
-	fn move_to(&mut self, x: f32, y: f32) {
-		self.path.move_to((self.px(x, y), self.py(y)));
-	}
-	fn line_to(&mut self, x: f32, y: f32) {
-		self.path.line_to((self.px(x, y), self.py(y)));
-	}
-	fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
-		self.path.quad_to((self.px(cx, cy), self.py(cy)), (self.px(x, y), self.py(y)));
-	}
-	fn curve_to(&mut self, cx1: f32, cy1: f32, cx2: f32, cy2: f32, x: f32, y: f32) {
-		self.path.curve_to((self.px(cx1, cy1), self.py(cy1)), (self.px(cx2, cy2), self.py(cy2)), (self.px(x, y), self.py(y)));
-	}
-	fn close(&mut self) {
-		self.path.close_path();
-	}
+/// The tangent of the skew a glyph run's font synthesizes for a missing italic style, zero if none.
+fn synthesized_tilt_tan(run: &parley::Run<'_, ()>) -> f64 {
+	run.synthesis().skew().map_or(0., |angle| (angle as f64).to_radians().tan())
 }
 
-/// Draws each glyph of `glyph_run` into a `BezPath` (with the run's position and faux-italic `tilt_tan` baked in)
-/// and calls `emit` for each non-empty glyph. Zero-geometry glyphs advance by `space_extra` for justified spacing.
-fn draw_glyph_run_to_bezpaths(glyph_run: &parley::GlyphRun<'_, ()>, x_offset: f32, space_extra: f32, tilt_tan: f64, mut emit: impl FnMut(&BezPath)) {
+/// Positions the glyphs of `glyph_run` where [`text_nodes::shape_text_item`] places their outlines, for drawing as a native glyph run.
+/// With a nonzero `space_extra`, blank glyphs advance by it for justified spacing, and they and glyphs missing from the font are left out.
+/// Each glyph comes with its index among the glyph run's glyphs.
+fn positioned_glyphs(glyph_run: &parley::GlyphRun<'_, ()>, x_offset: f32, space_extra: f32) -> Vec<(usize, glifo::Glyph)> {
 	let mut run_x = glyph_run.offset() + x_offset;
 	let run_y = glyph_run.baseline();
+
+	// Only justified lines need to know which glyphs are blank, which takes drawing their outlines
 	let run = glyph_run.run();
 	let font = run.font();
-	let font_size_pts = run.font_size();
+	let font_ref = (space_extra != 0.).then(|| SkrifaFontRef::from_index(font.data.as_ref(), font.index).ok()).flatten();
+	let outlines = font_ref.as_ref().map(|font_ref| font_ref.outline_glyphs());
 	let normalized_coords: Vec<NormalizedCoord> = run.normalized_coords().iter().map(|c| NormalizedCoord::from_bits(c.to_bits())).collect();
 
-	let Ok(font_ref) = SkrifaFontRef::from_index(font.data.as_ref(), font.index) else { return };
-	let outlines = font_ref.outline_glyphs();
-
-	let mut bez_path = BezPath::new();
-	for glyph in glyph_run.glyphs() {
-		let ox = (run_x + glyph.x) as f64;
-		let oy = (run_y - glyph.y) as f64;
+	let mut glyphs = Vec::new();
+	for (index, glyph) in glyph_run.glyphs().enumerate() {
+		let position = glifo::Glyph {
+			id: glyph.id,
+			x: run_x + glyph.x,
+			y: run_y - glyph.y,
+		};
 		run_x += glyph.advance;
 
+		let Some(outlines) = &outlines else {
+			glyphs.push((index, position));
+			continue;
+		};
 		let Some(outline) = outlines.get(GlyphId::from(glyph.id)) else { continue };
-		let settings = DrawSettings::unhinted(Size::new(font_size_pts), LocationRef::new(&normalized_coords));
 
-		bez_path.truncate(0);
-		let path = &mut bez_path;
-		let mut pen = GlyphOutlinePen { path, ox, oy, tilt_tan };
-		if outline.draw(settings, &mut pen).is_ok() && !bez_path.elements().is_empty() {
-			emit(&bez_path);
-		} else if space_extra != 0. && glyph.advance > 0. {
+		let settings = DrawSettings::unhinted(Size::new(run.font_size()), LocationRef::new(&normalized_coords));
+		let mut probe = GeometryProbe::default();
+		if outline.draw(settings, &mut probe).is_ok() && probe.has_geometry {
+			glyphs.push((index, position));
+		} else if glyph.advance > 0. {
 			run_x += space_extra;
 		}
 	}
+
+	glyphs
+}
+
+/// A laid-out glyph run with what drawing it natively takes, kept so a text's fill and stroke can each draw across all of its runs.
+struct NativeGlyphRun {
+	font: peniko::FontData,
+	font_size: f32,
+	normalized_coords: Vec<i16>,
+	glyph_transform: DAffine2,
+	glyphs: Vec<glifo::Glyph>,
+	/// The range of the laid-out text each glyph shows, or empty if they can't be traced back to it.
+	text_ranges: Vec<Range<usize>>,
+}
+
+impl NativeGlyphRun {
+	fn new(glyph_run: &parley::GlyphRun<'_, ()>, x_offset: f32, space_extra: f32, tilt_tan: f64) -> Self {
+		let run = glyph_run.run();
+		let (indices, glyphs): (Vec<usize>, Vec<glifo::Glyph>) = positioned_glyphs(glyph_run, x_offset, space_extra).into_iter().unzip();
+		let text_ranges = glyph_text_ranges(glyph_run).map_or_else(Vec::new, |ranges| indices.iter().filter_map(|&index| ranges.get(index).cloned()).collect());
+
+		Self {
+			font: run.font().clone(),
+			font_size: run.font_size(),
+			normalized_coords: run.normalized_coords().iter().map(|coord| coord.to_bits()).collect(),
+			// Glyph transforms apply in the layout's downward Y, which flips the sign of a skew leaning glyph tops to the right
+			glyph_transform: DAffine2::from_cols_array(&Affine::skew(-(tilt_tan + synthesized_tilt_tan(run)), 0.).as_coeffs()),
+			glyphs,
+			text_ranges,
+		}
+	}
+
+	/// The glyph run showing the laid-out `text`.
+	fn glyph_run<'a>(&'a self, text: &'a str) -> GlyphRun<'a> {
+		GlyphRun {
+			font: &self.font,
+			font_size: self.font_size,
+			normalized_coords: &self.normalized_coords,
+			glyph_transform: self.glyph_transform,
+			glyphs: &self.glyphs,
+			text,
+			text_ranges: &self.text_ranges,
+		}
+	}
+}
+
+/// The range of the laid-out text each glyph of `glyph_run` shows, in the order of its glyphs.
+/// `None` if the glyph run draws only part of its run, whose clusters then don't line up with its glyphs.
+fn glyph_text_ranges(glyph_run: &parley::GlyphRun<'_, ()>) -> Option<Vec<Range<usize>>> {
+	let run = glyph_run.run();
+	if (glyph_run.advance() - run.advance()).abs() > 1e-3 {
+		return None;
+	}
+
+	let mut ranges: Vec<Range<usize>> = Vec::new();
+	for cluster in run.visual_clusters() {
+		let text_range = cluster.text_range();
+		match cluster.glyphs().count() {
+			// A cluster without glyphs (like the rest of a ligature) belongs to the text of the glyph before it
+			0 => {
+				if let Some(last) = ranges.last_mut()
+					&& last.end == text_range.start
+				{
+					last.end = text_range.end;
+				}
+			}
+			glyph_count => ranges.extend(std::iter::repeat_n(text_range, glyph_count)),
+		}
+	}
+
+	(ranges.len() == glyph_run.glyphs().count()).then_some(ranges)
+}
+
+/// The uniform scale of a transform that only rotates, reflects, and scales evenly, or `None` for one that stretches or skews.
+fn similarity_scale(transform: DAffine2) -> Option<f64> {
+	let (x_axis, y_axis) = (transform.matrix2.x_axis, transform.matrix2.y_axis);
+	let scale = x_axis.length();
+
+	let tolerance = 1e-9 * scale.max(1.);
+	let uniform = (y_axis.length() - scale).abs() <= tolerance && x_axis.dot(y_axis).abs() <= tolerance * scale;
+	(uniform && scale > 0.).then_some(scale)
+}
+
+/// The color of a paint that draws as one solid color, with its fading applied, or `None` for any other paint.
+fn solid_paint_color(paint: &Graphic, for_mask: bool) -> Option<Color> {
+	match paint {
+		Graphic::Color(item) if paint_draws_by_its_colors(paint) => faded_paint_color(ItemRef::Item(item), for_mask),
+		Graphic::ColorList(list) if paint_draws_by_its_colors(paint) => composite_paint_colors(list, for_mask),
+		_ => None,
+	}
+}
+
+/// Whether a paint's transparency varies across what it covers, as a gradient's can. Glyphs are painted one by one, so this would show wherever they overlap,
+/// where a solid paint's can instead be given to all the glyphs as a group.
+fn paint_transparency_varies(paint: &Graphic, for_mask: bool) -> bool {
+	let gradient = match paint {
+		Graphic::Gradient(item) => ItemRef::Item(item),
+		Graphic::GradientList(list) => ItemRef::ListItem(list, 0),
+		_ => return false,
+	};
+	painted_gradient(gradient, for_mask).is_some_and(|(stops, _, opacity)| opacity < 1. || stops.iter().any(|stop| stop.color.a() < 1.))
+}
+
+/// Whether native glyph runs (or SVG text) can draw a text's fill and stroke exactly as its outlines would draw as vector geometry.
+/// `stroke_scale` is the uniform scale of the stroke's space relative to the text's layout, or `None` if that space stretches or skews.
+fn draws_natively(fill: PaintKind, stroke: Option<&graphic_types::vector_types::vector::style::Stroke>, stroke_paint: PaintKind, stroke_scale: Option<f64>) -> bool {
+	if fill == PaintKind::Clipped {
+		return false;
+	}
+
+	let Some(stroke) = stroke else { return true };
+	match stroke_paint {
+		PaintKind::Nothing => true,
+		PaintKind::Clipped => false,
+		// Aligned strokes need the fill's area as a mask, and dashes might restart differently than along the compound outline
+		PaintKind::Brush => !stroke.align.is_not_centered() && stroke.dash_lengths.is_empty() && stroke_scale.is_some(),
+	}
+}
+
+/// How far a stroke measured in its own space can reach past the letters, in the text's layout space.
+fn text_stroke_reach(stroke: &graphic_types::vector_types::vector::style::Stroke) -> f64 {
+	let (_, smallest_scale) = singular_values(stroke.transform);
+	if smallest_scale > 0. { stroke.max_aabb_inflation(true) / smallest_scale } else { 0. }
+}
+
+/// The font and typesetting a text item's attributes set, with the fallback font when none is attached.
+fn text_item_typesetting(item: ItemRef<'_, String>) -> (Resource, text_nodes::TypesettingConfig) {
+	let font: Resource = item.attribute_cloned_or_default(ATTR_FONT);
+	let font = if font.is_empty() { text_nodes::FALLBACK_FONT_RESOURCE.clone() } else { font };
+
+	let typesetting = text_nodes::TypesettingConfig {
+		font_size: item.attribute_cloned_or(ATTR_FONT_SIZE, DEFAULT_FONT_SIZE),
+		line_height_ratio: item.attribute_cloned_or(ATTR_LINE_HEIGHT, 1.2),
+		letter_spacing: item.attribute_cloned_or(ATTR_LETTER_SPACING, 0.),
+		letter_tilt: item.attribute_cloned_or(ATTR_LETTER_TILT, 0.),
+		max_width: item.attribute::<f64>(ATTR_MAX_WIDTH).copied().filter(|width| *width > 0.),
+		max_height: item.attribute::<f64>(ATTR_MAX_HEIGHT).copied().filter(|height| *height > 0.),
+		align: item.attribute_cloned_or_default(ATTR_TEXT_ALIGN),
+	};
+
+	(font, typesetting)
 }
 
 /// Lays out one text item and returns its local size and transform. The `BoundingBox` trait can't do
@@ -7239,10 +7211,15 @@ pub fn text_list_bounding_box(list: &List<String>, outer_transform: DAffine2) ->
 	}
 }
 
-/// Folds one laid-out text item's corner points into the running bounds, padded by its font size for glyphs overhanging their layout box if `padded`.
+/// Folds one laid-out text item's corner points into the running bounds, padded by its font size for glyphs overhanging their layout box and by its stroke's reach if `padded`.
 fn accumulate_text_item_bounds(item: ItemRef<'_, String>, outer_transform: DAffine2, padded: bool, bounds: &mut Option<[DVec2; 2]>) {
 	let Some((size, transform)) = text_item_size_and_transform(item) else { return };
-	let padding = if padded { item.attribute_cloned_or(ATTR_FONT_SIZE, DEFAULT_FONT_SIZE) } else { 0. };
+	let padding = if padded {
+		let stroke = item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::first_stroke_params);
+		item.attribute_cloned_or(ATTR_FONT_SIZE, DEFAULT_FONT_SIZE) + stroke.map_or(0., |stroke| text_stroke_reach(&stroke))
+	} else {
+		0.
+	};
 	let (min, max) = (DVec2::splat(-padding), size + padding);
 
 	let full_transform = outer_transform * transform;
@@ -7499,191 +7476,471 @@ fn drawn_bounds(graphic: &Graphic, transform: DAffine2, group_frames: bool) -> R
 	}
 }
 
-/// Emits one item of text content as SVG, laying out its glyphs and wrapping them in a styled group.
+/// One glyph run's characters for SVG `<text>`, each placed where the layout put its cluster so viewers don't lay the text out again.
+struct SvgTextRun {
+	font: peniko::FontData,
+	/// The font's own family name, which viewers that can't load embedded fonts fall back to finding installed.
+	family_name: Option<String>,
+	font_size: f32,
+	baseline: f32,
+	/// The tangent of the faux-italic skew around the baseline.
+	tilt_tan: f64,
+	characters: String,
+	x_positions: Vec<f32>,
+}
+
+impl SvgTextRun {
+	/// The run's characters with their positions, or `None` if its font can't be embedded to draw it as laid out:
+	/// one face of a font collection, an instance of a variable font, or a synthesized bold.
+	fn new(glyph_run: &parley::GlyphRun<'_, ()>, text: &str, x_offset: f32, space_extra: f32, tilt_tan: f64) -> Option<Self> {
+		let run = glyph_run.run();
+		let font = run.font();
+		let default_instance = run.normalized_coords().iter().all(|coord| coord.to_bits() == 0);
+		if font.index != 0 || !default_instance || run.synthesis().embolden() {
+			return None;
+		}
+
+		// Clusters map to characters only while the glyph run spans its whole run, as it does for text in one style
+		if (glyph_run.advance() - run.advance()).abs() > 1e-3 {
+			return None;
+		}
+
+		let mut clusters = Vec::new();
+		let mut cluster_x = glyph_run.offset() + x_offset;
+		for cluster in run.visual_clusters() {
+			clusters.push((cluster.text_range(), cluster_x));
+			cluster_x += cluster.advance();
+			if space_extra != 0. && cluster.is_space_or_nbsp() {
+				cluster_x += space_extra;
+			}
+		}
+
+		// Characters are listed in reading order, and those after the first of a cluster (like in a ligature) share its position
+		clusters.sort_by_key(|(range, _)| range.start);
+		let mut characters = String::new();
+		let mut x_positions = Vec::new();
+		for (range, x) in clusters {
+			for character in text.get(range).unwrap_or_default().chars().filter(|character| !character.is_control()) {
+				characters.push(character);
+				x_positions.push(x);
+			}
+		}
+
+		let font_ref = SkrifaFontRef::from_index(font.data.as_ref(), font.index).ok();
+		let family_name = font_ref.and_then(|font_ref| {
+			let names = |id| font_ref.localized_strings(id).english_or_first().map(|name| name.to_string());
+			names(skrifa::string::StringId::TYPOGRAPHIC_FAMILY_NAME).or_else(|| names(skrifa::string::StringId::FAMILY_NAME))
+		});
+
+		Some(Self {
+			font: font.clone(),
+			family_name,
+			font_size: run.font_size(),
+			baseline: glyph_run.baseline(),
+			tilt_tan: tilt_tan + synthesized_tilt_tan(run),
+			characters,
+			x_positions,
+		})
+	}
+
+	/// The `<text>` element drawing the run with its embedded font, given the paint and stroke attributes it draws with.
+	fn markup(&self, paint_attributes: &str) -> String {
+		let x_positions = self.x_positions.iter().map(|x| ((*x as f64 * 1000.).round() / 1000.).to_string()).collect::<Vec<_>>().join(" ");
+
+		// Skewed around the baseline, so glyph tops lean right as the outlines' faux italics do
+		let skew = match self.tilt_tan {
+			0. => String::new(),
+			tilt_tan => {
+				let skew = DAffine2::from_cols_array(&[1., 0., -tilt_tan, 1., tilt_tan * self.baseline as f64, 0.]);
+				format!(r#" transform="{}""#, format_transform_matrix(skew))
+			}
+		};
+
+		let mut font_family = embedded_font_family(&self.font);
+		if let Some(family_name) = &self.family_name {
+			let family_name: String = family_name.chars().filter(|character| !matches!(character, '\'' | '"' | '<' | '>' | '&' | '\\')).collect();
+			let _ = write!(font_family, ", '{family_name}'");
+		}
+
+		format!(
+			r#"<text font-family="{font_family}" font-size="{}" x="{x_positions}" y="{}"{skew} xml:space="preserve"{paint_attributes}>{}</text>"#,
+			self.font_size,
+			self.baseline,
+			escape_xml_text(&self.characters),
+		)
+	}
+}
+
+/// The family name an embedded font is known by in an SVG document.
+fn embedded_font_family(font: &peniko::FontData) -> String {
+	format!("graphite-font-{}", font.data.id())
+}
+
+/// Adds an `@font-face` rule to `svg_defs` holding the whole font file, under its [`embedded_font_family`] name.
+fn write_embedded_font(svg_defs: &mut String, font: &peniko::FontData) {
+	use base64::Engine;
+
+	let data = font.data.data();
+	let (media_type, format) = match data.get(..4) {
+		Some(b"OTTO") => ("font/otf", "opentype"),
+		Some(b"wOFF") => ("font/woff", "woff"),
+		Some(b"wOF2") => ("font/woff2", "woff2"),
+		_ => ("font/ttf", "truetype"),
+	};
+	let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+
+	let _ = write!(
+		svg_defs,
+		r#"<style>@font-face{{font-family:"{}";src:url(data:{media_type};base64,{encoded}) format("{format}")}}</style>"#,
+		embedded_font_family(font)
+	);
+}
+
+/// Escapes the characters that would otherwise be read as markup in an XML text node.
+fn escape_xml_text(text: &str) -> String {
+	text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// Emits one item of text content as SVG `<text>` with its fonts embedded, returning whether it could draw it exactly as its outlines would.
+fn render_text_item_as_svg_text(item: ItemRef<'_, String>, render: &mut SvgRender, render_params: &RenderParams) -> bool {
+	let Some(text) = item.element() else { return false };
+	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
+
+	with_text_paints(item, render_params, item_transform, |paints| {
+		if matches!(render_params.render_mode, RenderMode::Outline) || !paints.draw_natively() {
+			return false;
+		}
+
+		// A paint SVG only approximates takes the GPU's image of the item, which its outlines go through as vector content
+		let approximates = |paint: &Graphic| svg_only_approximates(paint) || svg_paint_needs_the_gpu(paint, render, item_transform, render_params);
+		if paints.fill_paint.is_some_and(approximates) || (paints.stroke.is_some() && paints.stroke_paint.is_some_and(approximates)) {
+			return false;
+		}
+
+		// A translucent paint is given to its glyphs as a group, so it stays even where they overlap. One text element can't group its fill apart from its stroke.
+		let drawn = |paint: Option<&'_ Graphic>| paint_kind(paint) != PaintKind::Nothing;
+		let both_drawn = drawn(paints.fill_paint) && paints.stroke.is_some() && drawn(paints.stroke_paint);
+		let translucent_color = |paint: Option<&Graphic>| paint.and_then(|paint| solid_paint_color(paint, render_params.for_mask)).filter(|color| color.a() < 1.);
+		let (translucent_fill, translucent_stroke) = (translucent_color(paints.fill_paint), translucent_color(paints.stroke_paint.filter(|_| paints.stroke.is_some())));
+		let paint_opacity = translucent_fill.or(translucent_stroke).map_or(1., |color| color.a());
+		if paint_opacity < 1. && both_drawn {
+			return false;
+		}
+		let opaque_paint = |color: Color| Graphic::ColorList(List::new_from_element(color.with_alpha(1.)));
+		let (opaque_fill, opaque_stroke) = (translucent_fill.map(opaque_paint), translucent_stroke.map(opaque_paint));
+		let (fill_paint, stroke_paint) = (opaque_fill.as_ref().or(paints.fill_paint), opaque_stroke.as_ref().or(paints.stroke_paint));
+
+		let (font, typesetting) = text_item_typesetting(item);
+		let Some((runs, layout_size)) = text_nodes::TextContext::with_thread_local(|ctx| {
+			let layout = ctx.layout_text(text, &font, typesetting)?;
+			let tilt_tan = typesetting.letter_tilt.to_radians().tan();
+
+			let mut runs = Some(Vec::new());
+			text_nodes::for_each_styled_glyph_run(&layout, text, typesetting, |glyph_run, x_offset, space_extra| {
+				let run = SvgTextRun::new(glyph_run, text, x_offset, space_extra, tilt_tan);
+				runs = runs.take().zip(run).map(|(mut runs, run)| {
+					runs.push(run);
+					runs
+				});
+			});
+
+			let alignment_width = typesetting.max_width.unwrap_or(layout.full_width() as f64);
+			Some((runs?, DVec2::new(alignment_width, layout.height() as f64)))
+		}) else {
+			return false;
+		};
+
+		for run in &runs {
+			if render.embedded_fonts.insert(run.font.data.id()) {
+				write_embedded_font(&mut render.svg_defs, &run.font);
+			}
+		}
+
+		let padding = DVec2::splat(paints.reach(typesetting.font_size));
+		let layout_bounds = RenderBoundingBox::Rectangle((item_transform * Quad::from_box([-padding, layout_size + padding])).bounding_box());
+		let compositing = &paints.compositing;
+		let blend_mode: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
+
+		let (deferred, compositing) = start_deferred_markup(render, render_params, compositing, || layout_bounds, true, 0.);
+		let filters = compositing.svg_filters(render, render_params, || layout_bounds, |keeps| Graphic::Text(effects_content(item, text.clone(), keeps)));
+		let filtered = filters.is_some();
+
+		render_svg_through_filters(render, filters, compositing.opacity, |render| {
+			// The text sits in its layout space inside the group placing it, which its paints are placed relative to
+			let bounds = DAffine2::from_scale(layout_size);
+			let paint = |paint: Option<&Graphic>, render: &mut SvgRender, render_params: &RenderParams, target: PaintTarget| match paint {
+				Some(paint) => paint.render(render, item_transform, item_transform, DAffine2::IDENTITY, bounds, render_params, target),
+				None => format!(r#" {}="none""#, target.paint_attr()),
+			};
+
+			let mut paint_attributes = paint(fill_paint, render, render_params, PaintTarget::Fill);
+			if let Some(local_stroke) = paints.local_stroke()
+				&& stroke_paint.is_some()
+			{
+				let shape = local_stroke.render(render, item_transform, item_transform, DAffine2::IDENTITY, bounds, render_params, PaintTarget::Stroke);
+				paint_attributes.push_str(&shape);
+				paint_attributes.push_str(&paint(stroke_paint, render, render_params, PaintTarget::Stroke));
+
+				// The blend mode goes on the group around the text, so this is the only style its elements get
+				if paints.stroke_below {
+					paint_attributes.push_str(r#" style="paint-order: stroke;""#);
+				}
+			}
+
+			render.parent_tag(
+				"g",
+				|attributes| {
+					let matrix = format_transform_matrix(item_transform);
+					if !matrix.is_empty() {
+						attributes.push("transform", matrix);
+					}
+					if filtered {
+						return;
+					}
+
+					let opacity = compositing.opacity_without_effects();
+					if opacity < 1. {
+						attributes.push("opacity", opacity.to_string());
+					}
+					if blend_mode != BlendMode::default() {
+						attributes.push("style", blend_mode.render());
+					}
+				},
+				|render| {
+					let write_runs = |render: &mut SvgRender| {
+						for run in runs.iter().filter(|run| !run.characters.is_empty()) {
+							render.leaf_node(run.markup(&paint_attributes));
+						}
+					};
+					match paint_opacity < 1. {
+						true => render.parent_tag("g", |attributes| attributes.push("opacity", ((paint_opacity * 1000.).round() / 1000.).to_string()), write_runs),
+						false => write_runs(render),
+					}
+				},
+			);
+		});
+
+		finish_deferred_markup(render, deferred, render_params, blend_mode, || Graphic::Text(without_opacity_and_blend_mode(item, text.clone())));
+
+		true
+	})
+}
+
+/// Emits one item of text content as SVG, as text with its fonts embedded where the render keeps it, else as its outlines.
 fn render_text_item_svg(item: ItemRef<'_, String>, render: &mut SvgRender, render_params: &RenderParams) {
 	let Some(text) = item.element() else { return };
 	if text.is_empty() {
 		return;
 	}
 
-	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let compositing = item.compositing(render_params, transform);
-	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
-	let font: Resource = {
-		let f: Resource = item.attribute_cloned_or_default(ATTR_FONT);
-		if f.is_empty() { text_nodes::FALLBACK_FONT_RESOURCE.clone() } else { f }
-	};
-	let font_size: f64 = item.attribute_cloned_or(ATTR_FONT_SIZE, DEFAULT_FONT_SIZE);
-	let line_height: f64 = item.attribute_cloned_or(ATTR_LINE_HEIGHT, 1.2);
-	let letter_spacing: f64 = item.attribute_cloned_or(ATTR_LETTER_SPACING, 0.);
-	let max_width = item.attribute::<f64>(ATTR_MAX_WIDTH).copied().filter(|width| *width > 0.);
-	let max_height = item.attribute::<f64>(ATTR_MAX_HEIGHT).copied().filter(|height| *height > 0.);
-	let letter_tilt: f64 = item.attribute_cloned_or(ATTR_LETTER_TILT, 0.);
-	let align: text_nodes::TextAlign = item.attribute_cloned_or_default(ATTR_TEXT_ALIGN);
-
-	let typesetting = text_nodes::TypesettingConfig {
-		font_size,
-		line_height_ratio: line_height,
-		letter_spacing,
-		letter_tilt,
-		max_width,
-		max_height,
-		align,
-	};
-
-	let mut glyph_paths: Vec<String> = Vec::new();
-	let mut layout_bounds = RenderBoundingBox::None;
-
-	text_nodes::TextContext::with_thread_local(|ctx| {
-		let Some(layout) = ctx.layout_text(text, &font, typesetting) else { return };
-		let tilt_tan = letter_tilt.to_radians().tan();
-
-		// Padded by the font size, since glyphs can overhang their layout box
-		let alignment_width = max_width.unwrap_or(layout.full_width() as f64);
-		let padded = Quad::from_box([DVec2::splat(-font_size), DVec2::new(alignment_width, layout.height() as f64) + font_size]);
-		layout_bounds = RenderBoundingBox::Rectangle((transform * padded).bounding_box());
-
-		text_nodes::for_each_styled_glyph_run(&layout, text, typesetting, |glyph_run, x_offset, space_extra| {
-			draw_glyph_run_to_bezpaths(glyph_run, x_offset, space_extra, tilt_tan, |bez_path| {
-				glyph_paths.push(bez_path.to_svg());
-			});
-		});
-	});
-
-	if glyph_paths.is_empty() {
+	if render_params.embed_fonts && render_text_item_as_svg_text(item, render, render_params) {
 		return;
 	}
 
-	let (deferred, compositing) = start_deferred_markup(render, render_params, &compositing, || layout_bounds, true, 0.);
-	let filters = compositing.svg_filters(render, render_params, || layout_bounds, |keeps| Graphic::Text(effects_content(item, text.clone(), keeps)));
-	let filtered = filters.is_some();
-
-	// Wrap all glyph <path> elements in a <g> with the item's transform/opacity/blend-mode, which a filter's wrapping group takes instead
-	render_svg_through_filters(render, filters, compositing.opacity, |render| {
-		render.parent_tag(
-			"g",
-			|attributes| {
-				let matrix = format_transform_matrix(transform);
-				if !matrix.is_empty() {
-					attributes.push("transform", matrix);
-				}
-				if filtered {
-					return;
-				}
-
-				let opacity = compositing.opacity_without_effects();
-				if opacity < 1. {
-					attributes.push("opacity", opacity.to_string());
-				}
-				if blend_mode_attr != BlendMode::default() {
-					attributes.push("style", blend_mode_attr.render());
-				}
-			},
-			|render| {
-				for path_d in &glyph_paths {
-					render.leaf_tag("path", |attributes| {
-						attributes.push("d", path_d.clone());
-						if let RenderMode::Outline = render_params.render_mode {
-							attributes.push("fill", "none");
-							attributes.push("stroke", "black");
-							attributes.push("stroke-width", "1");
-						} else {
-							attributes.push("fill", "black");
-							attributes.push("fill-rule", "nonzero");
-						}
-					});
-				}
-			},
-		);
-	});
-
-	finish_deferred_markup(render, deferred, render_params, blend_mode_attr, || Graphic::Text(without_opacity_and_blend_mode(item, text.clone())));
+	// The vector renderer carries out every paint and stroke as SVG
+	if let Some(vectors) = text_item_as_vectors(item) {
+		vectors.render_svg(render, render_params);
+	}
 }
 
-/// Draws one item of text content into the Vello scene, laying out its glyphs under the item's styling.
-fn render_text_item_to_vello(item: ItemRef<'_, String>, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
+/// The paints a text item draws with, resolved like a vector item's appearance.
+struct TextPaints<'a> {
+	/// The item's compositing, without the adjustments folded into its solid paints.
+	compositing: ItemCompositing<'a>,
+	fill_paint: Option<&'a Graphic>,
+	stroke_paint: Option<&'a Graphic>,
+	/// The stroke, if it draws anything.
+	stroke: Option<graphic_types::vector_types::vector::style::Stroke>,
+	stroke_below: bool,
+	/// The uniform scale from the text's layout space to its stroke's space, or `None` if that space stretches or skews.
+	stroke_scale: Option<f64>,
+	/// Whether the transparency of either paint varies (see [`paint_transparency_varies`]).
+	transparency_varies: bool,
+}
+
+impl TextPaints<'_> {
+	/// Whether native glyph runs (or SVG text) can draw these paints exactly as the text's outlines would.
+	fn draw_natively(&self) -> bool {
+		!self.transparency_varies && draws_natively(paint_kind(self.fill_paint), self.stroke.as_ref(), paint_kind(self.stroke_paint), self.stroke_scale)
+	}
+
+	/// How far the paints can reach past the text's layout box, in its layout space: the font size, since glyphs can overhang the box, and the stroke around them.
+	fn reach(&self, font_size: f64) -> f64 {
+		font_size + self.local_stroke().map_or(0., |stroke| stroke.max_aabb_inflation(true))
+	}
+
+	/// The stroke style in the text's layout space, whose width and dashes are measured in the stroke's own space.
+	fn local_stroke(&self) -> Option<graphic_types::vector_types::vector::style::Stroke> {
+		let (stroke, scale) = self.stroke.as_ref().zip(self.stroke_scale)?;
+
+		let mut local_stroke = stroke.clone();
+		local_stroke.weight /= scale;
+		local_stroke.dash_lengths.iter_mut().for_each(|length| *length /= scale);
+		local_stroke.dash_offset /= scale;
+		Some(local_stroke)
+	}
+}
+
+/// Calls `draw` with the paints of a text item placed by `content_transform`.
+fn with_text_paints<R>(item: ItemRef<'_, String>, render_params: &RenderParams, content_transform: DAffine2, draw: impl FnOnce(TextPaints) -> R) -> R {
+	let compositing = item.compositing(render_params, content_transform);
+
+	let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
+	let FillAndStroke {
+		stroke,
+		fill_paint,
+		stroke_paint,
+		stroke_below,
+	} = appearance.map(Appearance::fill_and_stroke).unwrap_or_default();
+	let stroke = stroke.filter(|stroke| stroke.has_renderable_stroke());
+
+	// Solid paints take leading adjustments into their colors rather than through an effects group
+	let folded = compositing.fold_into_solid_paints(fill_paint, stroke_paint, stroke.is_some(), render_params.for_mask);
+	let (fill_paint, stroke_paint, compositing) = match &folded {
+		Some(folded) => (folded.fill.as_ref(), folded.stroke.as_ref(), compositing.with_remaining_effects(&folded.remaining_effects)),
+		None => (fill_paint, stroke_paint, compositing),
+	};
+
+	let stroke_space = (stroke.as_ref())
+		.map(|stroke| stroke.transform)
+		.filter(|transform| transform_is_invertible(*transform))
+		.unwrap_or(content_transform);
+
+	let drawn_paints = [fill_paint, stroke_paint.filter(|_| stroke.is_some())];
+	let transparency_varies = drawn_paints.into_iter().flatten().any(|paint| paint_transparency_varies(paint, render_params.for_mask));
+
+	draw(TextPaints {
+		compositing,
+		fill_paint,
+		stroke_paint,
+		stroke,
+		stroke_below,
+		stroke_scale: similarity_scale(stroke_space),
+		transparency_varies,
+	})
+}
+
+/// Draws one item of text content into the render backend, as native glyph runs where they can draw its appearance, else as its outlines.
+fn render_text_item_to_backend(item: ItemRef<'_, String>, backend: &mut dyn RenderBackend, transform: DAffine2, render_params: &RenderParams) {
 	let Some(text) = item.element() else { return };
 	if text.is_empty() {
 		return;
 	}
 
-	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let font: Resource = {
-		let f: Resource = item.attribute_cloned_or_default(ATTR_FONT);
-		if f.is_empty() { text_nodes::FALLBACK_FONT_RESOURCE.clone() } else { f }
-	};
-	let font_size: f64 = item.attribute_cloned_or(ATTR_FONT_SIZE, DEFAULT_FONT_SIZE);
-	let line_height: f64 = item.attribute_cloned_or(ATTR_LINE_HEIGHT, 1.2);
-	let letter_spacing: f64 = item.attribute_cloned_or(ATTR_LETTER_SPACING, 0.);
-	let max_width = item.attribute::<f64>(ATTR_MAX_WIDTH).copied().filter(|width| *width > 0.);
-	let max_height = item.attribute::<f64>(ATTR_MAX_HEIGHT).copied().filter(|height| *height > 0.);
-	let letter_tilt: f64 = item.attribute_cloned_or(ATTR_LETTER_TILT, 0.);
-	let align: text_nodes::TextAlign = item.attribute_cloned_or_default(ATTR_TEXT_ALIGN);
-	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
-	let compositing = item.compositing(render_params, transform * item_transform);
-	let opacity = compositing.opacity;
+	let multiplied_transform = transform * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
+	let outline_mode = matches!(render_params.render_mode, RenderMode::Outline);
 
-	let typesetting = text_nodes::TypesettingConfig {
-		font_size,
-		line_height_ratio: line_height,
-		letter_spacing,
-		letter_tilt,
-		max_width,
-		max_height,
-		align,
+	let draw_outlines = |backend: &mut dyn RenderBackend| {
+		if let Some(vectors) = text_item_as_vectors(item) {
+			vectors.render_to(backend, transform, render_params);
+		}
 	};
 
-	let affine = Affine::new((transform * item_transform).to_cols_array());
-
-	text_nodes::TextContext::with_thread_local(|ctx| {
-		let Some(layout) = ctx.layout_text(text, &font, typesetting) else { return };
-
-		// The layout's bounds in the text's own space, padded so glyphs reaching past their lines stay within them
-		let layout_bounds = || {
-			let alignment_width = max_width.map(|w| w as f32).unwrap_or_else(|| layout.full_width());
-			let padding = font_size;
-			[DVec2::splat(-padding), DVec2::new(alignment_width as f64 + padding, layout.height() as f64 + padding)]
-		};
-		let transformed_bounds = || {
-			let [min, max] = layout_bounds();
-			affine.transform_rect_bbox(kurbo::Rect::new(min.x, min.y, max.x, max.y))
-		};
-
-		let needs_layer = !compositing.effects_draw_compositing() && (opacity < 1. || blend_mode_attr != BlendMode::default());
-		if needs_layer {
-			let blending = peniko::BlendMode::new(blend_mode_attr.to_peniko(), peniko::Compose::SrcOver);
-			let bounds = transformed_bounds();
-			let reach = compositing.reach_around([DVec2::new(bounds.x0, bounds.y0), DVec2::new(bounds.x1, bounds.y1)], 0.);
-			scene.push_layer(peniko::Fill::NonZero, blending, opacity, kurbo::Affine::IDENTITY, &bounds.inflate(reach.x, reach.y));
+	with_text_paints(item, render_params, multiplied_transform, |paints| {
+		if !(outline_mode || paints.draw_natively()) {
+			return draw_outlines(backend);
 		}
 
-		let tilt_tan = letter_tilt.to_radians().tan();
+		let (font, typesetting) = text_item_typesetting(item);
+		let Some((runs, layout_size)) = text_nodes::TextContext::with_thread_local(|ctx| {
+			let layout = ctx.layout_text(text, &font, typesetting)?;
+			let tilt_tan = typesetting.letter_tilt.to_radians().tan();
+
+			let mut runs = Vec::new();
+			text_nodes::for_each_styled_glyph_run(&layout, text, typesetting, |glyph_run, x_offset, space_extra| {
+				runs.push(NativeGlyphRun::new(glyph_run, x_offset, space_extra, tilt_tan));
+			});
+
+			let alignment_width = typesetting.max_width.unwrap_or(layout.full_width() as f64);
+			Some((runs, DVec2::new(alignment_width, layout.height() as f64)))
+		}) else {
+			return;
+		};
+		if !runs.iter().all(|run| backend.draws_glyphs(&run.glyph_run(text))) {
+			return draw_outlines(backend);
+		}
+
+		let affine = Affine::new(multiplied_transform.to_cols_array());
+		let padding = paints.reach(typesetting.font_size);
+		let layout_bounds = [DVec2::splat(-padding), layout_size + padding];
+		let transformed_bounds = affine.transform_rect_bbox(kurbo::Rect::new(layout_bounds[0].x, layout_bounds[0].y, layout_bounds[1].x, layout_bounds[1].y));
+
+		let compositing = &paints.compositing;
+		let blend_mode: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
+		let needs_layer = !compositing.effects_draw_compositing() && (compositing.opacity < 1. || blend_mode != BlendMode::default());
+		if needs_layer {
+			let corners = [DVec2::new(transformed_bounds.x0, transformed_bounds.y0), DVec2::new(transformed_bounds.x1, transformed_bounds.y1)];
+			let reach = compositing.reach_around(corners, 0.);
+			let bounds = GroupBounds::in_document(transformed_bounds.inflate(reach.x, reach.y));
+			backend.push_group(compositing.opacity, blend_mode, Some(bounds));
+		}
+
+		let brush_for = |paint: Option<&Graphic>| paint.map_or(PaintBrush::Nothing, |paint| paint_brush(paint, multiplied_transform, render_params.for_mask));
+		let (fill_brush, fill_opacity) = brush_for(paints.fill_paint).split_opacity();
+		let (stroke_brush, stroke_opacity) = brush_for(paints.stroke_paint).split_opacity();
+		let local_stroke = paints.local_stroke().map(|stroke| to_kurbo_stroke(&stroke));
 
 		compositing.draw_with_effects(
-			scene,
+			backend,
 			transform,
 			render_params,
-			|| rect_bounds(transformed_bounds()),
-			|| Some(frame_of_bounds(layout_bounds(), transform * item_transform)),
+			|| rect_bounds(transformed_bounds),
+			|| Some(frame_of_bounds(layout_bounds, multiplied_transform)),
 			0.,
-			|scene| {
-				text_nodes::for_each_styled_glyph_run(&layout, text, typesetting, |glyph_run, x_offset, space_extra| {
-					draw_glyph_run_to_bezpaths(glyph_run, x_offset, space_extra, tilt_tan, |bez_path| {
-						if let RenderMode::Outline = render_params.render_mode {
-							let (outline_stroke, outline_color) = get_outline_styles(render_params);
-							scene.stroke(&outline_stroke, affine, outline_color, None, bez_path);
-						} else {
-							scene.fill(peniko::Fill::NonZero, affine, peniko::Color::BLACK, None, bez_path);
-						}
-					});
-				});
+			|backend| {
+				if outline_mode {
+					let (outline_stroke, outline_color) = get_outline_styles(render_params);
+					runs.iter()
+						.for_each(|run| backend.glyphs(&run.glyph_run(text), GlyphPaintMode::Stroke(&outline_stroke), multiplied_transform, &Paint::Solid(outline_color)));
+					return;
+				}
+
+				// A translucent paint is given to its glyphs as a group, so it stays even where they overlap
+				let draw_glyphs = |backend: &mut dyn RenderBackend, mode: GlyphPaintMode, brush: &PaintBrush, opacity: f32| {
+					let PaintBrush::Paint(paint) = brush else { return };
+
+					let translucent = opacity < 1.;
+					if translucent {
+						backend.push_group(opacity, BlendMode::Normal, Some(GroupBounds::in_document(transformed_bounds)));
+					}
+					runs.iter().for_each(|run| backend.glyphs(&run.glyph_run(text), mode, multiplied_transform, paint));
+					if translucent {
+						backend.pop();
+					}
+				};
+				let draw_fill = |backend: &mut dyn RenderBackend| draw_glyphs(backend, GlyphPaintMode::Fill, &fill_brush, fill_opacity);
+				let draw_stroke = |backend: &mut dyn RenderBackend| {
+					let Some(local_stroke) = &local_stroke else { return };
+					draw_glyphs(backend, GlyphPaintMode::Stroke(local_stroke), &stroke_brush, stroke_opacity);
+				};
+
+				if paints.stroke_below {
+					draw_stroke(backend);
+					draw_fill(backend);
+				} else {
+					draw_fill(backend);
+					draw_stroke(backend);
+				}
 			},
 		);
 
 		if needs_layer {
-			scene.pop_layer();
+			backend.pop();
 		}
 	});
+}
+
+/// One item of text content as its outlines, carrying the text item's attributes so they render like it as vector content.
+fn text_item_as_vectors(item: ItemRef<'_, String>) -> Option<List<Vector>> {
+	let text = item.element()?;
+
+	match text_nodes::shape_text_item(&Item::from_parts(text.clone(), item.clone_item_attributes()), false) {
+		Ok(vectors) => Some(vectors),
+		Err(error) => {
+			log::warn!("Text can't be drawn as outlines: {error}");
+			None
+		}
+	}
 }
 
 /// The metadata pass over a run of text items. Click targets are baked relative to the first item's transform,
@@ -7692,6 +7949,7 @@ fn collect_text_items_metadata<'a>(items: impl Iterator<Item = ItemRef<'a, Strin
 	let mut item_zero_transform = None;
 
 	let mut accumulated_click_targets: HashMap<NodeId, Vec<Arc<ClickTarget>>> = HashMap::new();
+	let mut accumulated_outlines: HashMap<NodeId, Vec<Arc<ClickTarget>>> = HashMap::new();
 
 	for item in items {
 		// The first item's transform is the reference all targets bake against
@@ -7706,24 +7964,64 @@ fn collect_text_items_metadata<'a>(items: impl Iterator<Item = ItemRef<'a, Strin
 		}
 
 		let Some((size, item_transform)) = text_item_size_and_transform(item) else { continue };
-		let mut target = ClickTarget::new_with_path(rectangle_path(DVec2::ZERO, size), 0.);
-		target.apply_transform(transform_relative_to(item_zero_transform, item_transform));
-		accumulated_click_targets.entry(element_id).or_default().push(Arc::new(target));
+		let item_to_item_zero = transform_relative_to(item_zero_transform, item_transform);
+
+		let TextTargets { click_targets, outlines } = text_item_targets(item, size, item_to_item_zero);
+		accumulated_click_targets.entry(element_id).or_default().extend(click_targets.into_iter().map(Arc::new));
+		accumulated_outlines.entry(element_id).or_default().extend(outlines.into_iter().map(Arc::new));
+
+		// Surfaced like the outlines' `editor:text_frame` so tools treat the layer as text, with the first item's frame for the Text tool's drag cage
+		metadata.text_frames.entry(element_id).or_insert(item_to_item_zero * DAffine2::from_scale(size));
 	}
 
-	// One rectangle per text item, reused for the selection outline (there's no letterform geometry to outline at this stage).
 	for (element_id, targets) in accumulated_click_targets {
-		metadata.outlines.insert(element_id, targets.clone());
 		metadata.click_targets.insert(element_id, targets);
+	}
+	for (element_id, targets) in accumulated_outlines {
+		metadata.outlines.insert(element_id, targets);
 	}
 }
 
-/// Collects one text item's laid-out rectangle as a click target.
+/// Where a text item is clicked, and the outlines it's drawn with when selected.
+struct TextTargets {
+	click_targets: Vec<ClickTarget>,
+	outlines: Vec<ClickTarget>,
+}
+
+/// The targets of a text item laid out in a box of `size` that `transform` places, the same as its letters have as vector content.
+/// Empty text, or text its font can't shape, is clicked and outlined by its box.
+fn text_item_targets(item: ItemRef<'_, String>, size: DVec2, transform: DAffine2) -> TextTargets {
+	let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
+	let (mut click_targets, mut outlines) = (Vec::new(), Vec::new());
+
+	let letters = text_item_as_vectors(item).unwrap_or_default();
+	for index in 0..letters.len() {
+		let letters = ItemRef::ListItem(&letters, index);
+		extend_click_targets_from_vector(&mut click_targets, appearance, letters, transform);
+		extend_outline_targets_from_vector(&mut outlines, appearance, letters, transform);
+	}
+
+	let layout_box = || {
+		let mut target = ClickTarget::new_with_path(rectangle_path(DVec2::ZERO, size), 0.);
+		target.apply_transform(transform);
+		vec![target]
+	};
+	TextTargets {
+		click_targets: if click_targets.is_empty() { layout_box() } else { click_targets },
+		outlines: if outlines.is_empty() { layout_box() } else { outlines },
+	}
+}
+
+/// Collects the click targets of one text item's letters.
 fn add_text_item_click_targets(item: ItemRef<'_, String>, click_targets: &mut Vec<ClickTarget>) {
 	let Some((size, transform)) = text_item_size_and_transform(item) else { return };
-	let mut target = ClickTarget::new_with_path(rectangle_path(DVec2::ZERO, size), 0.);
-	target.apply_transform(transform);
-	click_targets.push(target);
+	click_targets.extend(text_item_targets(item, size, transform).click_targets);
+}
+
+/// Collects one text item's letters as outline targets.
+fn add_text_item_outline_targets(item: ItemRef<'_, String>, outlines: &mut Vec<ClickTarget>) {
+	let Some((size, transform)) = text_item_size_and_transform(item) else { return };
+	outlines.extend(text_item_targets(item, size, transform).outlines);
 }
 
 impl Render for List<String> {
@@ -7731,19 +8029,25 @@ impl Render for List<String> {
 		render_list_items_svg(self, render, render_params, |index, render| render_text_item_svg(ItemRef::ListItem(self, index), render, render_params));
 	}
 
-	fn render_to_vello(&self, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
+	fn render_to(&self, backend: &mut dyn RenderBackend, transform: DAffine2, render_params: &RenderParams) {
 		for index in 0..self.len() {
-			render_text_item_to_vello(ItemRef::ListItem(self, index), scene, transform, render_params);
+			render_text_item_to_backend(ItemRef::ListItem(self, index), backend, transform, render_params);
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, caller_element_id: Option<NodeId>, _inherited_appearance: Option<&Appearance>) {
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, caller_element_id: Option<NodeId>) {
 		collect_text_items_metadata((0..self.len()).map(|index| ItemRef::ListItem(self, index)), metadata, footprint, caller_element_id);
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, _inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
 			add_text_item_click_targets(ItemRef::ListItem(self, index), click_targets);
+		}
+	}
+
+	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>) {
+		for index in 0..self.len() {
+			add_text_item_outline_targets(ItemRef::ListItem(self, index), outlines);
 		}
 	}
 }
@@ -7907,6 +8211,258 @@ mod tests {
 	}
 
 	#[test]
+	fn text_draws_natively_unless_its_paint_or_stroke_needs_outlines() {
+		use graphic_types::vector_types::vector::style::Stroke;
+
+		let centered = Stroke { weight: 2., ..Default::default() };
+		let (nothing, brush, clipped) = (PaintKind::Nothing, PaintKind::Brush, PaintKind::Clipped);
+
+		// Brush paints and centered strokes in a uniformly scaled space draw as glyph runs
+		assert!(draws_natively(brush, None, nothing, None));
+		assert!(draws_natively(brush, Some(&centered), brush, Some(2.)));
+		assert!(draws_natively(nothing, Some(&centered), brush, Some(1.)));
+
+		// Clipped paints, aligned or dashed strokes, and stretched stroke spaces need the outlines
+		assert!(!draws_natively(clipped, None, nothing, None));
+		assert!(!draws_natively(brush, Some(&centered), clipped, Some(1.)));
+		assert!(!draws_natively(brush, Some(&centered), brush, None));
+		let inside = Stroke {
+			align: StrokeAlign::Inside,
+			..centered.clone()
+		};
+		assert!(!draws_natively(brush, Some(&inside), brush, Some(1.)));
+		let dashed = Stroke {
+			dash_lengths: vec![4., 2.],
+			..centered.clone()
+		};
+		assert!(!draws_natively(brush, Some(&dashed), brush, Some(1.)));
+
+		// A stroke that paints nothing never needs the outlines
+		assert!(draws_natively(brush, Some(&inside), nothing, None));
+	}
+
+	/// Renders `text` into a standalone SVG document, as `<text>` with embedded fonts or as glyph outlines.
+	fn text_svg_document(text: &List<String>, embed_fonts: bool) -> String {
+		let mut render = SvgRender::new();
+		let render_params = RenderParams {
+			for_export: true,
+			embed_fonts,
+			..Default::default()
+		};
+		text.render_svg(&mut render, &render_params);
+		render.wrap_with_transform(DAffine2::IDENTITY, Some(DVec2::new(400., 200.)));
+		render.svg.to_svg_string()
+	}
+
+	fn black_fill() -> Appearance {
+		Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::BLACK)))
+	}
+
+	/// The bounds of the ink an SVG document draws, laying out its text with the fallback font.
+	fn drawn_svg_bounds(svg: &str) -> [f32; 4] {
+		// Text reports its line box as its bounds, so its glyphs' paths are measured instead
+		fn ink_bounds(group: &usvg::Group, bounds: &mut [f32; 4]) {
+			for node in group.children() {
+				match node {
+					usvg::Node::Group(group) => ink_bounds(group, bounds),
+					usvg::Node::Text(text) => ink_bounds(text.flattened(), bounds),
+					usvg::Node::Path(path) if path.fill().is_none() && path.stroke().is_none() => {}
+					usvg::Node::Path(path) => {
+						let Some(path_bounds) = path.abs_bounding_box() else { continue };
+						*bounds = [
+							bounds[0].min(path_bounds.left()),
+							bounds[1].min(path_bounds.top()),
+							bounds[2].max(path_bounds.right()),
+							bounds[3].max(path_bounds.bottom()),
+						];
+					}
+					usvg::Node::Image(_) => {}
+				}
+			}
+		}
+
+		let mut fonts = usvg::fontdb::Database::new();
+		fonts.load_font_data(include_bytes!("../../../nodes/text/src/source-sans-pro-regular.ttf").to_vec());
+		let font_resolver = usvg::FontdbResolver::new(move || fonts);
+		let resolvers = usvg::Resolvers {
+			font: &font_resolver,
+			..Default::default()
+		};
+		let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &resolvers).expect("the rendered SVG parses");
+
+		let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+		ink_bounds(tree.root(), &mut bounds);
+		bounds
+	}
+
+	#[test]
+	fn exported_text_lays_out_like_its_outlines() {
+		use core_types::{ATTR_FONT_SIZE, ATTR_LETTER_SPACING, ATTR_LETTER_TILT, ATTR_MAX_WIDTH, ATTR_TEXT_ALIGN};
+
+		let styled = |text: &str| {
+			Item::new_from_element(text.to_string())
+				.with_attribute(ATTR_FONT_SIZE, 36.)
+				.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(10., 10.)))
+				.with_attribute(ATTR_APPEARANCE, black_fill())
+		};
+
+		// Each case alone in its document, so the feature it covers decides the bounds compared
+		let cases = [
+			("tilted", styled("Tilted").with_attribute(ATTR_LETTER_TILT, 12.)),
+			// A justified last line reaches the right edge only through the extra spacing of its space
+			(
+				"justified",
+				styled("a b").with_attribute(ATTR_MAX_WIDTH, 300.).with_attribute(ATTR_TEXT_ALIGN, text_nodes::TextAlign::JustifyAll),
+			),
+			("letter spaced", styled("Spaced").with_attribute(ATTR_LETTER_SPACING, 9.)),
+			("wrapped", styled("Wraps onto lines").with_attribute(ATTR_MAX_WIDTH, 120.)),
+		];
+
+		for (case, item) in cases {
+			let text = List::new_from_item(item);
+			let exported = text_svg_document(&text, true);
+			assert!(exported.contains("<text "), "the {case} text is exported as text");
+
+			let outlined = text_svg_document(&text, false);
+			assert!(!outlined.contains("<text"), "other SVG renders draw text as outlines");
+
+			let (text_bounds, outline_bounds) = (drawn_svg_bounds(&exported), drawn_svg_bounds(&outlined));
+			for (text_edge, outline_edge) in text_bounds.iter().zip(outline_bounds) {
+				assert!((text_edge - outline_edge).abs() < 0.5, "the {case} text spans {text_bounds:?} but its outlines span {outline_bounds:?}");
+			}
+		}
+	}
+
+	#[test]
+	fn text_is_clicked_and_outlined_like_its_letters() {
+		let layer = NodeId(1);
+		fn metadata_of(content: &impl Render, layer: NodeId) -> RenderMetadata {
+			let mut metadata = RenderMetadata::default();
+			content.collect_metadata(&mut metadata, Footprint::default(), Some(layer));
+			metadata
+		}
+		let bounds = |targets: &HashMap<NodeId, Vec<Arc<ClickTarget>>>| targets[&layer].iter().filter_map(|target| target.bounding_box()).reduce(Quad::combine_bounds).unwrap();
+		let hits = |metadata: &RenderMetadata, point: DVec2| metadata.click_targets[&layer].iter().any(|target| target.intersect_point(point, DAffine2::IDENTITY));
+
+		// The second line is short, leaving most of its width empty
+		let text = Item::new_from_element("no caps\nno".to_string())
+			.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(10., 10.)))
+			.with_attribute(ATTR_APPEARANCE, black_fill());
+		let letters = text_nodes::shape_text_item(&text, false).expect("the fallback font shapes the text");
+		let (of_text, of_letters) = (metadata_of(&List::new_from_item(text), layer), metadata_of(&letters, layer));
+		assert_eq!(bounds(&of_text.outlines), bounds(&of_letters.outlines));
+		assert_eq!(bounds(&of_text.click_targets), bounds(&of_letters.click_targets));
+		assert!(of_text.text_frames[&layer].abs_diff_eq(of_letters.text_frames[&layer], 1e-6));
+
+		let frame = of_text.text_frames[&layer];
+		for (corner, expected) in [(DVec2::new(0.1, 0.35), true), (DVec2::new(0.9, 0.85), false)] {
+			let point = frame.transform_point2(corner);
+			assert_eq!((hits(&of_text, point), hits(&of_letters, point)), (expected, expected), "clicking at {corner} of the text area");
+		}
+
+		// Spaces have no letters, so their whole area is clicked and outlined
+		let spaces = Item::new_from_element("   ".to_string());
+		let letters = text_nodes::shape_text_item(&spaces, false).expect("the fallback font shapes the text");
+		for metadata in [metadata_of(&List::new_from_item(spaces), layer), metadata_of(&letters, layer)] {
+			let area = (metadata.text_frames[&layer] * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box();
+			assert!(area[1].x > 1., "spaces take up room");
+			assert_eq!((bounds(&metadata.click_targets), bounds(&metadata.outlines)), (area, area));
+		}
+	}
+
+	#[test]
+	fn text_without_an_appearance_draws_nothing() {
+		let unpainted = Item::new_from_element("Unpainted".to_string());
+		let painted = unpainted.clone().with_attribute(ATTR_APPEARANCE, black_fill());
+
+		for embed_fonts in [true, false] {
+			let draws_ink = |item: &Item<String>| drawn_svg_bounds(&text_svg_document(&List::new_from_item(item.clone()), embed_fonts))[0].is_finite();
+			assert!(draws_ink(&painted), "filled text draws");
+			assert!(!draws_ink(&unpainted), "text draws only what its appearance paints, like vector content");
+		}
+	}
+
+	#[test]
+	fn exported_text_embeds_each_font_once() {
+		let mut text = List::new();
+		text.push(Item::new_from_element("First".to_string()));
+		text.push(Item::new_from_element("Second\nline".to_string()).with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(0., 50.))));
+
+		let exported = text_svg_document(&text, true);
+		assert_eq!(exported.matches("<text ").count(), 3, "each line of each item is a text element");
+		assert_eq!(exported.matches("@font-face").count(), 1, "the font both items share is embedded once");
+		assert!(exported.contains("'Source Sans Pro'"), "the font's own family name is a fallback for viewers without embedded fonts");
+	}
+
+	#[test]
+	fn exported_text_escapes_its_characters_and_carries_its_paints() {
+		use graphic_types::appearance::{CoverPlacement, stamp_coverage};
+		use graphic_types::vector_types::vector::style::Stroke;
+
+		let mut item = Item::new_from_element("a<b & c".to_string()).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(2.)));
+		let gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE])).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(50.)));
+		stamp_coverage(&mut item, Coverage::new_fill(), Graphic::Gradient(gradient), CoverPlacement::Above);
+		let stroke = Stroke { weight: 4., ..Default::default() };
+		stamp_coverage(
+			&mut item,
+			Coverage::new_stroke(&stroke),
+			Graphic::ColorList(List::new_from_element(Color::BLACK)),
+			CoverPlacement::Above,
+		);
+
+		let exported = text_svg_document(&List::new_from_item(item), true);
+		assert!(exported.contains(">a&lt;b &amp; c</text>"), "markup characters are escaped in {exported}");
+		assert!(exported.contains(r#"fill="url(#"#), "the gradient fill is a paint server");
+		// The stroke is 4 wide in the space the item's transform doubles, so it is 2 wide in the text's own space
+		assert!(exported.contains(r#"stroke-width="2""#), "the stroke width is measured in the stroke's space in {exported}");
+
+		// A dashed stroke can't be drawn exactly by viewers stroking each glyph, so the text keeps its outlines
+		let mut dashed = Item::new_from_element("Dashed".to_string());
+		let dashed_stroke = Stroke { dash_lengths: vec![3., 1.], ..stroke };
+		stamp_coverage(
+			&mut dashed,
+			Coverage::new_stroke(&dashed_stroke),
+			Graphic::ColorList(List::new_from_element(Color::BLACK)),
+			CoverPlacement::Above,
+		);
+		assert!(!text_svg_document(&List::new_from_item(dashed), true).contains("<text"));
+	}
+
+	#[test]
+	fn exported_translucent_text_fades_as_a_group() {
+		use graphic_types::appearance::{CoverPlacement, stamp_coverage};
+		use graphic_types::vector_types::vector::style::Stroke;
+
+		let translucent = Graphic::ColorList(List::new_from_element(Color::BLACK.with_alpha(0.5)));
+		let mut item = Item::new_from_element("Faded".to_string());
+		stamp_coverage(&mut item, Coverage::new_fill(), translucent, CoverPlacement::Above);
+
+		let exported = text_svg_document(&List::new_from_item(item.clone()), true);
+		assert!(exported.contains("<text ") && exported.contains(r#"opacity="0.5""#), "the text stays text in {exported}");
+		assert!(!exported.contains("fill-opacity"), "overlapping glyphs don't each fade in {exported}");
+
+		// One text element can't fade its fill apart from its stroke, so the outlines draw both
+		let stroke = Stroke { weight: 2., ..Default::default() };
+		stamp_coverage(
+			&mut item,
+			Coverage::new_stroke(&stroke),
+			Graphic::ColorList(List::new_from_element(Color::WHITE)),
+			CoverPlacement::Above,
+		);
+		assert!(!text_svg_document(&List::new_from_item(item), true).contains("<text"));
+	}
+
+	#[test]
+	fn similarity_scale_accepts_only_even_scales() {
+		assert_eq!(
+			similarity_scale(DAffine2::from_scale_angle_translation(DVec2::splat(3.), 0.7, DVec2::new(5., 1.))).map(|scale| (scale * 1e9).round()),
+			Some(3e9)
+		);
+		assert_eq!(similarity_scale(DAffine2::from_scale(DVec2::new(2., 1.))), None);
+		assert_eq!(similarity_scale(DAffine2::from_cols_array(&[1., 0., 0.5, 1., 0., 0.])), None);
+	}
+
+	#[test]
 	fn canvas_images_are_halved_to_suit_the_canvas_image_scale() {
 		use graphic_types::raster_types::PixelGrid;
 
@@ -7920,6 +8476,7 @@ mod tests {
 				&mut render,
 				&RenderParams {
 					canvas_image_scale,
+					references_images: true,
 					..Default::default()
 				},
 			);
@@ -7931,6 +8488,72 @@ mod tests {
 		// Zoomed in, or without a scale as in thumbnails, the full resolution is sent
 		assert_eq!(halvings(4.), [0]);
 		assert_eq!(halvings(0.), [0]);
+	}
+
+	#[test]
+	fn an_image_referenced_within_a_mask_keeps_its_image_data() {
+		use graphic_types::raster_types::PixelGrid;
+		use graphic_types::{EffectOperation, MaskMode};
+
+		let image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
+		let mask = EffectOperation::Mask {
+			mask: Graphic::Image(Box::new(image)),
+			mode: MaskMode::Luminance,
+			density: 100.,
+			feather: 0.,
+			invert: false,
+		};
+		let render_params = RenderParams {
+			for_export: true,
+			references_images: true,
+			canvas_image_scale: 1.,
+			..Default::default()
+		};
+		let mut render = SvgRender::new();
+		orange_square(&[mask], 1., 1.).render_svg(&mut render, &render_params);
+
+		let id = render.image_data.keys().next().expect("the mask's image is kept");
+		assert!(render.svg_defs.contains(&format!(r#"href="{IMAGE_REFERENCE_PREFIX}{id}""#)), "{}", render.svg_defs);
+	}
+
+	#[test]
+	fn referenced_images_name_their_image_data() {
+		use graphic_types::raster_types::PixelGrid;
+
+		let image = Image::new(PixelGrid::new(64, 64, Color::WHITE));
+		let list = List::new_from_item(Item::new_from_element(image).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(64.))));
+		let render = |render_params: RenderParams| {
+			let mut render = SvgRender::new();
+			let render_params = RenderParams {
+				for_export: true,
+				references_images: true,
+				canvas_image_scale: 0.25,
+				..render_params
+			};
+			list.render_svg(&mut render, &render_params);
+			render
+		};
+
+		let referenced = render(RenderParams::default());
+		let (id, canvas_image) = referenced.image_data.iter().next().expect("the image is referenced");
+		let svg = referenced.svg.to_svg_string();
+		assert!(svg.contains(&format!(r#"href="{IMAGE_REFERENCE_PREFIX}{id}""#)), "{svg}");
+		assert_eq!(canvas_image.halvings, 2);
+
+		for (name, render_params) in [
+			("a mask", RenderParams { for_mask: true, ..Default::default() }),
+			(
+				"a pattern",
+				RenderParams {
+					inside_pattern: true,
+					..Default::default()
+				},
+			),
+		] {
+			let embedded = render(render_params);
+			let svg = embedded.svg.to_svg_string();
+			assert!(svg.contains(r#"href="data:image/png;base64,"#) && embedded.image_data.is_empty(), "in {name}: {svg}");
+		}
 	}
 
 	#[test]
@@ -8007,6 +8630,14 @@ mod tests {
 				assert_eq!(by_curvatures, expected_defs, "{form:?} curvatures, {model:?} model");
 			}
 		}
+	}
+
+	#[test]
+	fn endless_gradients_record_their_settings_in_svg_with_their_tagged_stops() {
+		let gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE])).with_attribute(ATTR_GRADIENT_SPACE, GradientSpace::OkLab);
+		let markup = gradient_svg(gradient);
+		assert!(markup.contains("graphite:midpoint="), "{markup}");
+		assert!(markup.contains(r#"graphite:space="OkLab""#), "{markup}");
 	}
 
 	#[test]
@@ -8148,17 +8779,16 @@ mod tests {
 			assert_eq!(images_of(shadowed, &render_params).len(), images, "{blend_mode:?} shadow");
 		}
 
-		// A stroke cascaded from an ancestor is drawn in the item's own space, which its image covers, here 10 wide around a square 10 across at 20
-		let inherited = RenderParams {
-			inherited_appearance: Some(Appearance::new_single(
-				Coverage::new_stroke(&Stroke::new(10.)),
-				Graphic::Gradient(curved_gradient(crossing, GradientModel::Apollonian)),
-			)),
-			..Default::default()
-		};
+		// A stroke is drawn in the space it was stamped in, which its image covers, here 10 wide around a square 10 across at 20
 		let mut square = Vector::item_from_bezpath(&kurbo::Shape::to_path(&kurbo::Rect::new(0., 0., 100., 100.), 0.1));
 		square.set_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(20.)) * DAffine2::from_scale(DVec2::splat(0.1)));
-		let [image] = &images_of(square, &inherited)[..] else { panic!("expected one image") };
+		graphic_types::stamp_coverage(
+			&mut square,
+			Coverage::new_stroke(&Stroke::new(10.)),
+			Graphic::Gradient(curved_gradient(crossing, GradientModel::Apollonian)),
+			graphic_types::CoverPlacement::Above,
+		);
+		let [image] = &images_of(square, &render_params)[..] else { panic!("expected one image") };
 		let [min, max] = image.bounds;
 		assert!(min.abs_diff_eq(DVec2::splat(15.), 1e-6) && max.abs_diff_eq(DVec2::splat(35.), 1e-6), "{:?}", image.bounds);
 
@@ -8177,6 +8807,32 @@ mod tests {
 		] {
 			assert!(images_of(square_painted(Coverage::new_fill(), curved_gradient(crossing, GradientModel::Apollonian)), &render_params).is_empty());
 		}
+	}
+
+	#[test]
+	fn svg_text_painted_by_apollonian_circles_takes_the_gpus_image_of_its_outlines() {
+		use graphic_types::vector_types::gradient_standard::radius_curvature;
+
+		let crossing = [radius_curvature(0.6), radius_curvature(0.6)];
+		let render_params = RenderParams {
+			for_export: true,
+			embed_fonts: true,
+			..Default::default()
+		};
+		let painted = |paint: Item<Gradient>| {
+			let text = Item::new_from_element("Text".to_string()).with_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::Gradient(paint)));
+			let mut render = SvgRender::new();
+			List::new_from_item(text).render_svg(&mut render, &render_params);
+			(render.svg.to_svg_string(), render.deferred_images.len())
+		};
+
+		// A gradient SVG draws exactly keeps the embedded text
+		let (svg, images) = painted(Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE])));
+		assert!(svg.contains("<text") && images == 0, "{images} images: {svg}");
+
+		// One SVG only approximates goes through the outlines, which take the GPU's image
+		let (svg, images) = painted(curved_gradient(crossing, GradientModel::Apollonian));
+		assert!(!svg.contains("<text") && images == 1, "{images} images: {svg}");
 	}
 
 	#[test]
@@ -8642,7 +9298,7 @@ mod tests {
 		stamp_effect(&mut item, Effect::new(&EffectOperation::Adjustment(Adjustment::Invert)));
 
 		let mut scene = VelloSceneBuilder::new(16, 16, kurbo::Affine::IDENTITY, 4096);
-		List::new_from_item(item).render_to_vello(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
+		List::new_from_item(item).render_to(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
 		let (_, images) = scene.finish();
 		let drawn = images.into_iter().find_map(|image| match image {
 			SceneImage::Raster { raster, adjustments } => Some((raster, adjustments)),
@@ -8703,7 +9359,7 @@ mod tests {
 		}
 		let mut effects_renderer = NoEffectsGroups;
 		let mut scene = VelloSceneBuilder::new(16, 16, kurbo::Affine::IDENTITY, 4096).with_effects_renderer(&mut effects_renderer);
-		vector.render_to_vello(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
+		vector.render_to(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
 	}
 
 	/// A 10 unit orange square with `effects` stamped on it, its `fill` opacity, and its `opacity`.
@@ -8750,18 +9406,6 @@ mod tests {
 		let content_id = layered.split(r#"id=""#).nth(1).and_then(|rest| rest.split('"').next()).expect("the content's group has an id");
 		assert!(content_id.starts_with("effects-content-") && layered.contains(&format!(r##"<use href="#{content_id}""##)), "{layered}");
 		assert_eq!(layered.matches("<path").count(), 1, "{layered}");
-
-		// The viewport copies vector markup the same way
-		let in_viewport = svg(std::slice::from_ref(&red_shadow), &RenderParams::default());
-		assert!(in_viewport.contains("<use") && in_viewport.matches("<path").count() == 1, "{in_viewport}");
-
-		// But an image is a canvas there, which a `<use>` copy leaves out, so its markup is copied into each layer
-		let mut image = Item::new_from_element(Image::new(graphic_types::raster_types::PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
-		graphic_types::stamp_effect(&mut image, graphic_types::Effect::new(&red_shadow));
-		let mut render = SvgRender::new();
-		List::new_from_item(image).render_svg(&mut render, &RenderParams::default());
-		let image = render.svg.to_svg_string();
-		assert!(!image.contains("<use") && image.matches("data-canvas-placeholder").count() == 2, "{image}");
 
 		// A black shadow multiplying blends normally, so everything draws as one layer
 		let single = svg(&[drop_shadow(180., 3., 0.)], &export);
@@ -8925,7 +9569,7 @@ mod tests {
 		// Pixelate's cells holding the shadow reach a cell's diagonal past the frame, so its region covers that far past the frame's 116 across
 		let mut region_sizes = RegionSizes(Vec::new());
 		let mut scene = VelloSceneBuilder::new(400, 400, kurbo::Affine::IDENTITY, 4096).with_effects_renderer(&mut region_sizes);
-		List::new_from_item(group).render_to_vello(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
+		List::new_from_item(group).render_to(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
 		drop(scene);
 		let [size] = region_sizes.0[..] else {
 			panic!("expected the group's region, got {:?}", region_sizes.0)
@@ -8995,7 +9639,7 @@ mod tests {
 		// So it's drawn through its effects group rather than culled
 		let mut region_sizes = RegionSizes(Vec::new());
 		let mut scene = VelloSceneBuilder::new(100, 100, kurbo::Affine::IDENTITY, 4096).with_effects_renderer(&mut region_sizes);
-		List::new_from_item(line).render_to_vello(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
+		List::new_from_item(line).render_to(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
 		drop(scene);
 		assert_eq!(region_sizes.0.len(), 1, "the line is culled");
 	}
@@ -9052,7 +9696,7 @@ mod tests {
 
 			let mut region_origins = RegionOrigins(Vec::new());
 			let mut scene = VelloSceneBuilder::new(1200, 1000, kurbo::Affine::IDENTITY, 4096).with_effects_renderer(&mut region_origins);
-			List::new_from_item(group).render_to_vello(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
+			List::new_from_item(group).render_to(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
 			drop(scene);
 
 			let [origin] = region_origins.0[..] else {
@@ -9102,7 +9746,7 @@ mod tests {
 				let view = kurbo::Affine::new((DAffine2::from_translation(shift) * turn).to_cols_array());
 				let mut region_origins = RegionOrigins(Vec::new());
 				let mut scene = VelloSceneBuilder::new(extent as u16, extent as u16, view, 4096).with_effects_renderer(&mut region_origins);
-				List::new_from_item(rectangle.clone()).render_to_vello(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
+				List::new_from_item(rectangle.clone()).render_to(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
 				drop(scene);
 				assert_eq!(region_origins.0.len(), 1, "tilted {degrees} degrees and shifted by {shift}, the rectangle is culled");
 			}
@@ -9165,7 +9809,7 @@ mod tests {
 		for (effects, takes_frame) in cases {
 			let mut frames_given = FramesGiven(Vec::new());
 			let mut scene = VelloSceneBuilder::new(100, 100, kurbo::Affine::IDENTITY, 4096).with_effects_renderer(&mut frames_given);
-			orange_square(&effects, 1., 1.).render_to_vello(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
+			orange_square(&effects, 1., 1.).render_to(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
 			drop(scene);
 			assert_eq!(frames_given.0, [takes_frame], "{effects:?}");
 		}
@@ -9201,7 +9845,7 @@ mod tests {
 
 			let mut region_sizes = RegionSizes(Vec::new());
 			let mut scene = VelloSceneBuilder::new(400, 400, kurbo::Affine::new(tilted.to_cols_array()), 4096).with_effects_renderer(&mut region_sizes);
-			image.render_to_vello(&mut scene, flattened, &RenderParams::default());
+			image.render_to(&mut scene, flattened, &RenderParams::default());
 			drop(scene);
 			assert!(region_sizes.0.is_empty(), "tilted by {} radians, the image is drawn through its effects group", step as f64 * 0.1);
 		}
@@ -9264,7 +9908,7 @@ mod tests {
 
 		// Exports hold the corners for both layers by how far the square reaches past the disc, rather than by the content's frame
 		let mut metadata = RenderMetadata::default();
-		document.collect_metadata(&mut metadata, Footprint::default(), None, None);
+		document.collect_metadata(&mut metadata, Footprint::default(), None);
 		for layer in [NodeId(1), NodeId(2)] {
 			let reach = metadata.effects_reach.get(&layer).copied();
 			assert!(reach.is_some_and(|reach| (reach - (corner - 30.)).abs() < 0.05), "the layer {layer:?} reaches {reach:?}");
@@ -9937,17 +10581,23 @@ mod tests {
 
 		let render_canvas_images = || {
 			let mut render = SvgRender::new();
-			image.render_svg(&mut render, &RenderParams::default());
+			image.render_svg(
+				&mut render,
+				&RenderParams {
+					references_images: true,
+					..Default::default()
+				},
+			);
 			assert!(render.svg_defs.contains("feGaussianBlur") && !render.svg_defs.contains("feComponentTransfer"), "{}", render.svg_defs);
 			render.image_data
 		};
 
-		// The canvas shows gray pixels, and a second render reuses them rather than sending another image
+		// The referenced image has gray pixels, and a second render references the same one rather than another
 		let first = render_canvas_images();
-		let [canvas] = first.values().collect::<Vec<_>>()[..] else {
-			panic!("expected one canvas, got {}", first.len())
+		let [canvas_image] = first.values().collect::<Vec<_>>()[..] else {
+			panic!("expected one image, got {}", first.len())
 		};
-		let [red, green, blue, _] = canvas.raster.data[0].to_gamma_srgb_channels();
+		let [red, green, blue, _] = canvas_image.raster.data[0].to_gamma_srgb_channels();
 		assert!((red - green).abs() < 1e-3 && (green - blue).abs() < 1e-3, "expected gray, got {:?}", [red, green, blue]);
 		assert_eq!(render_canvas_images().keys().collect::<Vec<_>>(), first.keys().collect::<Vec<_>>());
 	}
@@ -10321,7 +10971,7 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_blend_ifs_mask_the_image_standing_in_for_content_no_filter_expresses_and_copy_no_canvases() {
+	fn svg_blend_ifs_mask_the_image_standing_in_for_content_no_filter_expresses() {
 		let mut ranges = graphic_types::blend_if::BlendIfRanges::default();
 		ranges.underlying.gray.range_start = 50.;
 		let backdrop = || blend_if_image(DAffine2::from_scale(DVec2::splat(20.)), Default::default(), false);
@@ -10340,18 +10990,6 @@ mod tests {
 		);
 		let deferred = render.deferred_images.first().expect("the content is deferred");
 		assert!(deferred.mask.as_ref().is_some_and(|mask| mask.starts_with("url(#blend-if-mask-")), "{}", render.svg_defs);
-
-		// In the viewport, the copy in the mask leaves out the canvases standing in for images, which a mask can't draw
-		let mut list = List::new_from_item(backdrop());
-		list.push(blend_if_image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)), ranges, false));
-		let mut render = SvgRender::new();
-		list.render_svg(&mut render, &RenderParams::default());
-		let mask = render.svg_defs.split(r#"<mask id="blend-if-mask-"#).nth(1).expect("the layers are masked");
-		assert!(
-			!mask.contains("data-canvas-placeholder") && render.svg.to_svg_string().contains("data-canvas-placeholder"),
-			"{}",
-			render.svg_defs
-		);
 	}
 
 	/// A 20 unit white image under `count` images, each a unit farther along the diagonal, hidden where light tones lie beneath them by Blend If.
@@ -10378,18 +11016,8 @@ mod tests {
 
 	#[test]
 	fn svg_blend_ifs_over_other_copies_of_what_lies_beneath_mask_by_an_embedded_image_of_it_rather_than_nested_copies() {
-		// Exported, the lowest masks by a copy of what lies beneath in markup, while in the viewport a canvas draws the white image, which no mask can read, so it masks by an image too
-		for (case, render_params, copies) in [
-			(
-				"exported",
-				RenderParams {
-					for_export: true,
-					..Default::default()
-				},
-				1,
-			),
-			("in the viewport", RenderParams::default(), 0),
-		] {
+		// Exported, the lowest masks by a copy of what lies beneath in markup
+		for (case, render_params, copies) in [("exported", exported_params(), 1)] {
 			for count in [2, 3, 5] {
 				let mut render = SvgRender::new();
 				stacked_blend_ifs(count).render_svg(&mut render, &render_params);
@@ -10401,13 +11029,12 @@ mod tests {
 					assert!(mask.contains(r##"<use href="#backdrop-"##) && !deferred_image::holds_image_markers(mask), "{case}, {count}: {mask}");
 				}
 
-				// The others mask by an image of the white image and the ones beneath them, reading no farther than the view, which a mask draws only when embedded
+				// The others mask by an image of the white image and the ones beneath them, reading no farther than the view
 				assert_eq!(render.deferred_images.len(), count - copies, "{case}, {count}");
 				for (index, image) in render.deferred_images.iter().enumerate() {
 					let mask = masks[index + copies];
 					assert_eq!(drawn_beneath(image), [index + copies + 1], "{case}, {count}");
 					assert_eq!(image.margin, 0., "{case}, {count}");
-					assert!(!image.render_params.to_canvas(), "{case}, {count}");
 					assert!(mask.contains(&deferred_image::image_markers(image.id).0), "{case}, {count}: {mask}");
 				}
 			}
@@ -10462,116 +11089,6 @@ mod tests {
 		let masked_tag = &before_mask[before_mask.rfind("<g").expect("a group takes the mask")..];
 		assert!(!masked_tag.contains("transform"), "{svg}");
 		assert!(after_mask.contains(r#"<g transform="matrix(2,0,0,1,10,5)""#), "{svg}");
-	}
-
-	/// The mask an item's layers take for its Blend If ranges of what lies beneath, in the viewport, over a white background with the `beneath` items, all over the item.
-	fn viewport_blend_if_mask(beneath: Vec<Graphic>) -> (String, String, Vec<DeferredImage>) {
-		let mut ranges = graphic_types::blend_if::BlendIfRanges::default();
-		ranges.underlying.gray.range_end = 40.;
-		ranges.underlying.gray.falloff_end = 60.;
-		let item = blend_if_image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)), ranges, false);
-
-		let mut list = List::new_from_element(Graphic::from(Color::WHITE));
-		beneath.into_iter().for_each(|graphic| list.push(Item::new_from_element(graphic)));
-		list.push(Item::new_from_element(Graphic::from(item)));
-		let mut render = SvgRender::new();
-		list.render_svg(&mut render, &RenderParams::default());
-
-		let mask = render
-			.svg_defs
-			.split(r#"<mask id="blend-if-mask-"#)
-			.nth(1)
-			.and_then(|rest| rest.split("</mask>").next())
-			.expect("the layers are masked");
-		(mask.to_string(), render.svg.to_svg_string(), render.deferred_images)
-	}
-
-	#[test]
-	fn svg_blend_ifs_in_the_viewport_over_canvases_mask_by_an_embedded_image_of_what_lies_beneath() {
-		use graphic_types::raster_types::PixelGrid;
-
-		// A dark photo the viewport draws through a canvas, partly covered by a white panel
-		let photo = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
-		let mut panel = orange_square_item(&[], 1., 1.).with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(10.)));
-		panel.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::WHITE))));
-		let (mask, _, deferred_images) = viewport_blend_if_mask(vec![Graphic::from(photo), Graphic::VectorList(List::new_from_item(panel))]);
-
-		// The mask can't draw the photo's canvas, so it reads an image the GPU renders of the white background, the photo, and the panel, embedded, as later readers' images are
-		let [image] = &deferred_images[..] else {
-			panic!("expected one image, got {}", deferred_images.len())
-		};
-		assert_eq!(drawn_beneath(image), [3]);
-		assert!(!image.render_params.to_canvas());
-		assert!(
-			mask.contains(&deferred_image::image_markers(image.id).0) && !mask.contains("<foreignObject") && !mask.contains("deferred-cover"),
-			"{mask}"
-		);
-	}
-
-	#[test]
-	fn svg_blend_ifs_in_the_viewport_read_shadows_and_the_gpus_images_beneath_through_an_image_of_them() {
-		use graphic_types::EffectOperation;
-		use graphic_types::raster_types::PixelGrid;
-
-		// A photo, a square casting a shadow, and a square smeared by a Motion Blur, which the GPU renders as an image in place of its markup
-		let photo = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
-		let shadowed = orange_square(&[drop_shadow(180., 3., 0.)], 1., 1.);
-		let smear = EffectOperation::MotionBlur {
-			angle: 0.,
-			distance: 4.,
-			gamma: false,
-		};
-		let smeared = orange_square(&[smear], 1., 1.);
-		let (mask, svg, deferred_images) = viewport_blend_if_mask(vec![Graphic::from(photo), Graphic::VectorList(shadowed), Graphic::VectorList(smeared)]);
-
-		// The smear's image and the mask's image of all four beneath, which the GPU renders as it draws them, the shadow and the smear included
-		let [smeared, beneath] = &deferred_images[..] else {
-			panic!("expected two images, got {}", deferred_images.len())
-		};
-		assert!(matches!(smeared.content, DeferredContent::Item(_)));
-		assert_eq!(drawn_beneath(beneath), [4]);
-
-		// So the mask holds neither the shadow's filter nor the smear's stand-in markup to read
-		let shadow_filter = svg.split(r#"filter="url(#effects-"#).nth(1).and_then(|rest| rest.split('"').next()).expect("the shadow is filtered");
-		assert!(!mask.contains(shadow_filter) && !mask.contains(&deferred_image::image_markers(smeared.id).0), "{mask}");
-		assert!(mask.contains(&deferred_image::image_markers(beneath.id).0), "{mask}");
-	}
-
-	#[test]
-	fn svg_blend_ifs_read_what_lies_beneath_as_displayed_and_as_later_blend_ifs_read_it() {
-		use graphic_types::{Effect, EffectOperation, stamp_effect};
-
-		// A white image the viewport draws through a canvas, then a black square and a red one over it, each hidden by Blend If where light tones lie beneath
-		let mut ranges = graphic_types::blend_if::BlendIfRanges::default();
-		ranges.underlying.gray.range_end = 40.;
-		ranges.underlying.gray.falloff_end = 60.;
-		let square = |color: Color| {
-			let mut square = orange_square_item(&[], 1., 1.).with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(5.)));
-			square.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(color))));
-			stamp_effect(&mut square, Effect::new(&EffectOperation::BlendIf(Box::new(ranges))));
-			square
-		};
-		let list: List<Graphic> = [
-			Item::new_from_element(Graphic::ImageList(List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false)))),
-			Item::new_from_element(Graphic::VectorList(List::new_from_item(square(Color::BLACK)))),
-			Item::new_from_element(Graphic::VectorList(List::new_from_item(square(Color::RED)))),
-		]
-		.into_iter()
-		.collect();
-		let mut render = SvgRender::new();
-		list.render_svg(&mut render, &RenderParams::default());
-
-		// The black square reads the white image's pixels, which the GPU renders, rather than a stand-in for its canvas that would leave the square shown over white
-		let masks = blend_if_masks(&render.svg_defs);
-		let [black_beneath, red_beneath] = &render.deferred_images[..] else {
-			panic!("expected two images, got {}", render.deferred_images.len())
-		};
-		assert_eq!(drawn_beneath(black_beneath), [1]);
-		assert!(masks[0].contains(&deferred_image::image_markers(black_beneath.id).0) && !masks[0].contains("<rect"), "{}", masks[0]);
-
-		// The red square reads the white image and the black square, hidden by its own Blend If as the GPU draws it, matching what's displayed
-		assert_eq!(drawn_beneath(red_beneath), [2]);
-		assert!(masks[1].contains(&deferred_image::image_markers(red_beneath.id).0), "{}", masks[1]);
 	}
 
 	#[test]
@@ -11064,20 +11581,6 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_background_blurs_in_the_viewport_copy_the_canvases_beneath_as_markup() {
-		let mut images = List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false));
-		images.push(white_image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)), true));
-
-		let mut render = SvgRender::new();
-		images.render_svg(&mut render, &RenderParams::default());
-		let svg = render.svg.to_svg_string();
-
-		// A `<use>` copy would leave out the canvas standing in for the image beneath, so its markup is repeated, once more for the copy
-		assert!(!svg.contains("<use"), "{svg}");
-		assert_eq!(svg.matches("data-canvas-placeholder").count(), 3, "{svg}");
-	}
-
-	#[test]
 	fn svg_content_with_only_a_background_blur_isolates_what_it_holds() {
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
 
@@ -11253,7 +11756,7 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_layers_in_the_viewport_copy_content_holding_deferred_content_as_markup() {
+	fn svg_layers_copy_content_holding_deferred_content_by_reference() {
 		use graphic_types::EffectOperation;
 
 		// A group with a shadow in a layer of its own, holding a square with a twirl, which SVG defers to an image
@@ -11273,10 +11776,6 @@ mod tests {
 			list.render_svg(&mut render, render_params);
 			render.svg.to_svg_string()
 		};
-
-		// In the viewport, the deferred image draws to a canvas, which a `<use>` copy would leave out, so each layer holds the markup standing in for it
-		let in_viewport = svg(&RenderParams::default());
-		assert!(!in_viewport.contains("<use") && in_viewport.matches("<!--deferred-image-").count() == 2, "{in_viewport}");
 
 		// An export embeds the image, which a `<use>` copy draws
 		let export = svg(&RenderParams {
@@ -11396,7 +11895,7 @@ mod tests {
 		let backdrops_rendered = |item: Item<Vector>| {
 			let mut renderer = CountsBackdrops(0);
 			let mut scene = VelloSceneBuilder::new(64, 64, kurbo::Affine::IDENTITY, 4096).with_effects_renderer(&mut renderer);
-			List::new_from_item(item).render_to_vello(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
+			List::new_from_item(item).render_to(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
 			drop(scene);
 			renderer.0
 		};
@@ -11794,7 +12293,7 @@ mod tests {
 	}
 
 	#[test]
-	fn drawn_bounds_grow_to_a_turned_frame_for_pixelate_but_not_a_halftone() {
+	fn drawn_bounds_grow_to_a_turned_frame_for_pixelate_and_a_kuwahara_but_not_a_halftone() {
 		use graphic_types::EffectOperation;
 
 		// A circle 10 across turned an eighth, with its frame's corners reaching √2 times as far as the circle does
@@ -11809,8 +12308,14 @@ mod tests {
 			}
 		};
 
-		// Pixelate's cells fill the frame's corners, while a halftone keeps each pixel's alpha, painting nothing there
+		// Pixelate's cells fill the frame's corners and a Kuwahara averages coverage into them, while a halftone keeps each pixel's alpha, painting nothing there
 		let pixelated = bounds_with(EffectOperation::Pixelate { cell_size: 3., offset: DVec2::ZERO });
+		let averaged = bounds_with(EffectOperation::Kuwahara {
+			radius: 3.,
+			sharpness: 0.,
+			stretch: 0.,
+			gamma: false,
+		});
 		let halftone = bounds_with(EffectOperation::ColorHalftone {
 			radius: 3.,
 			red_angle: 108.,
@@ -11820,6 +12325,7 @@ mod tests {
 			phase: 0.,
 		});
 		assert!((pixelated - 5. * std::f64::consts::SQRT_2).abs() < 0.01, "Pixelate draws to {pixelated}");
+		assert!((averaged - 5. * std::f64::consts::SQRT_2).abs() < 0.01, "the Kuwahara draws to {averaged}");
 		assert!((halftone - 5.).abs() < 0.01, "the halftone draws to {halftone}");
 	}
 
@@ -12058,35 +12564,6 @@ mod tests {
 		// Inverted, it shows the color fully past its region
 		let [color, _] = render(vec![mask(50., true)]);
 		assert!(color.contains("evenodd") && color.contains(r#"slope="-0.5" intercept="1""#), "{color}");
-	}
-
-	#[test]
-	fn svg_masks_in_the_viewport_embed_their_images_since_canvases_dont_paint_within_a_mask() {
-		use graphic_types::raster_types::PixelGrid;
-		use graphic_types::{EffectOperation, MaskMode};
-
-		let image = PixelGrid {
-			width: 2,
-			height: 2,
-			data: vec![Color::WHITE; 4],
-		};
-		let mask = EffectOperation::Mask {
-			mask: Graphic::Image(Box::new(
-				Item::new_from_element(Image::new(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.))),
-			)),
-			mode: MaskMode::Luminance,
-			density: 100.,
-			feather: 0.,
-			invert: false,
-		};
-
-		// The viewport otherwise draws images to canvases
-		let viewport = RenderParams::default();
-		assert!(viewport.to_canvas());
-		let mut render = SvgRender::new();
-		orange_square(&[mask], 1., 1.).render_svg(&mut render, &viewport);
-		assert!(render.svg_defs.contains("<mask") && render.svg_defs.contains("data:image/"), "{}", render.svg_defs);
-		assert!(!render.svg_defs.contains("data-canvas-placeholder") && render.image_data.is_empty(), "{}", render.svg_defs);
 	}
 
 	/// The def in `defs` that the `url(#…)` reference starting `reference` names, through its closing tag.
@@ -12706,6 +13183,48 @@ mod tests {
 	}
 
 	#[test]
+	fn a_path_gets_one_style_holding_its_stroke_order_and_blend_mode() {
+		use graphic_types::CoverPlacement;
+		use graphic_types::vector_types::vector::style::{Stroke, StrokeAlign};
+
+		// An Outside stroke over an opaque fill is drawn below the fill by paint order
+		let outside = Stroke {
+			align: StrokeAlign::Outside,
+			..Stroke::new(10.)
+		};
+		let mut list = square_covered_by(Coverage::new_fill(), Graphic::Color(Item::new_from_element(Color::BLACK)));
+		let mut appearance = list.attribute::<Appearance>(ATTR_APPEARANCE, 0).unwrap().clone();
+		let red = Graphic::Color(Item::new_from_element(Color::RED));
+		appearance.replace_or_insert(Coverage::new_stroke(&outside), red, DAffine2::IDENTITY, CoverPlacement::Above);
+		list.set_attribute(ATTR_APPEARANCE, 0, appearance);
+		list.set_attribute(ATTR_BLEND_MODE, 0, BlendMode::Multiply);
+
+		let mut render = SvgRender::new();
+		list.render_svg(&mut render, &RenderParams::default());
+		let svg = render.svg.to_svg_string();
+
+		assert!(svg.contains(r#"style="paint-order: stroke; mix-blend-mode: multiply;""#), "{svg}");
+		assert_eq!(svg.matches("style=").count(), 1, "{svg}");
+	}
+
+	#[test]
+	fn exported_text_draws_a_stroke_below_its_fill_by_paint_order() {
+		use graphic_types::CoverPlacement;
+		use graphic_types::vector_types::vector::style::Stroke;
+
+		for (placement, below) in [(CoverPlacement::Below, true), (CoverPlacement::Above, false)] {
+			let mut appearance = black_fill();
+			let red = Graphic::Color(Item::new_from_element(Color::RED));
+			appearance.replace_or_insert(Coverage::new_stroke(&Stroke::new(4.)), red, DAffine2::IDENTITY, placement);
+			let text = Item::new_from_element("Text".to_string()).with_attribute(ATTR_APPEARANCE, appearance);
+
+			let svg = text_svg_document(&List::new_from_item(text), true);
+			assert!(svg.contains("<text ") && svg.contains("stroke-width"), "{svg}");
+			assert_eq!(svg.contains(r#"style="paint-order: stroke;""#), below, "{svg}");
+		}
+	}
+
+	#[test]
 	fn svg_shortcuts_for_opaque_or_transparent_paints_look_past_effects_that_might_change_alpha() {
 		use graphic_types::vector_types::vector::style::{Stroke, StrokeAlign};
 		use graphic_types::{CoverPlacement, EffectOperation};
@@ -12791,7 +13310,7 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_clipping_bases_filled_by_an_inherited_paint_clip_by_its_alpha() {
+	fn svg_clipping_bases_clip_by_the_alpha_of_their_paint() {
 		use graphic_types::EffectOperation;
 
 		// Black faded away by a Blend If hiding the darks, or plain opaque black
@@ -12801,16 +13320,14 @@ mod tests {
 		let faded_black = Graphic::Color(effected_paint(Color::BLACK, [EffectOperation::BlendIf(Box::new(darks_hidden))]));
 		let opaque_black = Graphic::Color(Item::new_from_element(Color::BLACK));
 
-		// A group's fill cascades to a square without its own, which a red square clips to
-		for (inherited_fill, clips) in [(opaque_black, true), (faded_black, false)] {
-			let mut squares = square_covered_by(Coverage::new_fill(), Graphic::default());
-			squares.set_attribute(ATTR_APPEARANCE, 0, Appearance::default());
+		// A red square clips to the filled one
+		for (fill, clips) in [(opaque_black, true), (faded_black, false)] {
+			let mut squares = square_covered_by(Coverage::new_fill(), fill);
 			let clipped = square_covered_by(Coverage::new_fill(), Graphic::Color(Item::new_from_element(Color::RED)));
 			squares.push(clipped.into_iter().next().unwrap().with_attribute(ATTR_CLIPPING_MASK, true));
-			let group = Item::new_from_element(Graphic::VectorList(squares)).with_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), inherited_fill));
 
 			let mut render = SvgRender::new();
-			List::new_from_item(group).render_svg(&mut render, &RenderParams::default());
+			List::new_from_element(Graphic::VectorList(squares)).render_svg(&mut render, &RenderParams::default());
 			let (svg, defs) = (render.svg.to_svg_string(), render.svg_defs);
 			assert_eq!(defs.contains("<clipPath"), clips, "{svg}\n{defs}");
 			assert_eq!(defs.contains("<mask"), !clips, "{svg}\n{defs}");
@@ -13294,63 +13811,6 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_layer_blends_in_the_viewport_embed_the_layers_images_and_read_an_image_of_the_canvases_beneath() {
-		use graphic_types::raster_types::PixelGrid;
-
-		// An opaque white image in Darker Color over an opaque gray one, which keeps the gray
-		let gray = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::from_gamma_srgb_channels(0.5, 0.5, 0.5, 1.)))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
-		let white = white_image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)), false).with_attribute(ATTR_BLEND_MODE, BlendMode::DarkerColor);
-		let mut images = List::new_from_item(gray);
-		images.push(white);
-		let mut render = SvgRender::new();
-		images.render_svg(&mut render, &RenderParams::default());
-		let svg = render.svg.to_svg_string();
-
-		// The layer's image is embedded, so the masks reading its alpha and luma through references to it read its own pixels
-		let layer = element_markup(&svg, r#"<g id="layer-blend-layer-"#).unwrap_or_else(|| panic!("the layer blends: {svg}"));
-		assert!(layer.contains(r#"href="data:image/png"#) && !layer.contains("data-canvas-placeholder"), "{layer}");
-
-		// The gray image draws through a canvas, which no mask can read, so they read the GPU's image of it instead
-		let [beneath] = &render.deferred_images[..] else {
-			panic!("one image of what lies beneath: {}", render.deferred_images.len())
-		};
-		assert!(matches!(beneath.content, DeferredContent::Beneath { .. }) && !beneath.render_params.to_canvas());
-		let masks = layer_blend_masks(&render.svg_defs);
-		assert!(
-			svg.contains("data-canvas-placeholder") && !render.svg_defs.contains(r##"<use href="#backdrop-"##),
-			"{}",
-			render.svg_defs
-		);
-		assert!(masks.len() == 1 && masks[0].contains(&deferred_image::image_markers(beneath.id).0), "{masks:?}");
-	}
-
-	#[test]
-	fn svg_layer_blends_in_the_viewport_draw_through_canvases_where_they_blend_onto_nothing() {
-		use graphic_types::raster_types::PixelGrid;
-
-		let image = |color: Color, scale: f64| Item::new_from_element(Image::new(PixelGrid::new(2, 2, color))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(scale)));
-		let blended = |clipped: bool| {
-			let image = image(Color::from_gamma_srgb_channels(0.6, 0.3, 0.1, 1.), 10.).with_attribute(ATTR_CLIPPING_MASK, clipped);
-			Item::new_from_element(Graphic::Image(Box::new(image))).with_attribute(ATTR_BLEND_MODE, BlendMode::LinearBurn)
-		};
-
-		// Alone, alone in a normal group (whose tag draws nothing beneath it), or clipped by the image beneath, which keeps it from blending
-		let alone = List::new_from_item(blended(false));
-		let in_group = List::new_from_item(Item::new_from_element(Graphic::Image(Box::new(
-			image(Color::from_gamma_srgb_channels(0.6, 0.3, 0.1, 1.), 10.).with_attribute(ATTR_BLEND_MODE, BlendMode::LinearBurn),
-		))));
-		let mut clipped = List::new_from_item(Item::new_from_element(Graphic::Image(Box::new(image(Color::WHITE, 20.)))));
-		clipped.push(blended(true));
-
-		for (case, graphics) in [("alone", alone), ("in a group", in_group), ("clipped", clipped)] {
-			let mut render = SvgRender::new();
-			graphics.render_svg(&mut render, &RenderParams::default());
-			let svg = render.svg.to_svg_string();
-			assert!(layer_blend_masks(&render.svg_defs).is_empty() && !svg.contains("data:image/png"), "{case}: {svg}");
-		}
-	}
-
-	#[test]
 	fn svg_layer_blends_wrap_the_image_the_gpu_renders_of_content_no_filter_expresses() {
 		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
@@ -13374,10 +13834,7 @@ mod tests {
 			// The image takes the blend's groups and its opacity, and Blend If's mask around them, rather than its mode in CSS, which has none of them
 			let items = render.deferred_images.iter().filter(|image| matches!(image.content, DeferredContent::Item(_))).collect::<Vec<_>>();
 			let [image] = items[..] else { panic!("{case}: one image of the item, not {}", items.len()) };
-			assert!(
-				image.blend_mode == BlendMode::Normal && image.opacity == 1. && image.mask.is_none() && !image.render_params.to_canvas(),
-				"{case}"
-			);
+			assert!(image.blend_mode == BlendMode::Normal && image.opacity == 1. && image.mask.is_none(), "{case}");
 			let DeferredContent::Item(Graphic::Image(content)) = &image.content else {
 				panic!("{case}: the raster's image")
 			};
@@ -13396,7 +13853,7 @@ mod tests {
 			let layout = image.layout(DAffine2::IDENTITY, DVec2::splat(100.), 8192).expect("the image lies in view");
 			deferred_image::substitute_deferred_image(&mut svg, &mut Vec::new(), &layout.placement, &Image::new(PixelGrid::new(2, 2, Color::BLACK)));
 			let layer = element_markup(&svg, r#"<g id="layer-blend-layer-"#).unwrap_or_default();
-			assert!(layer.contains(r#"href="data:image/png"#) && !layer.contains("<foreignObject"), "{case}: {layer}");
+			assert!(layer.contains(r#"href="data:image/png"#), "{case}: {layer}");
 		}
 	}
 

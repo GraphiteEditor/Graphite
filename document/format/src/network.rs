@@ -4,7 +4,6 @@
 
 use std::collections::HashSet;
 
-use document_container::AsyncContainer;
 use document_graph_storage::blob::{BlobBytes, NewBlobs};
 use document_graph_storage::{BlobHash, Delta, HeadMove, HistoryMetadata, HotOp, HotOpId, PeerId, Registry, RegistryDelta, ResourceHash, RetiredMarks, Rev, Session, UserId};
 use peer_transport::{BlobRecord, Event, Replica, Role, SyncTarget, TargetError, Transport};
@@ -28,6 +27,13 @@ impl<L: Layout> Gdd<L> {
 		self.persist_session_state()
 	}
 
+	/// Join this document's room by link, waiting for a host, and remember it is shared so a reopen reconnects.
+	pub fn join(&mut self, transport: impl Transport + 'static, user: UserId) -> Result<(), Error> {
+		self.network = Some(Replica::join(transport, self.session.peer(), user));
+		self.shared = true;
+		self.persist_session_state()
+	}
+
 	/// Host a room of this device's windows. Unlike [`share`](Self::share), a reopen doesn't reconnect.
 	pub fn host_locally(&mut self, transport: impl Transport + 'static, user: UserId) {
 		self.network = Some(Replica::host(transport, self.session.peer(), user));
@@ -35,7 +41,7 @@ impl<L: Layout> Gdd<L> {
 
 	/// Join a room of this device's windows. Unlike [`connect`](Self::connect), a reopen doesn't reconnect.
 	pub fn join_locally(&mut self, transport: impl Transport + 'static, user: UserId) {
-		self.network = Some(Replica::connect(transport, self.session.peer(), user));
+		self.network = Some(Replica::join(transport, self.session.peer(), user));
 	}
 
 	/// Send the peers of this device's room to the session behind `token`.
@@ -84,6 +90,11 @@ impl<L: Layout> Gdd<L> {
 
 	pub fn is_synced(&self) -> bool {
 		self.network.as_ref().is_none_or(Replica::is_synced)
+	}
+
+	/// See [`Replica::incoming_transfer`].
+	pub fn incoming_transfer(&self) -> Option<peer_transport::Transfer> {
+		self.network.as_ref().and_then(Replica::incoming_transfer)
 	}
 
 	/// Announce this peer's display name to the room. A no-op when it has not changed or nobody is connected.
@@ -356,6 +367,7 @@ impl<L: Layout> SyncTarget for Gdd<L> {
 		}
 		if self.pending_persist.hot_log {
 			self.rewrite_hot_log()?;
+			self.forget_unnamed_blobs();
 			self.pending_persist.hot_log = false;
 		}
 		if self.pending_persist.snapshot {
@@ -380,7 +392,8 @@ impl<L: Layout> SyncTarget for Gdd<L> {
 		let blob = BlobHash(hash);
 		if self.session.names_blob(blob) {
 			let bytes = BlobBytes::from([(blob, bytes.to_vec())]);
-			self.keep_blobs(NewBlobs { bytes, ..Default::default() })?;
+			self.keep_blobs(NewBlobs { bytes, ..Default::default() });
+			self.write_retired_blobs_among([blob])?;
 			return Ok(());
 		}
 		self.hold_resource(bytes)?;
@@ -393,13 +406,7 @@ impl<L: Layout> SyncTarget for Gdd<L> {
 
 	fn absorb_blob_records(&mut self, records: Vec<BlobRecord>) -> Result<(), TargetError> {
 		let held = self.blobs.absorb(records.into_iter().map(|BlobRecord { hash, record }| (hash, record)).collect());
-		for (index, (hash, record)) in held.iter().enumerate() {
-			if let Err(error) = self.working.write_non_blocking(&self.layout.blob_path(hash), record) {
-				// Forget the unwritten blobs so that they are asked for again
-				held[index..].iter().for_each(|(hash, _)| self.blobs.forget(hash));
-				return Err(error.into());
-			}
-		}
+		self.write_retired_blobs_among(held.into_iter().map(|(hash, _)| hash))?;
 		Ok(())
 	}
 }

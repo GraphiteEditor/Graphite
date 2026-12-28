@@ -8,6 +8,7 @@ mod mac;
 mod win;
 
 // Avoid incorrect warnings about an unused dependency (this crate sets `DEP_CEF_DLL_WRAPPER_CEF_DIR` which is used in `build.rs`)
+#[cfg(feature = "cef")]
 use cef_dll_sys as _;
 
 fn main() {

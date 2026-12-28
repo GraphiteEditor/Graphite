@@ -19,6 +19,9 @@ use graphene_std::vector::VectorModificationType;
 use graphene_std::vector::style::FillChoice;
 use graphene_std::vector::{PointId, SegmentId};
 
+/// How far apart two positions along the path are still the same one, in the layer's space, which allows for rounding.
+const SAME_POSITION_TOLERANCE: f64 = 1e-9;
+
 #[derive(Default, ExtractField)]
 pub struct FreehandTool {
 	fsm_state: FreehandToolFsmState,
@@ -251,9 +254,6 @@ struct FreehandToolData {
 	end_point: Option<(DVec2, PointId)>,
 	dragged: bool,
 	layer: Option<LayerNodeIdentifier>,
-	/// Viewport-space start position for newly created layers, used to compute local-space
-	/// positions before the deferred TransformSet has been reflected in metadata.
-	new_layer_viewport_start: Option<DVec2>,
 }
 
 impl Fsm for FreehandToolFsmState {
@@ -304,7 +304,6 @@ impl Fsm for FreehandToolFsmState {
 
 				tool_data.dragged = false;
 				tool_data.end_point = None;
-				tool_data.new_layer_viewport_start = None;
 
 				// Pressing on the endpoint of a selected open path continues that path in place, keeping the layer, its selection, and its style
 				let selected_nodes = document.network_interface.selected_nodes();
@@ -327,7 +326,7 @@ impl Fsm for FreehandToolFsmState {
 						let transform = document.metadata().transform_to_viewport_if_feeds(layer, &document.network_interface);
 						let position = transform.inverse().transform_point2(input.mouse.position);
 
-						extend_path_with_next_segment(tool_data, position, false, responses);
+						extend_path(tool_data, [position], responses);
 
 						return FreehandToolFsmState::Drawing;
 					}
@@ -346,35 +345,25 @@ impl Fsm for FreehandToolFsmState {
 				tool_options.drawing.apply_stroke_to_new_layer(layer, global_tool_data, responses);
 				tool_options.drawing.apply_stroke_order_to_new_layer(layer, responses);
 				tool_data.layer = Some(layer);
-				tool_data.new_layer_viewport_start = Some(input.mouse.position);
 
 				// Position the layer at the initial mouse position via Transform
-				responses.add(DeferMessage::AfterGraphRun {
-					messages: vec![translation_transform_set(document, layer, input.mouse.position), NodeGraphMessage::RunDocumentGraph.into()],
-				});
+				responses.add(translation_transform_set(document, layer, input.mouse.position));
 
 				FreehandToolFsmState::Drawing
 			}
 			(FreehandToolFsmState::Drawing, FreehandToolMessage::PointerMove) => {
 				if let Some(layer) = tool_data.layer {
-					let transform = document.metadata().transform_to_viewport_if_feeds(layer, &document.network_interface);
+					let to_layer = document.metadata().transform_to_viewport_if_feeds(layer, &document.network_interface).inverse();
+					let mut positions = input.take_pointer_path().into_iter().map(|state| to_layer.transform_point2(state.position)).peekable();
 
-					// For newly created layers, the deferred TransformSet may not yet be reflected
-					// in the metadata, so compute local position from the known viewport start.
-					// Once the metadata catches up (origin maps to start), switch to using it so
-					// that mid-stroke pan/tilt/zoom works correctly.
-					if let Some(start) = tool_data.new_layer_viewport_start
-						&& transform.transform_point2(DVec2::ZERO).abs_diff_eq(start, 1e-5)
-					{
-						tool_data.new_layer_viewport_start = None;
+					// A new layer has its origin where the pointer was pressed, which its path starts from once the pointer moves
+					let start = tool_data.end_point.is_none().then_some(DVec2::ZERO);
+					if let Some(start) = start {
+						while positions.next_if(|position| position.abs_diff_eq(start, SAME_POSITION_TOLERANCE)).is_some() {}
 					}
-					let position = if let Some(start) = tool_data.new_layer_viewport_start {
-						document.metadata().document_to_viewport.inverse().transform_vector2(input.mouse.position - start)
-					} else {
-						transform.inverse().transform_point2(input.mouse.position)
-					};
-
-					extend_path_with_next_segment(tool_data, position, true, responses);
+					if positions.peek().is_some() {
+						extend_path(tool_data, start.into_iter().chain(positions), responses);
+					}
 				}
 
 				FreehandToolFsmState::Drawing
@@ -388,7 +377,6 @@ impl Fsm for FreehandToolFsmState {
 
 				tool_data.end_point = None;
 				tool_data.layer = None;
-				tool_data.new_layer_viewport_start = None;
 
 				FreehandToolFsmState::Ready
 			}
@@ -396,7 +384,6 @@ impl Fsm for FreehandToolFsmState {
 				responses.add(DocumentMessage::AbortTransaction);
 				tool_data.layer = None;
 				tool_data.end_point = None;
-				tool_data.new_layer_viewport_start = None;
 
 				FreehandToolFsmState::Ready
 			}
@@ -428,35 +415,33 @@ impl Fsm for FreehandToolFsmState {
 	}
 }
 
-fn extend_path_with_next_segment(tool_data: &mut FreehandToolData, position: DVec2, extend: bool, responses: &mut VecDeque<Message>) {
-	if !tool_data.end_point.is_none_or(|(last_pos, _)| position != last_pos) || !position.is_finite() {
-		return;
-	}
-
+/// Continues the path through each of the positions in the layer's space, or starts it at the first of them if it has no end yet.
+fn extend_path(tool_data: &mut FreehandToolData, positions: impl IntoIterator<Item = DVec2>, responses: &mut VecDeque<Message>) {
 	let Some(layer) = tool_data.layer else { return };
+	let mut modification_types = Vec::new();
 
-	let id = PointId::generate();
-	responses.add(GraphOperationMessage::Vector {
-		layer,
-		modification_type: VectorModificationType::InsertPoint { id, position },
-	});
+	for position in positions {
+		let repeated = tool_data.end_point.is_some_and(|(end, _)| position.abs_diff_eq(end, SAME_POSITION_TOLERANCE));
+		if repeated || !position.is_finite() {
+			continue;
+		}
 
-	if extend && let Some((_, previous_position)) = tool_data.end_point {
-		let next_id = SegmentId::generate();
-		let points = [previous_position, id];
+		let id = PointId::generate();
+		modification_types.push(VectorModificationType::InsertPoint { id, position });
 
-		responses.add(GraphOperationMessage::Vector {
-			layer,
-			modification_type: VectorModificationType::InsertSegment {
-				id: next_id,
-				points,
+		if let Some((_, end)) = tool_data.end_point.replace((position, id)) {
+			modification_types.push(VectorModificationType::InsertSegment {
+				id: SegmentId::generate(),
+				points: [end, id],
 				handles: [None, None],
-			},
-		});
+			});
+		}
 	}
 
-	tool_data.dragged = true;
-	tool_data.end_point = Some((position, id));
+	if !modification_types.is_empty() {
+		tool_data.dragged = true;
+		responses.add(GraphOperationMessage::VectorEdits { layer, modification_types });
+	}
 }
 
 #[cfg(test)]
@@ -520,6 +505,21 @@ mod test_freehand {
 	}
 
 	#[tokio::test]
+	async fn a_path_goes_everywhere_the_pointer_went_between_its_events() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.select_tool(ToolType::Freehand).await;
+
+		let points = [DVec2::new(100., 100.), DVec2::new(120., 160.), DVec2::new(150., 170.), DVec2::new(180., 120.)];
+		editor.left_mousedown(points[0].x, points[0].y, ModifierKeys::empty()).await;
+		editor.move_mouse_through(&points[1..3], points[3], ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(points[3].x, points[3].y, ModifierKeys::empty()).await;
+
+		let vector_and_transform_list = get_vector_and_transform_list(&mut editor).await;
+		verify_path_points(&vector_and_transform_list, &points, 1e-6).expect("The path should go through every point");
+	}
+
+	#[tokio::test]
 	async fn test_freehand_transformed_artboard() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
@@ -542,12 +542,10 @@ mod test_freehand {
 
 		let mouse_points = [DVec2::new(150., 100.), DVec2::new(200., 150.), DVec2::new(250., 130.), DVec2::new(300., 170.)];
 
-		// Expected points that will actually be captured by the tool
-		let expected_captured_points = &mouse_points[1..];
 		editor.drag_path(&mouse_points, ModifierKeys::empty()).await;
 
 		let vector_and_transform_list = get_vector_and_transform_list(&mut editor).await;
-		verify_path_points(&vector_and_transform_list, expected_captured_points, 1.).expect("Path points verification failed");
+		verify_path_points(&vector_and_transform_list, &mouse_points, 1.).expect("Path points verification failed");
 	}
 
 	#[tokio::test]

@@ -3,7 +3,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub fn to_value<T: Serialize + ?Sized>(value: &T) -> Result<Value, ValueError> {
-	serde_json::to_value(value).map(Value::from).map_err(ValueError)
+	serde_json::to_value(crate::FiniteFloats(value)).map(Value::from).map_err(ValueError)
 }
 
 pub fn from_value<T: DeserializeOwned>(value: &Value) -> Result<T, ValueError> {
@@ -136,6 +136,12 @@ mod tests {
 	#[test]
 	fn from_value_round_trips_serde_types() {
 		assert_eq!(from_value::<Record>(&to_value(&record()).unwrap()).unwrap(), record());
+	}
+
+	#[test]
+	fn non_finite_floats_store_as_finite_ones() {
+		let stored = to_value(&(f64::NAN, Some(f64::INFINITY), [f32::NEG_INFINITY])).unwrap();
+		assert_eq!(from_value::<(f64, Option<f64>, [f32; 1])>(&stored).unwrap(), (0., Some(f64::MAX), [f32::MIN]));
 	}
 
 	#[test]

@@ -39,7 +39,7 @@ impl LiveDocument {
 
 	pub async fn join(signaling_server: &str, token: SessionToken, peer: PeerId, user: UserId, spawn: impl FnOnce(MessageLoopFuture)) -> Result<Self, LiveError> {
 		let mut gdd = Self::empty_document(peer, user).await?;
-		gdd.connect(Self::connect(signaling_server, token, spawn), user)?;
+		gdd.join(Self::connect(signaling_server, token, spawn), user)?;
 		Ok(Self { gdd, token })
 	}
 

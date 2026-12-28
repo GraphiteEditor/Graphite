@@ -6,11 +6,13 @@
 	import ParameterChainToggle from "/src/components/widgets/buttons/ParameterChainToggle.svelte";
 	import ParameterExposeButton from "/src/components/widgets/buttons/ParameterExposeButton.svelte";
 	import PopoverButton from "/src/components/widgets/buttons/PopoverButton.svelte";
+	import RibbonButton from "/src/components/widgets/buttons/RibbonButton.svelte";
 	import TextButton from "/src/components/widgets/buttons/TextButton.svelte";
 	import CheckboxInput from "/src/components/widgets/inputs/CheckboxInput.svelte";
 	import ColorComparisonInput from "/src/components/widgets/inputs/ColorComparisonInput.svelte";
 	import ColorInput from "/src/components/widgets/inputs/ColorInput.svelte";
 	import ColorPresetsInput from "/src/components/widgets/inputs/ColorPresetsInput.svelte";
+	import CornerRadiusInput from "/src/components/widgets/inputs/CornerRadiusInput.svelte";
 	import DropdownInput from "/src/components/widgets/inputs/DropdownInput.svelte";
 	import MathExpressionInput from "/src/components/widgets/inputs/MathExpressionInput.svelte";
 	import NumberInput from "/src/components/widgets/inputs/NumberInput.svelte";
@@ -24,6 +26,7 @@
 	import WorkingColorsInput from "/src/components/widgets/inputs/WorkingColorsInput.svelte";
 	import IconLabel from "/src/components/widgets/labels/IconLabel.svelte";
 	import ImageLabel from "/src/components/widgets/labels/ImageLabel.svelte";
+	import ProgressBar from "/src/components/widgets/labels/ProgressBar.svelte";
 	import Separator from "/src/components/widgets/labels/Separator.svelte";
 	import ShortcutLabel from "/src/components/widgets/labels/ShortcutLabel.svelte";
 	import TextLabel from "/src/components/widgets/labels/TextLabel.svelte";
@@ -165,7 +168,18 @@
 				$$events: {
 					// The widget dispatches `"None"` or a bare `SRGBA8`, wrap the color in `{ Solid: ... }` so the payload matches the Rust `FillChoice` shape the `Preset` variant expects
 					preset: (e: CustomEvent) => widgetValueCommitAndUpdate(index, { Preset: e.detail === "None" ? "None" : { Solid: e.detail } }, true),
-					eyedropperColorCode: (e: CustomEvent) => widgetValueCommitAndUpdate(index, { EyedropperColorCode: e.detail }, true),
+					toggleEyedropper: () => widgetValueUpdate(index, "ToggleEyedropper", true),
+				},
+			}),
+		},
+		CornerRadiusInput: {
+			component: CornerRadiusInput,
+			getProps: (props, index) => ({
+				...props,
+				$$events: {
+					update: (e: CustomEvent) => widgetValueUpdate(index, e.detail, true),
+					startHistoryTransaction: () => widgetValueCommit(index, undefined),
+					commitHistoryTransaction: () => editor.endTransaction(),
 				},
 			}),
 		},
@@ -304,11 +318,22 @@
 				action: props.popoverLayout.length === 0 ? () => widgetValueUpdate(index, undefined, false) : undefined,
 			}),
 		},
+		ProgressBar: {
+			component: ProgressBar,
+			getProps: (props) => ({ ...props }),
+		},
 		RadioInput: {
 			component: RadioInput,
 			getProps: (props, index) => ({
 				...props,
 				$$events: { selectedIndex: (e: CustomEvent) => widgetValueCommitAndUpdate(index, e.detail, true) },
+			}),
+		},
+		RibbonButton: {
+			component: RibbonButton,
+			getProps: (props, index) => ({
+				...props,
+				$$events: { pick: (e: CustomEvent<string>) => widgetValueUpdate(index, e.detail, false) },
 			}),
 		},
 		Separator: {

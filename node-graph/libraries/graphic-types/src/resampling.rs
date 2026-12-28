@@ -1627,7 +1627,7 @@ impl EffectOperation {
 
 	/// Whether this operation can paint anywhere in the content's frame, like a displacement moving content into corners of the frame that a turned item's own bounds leave out.
 	pub fn paints_across_frame(&self) -> bool {
-		matches!(self, Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } | Self::Pixelate { .. })
+		matches!(self, Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } | Self::Pixelate { .. } | Self::Kuwahara { .. })
 	}
 
 	/// The part of its input, in pixels, that this frame-relative operation reads to produce `output` (in pixels), given the content's `frame`.
@@ -1709,10 +1709,12 @@ impl EffectOperation {
 		FrameWarp::of(self).is_some() || warp_of(self).is_some()
 	}
 
-	/// Whether this operation takes the content's frame, which displacements and lattices measure from and a median reads within, unless it changes nothing.
+	/// Whether this operation takes the content's frame, which displacements and lattices measure from and a median or Kuwahara reads within, unless it changes nothing.
 	pub fn takes_frame(&self) -> bool {
 		match self {
-			Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } | Self::Pixelate { .. } | Self::ColorHalftone { .. } | Self::Median { .. } => !self.changes_nothing(),
+			Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } | Self::Pixelate { .. } | Self::ColorHalftone { .. } | Self::Median { .. } | Self::Kuwahara { .. } => {
+				!self.changes_nothing()
+			}
 			Self::Twirl { .. }
 			| Self::Pinch { .. }
 			| Self::Spherize { .. }

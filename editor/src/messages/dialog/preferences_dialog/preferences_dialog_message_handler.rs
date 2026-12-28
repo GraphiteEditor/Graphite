@@ -233,73 +233,6 @@ impl PreferencesDialogMessageHandler {
 			rows.extend_from_slice(&[header, scale_label, scale]);
 		}
 
-		// ============
-		// EXPERIMENTAL
-		// ============
-		{
-			let header = vec![TextLabel::new("Experimental").italic(true).widget_instance()];
-
-			let node_graph_section_description = "
-				Configure the appearance of the wires running between node connections in the graph.\n\
-				\n\
-				*Default: Direct.*
-				"
-			.trim();
-			let node_graph_wires_label = vec![
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				TextLabel::new("Node Graph Wires")
-					.tooltip_label("Node Graph Wires")
-					.tooltip_description(node_graph_section_description)
-					.widget_instance(),
-			];
-			let graph_wire_style = RadioInput::new(vec![
-				RadioEntryData::new("Direct")
-					.label("Direct")
-					.tooltip_label("Direct")
-					.tooltip_description("Wires bend to run at an angle directly between nodes.")
-					.on_update(move |_| PreferencesMessage::GraphWireStyle { style: WireStyle::Direct }.into()),
-				RadioEntryData::new("Grid-Aligned")
-					.label("Grid-Aligned")
-					.tooltip_label("Grid-Aligned")
-					.tooltip_description("Wires follow the grid, running in straight lines between nodes.")
-					.on_update(move |_| PreferencesMessage::GraphWireStyle { style: WireStyle::GridAligned }.into()),
-			])
-			.selected_index(Some(preferences.graph_wire_style as u32))
-			.sizing(WidgetSizing::default().shrink(false))
-			.widget_instance();
-			let graph_wire_style = vec![
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				graph_wire_style,
-			];
-
-			let checkbox_id = CheckboxId::new();
-			let brush_tool_description = "
-				Enable the Brush tool to support basic layer painting.\n\
-				\n\
-				*Default: Off.*
-				"
-			.trim();
-			let brush_tool = vec![
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				CheckboxInput::new(preferences.brush_tool)
-					.tooltip_label("Brush Tool")
-					.tooltip_description(brush_tool_description)
-					.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::BrushTool { enabled: checkbox_input.checked }.into())
-					.for_label(checkbox_id)
-					.widget_instance(),
-				TextLabel::new("Brush Tool")
-					.tooltip_label("Brush Tool")
-					.tooltip_description(brush_tool_description)
-					.for_checkbox(checkbox_id)
-					.widget_instance(),
-			];
-
-			rows.extend_from_slice(&[header, node_graph_wires_label, graph_wire_style, brush_tool]);
-		}
-
 		// =========
 		// DOCUMENTS
 		// =========
@@ -332,79 +265,122 @@ impl PreferencesDialogMessageHandler {
 			rows.extend_from_slice(&[header, save_with_history]);
 		}
 
+		// ============
+		// EXPERIMENTAL
+		// ============
+		{
+			let header = vec![TextLabel::new("Experimental").italic(true).widget_instance()];
+
+			let checkbox_id = CheckboxId::new();
+			let grid_aligned_wires_description = "
+				Run the node graph's wires in straight lines along the grid, instead of at an angle directly between nodes.\n\
+				\n\
+				*Default: Off.*
+				"
+			.trim();
+			let grid_aligned_wires = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				CheckboxInput::new(preferences.graph_wire_style == WireStyle::GridAligned)
+					.tooltip_label("Grid-Aligned Wires")
+					.tooltip_description(grid_aligned_wires_description)
+					.on_update(|checkbox_input: &CheckboxInput| {
+						let style = if checkbox_input.checked { WireStyle::GridAligned } else { WireStyle::Direct };
+						PreferencesMessage::GraphWireStyle { style }.into()
+					})
+					.for_label(checkbox_id)
+					.widget_instance(),
+				TextLabel::new("Grid-Aligned Wires")
+					.tooltip_label("Grid-Aligned Wires")
+					.tooltip_description(grid_aligned_wires_description)
+					.for_checkbox(checkbox_id)
+					.widget_instance(),
+			];
+
+			let checkbox_id = CheckboxId::new();
+			let brush_tool_description = "
+				Enable the Brush tool to support basic layer painting.\n\
+				\n\
+				*Default: Off.*
+				"
+			.trim();
+			let brush_tool = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				CheckboxInput::new(preferences.brush_tool)
+					.tooltip_label("Brush Tool")
+					.tooltip_description(brush_tool_description)
+					.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::BrushTool { enabled: checkbox_input.checked }.into())
+					.for_label(checkbox_id)
+					.widget_instance(),
+				TextLabel::new("Brush Tool")
+					.tooltip_label("Brush Tool")
+					.tooltip_description(brush_tool_description)
+					.for_checkbox(checkbox_id)
+					.widget_instance(),
+			];
+
+			let checkbox_id = CheckboxId::new();
+			let new_compiler_description = "
+				Compile and run node graphs with the new incremental graph compiler instead of the current one.\n\
+				\n\
+				*Default: Off.*
+				"
+			.trim();
+			let new_compiler = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				CheckboxInput::new(preferences.new_compiler)
+					.tooltip_label("New Graph Compiler")
+					.tooltip_description(new_compiler_description)
+					.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::NewCompiler { enabled: checkbox_input.checked }.into())
+					.for_label(checkbox_id)
+					.widget_instance(),
+				TextLabel::new("New Graph Compiler")
+					.tooltip_label("New Graph Compiler")
+					.tooltip_description(new_compiler_description)
+					.for_checkbox(checkbox_id)
+					.widget_instance(),
+			];
+
+			rows.extend_from_slice(&[header, grid_aligned_wires, brush_tool, new_compiler]);
+		}
+
 		// =============
 		// COMPATIBILITY
 		// =============
+		#[cfg(target_os = "macos")]
 		{
-			let is_desktop = cfg!(not(target_family = "wasm"));
-			if is_desktop {
-				let header = vec![TextLabel::new("Compatibility").italic(true).widget_instance()];
-				rows.push(header);
+			let header = vec![TextLabel::new("Compatibility").italic(true).widget_instance()];
+			rows.push(header);
 
-				let ui_acceleration_description = "
-					Use the CPU to draw the Graphite user interface (areas outside of the canvas) instead of the GPU. This does not affect the rendering of artwork in the canvas, which remains hardware accelerated.\n\
-					\n\
-					Disabling UI acceleration may slightly degrade performance, so this should be used as a workaround only if issues are observed with displaying the UI. This setting may become enabled automatically if Graphite launches, detects that it cannot draw the UI normally, and restarts in compatibility mode.\n\
-					\n\
-					*Default: On.*
-					"
-				.trim();
+			let vsync_description = "
+				Render frames with vertical synchronization (v-sync) to prevent visual tearing within Graphite and the operating system compositor. This introduces increased input latency which is more noticeable on lower refresh rate displays. Future versions of Graphite will aim to reduce the macOS-specific latency without tearing artifacts.\n\
+				\n\
+				*Default: Off.*
+				"
+			.trim();
 
-				let checkbox_id = CheckboxId::new();
-				let ui_acceleration = vec![
-					Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-					Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-					CheckboxInput::new(preferences.disable_ui_acceleration)
-						.tooltip_label("Disable UI Acceleration")
-						.tooltip_description(ui_acceleration_description)
-						.on_update(|number_input: &CheckboxInput| {
-							PreferencesMessage::DisableUIAcceleration {
-								disable_ui_acceleration: number_input.checked,
-							}
-							.into()
-						})
-						.for_label(checkbox_id)
-						.widget_instance(),
-					TextLabel::new("Disable UI Acceleration")
-						.tooltip_label("Disable UI Acceleration")
-						.tooltip_description(ui_acceleration_description)
-						.for_checkbox(checkbox_id)
-						.widget_instance(),
-				];
+			let checkbox_id = CheckboxId::new();
+			let vsync_checked = preferences.vsync;
 
-				rows.push(ui_acceleration);
-			}
+			let vsync = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				CheckboxInput::new(vsync_checked)
+					.tooltip_label("Enable V-Sync")
+					.tooltip_description(vsync_description)
+					.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::VSync { vsync: checkbox_input.checked }.into())
+					.for_label(checkbox_id)
+					.widget_instance(),
+				TextLabel::new("Enable V-Sync")
+					.tooltip_label("Enable V-Sync")
+					.tooltip_description(vsync_description)
+					.for_checkbox(checkbox_id)
+					.widget_instance(),
+			];
 
-			#[cfg(target_os = "macos")]
-			{
-				let vsync_description = "
-					Render frames with vertical synchronization (v-sync) to prevent visual tearing within Graphite and the operating system compositor. This introduces increased input latency which is more noticeable on lower refresh rate displays. Future versions of Graphite will aim to reduce the macOS-specific latency without tearing artifacts.\n\
-					\n\
-					*Default: Off.*
-					"
-				.trim();
-
-				let checkbox_id = CheckboxId::new();
-				let vsync_checked = preferences.vsync;
-
-				let vsync = vec![
-					Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-					Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-					CheckboxInput::new(vsync_checked)
-						.tooltip_label("Enable V-Sync")
-						.tooltip_description(vsync_description)
-						.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::VSync { vsync: checkbox_input.checked }.into())
-						.for_label(checkbox_id)
-						.widget_instance(),
-					TextLabel::new("Enable V-Sync")
-						.tooltip_label("Enable V-Sync")
-						.tooltip_description(vsync_description)
-						.for_checkbox(checkbox_id)
-						.widget_instance(),
-				];
-
-				rows.push(vsync);
-			}
+			rows.push(vsync);
 		}
 
 		Layout(rows.into_iter().map(LayoutGroup::row).collect())

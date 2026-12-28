@@ -94,8 +94,8 @@ impl<P: PointerPosition> PointerInputEventBuilder<P> {
 		self.finish(PointerAction::ScrollLines { x, y })
 	}
 
-	pub fn scrolled_pixels(self, x: f64, y: f64) -> InputEventBuilder {
-		self.finish(PointerAction::ScrollPixels { x, y })
+	pub fn scrolled_pixels(self, x: f64, y: f64, coasting: bool) -> InputEventBuilder {
+		self.finish(PointerAction::ScrollPixels { x, y, coasting })
 	}
 
 	pub fn zoomed(self, delta: f64) -> InputEventBuilder {
@@ -219,10 +219,24 @@ pub enum PointerAction {
 	Move,
 	Enter,
 	Exit,
-	Press { button: MouseButton, count: u32 },
-	Release { button: MouseButton, count: u32 },
-	ScrollLines { x: f64, y: f64 },
-	ScrollPixels { x: f64, y: f64 },
+	Press {
+		button: MouseButton,
+		count: u32,
+	},
+	Release {
+		button: MouseButton,
+		count: u32,
+	},
+	ScrollLines {
+		x: f64,
+		y: f64,
+	},
+	/// Coasting is the momentum of a scroll after the fingers lifted.
+	ScrollPixels {
+		x: f64,
+		y: f64,
+		coasting: bool,
+	},
 	Zoom(f64),
 }
 

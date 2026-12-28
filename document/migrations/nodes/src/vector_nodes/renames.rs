@@ -8,3 +8,5 @@ rename!("core_types::vector::AreaNode"@1 => @2);
 rename!("core_types::vector::CentroidNode"@1 => @2);
 // Version 2 only lets its output carry an error, so stored nodes keep their layout
 rename!("core_types::vector::ScatterPointsNode"@1 => @2);
+// 'Bevel' became 'Bevel Corners'
+rename!("core_types::vector::BevelNode"@1 => "core_types::vector::BevelCornersNode"@2);

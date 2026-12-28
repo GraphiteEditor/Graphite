@@ -22,6 +22,7 @@ pub(super) fn post_process_nodes(custom: Vec<DocumentNodeDefinition>) -> HashMap
 		let NodeMetadata {
 			display_name,
 			category,
+			catalog_position,
 			icon,
 			keywords,
 			fields,
@@ -90,6 +91,7 @@ pub(super) fn post_process_nodes(custom: Vec<DocumentNodeDefinition>) -> HashMap
 					..Default::default()
 				},
 				category,
+				catalog_position: *catalog_position,
 				icon: *icon,
 				keywords,
 				description: Cow::Borrowed(description),

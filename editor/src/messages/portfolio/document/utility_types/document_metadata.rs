@@ -28,6 +28,8 @@ use std::sync::{Arc, OnceLock};
 pub struct DocumentMetadata {
 	pub upstream_footprints: HashMap<NodeId, Footprint>,
 	pub local_transforms: HashMap<NodeId, DAffine2>,
+	/// Where each new layer was put, which stands in for the two above until the graph has evaluated it there.
+	pub placed_layers: HashMap<LayerNodeIdentifier, PlacedLayer>,
 	pub first_element_source_ids: HashMap<NodeId, Option<NodeId>>,
 	pub structure: HashMap<LayerNodeIdentifier, NodeRelations>,
 	/// Each layer's own click targets in its space, which for a group leaves out its child layers (see [`Self::click_targets`]).
@@ -62,6 +64,25 @@ pub struct DocumentMetadata {
 	/// A number that is replaced whenever the layer structure, or the geometry and transforms a render reported, change.
 	/// Anything derived from them is up to date for as long as this is the number it was derived at.
 	pub generation: u64,
+}
+
+/// Where a layer was put before a render reported its transforms.
+#[derive(Debug, Clone, Copy)]
+pub struct PlacedLayer {
+	/// The transform to document space of what the layer is inside of, as it was taken to be.
+	pub parent_to_document: DAffine2,
+	/// The layer's own transform to document space, by the present value of its Transform node.
+	pub to_document: DAffine2,
+	pub correction: PlacementCorrection,
+}
+
+/// Whether a placed layer's Transform node is to make up for a parent transform that turns out to be another than it was taken to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlacementCorrection {
+	Due,
+	Made,
+	/// For a layer placed while hidden, which may have been edited long since by the time it's shown.
+	Unwanted,
 }
 
 /// A group's click targets and outlines composed with its descendants', each built on first query after a change.
@@ -123,20 +144,79 @@ impl DocumentMetadata {
 			return self.document_to_viewport;
 		}
 
-		self.transform_to_viewport_including_local(layer, self.local_transform_feeds(layer, network_interface))
+		self.transform_to_viewport_given_feeds(layer, self.local_transform_feeds(layer, network_interface), network_interface)
+	}
+
+	/// The counterpart of [`Self::transform_to_viewport_if_feeds`] for when [`Self::local_transform_feeds`] is already known.
+	pub fn transform_to_viewport_given_feeds(&self, layer: LayerNodeIdentifier, local_transform_feeds: bool, network_interface: &NodeNetworkInterface) -> DAffine2 {
+		if local_transform_feeds && layer != LayerNodeIdentifier::ROOT_PARENT && !self.is_evaluated(layer) {
+			return self.document_to_viewport * self.transform_to_document_from_nodes(layer, network_interface);
+		}
+
+		self.transform_to_viewport_including_local(layer, local_transform_feeds)
+	}
+
+	/// The layer's transform to document space, read from Transform nodes where no render has reported it, such as for a hidden layer or one in a hidden group.
+	fn transform_to_document_from_nodes(&self, layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> DAffine2 {
+		if self.is_evaluated(layer) || self.placed_layers.contains_key(&layer) {
+			return self.document_to_viewport_placing(layer).inverse() * self.transform_to_viewport_with_first_transform_node_if_group(layer, network_interface);
+		}
+
+		// A layer beside this one that was rendered tells what they're both inside of more reliably than the nodes do
+		let parent = layer.parent(self).filter(|&parent| parent != LayerNodeIdentifier::ROOT_PARENT);
+		let parent_to_document = match parent {
+			Some(parent) if !parent.children(self).any(|child| self.is_evaluated(child)) => self.transform_to_document_from_nodes(parent, network_interface),
+			_ => self.parent_to_document(layer),
+		};
+
+		parent_to_document * Self::transform_node_value(layer, network_interface)
+	}
+
+	/// What the Transform node in the layer's chain is set to, or the identity if it has none.
+	fn transform_node_value(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> DAffine2 {
+		let identifier = DefinitionIdentifier::ProtoNode(graphene_std::transform_nodes::transform::IDENTIFIER);
+		let transform_node = ModifyInputsContext::locate_node_in_layer_chain(&identifier, layer, network_interface).and_then(|id| network_interface.document_node(&id, &[]));
+		transform_node.map(|node| transform_utils::get_current_transform(node.inputs.as_slice())).unwrap_or_default()
 	}
 
 	/// The layer's footprint transform to the viewport, followed by its local transform if `include_local` is set.
-	pub fn transform_to_viewport_including_local(&self, layer: LayerNodeIdentifier, include_local: bool) -> DAffine2 {
+	fn transform_to_viewport_including_local(&self, layer: LayerNodeIdentifier, include_local: bool) -> DAffine2 {
 		// We're not allowed to convert the root parent to a node id
 		if layer == LayerNodeIdentifier::ROOT_PARENT {
 			return self.document_to_viewport;
 		}
 
-		let footprint = self.upstream_footprints.get(&layer.to_node()).map(|footprint| footprint.transform).unwrap_or(self.document_to_viewport);
+		if include_local && let Some(placed) = self.placed_layers.get(&layer) {
+			return self.document_to_viewport * placed.to_document;
+		}
 		let local_transform = include_local.then(|| self.local_transforms.get(&layer.to_node()).copied()).flatten().unwrap_or_default();
 
-		footprint * local_transform
+		self.footprint_transform(layer) * local_transform
+	}
+
+	/// Whether a render has reported the layer's transforms.
+	pub fn is_evaluated(&self, layer: LayerNodeIdentifier) -> bool {
+		self.upstream_footprints.contains_key(&layer.to_node())
+	}
+
+	/// The layer's footprint transform to the viewport, in the latest render's view if that reported it.
+	fn footprint_transform(&self, layer: LayerNodeIdentifier) -> DAffine2 {
+		match self.upstream_footprints.get(&layer.to_node()) {
+			Some(footprint) => footprint.transform,
+			None => self.document_to_viewport * self.parent_to_document(layer),
+		}
+	}
+
+	/// The transform to document space of what the layer is inside of. For a layer yet to be evaluated, that's found from the layers beside it or the one around it.
+	pub fn parent_to_document(&self, layer: LayerNodeIdentifier) -> DAffine2 {
+		let reported = |layer: LayerNodeIdentifier| self.upstream_footprints.get(&layer.to_node()).map(|footprint| footprint.transform);
+
+		let footprint = reported(layer).or_else(|| {
+			let parent = layer.parent(self).filter(|&parent| parent != LayerNodeIdentifier::ROOT_PARENT)?;
+			let around = || Some(reported(parent)? * self.local_transforms.get(&parent.to_node()).copied().unwrap_or_default());
+			parent.children(self).find_map(reported).or_else(around)
+		});
+		footprint.map_or(DAffine2::IDENTITY, |footprint| self.rendered_document_to_viewport.inverse() * footprint)
 	}
 
 	/// Whether the layer's local transform applies to the vector edited by its upstream Path node.
@@ -173,7 +253,7 @@ impl DocumentMetadata {
 
 	/// The view that [`Self::transform_to_viewport`] places a layer by: the latest render's for a layer it reported a footprint for, and the present one for any other, such as the root.
 	fn document_to_viewport_placing(&self, layer: LayerNodeIdentifier) -> DAffine2 {
-		let reported = layer != LayerNodeIdentifier::ROOT_PARENT && self.upstream_footprints.contains_key(&layer.to_node());
+		let reported = layer != LayerNodeIdentifier::ROOT_PARENT && self.is_evaluated(layer) && !self.placed_layers.contains_key(&layer);
 		if reported { self.rendered_document_to_viewport } else { self.document_to_viewport }
 	}
 
@@ -186,16 +266,13 @@ impl DocumentMetadata {
 	}
 
 	pub fn transform_to_viewport_with_first_transform_node_if_group(&self, layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> DAffine2 {
+		if let Some(placed) = self.placed_layers.get(&layer) {
+			return self.document_to_viewport * placed.to_document;
+		}
 		let footprint = self.upstream_footprints.get(&layer.to_node()).map(|footprint| footprint.transform).unwrap_or(self.document_to_viewport);
 		let local_transform = self.local_transforms.get(&layer.to_node()).copied();
 
-		let transform = local_transform.unwrap_or_else(|| {
-			let transform_node_id = ModifyInputsContext::locate_node_in_layer_chain(&DefinitionIdentifier::ProtoNode(graphene_std::transform_nodes::transform::IDENTIFIER), layer, network_interface);
-			let transform_node = transform_node_id.and_then(|id| network_interface.document_node(&id, &[]));
-			transform_node.map(|node| transform_utils::get_current_transform(node.inputs.as_slice())).unwrap_or_default()
-		});
-
-		footprint * transform
+		footprint * local_transform.unwrap_or_else(|| Self::transform_node_value(layer, network_interface))
 	}
 
 	/// The first of the layer and its descendants that has a local transform, or the layer itself if none has one.
@@ -220,11 +297,7 @@ impl DocumentMetadata {
 			return self.transform_to_viewport(layer);
 		}
 
-		self.upstream_footprints
-			.get(&layer.to_node())
-			.copied()
-			.map(|footprint| footprint.transform)
-			.unwrap_or_else(|| self.transform_to_viewport(layer))
+		self.footprint_transform(layer)
 	}
 }
 
@@ -368,17 +441,28 @@ impl DocumentMetadata {
 	/// Get the bounding box of the specified layer in document space, expanded to include the actual rendered
 	/// stroke geometry when the layer is a vector with a stroke style, the frames its effects paint anywhere in, and how far they paint past it. Only the first item of a
 	/// layer's vector data is recorded, so the others count through the click-target-based bounds, without their strokes.
+	/// A group holds its child layers expanded the same way. O(descendants * depth), as the click-target-based bounds of a group hold its descendants' too.
 	pub fn bounding_box_document_with_stroke_and_effects(&self, layer: LayerNodeIdentifier) -> Option<[DVec2; 2]> {
+		let [min, max] = self.bounding_box_document_with_stroke(layer)?;
+
+		// How far the effects of a group reach already counts those inside of it
+		let reach = self.layer_effects_reach.get(&layer).copied().unwrap_or_default();
+		Some([min - reach, max + reach])
+	}
+
+	fn bounding_box_document_with_stroke(&self, layer: LayerNodeIdentifier) -> Option<[DVec2; 2]> {
 		let stroked = self.layer_vector_data.get(&layer).and_then(|item| {
 			let stroke = self.layer_appearance_attributes.get(&layer).and_then(|appearance| appearance.first_stroke_params());
 			let paths = paths_from_item_attributes(item.as_ref()).unwrap_or_else(|| no_paths());
 			item.element().stroke_inclusive_bounding_box_with_transform(paths, self.transform_to_document(layer), stroke.as_ref())
 		});
 		let frames = self.layer_effects_frames.get(&layer).copied();
-		let [min, max] = [stroked, self.bounding_box_document(layer), frames].into_iter().flatten().reduce(Quad::combine_bounds)?;
 
-		let reach = self.layer_effects_reach.get(&layer).copied().unwrap_or_default();
-		Some([min - reach, max + reach])
+		let is_group = self.group_layers.contains(&layer);
+		let children = is_group.then(|| layer.children(self)).into_iter().flatten();
+		let children = children.filter_map(|child| self.bounding_box_document_with_stroke(child));
+
+		[stroked, self.bounding_box_document(layer), frames].into_iter().flatten().chain(children).reduce(Quad::combine_bounds)
 	}
 
 	/// Get the bounding box of the click target of the specified layer in viewport space
@@ -733,6 +817,57 @@ pub struct NodeRelations {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
+	use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
+	use crate::test_utils::test_prelude::*;
+
+	#[tokio::test]
+	async fn a_path_hidden_by_itself_or_with_its_group_is_outlined_where_it_was() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		editor.select_tool(ToolType::Freehand).await;
+		editor.drag_path(&[DVec2::new(100., 100.), DVec2::new(150., 180.), DVec2::new(220., 120.)], ModifierKeys::empty()).await;
+		let path = editor.active_document().metadata().all_layers().next().expect("the path should be drawn");
+
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![path.to_node()] }).await;
+		let group_folder_type = GroupFolderType::Layer;
+		editor.handle_message(DocumentMessage::GroupSelectedLayers { group_folder_type }).await;
+		let group = path.parent(editor.active_document().metadata()).expect("the path should be in a group");
+		assert_ne!(group, LayerNodeIdentifier::ROOT_PARENT);
+
+		let path_transform = DAffine2::from_scale_angle_translation(DVec2::new(1.5, 0.8), 0.3, DVec2::new(60., -5.));
+		let group_transform = DAffine2::from_scale_angle_translation(DVec2::splat(2.), -0.5, DVec2::new(-20., 35.));
+		for (layer, transform) in [(path, path_transform), (group, group_transform)] {
+			let set = GraphOperationMessage::TransformSet {
+				layer,
+				transform,
+				transform_in: TransformIn::Local,
+				skip_rerender: false,
+			};
+			editor.handle_message(set).await;
+		}
+
+		let shown_at = editor.active_document().network_interface.layer_vector_source(path).layer_to_viewport;
+		assert!(shown_at.abs_diff_eq(editor.active_document().metadata().document_to_viewport * group_transform * path_transform, 1e-6));
+
+		for hidden in [path, group] {
+			let set_visibility = |visible| NodeGraphMessage::SetVisibility {
+				node_id: hidden.to_node(),
+				network_path: Vec::new(),
+				visible,
+			};
+			editor.handle_message(set_visibility(false)).await;
+
+			let network_interface = &editor.active_document().network_interface;
+			assert!(!network_interface.document_metadata().is_evaluated(path), "a hidden path shouldn't be rendered");
+			assert!(network_interface.path_aware_outline_targets(path).is_some(), "a hidden path should still have an outline");
+			let hidden_at = network_interface.layer_vector_source(path).layer_to_viewport;
+			assert!(hidden_at.abs_diff_eq(shown_at, 1e-6), "the path was at {shown_at:?} but is outlined at {hidden_at:?} while hidden");
+
+			editor.handle_message(set_visibility(true)).await;
+		}
+	}
 
 	#[test]
 	fn stroked_bounds_include_the_items_after_the_first() {

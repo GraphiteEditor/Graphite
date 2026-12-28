@@ -4,7 +4,7 @@ use crate::lexer::{LexError, Lexer, Span, Token};
 use crate::sort::sorted;
 use chumsky::cache::{Cache, Cached};
 use chumsky::error::{EmptyErr, LabelError, RichPattern, RichReason};
-use chumsky::input::ValueInput;
+use chumsky::input::{Emitter, MapExtra, ValueInput};
 use chumsky::{Parser, prelude::*};
 use std::fmt;
 use std::ops::Range;
@@ -276,6 +276,42 @@ pub(crate) fn keywords_accepted_after(src: &str) -> Vec<&'static str> {
 		.collect()
 }
 
+/// Where a range's parenthesis meets a square bracket, like `[0..1)` or `(0..1]`, from whatever opens the range to the closer at the given
+/// position, or from the range itself where it's one part of a longer list.
+fn half_open_range(src: &str, closer: Range<usize>) -> Option<Range<usize>> {
+	// Each open group's current part, by where it starts and whether it holds a range's `..`
+	let mut parts = vec![(0, false)];
+	// Whether the next token begins a part, after a separator
+	let mut begins_part = false;
+
+	let mut lexer = Lexer::new(src);
+	while let Some((span, token)) = lexer.next_spanned()
+		&& span.start < closer.start
+	{
+		if begins_part && let Some(part) = parts.last_mut() {
+			*part = (span.start, false);
+		}
+		begins_part = matches!(token, Token::Comma | Token::Semicolon);
+
+		match token {
+			Token::LParen | Token::LBracket | Token::LBrace | Token::BarOpen => parts.push((span.start, false)),
+			Token::RParen | Token::RBracket | Token::RBrace | Token::BarClose => {
+				parts.pop();
+			}
+			Token::DotDot => {
+				if let Some((_, is_range)) = parts.last_mut() {
+					*is_range = true;
+				}
+			}
+			_ => {}
+		}
+	}
+
+	let (start, is_range) = parts.pop()?;
+	// With nothing left open, the closer is only a stray one
+	(is_range && !parts.is_empty()).then_some(start..closer.end)
+}
+
 /// Parses the source as written, before its sorts are read.
 fn parse(src: &str) -> Result<Syntax<'_>, ParseError> {
 	if let Some(reason) = oversized(src) {
@@ -303,6 +339,9 @@ fn parse(src: &str) -> Result<Syntax<'_>, ParseError> {
 						Some(Token::Equals) if after_operand => ErrorMessage::from_prose("`=` names a value in a `where` clause, so equality is written `==`").at(e.span()),
 						Some(Token::Where) if after_operand => {
 							ErrorMessage::from_prose("`where` defines names for the whole expression or within parentheses, like `2 (a + b where a = 1, b = 2)`").at(e.span())
+						}
+						Some(Token::RParen | Token::RBracket) if after_operand && let Some(range) = half_open_range(src, e.span().start..e.span().end) => {
+							ErrorMessage::from_prose("A range always includes both of its ends, so both of its brackets are square, like `[0..1]`").at(&range.into())
 						}
 						// The offending source is quoted as its own part, since it may hold anything, backticks included
 						Some(Token::Error(error)) => {
@@ -375,13 +414,32 @@ fn with_bindings<'src>((body, bindings): (Syntax<'src>, Option<Vec<Binding<'src>
 	}
 }
 
+/// An expression as parsed, with the span of the range it begins with where that range has no brackets of its own.
+type Unbracketed<'src> = (Syntax<'src>, Option<Span>);
+
+/// The expression, with an error for a range it holds without brackets.
+fn brackets_required<'src, I, E>((syntax, bare_range): Unbracketed<'src>, _: &mut MapExtra<'src, '_, I, E>, emitter: &mut Emitter<E::Error>) -> Syntax<'src>
+where
+	I: ValueInput<'src, Token = Token<'src>, Span = Span>,
+	E: extra::ParserExtra<'src, I>,
+	E::Error: CustomError,
+{
+	if let Some(span) = bare_range {
+		emitter.emit(CustomError::custom(span, "A range is written in square brackets, like `[0..1]`"));
+	}
+	syntax
+}
+
 pub fn parser<'src, I, E>() -> impl Parser<'src, I, Syntax<'src>, E>
 where
 	I: ValueInput<'src, Token = Token<'src>, Span = Span>,
 	E: extra::ParserExtra<'src, I>,
 	E::Error: LabelError<'src, I, &'static str> + CustomError,
 {
-	let expression = recursive(|expr| {
+	let expression = recursive(|unbracketed| {
+		// Only a square bracket's contents may be a range as they stand
+		let expr = unbracketed.clone().validate(brackets_required);
+
 		let constant = select! {
 			Token::Integer(integer) => Syntax::Lit(Literal::Integer(integer)),
 			Token::Float(float) => Syntax::Lit(Literal::Float(float)),
@@ -415,23 +473,33 @@ where
 				Syntax::Piecewise { cases, otherwise }
 			});
 
-		// A matrix literal lists whole values as rows with `;` or as columns with `,`, one separator kind per literal
-		let entries = |separator: Token<'src>, by_rows: bool| {
-			expr.clone()
-				.separated_by(just(separator))
-				.at_least(1)
-				.collect::<Vec<Syntax<'src>>>()
-				.delimited_by(just(Token::LBracket), just(Token::RBracket))
-				.map(move |entries| Syntax::Matrix { entries, by_rows })
+		// Square brackets hold a lone range, or else a matrix literal's whole values as rows with `;` or as columns with `,`
+		let further_entries = |separator: Token<'src>, by_rows: bool| {
+			let entries = just(separator).ignore_then(unbracketed.clone()).repeated().at_least(1).collect::<Vec<Unbracketed<'src>>>();
+			entries.map(move |entries| (entries, by_rows))
 		};
-		let matrix = choice((entries(Token::Semicolon, true), entries(Token::Comma, false))).validate(|node, extra, emitter| {
-			if let Syntax::Matrix { entries, .. } = &node
-				&& entries.len() > 4
-			{
-				emitter.emit(CustomError::custom(extra.span(), "A matrix literal has at most four entries, one per part `1`, `i`, `j`, `k`"));
-			}
-			node
-		});
+		let bracketed = unbracketed
+			.clone()
+			.then(choice((further_entries(Token::Semicolon, true), further_entries(Token::Comma, false))).or_not())
+			.delimited_by(just(Token::LBracket), just(Token::RBracket))
+			.validate(|(first, further), extra, emitter| {
+				if further.is_none() && matches!(first, (Syntax::Range { .. }, Some(_))) {
+					return first.0;
+				}
+
+				let (further, by_rows) = further.unwrap_or((Vec::new(), true));
+				let (entries, bare_ranges): (Vec<Syntax<'src>>, Vec<Option<Span>>) = std::iter::once(first).chain(further).unzip();
+				if bare_ranges.iter().any(Option::is_some) {
+					emitter.emit(CustomError::custom(
+						extra.span(),
+						"Square brackets hold either a lone range, like `[0..1]`, or a list of values, like `[a, b]`",
+					));
+				}
+				if entries.len() > 4 {
+					emitter.emit(CustomError::custom(extra.span(), "A matrix literal has at most four entries, one per part `1`, `i`, `j`, `k`"));
+				}
+				Syntax::Matrix { entries, by_rows }
+			});
 
 		let ident = select! {Token::Ident(s) => s}.labelled("a name");
 
@@ -452,7 +520,7 @@ where
 			expr: Box::new(expr),
 		});
 
-		let atom = choice((constant, piecewise, matrix, call_or_var, parens, magnitude)).labelled("a value");
+		let atom = choice((constant, piecewise, bracketed, call_or_var, parens, magnitude)).labelled("a value");
 
 		let add_op = choice((just(Token::Plus).to(BinaryOp::Add), just(Token::Minus).to(BinaryOp::Sub)));
 		let mul_op = choice((just(Token::Star).to(BinaryOp::Mul), just(Token::Slash).to(BinaryOp::Div)));
@@ -521,24 +589,35 @@ where
 			rhs: Box::new(rhs),
 		});
 
-		// A range binds looser than arithmetic, so `0..2pi` reaches `2π`, and tighter than comparison
-		let range = add.clone().then(just(Token::DotDot).ignore_then(add).or_not()).map(|(from, to)| match to {
-			Some(to) => Syntax::Range {
-				from: Box::new(from),
-				to: Box::new(to),
-			},
-			None => from,
-		});
+		// A range's ends are arithmetic, and one without its brackets is read here too, so its error can point at the whole of it
+		let range = add
+			.clone()
+			.then(just(Token::DotDot).ignore_then(add).repeated().collect::<Vec<_>>())
+			.validate(|(from, mut ends): (Syntax<'src>, Vec<Syntax<'src>>), extra, emitter| {
+				let Some(to) = ends.pop() else { return (from, None) };
+
+				let bare_range = if ends.is_empty() {
+					Some(extra.span())
+				} else {
+					emitter.emit(CustomError::custom(extra.span(), "A range has only two ends, like `[0..1]`"));
+					None
+				};
+				let range = Syntax::Range {
+					from: Box::new(from),
+					to: Box::new(to),
+				};
+				(range, bare_range)
+			});
+		let operand = range.clone().validate(brackets_required);
 
 		// A chain like `0 <= x < 1` is one predicate over its adjacent pairs, not an implicit `(0 <= x) < 1` (which is only read that way when its parentheses are written out), and must read in one direction
 		let cmp = range
-			.clone()
-			.then(cmp_op.then(range).repeated().collect::<Vec<_>>())
+			.then(cmp_op.then(operand).repeated().collect::<Vec<_>>())
 			// Emitted rather than failed, since chumsky's `try_map` moves the deepest error found inside it back to its own start, hiding it behind the operator
-			.validate(|(first, mut rest): (Syntax<'src>, Vec<(BinaryOp, Syntax<'src>)>), extra, emitter| {
+			.validate(|((first, bare_range), mut rest): (Unbracketed<'src>, Vec<(BinaryOp, Syntax<'src>)>), extra, emitter| {
 				// A lone comparison is an ordinary binary operation
 				if rest.len() <= 1 {
-					return match rest.pop() {
+					let syntax = match rest.pop() {
 						Some((op, second)) => Syntax::BinOp {
 							lhs: Box::new(first),
 							op,
@@ -546,6 +625,7 @@ where
 						},
 						None => first,
 					};
+					return (syntax, bare_range);
 				}
 
 				let ops: Vec<BinaryOp> = rest.iter().map(|(op, _)| *op).collect();
@@ -556,21 +636,21 @@ where
 					));
 				}
 
-				Syntax::Comparison { first: Box::new(first), rest }
+				(Syntax::Comparison { first: Box::new(first), rest }, bare_range)
 			});
 
-		let and = cmp.clone().foldl(and_op.then(cmp).repeated(), |lhs, (op, rhs)| Syntax::BinOp {
-			lhs: Box::new(lhs),
-			op,
-			rhs: Box::new(rhs),
-		});
-
-		and.clone().foldl(or_op.then(and).repeated(), |lhs, (op, rhs)| Syntax::BinOp {
-			lhs: Box::new(lhs),
-			op,
-			rhs: Box::new(rhs),
-		})
-	});
+		let logical = |(lhs, bare_range): Unbracketed<'src>, (op, rhs)| {
+			let syntax = Syntax::BinOp {
+				lhs: Box::new(lhs),
+				op,
+				rhs: Box::new(rhs),
+			};
+			(syntax, bare_range)
+		};
+		let and = cmp.clone().foldl(and_op.then(cmp.validate(brackets_required)).repeated(), logical);
+		and.clone().foldl(or_op.then(and.validate(brackets_required)).repeated(), logical)
+	})
+	.validate(brackets_required);
 
 	expression.clone().then(where_clause(expression).or_not()).map(with_bindings)
 }
@@ -607,7 +687,7 @@ mod tests {
 			entries: vec![Syntax::Var("i"), Syntax::Var("j")],
 			by_rows: false,
 		},
-		test_range_below_arithmetic: "-1..2pi" => Syntax::Range {
+		test_range_ends_are_arithmetic: "[-1..2pi]" => Syntax::Range {
 			from: Box::new(Syntax::UnaryOp {
 				op: UnaryOp::Neg,
 				expr: Box::new(Syntax::Lit(Literal::Integer(1))),
@@ -622,7 +702,7 @@ mod tests {
 			first: Box::new(Syntax::Lit(Literal::Integer(2))),
 			rest: vec![(BinaryOp::Mul, Syntax::Lit(Literal::Integer(3))), (BinaryOp::Div, Syntax::Lit(Literal::Integer(4)))],
 		},
-		test_range_above_comparison: "0..1 == I" => Syntax::BinOp {
+		test_range_in_a_comparison: "[0..1] == I" => Syntax::BinOp {
 			lhs: Box::new(Syntax::Range {
 				from: Box::new(Syntax::Lit(Literal::Integer(0))),
 				to: Box::new(Syntax::Lit(Literal::Integer(1))),

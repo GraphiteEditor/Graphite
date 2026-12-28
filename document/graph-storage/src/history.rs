@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::{CrdtError, Delta, RegistryDelta, ResourceHash, Rev, TimeStamp, Value};
+use crate::{BlobHash, CrdtError, Delta, RegistryDelta, ResourceHash, Rev, TimeStamp, Value};
 
 /// Every mutator maintains the indexes, so the tips and named hashes are probes, not scans of a growing history.
 #[derive(Clone, Debug, Default)]
@@ -23,6 +23,7 @@ pub struct History {
 	tips: HashSet<Rev>,
 	/// Content hashes the deltas name, from resource additions and removals.
 	resource_hashes: HashSet<ResourceHash>,
+	blob_hashes: HashSet<BlobHash>,
 }
 
 impl History {
@@ -54,6 +55,11 @@ impl History {
 		&self.resource_hashes
 	}
 
+	/// The blobs named by any delta in history, its priors included.
+	pub fn blob_hashes(&self) -> &HashSet<BlobHash> {
+		&self.blob_hashes
+	}
+
 	/// Whether the deltas from `from` on form a single-parent chain off the delta before them, so are already sorted.
 	pub(crate) fn extends_canonically(&self, from: usize) -> bool {
 		(from..self.deltas.len()).all(|position| {
@@ -75,6 +81,7 @@ impl History {
 	/// order and index are unchanged.
 	pub fn push(&mut self, delta: Delta) {
 		self.resource_hashes.extend(delta.kind.resource_hash());
+		self.blob_hashes.extend(delta.blob_hashes());
 		if let Some(&position) = self.index.get(&delta.id) {
 			self.deltas[position] = delta;
 			return;

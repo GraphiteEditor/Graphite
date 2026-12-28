@@ -48,7 +48,6 @@ pub struct CacheKey {
 	pub for_export: bool,
 	pub for_mask: bool,
 	pub aligned_strokes: bool,
-	pub stroke_below: bool,
 	pub animation_time_ms: i64,
 	pub real_time_ms: i64,
 	pub pointer: [u8; 16],
@@ -64,7 +63,6 @@ impl CacheKey {
 		for_export: bool,
 		for_mask: bool,
 		aligned_strokes: bool,
-		stroke_below: bool,
 		animation_time: f64,
 		real_time: f64,
 		pointer: Option<DVec2>,
@@ -88,7 +86,6 @@ impl CacheKey {
 			for_export,
 			for_mask,
 			aligned_strokes,
-			stroke_below,
 			animation_time_ms: (animation_time * 1000.).round() as i64,
 			real_time_ms: (real_time * 1000.).round() as i64,
 			pointer: pointer_bytes,
@@ -193,6 +190,7 @@ impl TileCacheImpl {
 					output: region.metadata.clone().map(|metadata| RenderOutput {
 						data: RenderOutputType::Texture(texture),
 						metadata,
+						without_background: None,
 					}),
 					size: region.size,
 					tiles: region.tiles.clone(),
@@ -422,7 +420,6 @@ fn render_output_cache(
 		render_params.for_export,
 		render_params.for_mask,
 		render_params.aligned_strokes,
-		render_params.stroke_below,
 		ctx.try_animation_time().unwrap_or(0.),
 		ctx.try_real_time().unwrap_or(0.),
 		ctx.try_pointer_position(),
@@ -463,6 +460,7 @@ fn render_output_cache(
 	let output = Item::new_from_element(RenderOutput {
 		data: RenderOutputType::Texture(output_texture),
 		metadata: combined_metadata,
+		without_background: None,
 	});
 	finish(output, partial, error)
 }
@@ -687,6 +685,7 @@ where
 			height: resolution.y,
 		},
 		metadata,
+		without_background: None,
 	};
 	match (partial, error) {
 		(true, _) => Poll::Partial(output),
@@ -792,6 +791,7 @@ mod tests {
 			output: Poll::Final(RenderOutput {
 				data: RenderOutputType::Texture(texture.clone()),
 				metadata: Default::default(),
+				without_background: None,
 			}),
 			size: tiles_bounds(&region.tiles).size().as_uvec2(),
 			tiles: region.tiles,

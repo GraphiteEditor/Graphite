@@ -18,7 +18,7 @@ use glam::{DAffine2, DMat2, DVec2};
 use graphic_types::Vector;
 use graphic_types::graphic::{bake_transform_into_attributes, is_paint_present};
 use graphic_types::raster_types::Image;
-use graphic_types::{Appearance, Cover, CoverPlacement, Coverage, Graphic, IntoGraphicList, paint_with_envelope_effects, stamp_coverage, stamped_transform};
+use graphic_types::{Appearance, Cover, CoverPlacement, Coverage, Graphic, IntoGraphicList, Protection, paint_with_envelope_effects, stamped_transform};
 use kurbo::simplify::{SimplifyOptions, simplify_bezpath};
 use kurbo::{Affine, BezPath, DEFAULT_ACCURACY, Line, ParamCurve, ParamCurveArclen, PathEl, PathSeg, Shape};
 use rand::{RngExt, SeedableRng};
@@ -78,92 +78,158 @@ fn next_working_segment_id(working: &WorkingVector) -> SegmentId {
 	working.segment_ids.iter().copied().max().map(|mut id| id.next_id()).unwrap_or(SegmentId::ZERO)
 }
 
-/// Implemented for `List` types that contain vector items reachable via mutable access.
-/// Used by the whole-collection Vary Fill Colors and Vary Stroke Colors nodes so they can apply to either `List<Graphic>` or `List<Vector>`.
-trait VectorListIterMut {
-	fn for_each_vector_list_mut(&mut self, f: impl FnMut(&mut List<Vector>));
-
-	fn vector_count(&self) -> usize;
+/// A vector or text item that the paint nodes give an appearance to, whether it's a lone item or a row of a list.
+enum PaintableContent<'a> {
+	Vector(&'a mut Item<Vector>),
+	VectorListItem(&'a mut List<Vector>, usize),
+	Text(&'a mut Item<String>),
+	TextListItem(&'a mut List<String>, usize),
 }
 
-impl VectorListIterMut for List<Graphic> {
-	fn for_each_vector_list_mut(&mut self, mut f: impl FnMut(&mut List<Vector>)) {
-		for graphic in self.iter_element_values_mut() {
-			match graphic {
-				// A lone vector is lifted into a one-item list for the duration of the call, so the shared per-list logic reaches it
-				Graphic::Vector(item) => {
-					let mut lifted = List::new_from_item(std::mem::take(&mut **item));
-					f(&mut lifted);
-					if let Some(updated) = lifted.into_iter().next() {
-						**item = updated;
-					}
-				}
-				graphic => {
-					if let Some(vector_list) = graphic.as_vector_list_mut() {
-						f(vector_list);
-					}
-				}
-			}
+struct PaintableItem<'a> {
+	content: PaintableContent<'a>,
+	/// The transform a coverage records when stamped on this item, carrying it into the space the paint node acts in.
+	stamped_transform: DAffine2,
+}
+
+impl<'a> PaintableItem<'a> {
+	/// Takes the item's own transform into account atop the `placement` of the groups holding it.
+	fn new(content: PaintableContent<'a>, placement: DAffine2) -> Self {
+		let transform: DAffine2 = match &content {
+			PaintableContent::Vector(item) => item.attribute_cloned_or_default(ATTR_TRANSFORM),
+			PaintableContent::VectorListItem(list, index) => list.attribute_cloned_or_default(ATTR_TRANSFORM, *index),
+			PaintableContent::Text(item) => item.attribute_cloned_or_default(ATTR_TRANSFORM),
+			PaintableContent::TextListItem(list, index) => list.attribute_cloned_or_default(ATTR_TRANSFORM, *index),
+		};
+
+		Self {
+			content,
+			stamped_transform: stamped_transform(placement * transform),
 		}
 	}
 
-	fn vector_count(&self) -> usize {
-		self.iter_element_values()
-			.map(|element| match element {
-				Graphic::Vector(_) => 1,
-				element => element.as_vector_list().map_or(0, List::len),
-			})
-			.sum()
+	/// The item's bounds in its own space, before its transform, or `None` without anything measurable.
+	fn content_bounds(&self) -> Option<[DVec2; 2]> {
+		match &self.content {
+			PaintableContent::Vector(item) => item.element().bounding_box(paths_from_item_attributes(item).unwrap_or_else(|| no_paths())),
+			PaintableContent::VectorListItem(list, index) => list.element(*index)?.bounding_box(paths_from_list_row_attributes(list, *index).unwrap_or_else(|| no_paths())),
+			PaintableContent::Text(item) => text_nodes::text_item_layout_bounds(item),
+			PaintableContent::TextListItem(list, index) => text_nodes::text_item_layout_bounds(&list.clone_item(*index)?),
+		}
+	}
+
+	fn appearance(&self) -> Option<&Appearance> {
+		match &self.content {
+			PaintableContent::Vector(item) => item.attribute(ATTR_APPEARANCE),
+			PaintableContent::VectorListItem(list, index) => list.attribute(ATTR_APPEARANCE, *index),
+			PaintableContent::Text(item) => item.attribute(ATTR_APPEARANCE),
+			PaintableContent::TextListItem(list, index) => list.attribute(ATTR_APPEARANCE, *index),
+		}
+	}
+
+	fn edit_appearance(&mut self, edit: impl FnOnce(&mut Appearance)) {
+		match &mut self.content {
+			PaintableContent::Vector(item) => edit(item.attribute_mut_or_insert_default(ATTR_APPEARANCE)),
+			PaintableContent::VectorListItem(list, index) => list.with_attribute_mut_or_default(ATTR_APPEARANCE, *index, edit),
+			PaintableContent::Text(item) => edit(item.attribute_mut_or_insert_default(ATTR_APPEARANCE)),
+			PaintableContent::TextListItem(list, index) => list.with_attribute_mut_or_default(ATTR_APPEARANCE, *index, edit),
+		}
 	}
 }
 
-impl VectorListIterMut for List<Vector> {
-	fn for_each_vector_list_mut(&mut self, mut f: impl FnMut(&mut List<Vector>)) {
-		f(self);
-	}
+/// Content that the paint nodes act on. Painting a group paints every vector and text item inside it, at any depth.
+trait VisitPaintableItems {
+	/// Calls `visit` on every vector and text item in order, where `placement` carries this content into the space the paint node acts in.
+	fn visit_paintable_items(&mut self, placement: DAffine2, visit: &mut impl FnMut(PaintableItem));
+}
 
-	fn vector_count(&self) -> usize {
+impl VisitPaintableItems for Item<Vector> {
+	fn visit_paintable_items(&mut self, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
+		visit(PaintableItem::new(PaintableContent::Vector(self), placement));
+	}
+}
+
+impl VisitPaintableItems for Item<String> {
+	fn visit_paintable_items(&mut self, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
+		visit(PaintableItem::new(PaintableContent::Text(self), placement));
+	}
+}
+
+impl VisitPaintableItems for Item<Graphic> {
+	fn visit_paintable_items(&mut self, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
+		let placement = placement * self.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
+		self.element_mut().visit_paintable_items(placement, visit);
+	}
+}
+
+impl<T> VisitPaintableItems for List<T>
+where
+	List<T>: PaintableList,
+{
+	fn visit_paintable_items(&mut self, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
+		for index in 0..self.item_count() {
+			self.visit_list_item(index, placement, visit);
+		}
+	}
+}
+
+impl VisitPaintableItems for Graphic {
+	fn visit_paintable_items(&mut self, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
+		match self {
+			Graphic::Vector(item) => item.visit_paintable_items(placement, visit),
+			Graphic::VectorList(list) => list.visit_paintable_items(placement, visit),
+			Graphic::Text(item) => item.visit_paintable_items(placement, visit),
+			Graphic::TextList(list) => list.visit_paintable_items(placement, visit),
+			Graphic::Graphic(item) => item.visit_paintable_items(placement, visit),
+			Graphic::GraphicList(list) => list.visit_paintable_items(placement, visit),
+			// Everything else has no outline for a fill or stroke to cover
+			_ => {}
+		}
+	}
+}
+
+/// A list with items the paint nodes can act on one at a time, where a whole group counts as one item.
+trait PaintableList {
+	fn item_count(&self) -> usize;
+
+	/// Calls `visit` on every vector and text item in the list's item at `index`, which is the item itself unless it's a group.
+	fn visit_list_item(&mut self, index: usize, placement: DAffine2, visit: &mut impl FnMut(PaintableItem));
+}
+
+impl PaintableList for List<Vector> {
+	fn item_count(&self) -> usize {
 		self.len()
 	}
-}
 
-/// Element-level analog of [`VectorListIterMut`] for the element-wise fill and stroke nodes, operating on a
-/// single `Item<Vector>` or `Item<Graphic>`.
-trait VectorItemMut {
-	fn for_each_vector_mut(&mut self, f: impl FnMut(&mut Vector, &List<Path>, DAffine2));
-}
-
-impl VectorItemMut for Item<Vector> {
-	fn for_each_vector_mut(&mut self, mut f: impl FnMut(&mut Vector, &List<Path>, DAffine2)) {
-		let paths = shared_paths_from_item_attributes(self);
-		let transform = self.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
-		f(self.element_mut(), &paths, transform);
+	fn visit_list_item(&mut self, index: usize, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
+		visit(PaintableItem::new(PaintableContent::VectorListItem(self, index), placement));
 	}
 }
 
-impl VectorItemMut for Item<Graphic> {
-	fn for_each_vector_mut(&mut self, mut f: impl FnMut(&mut Vector, &List<Path>, DAffine2)) {
-		match self.element_mut() {
-			Graphic::Vector(item) => {
-				let paths = shared_paths_from_item_attributes(item);
-				let transform = item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
-				f(item.element_mut(), &paths, transform);
-			}
-			element => {
-				let Some(vector_list) = element.as_vector_list_mut() else { return };
-				for index in 0..vector_list.len() {
-					let paths = paths_from_list_row_attributes(vector_list, index).cloned().unwrap_or_default();
-					let transform = vector_list.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, index);
-					let Some(vector) = vector_list.element_mut(index) else { continue };
-					f(vector, &paths, transform);
-				}
-			}
-		}
+impl PaintableList for List<String> {
+	fn item_count(&self) -> usize {
+		self.len()
+	}
+
+	fn visit_list_item(&mut self, index: usize, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
+		visit(PaintableItem::new(PaintableContent::TextListItem(self, index), placement));
 	}
 }
 
-/// Geometry counterpart to [`VectorItemMut`] for the element-wise modifier nodes, running a per-item transformation over
-/// every vector reachable from the content. Geometry is never inherited, so this recurses into nested groups.
+impl PaintableList for List<Graphic> {
+	fn item_count(&self) -> usize {
+		self.len()
+	}
+
+	fn visit_list_item(&mut self, index: usize, placement: DAffine2, visit: &mut impl FnMut(PaintableItem)) {
+		let placement = placement * self.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, index);
+		let Some(graphic) = self.element_mut(index) else { return };
+		graphic.visit_paintable_items(placement, visit);
+	}
+}
+
+/// Geometry counterpart to [`VisitPaintableItems`] for the element-wise modifier nodes, running a per-item transformation over
+/// every vector reachable from the content, at any depth of its groups.
 trait MapVectorItems: Sized {
 	fn map_vector_items(content: Item<Self>, mut f: impl FnMut(Item<Vector>) -> Item<Vector>) -> Item<Self> {
 		let Ok(content) = Self::try_map_vector_items(content, |item| Ok::<_, Infallible>(f(item)));
@@ -281,9 +347,9 @@ pub enum VaryColorsError {
 	EmptyGradient,
 }
 
-/// Uniquely recolors the fill of every vector element to individual colors sampled along a chosen gradient.
+/// Fills every item of the content with its own color, selected from along a chosen gradient. A group counts as one item, so every shape within it is filled with the same color.
 #[node_macro::node(
-	category("Vector: Style"),
+	category("Vector", "Appearance", 2, 1),
 	keywords("Assign Colors", "Randomize Colors"),
 	icon("NodeVaryFillColors"),
 	path(graphene_core::vector),
@@ -292,7 +358,7 @@ pub enum VaryColorsError {
 )]
 fn vary_fill_colors<T>(
 	_: impl Ctx,
-	/// The content with vector paths to apply the fill style to.
+	/// The content with items to fill individually.
 	#[implementations(List<Graphic>, List<Vector>)]
 	#[widget(ParsedWidgetOverride::Hidden)]
 	content: T,
@@ -302,26 +368,26 @@ fn vary_fill_colors<T>(
 	gradient: Item<Gradient>,
 	/// Whether to reverse the gradient.
 	reverse: Item<bool>,
-	/// Whether to randomize the color selection for each element from throughout the gradient.
+	/// Whether to randomize the color selection for each item from throughout the gradient.
 	randomize: Item<bool>,
 	/// Seed to determine unique variations on the randomized color selection.
 	#[widget(ParsedWidgetOverride::Custom = "vary_fill_colors_seed")]
 	#[hard(0..)]
 	seed: Item<i64>,
-	/// The number of elements to span across the gradient before repeating. A 0 value will span the entire gradient once.
+	/// The number of items to span across the gradient before repeating. A 0 value will span the entire gradient once.
 	#[widget(ParsedWidgetOverride::Custom = "vary_fill_colors_repeat_every")]
 	#[hard(0..)]
 	repeat_every: Item<i64>,
 ) -> Result<T, VaryColorsError>
 where
-	T: VectorListIterMut + Send,
+	T: PaintableList + Send,
 {
 	vary_cover_colors(content, Cover::Fill, gradient, reverse, randomize, seed, repeat_every)
 }
 
-/// Uniquely recolors the stroke of every vector element to individual colors sampled along a chosen gradient.
+/// Recolors the stroke of every item of the content with its own color, selected from along a chosen gradient. A group counts as one item, so every stroke within it is given the same color.
 #[node_macro::node(
-	category("Vector: Style"),
+	category("Vector", "Appearance", 2, 2),
 	keywords("Assign Colors", "Randomize Colors"),
 	icon("NodeVaryStrokeColors"),
 	path(graphene_core::vector),
@@ -329,7 +395,7 @@ where
 )]
 fn vary_stroke_colors<T>(
 	_: impl Ctx,
-	/// The content with vector paths to apply the stroke style to.
+	/// The content with items to recolor individually.
 	#[implementations(List<Graphic>, List<Vector>)]
 	#[widget(ParsedWidgetOverride::Hidden)]
 	content: T,
@@ -339,25 +405,25 @@ fn vary_stroke_colors<T>(
 	gradient: Item<Gradient>,
 	/// Whether to reverse the gradient.
 	reverse: Item<bool>,
-	/// Whether to randomize the color selection for each element from throughout the gradient.
+	/// Whether to randomize the color selection for each item from throughout the gradient.
 	randomize: Item<bool>,
 	/// Seed to determine unique variations on the randomized color selection.
 	#[widget(ParsedWidgetOverride::Custom = "vary_stroke_colors_seed")]
 	#[hard(0..)]
 	seed: Item<i64>,
-	/// The number of elements to span across the gradient before repeating. A 0 value will span the entire gradient once.
+	/// The number of items to span across the gradient before repeating. A 0 value will span the entire gradient once.
 	#[widget(ParsedWidgetOverride::Custom = "vary_stroke_colors_repeat_every")]
 	#[hard(0..)]
 	repeat_every: Item<i64>,
 ) -> Result<T, VaryColorsError>
 where
-	T: VectorListIterMut + Send,
+	T: PaintableList + Send,
 {
 	vary_cover_colors(content, Cover::Stroke, gradient, reverse, randomize, seed, repeat_every)
 }
 
-/// Paints the fill or stroke of each vector element with its own color from along the gradient, for the Vary Fill Colors and Vary Stroke Colors nodes.
-fn vary_cover_colors<T: VectorListIterMut>(
+/// Paints the fill or stroke of each item in the list, throughout those which are groups, with its own color from along the gradient, for the Vary Fill Colors and Vary Stroke Colors nodes.
+fn vary_cover_colors<T: PaintableList>(
 	content: T,
 	cover: Cover,
 	gradient: Item<Gradient>,
@@ -373,8 +439,6 @@ fn vary_cover_colors<T: VectorListIterMut>(
 	}
 	let gradient = raster_kernels::evaluate_gradient_effects(gradient);
 
-	let mut content = content;
-	let length = content.vector_count();
 	// The factor spans 0..=1, so the spread deliberately stays Pad (Repeat would wrap the final element onto the first stop's color)
 	let settings = GradientSettings {
 		spread: Default::default(),
@@ -384,50 +448,40 @@ fn vary_cover_colors<T: VectorListIterMut>(
 	let gradient = if reverse { element.reversed(settings.cyclic) } else { element };
 	let evaluator = gradient.evaluator(settings);
 
-	let mut factors = spread_factors(length, randomize, seed as u64, repeat_every as u64);
+	let mut content = content;
+	let factors = spread_factors(content.item_count(), randomize, seed as u64, repeat_every as u64);
 
-	content.for_each_vector_list_mut(|vector_list| {
-		for index in 0..vector_list.len() {
-			let factor = factors.next().unwrap_or_default();
+	for (index, factor) in factors.enumerate() {
+		let color_paint = Graphic::ColorList(List::new_from_element(evaluator.evaluate(factor)));
 
-			let color = evaluator.evaluate(factor);
-			let color_paint = Graphic::ColorList(List::new_from_element(color));
-
-			match cover {
-				Cover::Fill => {
-					let transform = stamped_transform(vector_list.attribute_cloned_or_default(ATTR_TRANSFORM, index));
-					vector_list.with_attribute_mut_or_default::<Appearance, _, _>(ATTR_APPEARANCE, index, |appearance| {
-						if !appearance.set_paint_of(Cover::Fill, color_paint.clone()) {
-							appearance.replace_or_insert(Coverage::new_fill(), color_paint.clone(), transform, CoverPlacement::Below);
-						}
-					})
-				}
-				// The stroke recolor is gated on an existing stroke coverage, since restyling never adds a stroke
-				Cover::Stroke => {
-					if vector_list
-						.attribute::<Appearance>(ATTR_APPEARANCE, index)
-						.is_some_and(|appearance| appearance.has_cover(Cover::Stroke))
-					{
-						vector_list.with_attribute_mut_or_default::<Appearance, _, _>(ATTR_APPEARANCE, index, |appearance| {
-							appearance.set_paint_of(Cover::Stroke, color_paint.clone());
-						});
-					}
-				}
+		content.visit_list_item(index, DAffine2::IDENTITY, &mut |mut item| {
+			// Restyling never adds a stroke, so an item without one is passed over
+			if cover == Cover::Stroke && !item.appearance().is_some_and(|appearance| appearance.has_cover(Cover::Stroke)) {
+				return;
 			}
-		}
-	});
+
+			let transform = item.stamped_transform;
+			item.edit_appearance(|appearance| {
+				if appearance.has_cover(cover) {
+					appearance.set_paint_of(cover, color_paint.clone());
+				} else {
+					appearance.replace_or_insert(Coverage::new_fill(), color_paint.clone(), transform, CoverPlacement::Below);
+				}
+			});
+		});
+	}
 
 	Ok(content)
 }
 
-/// Applies a fill style to the vector content, giving an appearance to the area within the interior of the geometry.
-#[node_macro::node(category("Vector: Style"), icon("NodeFill"), path(graphene_core::vector), inspector("fill_inspector"), version(2))]
+/// Applies a fill style to the vector or text content, giving an appearance to the area within the interior of the geometry. Every shape within a group is filled.
+#[node_macro::node(category("Vector", "Appearance", 1, 1), icon("NodeFill"), path(graphene_core::vector), inspector("fill_inspector"), version(2))]
 fn fill<V>(
 	_: impl Ctx,
-	/// The content with vector paths to apply the fill style to.
-	#[implementations(Vector, Graphic)]
+	/// The vector paths or text to apply the fill style to.
+	#[implementations(Vector, Graphic, String)]
 	content: Item<V>,
-	/// What to fill the interior with: a color, a gradient, or other graphical content wired in. A gradient that hasn't been placed yet is stretched to fit the shape's bounds.
+	/// What to fill the interior with: a color, a gradient, or other graphical content wired in. A gradient that hasn't been placed yet is stretched to fit each shape's bounds.
 	#[default(Color::BLACK)]
 	paint: Item<Graphic>,
 	_backup_color: Item<Color>,
@@ -438,7 +492,7 @@ fn fill<V>(
 	_transform: Item<DAffine2>,
 ) -> Item<V>
 where
-	Item<V>: VectorItemMut + Send,
+	Item<V>: VisitPaintableItems + Send,
 {
 	let (_start_curvature, _end_curvature) = (_start_curvature.into_element(), _end_curvature.into_element());
 	let (_has_transform, _transform) = (_has_transform.into_element(), *_transform.element());
@@ -462,68 +516,67 @@ where
 		_ => (false, false),
 	};
 
-	let stamped_transform = needs_transform.then(|| {
-		// Without an explicit placement, derive one covering the paint target's bounding box (the CSS `auto` behavior)
-		if _has_transform {
-			return _transform;
-		}
-
-		let mut bounds: Option<[DVec2; 2]> = None;
-		content.for_each_vector_mut(|vector, vector_paths, _| {
-			if let Some([min, max]) = vector.bounding_box(vector_paths) {
-				bounds = Some(match bounds {
-					Some([bmin, bmax]) => [bmin.min(min), bmax.max(max)],
-					None => [min, max],
-				});
-			}
-		});
-
-		// Nudge a degenerate axis so the gradient transform stays invertible, matching the editor's `nonzero_bounding_box`
-		let [min, mut max] = bounds.unwrap_or([DVec2::ZERO, DVec2::ONE]);
-		if max.x - min.x < 1e-10 {
-			max.x = min.x + 1.;
-		}
-		if max.y - min.y < 1e-10 {
-			max.y = min.y + 1.;
-		}
-		initial_gradient_transform_for_bounding_box([min, max])
-	});
-
-	match &mut paint {
-		Graphic::Gradient(item) => {
-			if needs_curvatures {
+	if needs_curvatures {
+		match &mut paint {
+			Graphic::Gradient(item) => {
 				item.set_attribute(ATTR_GRADIENT_START_CURVATURE, _start_curvature);
 				item.set_attribute(ATTR_GRADIENT_END_CURVATURE, _end_curvature);
 			}
-			if let Some(transform) = stamped_transform {
-				item.set_attribute(ATTR_TRANSFORM, transform);
-			}
-		}
-		Graphic::GradientList(list) => {
-			if needs_curvatures {
+			Graphic::GradientList(list) => {
 				for (key, curvature) in [(ATTR_GRADIENT_START_CURVATURE, _start_curvature), (ATTR_GRADIENT_END_CURVATURE, _end_curvature)] {
 					for value in list.iter_attribute_values_mut_or_default::<f64>(key) {
 						*value = curvature;
 					}
 				}
 			}
-			if let Some(transform) = stamped_transform {
-				for value in list.iter_attribute_values_mut_or_default::<DAffine2>(ATTR_TRANSFORM) {
-					*value = transform;
-				}
-			}
+			_ => {}
 		}
-		_ => {}
 	}
 
-	// Appending follows the painter's algorithm: the most downstream paint node in the chain paints on top
-	stamp_coverage(&mut content, Coverage::new_fill(), paint, CoverPlacement::Above);
+	content.visit_paintable_items(DAffine2::IDENTITY, &mut |mut item| {
+		let mut paint = paint.clone();
+
+		if needs_transform {
+			// Without an explicit placement, derive one covering the item's bounding box (the CSS `auto` behavior)
+			let gradient_transform = if _has_transform { _transform } else { gradient_transform_covering(item.content_bounds()) };
+
+			match &mut paint {
+				Graphic::Gradient(gradient) => gradient.set_attribute(ATTR_TRANSFORM, gradient_transform),
+				Graphic::GradientList(gradients) => {
+					for value in gradients.iter_attribute_values_mut_or_default::<DAffine2>(ATTR_TRANSFORM) {
+						*value = gradient_transform;
+					}
+				}
+				_ => {}
+			}
+		}
+
+		// Appending follows the painter's algorithm: the most downstream paint node in the chain paints on top
+		let transform = item.stamped_transform;
+		item.edit_appearance(|appearance| appearance.replace_or_insert(Coverage::new_fill(), paint, transform, CoverPlacement::Above));
+	});
+
 	content
 }
 
-/// Applies a stroke style to the vector content, giving an appearance to the area within the outline of the geometry.
+/// Places a gradient across the bounds of the content it paints, or across the unit square if there's nothing to measure.
+fn gradient_transform_covering(bounds: Option<[DVec2; 2]>) -> DAffine2 {
+	let [min, mut max] = bounds.unwrap_or([DVec2::ZERO, DVec2::ONE]);
+
+	// Nudge a degenerate axis so the gradient transform stays invertible, matching the editor's `nonzero_bounding_box`
+	if max.x - min.x < 1e-10 {
+		max.x = min.x + 1.;
+	}
+	if max.y - min.y < 1e-10 {
+		max.y = min.y + 1.;
+	}
+
+	initial_gradient_transform_for_bounding_box([min, max])
+}
+
+/// Applies a stroke style to the vector or text content, giving an appearance to the area within the outline of the geometry. Every shape within a group is stroked.
 #[node_macro::node(
-	category("Vector: Style"),
+	category("Vector", "Appearance", 1, 2),
 	keywords("Border", "Outline", "Edge"),
 	icon("NodeStroke"),
 	path(graphene_core::vector),
@@ -531,8 +584,8 @@ where
 )]
 fn stroke<V>(
 	_: impl Ctx,
-	/// The content with vector paths to apply the stroke style to.
-	#[implementations(Vector, Graphic)]
+	/// The vector paths or text to apply the stroke style to.
+	#[implementations(Vector, Graphic, String)]
 	content: Item<V>,
 	/// The stroke paint.
 	#[default(Color::BLACK)]
@@ -559,7 +612,7 @@ fn stroke<V>(
 	dash_offset: Item<f64>,
 ) -> Item<V>
 where
-	Item<V>: VectorItemMut + Send,
+	Item<V>: VisitPaintableItems + Send,
 {
 	let mut content = content;
 	let (weight, align, cap, join, miter_limit, dash_offset) = (
@@ -586,12 +639,68 @@ where
 	// The wire envelope is dropped for the same reason as in `fill` above
 	let paint = paint_with_envelope_effects(paint);
 
-	stamp_coverage(&mut content, Coverage::new_stroke(&stroke), paint, CoverPlacement::Above);
+	let coverage = Coverage::new_stroke(&stroke);
+	content.visit_paintable_items(DAffine2::IDENTITY, &mut |mut item| {
+		let transform = item.stamped_transform;
+		item.edit_appearance(|appearance| appearance.replace_or_insert(coverage.clone(), paint.clone(), transform, CoverPlacement::Above));
+	});
+
+	content
+}
+
+/// Keeps the content's fill and stroke as they are when nodes that come after this one would change them, such as **Fill**, **Stroke**, and **Vary Fill Colors**. Every shape within a group is protected.
+///
+/// Place another of these nodes later on to unprotect the content again.
+#[node_macro::node(
+	category("Vector", "Appearance", 2, 3),
+	icon("NodeProtectAppearance"),
+	keywords("Unprotect Appearance", "Lock Appearance", "Unlock Appearance", "Lock Fill", "Lock Stroke", "Override"),
+	path(graphene_core::vector)
+)]
+fn protect_appearance<V>(
+	_: impl Ctx,
+	/// The vector paths or text to protect.
+	#[implementations(Vector, Graphic, String)]
+	content: Item<V>,
+	/// Whether the *Fill* property is enabled, protecting or unprotecting the fill.
+	#[widget(ParsedWidgetOverride::Hidden)]
+	#[default(true)]
+	has_fill: Item<bool>,
+	/// Whether later nodes are kept from changing the fill. A shape without a fill is kept from gaining one.
+	#[widget(ParsedWidgetOverride::Custom = "optional_protection")]
+	fill: Item<Protection>,
+	/// Whether the *Stroke* property is enabled, protecting or unprotecting the stroke.
+	#[widget(ParsedWidgetOverride::Hidden)]
+	has_stroke: Item<bool>,
+	/// Whether later nodes are kept from changing the stroke. A shape without a stroke is kept from gaining one.
+	#[widget(ParsedWidgetOverride::Custom = "optional_protection")]
+	stroke: Item<Protection>,
+) -> Item<V>
+where
+	Item<V>: VisitPaintableItems + Send,
+{
+	let (has_fill, fill, has_stroke, stroke) = (has_fill.into_element(), fill.into_element(), has_stroke.into_element(), stroke.into_element());
+
+	let mut content = content;
+	content.visit_paintable_items(DAffine2::IDENTITY, &mut |mut item| {
+		let transform = item.stamped_transform;
+		for (cover, protection) in [(Cover::Fill, has_fill.then_some(fill)), (Cover::Stroke, has_stroke.then_some(stroke))] {
+			if let Some(protection) = protection {
+				item.edit_appearance(|appearance| appearance.set_protection(cover, protection, transform));
+			}
+		}
+	});
+
 	content
 }
 
 /// Builds a stroke dash pattern from a list of lengths that alternate between dash and gap, starting with a dash.
-#[node_macro::node(category("Vector: Style"), keywords("Model Linetype", "Dashed Line", "Dotted Line"), icon("NodeDashPattern"), path(graphene_core::vector))]
+#[node_macro::node(
+	category("Numeric", "Constructor", 1, 3),
+	keywords("Model Linetype", "Dashed Line", "Dotted Line"),
+	icon("NodeDashPattern"),
+	path(graphene_core::vector)
+)]
 fn dash_pattern(
 	_: impl Ctx,
 	/// The dash and gap lengths, alternating and starting with a dash.
@@ -602,7 +711,7 @@ fn dash_pattern(
 }
 
 /// Rounds off the sharp corners of vector paths with curves, cutting back along both edges of each corner. Smooth joins and the ends of open paths are left as they are.
-#[node_macro::node(category("Vector: Path"), keywords("Corner Radius", "Fillet"), icon("NodeRoundCorners"), path(core_types::vector))]
+#[node_macro::node(category("Vector", "Path", 5, 2), keywords("Corner Radius", "Fillet"), icon("NodeRoundCorners"), path(core_types::vector))]
 fn round_corners<V: MapVectorItems + Send>(
 	_: impl Ctx,
 	/// The vector paths whose corners are rounded.
@@ -776,7 +885,12 @@ fn round_subpath_corners(subpath: &BezPath, radius: f64, roundness: f64, edge_le
 }
 
 /// Joins points lying within a distance of each other into one, connecting the paths they belong to.
-#[node_macro::node(category("Vector: Path"), keywords("Join Curves", "Merge by Distance", "Merge Points", "Fuse"), icon("NodeWeld"), path(core_types::vector))]
+#[node_macro::node(
+	category("Vector", "Path", 7, 1),
+	keywords("Join Curves", "Merge by Distance", "Merge Points", "Fuse"),
+	icon("NodeWeld"),
+	path(core_types::vector)
+)]
 fn weld<V: MapVectorItems + Send + Sync + 'static>(
 	_: impl Ctx,
 	/// The vector with points to join.
@@ -813,7 +927,7 @@ fn weld<V: MapVectorItems + Send + Sync + 'static>(
 
 /// Separates path flows or segments where they meet, giving each its own copies of the points they share.
 #[node_macro::node(
-	category("Vector: Path"),
+	category("Vector", "Path", 7, 2),
 	keywords("Explode", "Split Edges", "Cut Segments", "Split Points", "Split Segments", "Separate Points", "Separate Segments"),
 	icon("NodeUnweld"),
 	path(core_types::vector)
@@ -838,7 +952,7 @@ fn unweld<V: MapVectorItems + Send + Sync + 'static>(
 
 /// Wraps the points and paths of the vector content in a closed path in the shape of a rubber band stretched around everything. A curvature above zero may be given to obtain the concave hull, letting the (closed, open, or mesh-like) path or paths press into indents of the content where a ball with that curvature would be able to reach.
 #[node_macro::node(
-	category("Vector: Point"),
+	category("Vector", "Point", 3, 4),
 	keywords("Shrinkwrap", "Concave Hull", "Rubber Band"),
 	icon("NodeConvexHull"),
 	path(core_types::vector),
@@ -1135,7 +1249,12 @@ pub mod extrude_algorithms {
 }
 
 /// Sweeps vector paths along a direction, adding an offset copy joined to the original by straight edges, like a shape extruded into 3D. Curves are first split where they run parallel to the direction, so the joining edges meet the silhouette exactly.
-#[node_macro::node(category("Vector: Deform"), keywords("Extrude Linear", "Extrude Mesh", "Poly Extrude"), icon("NodeExtrude"), path(core_types::vector))]
+#[node_macro::node(
+	category("Vector", "Deform", 2, 1),
+	keywords("Extrude Linear", "Extrude Mesh", "Poly Extrude"),
+	icon("NodeExtrude"),
+	path(core_types::vector)
+)]
 fn extrude<V: MapVectorItems + Send>(
 	_: impl Ctx,
 	/// The vector paths to extrude.
@@ -1163,7 +1282,7 @@ pub enum BoxWarpError {
 
 /// Distorts vector content so its bounding box stretches onto any four-cornered shape, for perspective-like and free distortions. Only the anchors and handles move, so long straight segments stay straight instead of bending with the warp.
 #[node_macro::node(
-	category("Vector: Deform"),
+	category("Vector", "Deform", 3, 1),
 	keywords("Box Morph", "Rectangle Mapping", "Corner Pin", "Free Distort", "Envelope Distort", "Perspective"),
 	icon("NodeBoxWarp"),
 	path(core_types::vector),
@@ -1247,7 +1366,7 @@ fn bilinear_interpolate(t: DVec2, quad: &[DVec2; 4]) -> DVec2 {
 
 /// Arranges items side by side into rows or columns starting at the origin, beginning a new strip whenever one reaches its maximum length, like packing a sprite sheet. Items are placed tallest first (widest first for columns), each into the strip with the least room left that still fits it.
 #[node_macro::node(
-	category("Transform"),
+	category("Transform", 3, 3),
 	keywords("Contact Sheet", "Sprite Sheet", "Bin Packing", "Pack Rows", "Arrange in Rows"),
 	icon("NodePackStrips"),
 	path(graphene_core::vector),
@@ -1379,7 +1498,7 @@ where
 
 /// Makes anchor points smooth by giving them handles that curve the path through each one.
 #[node_macro::node(
-	category("Vector: Path"),
+	category("Vector", "Path", 4, 2),
 	keywords("Auto-Tangents", "Generate Handles", "Spread Handles", "Retract Handles", "Handle Lengths"),
 	icon("NodeSmoothAnchors"),
 	path(core_types::vector)
@@ -1565,7 +1684,7 @@ fn push_contour(vector: &mut Vector, paths: &mut List<Path>, anchors: &[u32], ma
 }
 
 /// Replaces each vector shape with a rectangle matching the extent of its geometry, keeping its style and transform. The box is measured in the shape's own space, so a rotated shape gets a box rotated along with it, and strokes aren't included.
-#[node_macro::node(category("Vector: Geometry"), keywords("Bounding Rectangle"), icon("NodeBoundingBox"), path(core_types::vector), footprint_invariant)]
+#[node_macro::node(category("Vector", "Shape", 4, 1), keywords("Bounding Rectangle"), icon("NodeBoundingBox"), path(core_types::vector), footprint_invariant)]
 fn bounding_box<V: MapVectorItems + Send>(
 	_: impl Ctx,
 	/// The vector content to box. Each shape, including each one inside a group, gets its own box.
@@ -1589,7 +1708,7 @@ fn bounding_box<V: MapVectorItems + Send>(
 
 /// Measures the width and height of the vector content's bounding box, as a `Vec2`. The box is axis-aligned around the shape as placed by its transform, without strokes, so rotating the shape changes its dimensions.
 #[node_macro::node(
-	category("Vector: Measure"),
+	category("Vector", "Measure", 1, 4),
 	keywords("Width", "Height", "Size", "Bounds"),
 	icon("NodeDimensions"),
 	path(core_types::vector),
@@ -1612,7 +1731,7 @@ fn dimensions(
 
 /// Type-asserts a value to be vector data.
 #[node_macro::node(
-	category("Data: Type Assertion"),
+	category("Value", "Type Assertion", 2, 2),
 	keywords("Vec2 to Point", "Coordinate to Point", "Cast to Vector", "Convert to Vector", "To Vector"),
 	icon("NodeAsVector"),
 	path(core_types::vector)
@@ -1627,7 +1746,7 @@ fn as_vector(
 
 /// Creates vector points at the given positions, as a point cloud with nothing connecting them. **Points to Polyline** can join them into a path.
 #[node_macro::node(
-	category("Vector: Point"),
+	category("Vector", "Point", 1, 1),
 	keywords("Point Cloud"),
 	icon("NodePointsToVector"),
 	name("Points to Vector"),
@@ -1652,7 +1771,7 @@ fn points_to_vector(
 ///
 /// Each point keeps its attributes, so **Read Attribute** can read them alongside the positions.
 #[node_macro::node(
-	category("Vector: Point"),
+	category("Vector", "Point", 1, 2),
 	keywords("Anchor Points", "Anchors to Points", "Vertices"),
 	icon("NodeVectorToPoints"),
 	name("Vector to Points"),
@@ -1673,7 +1792,7 @@ fn vector_to_points(
 /// Lists the positions of the open ends in the vector content, where a path stops without meeting another, like the tips of a tree's branches.
 ///
 /// Each point keeps its attributes, so **Read Attribute** can read them alongside the positions.
-#[node_macro::node(category("Vector: Point"), keywords("Endpoints"), icon("NodeOpenEnds"), path(core_types::vector))]
+#[node_macro::node(category("Vector", "Point", 1, 3), keywords("Endpoints"), icon("NodeOpenEnds"), path(core_types::vector))]
 fn open_ends(
 	_: impl Ctx,
 	/// The vector content with paths to find the open ends of.
@@ -1699,7 +1818,7 @@ fn placed_point(vector: &Vector, index: usize, transform: DAffine2) -> Option<It
 
 /// Creates a polyline from a series of vector points, replacing any existing segments that may already exist.
 #[node_macro::node(
-	category("Vector: Path"),
+	category("Vector", "Path", 3, 1),
 	keywords("Points to Curves", "Connect Points"),
 	icon("NodePointsToPolyline"),
 	name("Points to Polyline"),
@@ -1744,7 +1863,7 @@ fn points_to_polyline<V: MapVectorItems + Send>(
 }
 
 /// Evens out the distances between points by applying Lloyd's relaxation, moving every interior point toward the center of its Voronoi cell.
-#[node_macro::node(category("Vector: Point"), keywords("Lloyd Relaxation", "Even Out Points"), icon("NodeRelaxPoints"), path(core_types::vector))]
+#[node_macro::node(category("Vector", "Point", 2, 3), keywords("Lloyd Relaxation", "Even Out Points"), icon("NodeRelaxPoints"), path(core_types::vector))]
 fn relax_points<V: MapVectorItems + Send>(
 	_: impl Ctx,
 	/// A vector path or point cloud to relax.
@@ -1779,7 +1898,7 @@ fn relax_points<V: MapVectorItems + Send>(
 /// Builds a Voronoi diagram from the anchor points. Each point claims the region of space closest to it, and those regions tessellate the plane. Cells around the outside are clipped to the convex hull of the points so the diagram stays finite.
 ///
 /// When Connect Cells is off, every cell becomes its own closed, fillable subpath. When on, the cells share their common points and segments, forming a single connected mesh.
-#[node_macro::node(category("Vector: Point"), keywords("Cellular"), icon("NodeVoronoiCells"), path(core_types::vector), footprint_invariant)]
+#[node_macro::node(category("Vector", "Point", 3, 3), keywords("Cellular"), icon("NodeVoronoiCells"), path(core_types::vector), footprint_invariant)]
 fn voronoi_cells<V: MapVectorItems + Send>(
 	_: impl Ctx,
 	/// The vector content whose anchor points become the cells' centers.
@@ -1810,7 +1929,7 @@ fn voronoi_cells<V: MapVectorItems + Send>(
 ///
 /// When Connect Cells is off, every triangle becomes its own closed, fillable subpath. When on, the triangles share their common points and segments, forming a single connected mesh.
 #[node_macro::node(
-	category("Vector: Point"),
+	category("Vector", "Point", 3, 2),
 	keywords("Delaunay Mesh", "Delaunay Triangulation", "Triangle Mesh"),
 	icon("NodeTriangulate"),
 	path(core_types::vector),
@@ -1936,7 +2055,7 @@ fn mesh_weld_tolerance(polygons: &[Vec<DVec2>]) -> f64 {
 
 /// Grows or shrinks vector shapes by moving their outlines a set distance outward or inward. Open paths aren't outlined but shifted to one side, so use **Solidify Stroke** for an outline around a path.
 #[node_macro::node(
-	category("Vector: Path"),
+	category("Vector", "Path", 6, 1),
 	keywords("Offset Curve", "Inset", "Outset", "Contour", "Grow Path", "Shrink Path", "Inflate"),
 	icon("NodeOffsetPath"),
 	path(core_types::vector),
@@ -2146,8 +2265,14 @@ fn solidify_stroke_list(content: List<Vector>) -> List<Vector> {
 			// The outlined stroke geometry becomes a fill painted with the original stroke's paint
 			let mut stroke_attributes = attributes;
 			if stroke_attributes.remove::<Appearance>(ATTR_APPEARANCE).is_some() {
-				let stroke_paint = appearance.first_index_of(Cover::Stroke).and_then(|index| appearance.paint_at(index).cloned()).unwrap_or_default();
-				stroke_attributes.insert(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), stroke_paint));
+				let stroke_index = appearance.first_index_of(Cover::Stroke);
+				let stroke_paint = stroke_index.and_then(|index| appearance.paint_at(index).cloned()).unwrap_or_default();
+
+				let mut solidified_appearance = Appearance::new_single(Coverage::new_fill(), stroke_paint);
+				if stroke_index.is_some_and(|index| appearance.protected_at(index)) {
+					solidified_appearance.set_protection(Cover::Fill, Protection::Protect, DAffine2::IDENTITY);
+				}
+				stroke_attributes.insert(ATTR_APPEARANCE, solidified_appearance);
 			}
 			stroke_attributes.set_paths(solidified_stroke_paths);
 
@@ -2164,7 +2289,7 @@ fn solidify_stroke_list(content: List<Vector>) -> List<Vector> {
 
 /// Turns each shape's stroke (its first, if it has several) into filled geometry matching its width, caps, joins, and dashes. A shape with a fill too becomes two items, layered as they were. Known issue: outlines are always centered on the path, ignoring stroke alignment.
 #[node_macro::node(
-	category("Vector: Path"),
+	category("Vector", "Path", 1, 1),
 	keywords("Outline Stroke", "Expand Stroke", "Stroke to Fill", "Stroke Border"),
 	icon("NodeSolidifyStroke"),
 	path(core_types::vector)
@@ -2182,7 +2307,7 @@ fn solidify_stroke<V: SolidifyStroke + Send>(
 
 /// Splits the vector into separate items, one per path.
 #[node_macro::node(
-	category("Vector: Path"),
+	category("Vector", "Path", 2, 3),
 	keywords("Separate Subpaths", "Break Apart", "Explode", "Un-Compound Path"),
 	icon("NodeSeparatePaths"),
 	path(core_types::vector)
@@ -2221,7 +2346,7 @@ fn separate_paths<V: ExpandVectorItems + Send>(
 /// Determines if the subpath at the given index is closed, meaning its ends are connected together forming a loop.
 #[node_macro::node(
 	name("Path is Closed"),
-	category("Vector: Measure"),
+	category("Vector", "Measure", 1, 6),
 	keywords("Is Spline Cyclic", "Has Endpoints", "Path is Open"),
 	icon("NodePathIsClosed"),
 	path(core_types::vector)
@@ -2242,7 +2367,7 @@ fn path_is_closed(
 }
 
 /// Moves each anchor point of the vector content to a new position computed by the *Mapped* steps. Inside them, **Read Position** reads the anchor's current position in the shape's own space and **Read Index** its number. Handles keep their positions, so curves may change shape.
-#[node_macro::node(category("Vector: Point"), keywords("Map Positions"), icon("NodeMapPoints"), path(graphene_core::vector))]
+#[node_macro::node(category("Vector", "Point", 1, 4), keywords("Map Positions"), icon("NodeMapPoints"), path(graphene_core::vector))]
 fn map_points<V: MapVectorItems + Send>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
 	/// The vector content whose anchor points are moved. Each shape is handled on its own, with its anchors numbered from 0.
@@ -2271,7 +2396,7 @@ fn map_points<V: MapVectorItems + Send>(
 
 /// Combines every vector path across the input into a single compound path.
 #[node_macro::node(
-	category("Vector: Path"),
+	category("Vector", "Path", 2, 2),
 	keywords("Join Geometry", "Compound Path", "Flatten Vector", "Merge Paths", "Join Paths"),
 	icon("NodeCombinePaths"),
 	path(graphene_core::vector)
@@ -2328,7 +2453,7 @@ pub fn combine_paths(
 
 /// Convert vector geometry into a polyline composed of evenly spaced points.
 #[node_macro::node(
-	category("Vector: Path"),
+	category("Vector", "Path", 3, 3),
 	keywords("Divide Length", "Sample Points", "Sample Curve"),
 	icon("NodeSamplePolyline"),
 	path(core_types::vector),
@@ -2440,7 +2565,7 @@ fn tolerance_floor(bezpath: &BezPath) -> f64 {
 }
 
 /// Simplifies vector paths by reducing the number of curve segments while preserving the overall shape within the given tolerance.
-#[node_macro::node(category("Vector: Path"), keywords("Fit Curve", "Rebuild Curve"), icon("NodeSimplify"), path(core_types::vector))]
+#[node_macro::node(category("Vector", "Path", 6, 2), keywords("Fit Curve", "Rebuild Curve"), icon("NodeSimplify"), path(core_types::vector))]
 fn simplify<V: MapVectorItems + Send>(
 	_: impl Ctx,
 	/// The vector paths to simplify.
@@ -2495,7 +2620,7 @@ fn simplify<V: MapVectorItems + Send>(
 }
 
 /// Decimates vector paths into polylines by sampling any curves into line segments, then removing points that don't significantly contribute to the shape using the Ramer-Douglas-Peucker algorithm.
-#[node_macro::node(category("Vector: Path"), keywords("Ramer-Douglas-Peucker", "Reduce Polyline"), icon("NodeDecimate"), path(core_types::vector))]
+#[node_macro::node(category("Vector", "Path", 6, 3), keywords("Ramer-Douglas-Peucker", "Reduce Polyline"), icon("NodeDecimate"), path(core_types::vector))]
 fn decimate<V: MapVectorItems + Send>(
 	_: impl Ctx,
 	/// The vector paths to decimate.
@@ -2644,7 +2769,7 @@ pub enum ProgressionError {
 /// Cuts a path at a given progression from 0 to 1 along the path, creating two new subpaths from the original one (if the path is initially open) or one open subpath (if the path is initially closed).
 ///
 /// If multiple subpaths make up the path, the whole number part of the progression value selects the subpath and the decimal part determines the position along it.
-#[node_macro::node(category("Vector: Path"), keywords("Shatter", "Carve", "Split Path"), icon("NodeCutPath"), path(graphene_core::vector))]
+#[node_macro::node(category("Vector", "Path", 7, 3), keywords("Shatter", "Carve", "Split Path"), icon("NodeCutPath"), path(graphene_core::vector))]
 fn cut_path<V: MapVectorItems + Send>(
 	_: impl Ctx,
 	/// The path to insert a cut into.
@@ -2723,7 +2848,7 @@ pub enum EvaluatePathError {
 ///
 /// If multiple subpaths make up the path, the whole number part of the progression value selects the subpath and the decimal part determines the position along it.
 #[node_macro::node(
-	category("Vector: Measure"),
+	category("Vector", "Measure", 2, 1),
 	keywords(
 		"Point on Curve",
 		"Sample Curve",
@@ -2797,7 +2922,7 @@ fn evaluate_path(
 
 /// Fills the area of each vector shape with randomly scattered points no closer together than the separation, replacing the shape with the point cloud. The points are pinned to the shape's space by the seed, so reshaping part of the outline only moves the points near that part.
 #[node_macro::node(
-	category("Vector: Point"),
+	category("Vector", "Point", 3, 1),
 	keywords("Populate Geometry", "Poisson-Disk Points", "Random Points", "Populate Points", "Distribute Points", "Fill with Points", "Cover with Points"),
 	icon("NodeScatterPoints"),
 	path(core_types::vector),
@@ -2851,7 +2976,7 @@ fn scatter_points<V: MapVectorItems + Send>(
 /// Turns each path into a smooth curve passing through all of its anchor points, replacing any existing handles so the curvature flows continuously from one segment to the next. Closed paths loop smoothly through their start.
 #[node_macro::node(
 	name("Spline"),
-	category("Vector: Path"),
+	category("Vector", "Path", 4, 1),
 	keywords("Interpolate Points", "Smooth Path", "Curve Through Points"),
 	icon("NodeSpline"),
 	path(core_types::vector)
@@ -2998,7 +3123,12 @@ fn apply_point_deltas(vector: &mut Vector, paths: &List<Path>, anchors: &[usize]
 }
 
 /// Perturbs the positions of anchor points in vector geometry by random amounts and directions.
-#[node_macro::node(category("Vector: Point"), keywords("Roughen", "Randomize Points", "Wiggle", "Perturb"), icon("NodeJitterPoints"), path(core_types::vector))]
+#[node_macro::node(
+	category("Vector", "Point", 2, 2),
+	keywords("Roughen", "Randomize Points", "Wiggle", "Perturb"),
+	icon("NodeJitterPoints"),
+	path(core_types::vector)
+)]
 fn jitter_points<V: MapVectorItems + Send>(
 	_: impl Ctx,
 	/// The vector geometry with points to be jittered.
@@ -3051,7 +3181,7 @@ fn jitter_points<V: MapVectorItems + Send>(
 /// Displaces anchor points along their normal direction (perpendicular to the path) by a set distance.
 /// Points with 0 or 3+ segment connections have no well-defined normal and are left in place.
 #[node_macro::node(
-	category("Vector: Point"),
+	category("Vector", "Point", 2, 1),
 	keywords("Displace Geometry", "Peak", "Displace Along Normal"),
 	icon("NodeOffsetPoints"),
 	path(core_types::vector)
@@ -3097,7 +3227,7 @@ fn offset_points<V: MapVectorItems + Send>(
 ///
 /// *Progression* morphs through all objects. Interpolation is linear unless *Path* geometry is provided to control the trajectory between key objects. The **Origins to Polyline** node may be used to create a path with anchor points corresponding to each object. Other nodes can modify its path segments.
 #[node_macro::node(
-	category("Vector: Deform"),
+	category("Vector", "Deform", 1, 1),
 	keywords("Tween Curve", "Sequence Blend", "Tween", "Interpolate"),
 	icon("NodeMorph"),
 	path(core_types::vector),
@@ -3347,6 +3477,11 @@ fn morph(
 				.unwrap_or_default();
 
 			result.replace_or_insert(coverage, paint, transform, CoverPlacement::Above);
+
+			let is_protected = |side: &Appearance| side.first_index_of(cover).map(|index| side.protected_at(index));
+			if is_protected(leading).or_else(|| is_protected(trailing)).unwrap_or_default() {
+				result.set_protection(cover, Protection::Protect, transform);
+			}
 		}
 
 		Some(result)
@@ -4078,8 +4213,8 @@ fn bevel_algorithm(vector: &mut Vector, paths: &mut List<Path>, transform: DAffi
 }
 
 /// Cuts off the corners of vector paths with straight edges, replacing each anchor where two segments meet with a pair of anchors joined by a flat chamfer.
-#[node_macro::node(category("Vector: Path"), keywords("Chamfer", "Cut Corners", "Bevel Corners"), icon("NodeBevel"), path(core_types::vector))]
-fn bevel<V: MapVectorItems + Send + Sync + 'static>(
+#[node_macro::node(category("Vector", "Path", 5, 1), keywords("Chamfer", "Cut Corners"), icon("NodeBevelCorners"), path(core_types::vector), version(2))]
+fn bevel_corners<V: MapVectorItems + Send + Sync + 'static>(
 	_: impl Ctx,
 	/// The vector paths whose corners are cut flat.
 	#[implementations(Graphic, Vector)]
@@ -4102,7 +4237,7 @@ fn bevel<V: MapVectorItems + Send + Sync + 'static>(
 }
 
 /// Closes every open path with a straight segment from its end back to its start, or by joining the two where they already meet.
-#[node_macro::node(category("Vector: Path"), keywords("Close Ends"), icon("NodeClosePaths"), path(core_types::vector))]
+#[node_macro::node(category("Vector", "Path", 7, 4), keywords("Close Ends"), icon("NodeClosePaths"), path(core_types::vector))]
 fn close_paths<V: MapVectorItems + Send + Sync + 'static>(
 	_: impl Ctx,
 	/// The vector with paths to close.
@@ -4117,7 +4252,7 @@ fn close_paths<V: MapVectorItems + Send + Sync + 'static>(
 
 /// Reverses the direction every path runs in.
 #[node_macro::node(
-	category("Vector: Path"),
+	category("Vector", "Path", 7, 5),
 	keywords("Flip Paths", "Reverse Curves", "Flip Curves", "Reverse Winding", "Reverse Flow"),
 	icon("NodeReversePaths"),
 	path(core_types::vector)
@@ -4136,7 +4271,7 @@ fn reverse_paths<V: MapVectorItems + Send + Sync + 'static>(
 
 /// Checks whether a position lies inside the filled area of the vector shape, using the nonzero fill rule and treating open paths as closed.
 #[node_macro::node(
-	category("Vector: Measure"),
+	category("Vector", "Measure", 2, 2),
 	keywords("Point in Curves", "Winding Number", "Point in Polygon", "Hit Test", "Point Within", "Position Within", "Shape Contains", "Path Contains"),
 	icon("NodePointInside"),
 	path(core_types::vector)
@@ -4160,7 +4295,7 @@ fn point_inside(
 // TODO: (Currently automatic type conversion only works for concrete types, via the Graphene preprocessor and not the full Graphene type system.)
 /// Counts the items in a list of any type. A group or a vector item counts once however much it holds, so use **Count Points** to count a shape's anchors instead.
 #[node_macro::node(
-	category("Data: List"),
+	category("List", 3, 1),
 	keywords("Count Elements", "List Length", "Length"),
 	icon("NodeCount"),
 	path(graphene_core::vector),
@@ -4175,7 +4310,7 @@ fn count(
 }
 
 /// Counts the anchor points in the vector content, leaving out the handles that shape its curves. A point shared by several paths counts once, and loose points not on any path count too.
-#[node_macro::node(category("Vector: Measure"), icon("NodeCountPoints"), path(graphene_core::vector), footprint_invariant)]
+#[node_macro::node(category("Vector", "Measure", 1, 5), icon("NodeCountPoints"), path(graphene_core::vector), footprint_invariant)]
 fn count_points(
 	_: impl Ctx,
 	/// The vector shape to count the anchors of, such as the output of **Scatter Points** to see how many it placed.
@@ -4190,7 +4325,7 @@ fn count_points(
 /// Retrieves the vec2 position (in local space) of the anchor point at the specified index within a vector element. Negative indices count from the end, where -1 is the last point.
 /// An index past either end gives the first or last point, and content with no points gives (0, 0).
 #[node_macro::node(
-	category("Vector: Measure"),
+	category("Vector", "Measure", 2, 3),
 	keywords(
 		"Point at Index",
 		"Position at Index",
@@ -4233,7 +4368,7 @@ fn index_points(
 
 /// Measures the total length of every path in the vector content, after its transform so scaling it scales the length. Closed paths include the segment that closes them.
 #[node_macro::node(
-	category("Vector: Measure"),
+	category("Vector", "Measure", 1, 3),
 	keywords("Curve Length", "Perimeter", "Circumference", "Distance Along Path", "Arc Length"),
 	icon("NodePathLength"),
 	path(core_types::vector),
@@ -4259,7 +4394,7 @@ fn path_length(
 }
 
 /// Measures the area enclosed by the vector content's paths, in square pixels after its transform. Each path's area is signed by the direction it winds, so a hole wound opposite its outer path subtracts from it, and a whole shape wound the other way measures negative.
-#[node_macro::node(category("Vector: Measure"), icon("NodeArea"), path(core_types::vector), version(2))]
+#[node_macro::node(category("Vector", "Measure", 1, 1), icon("NodeArea"), path(core_types::vector), version(2))]
 fn area(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll + InjectFootprint,
 	/// The vector shape to measure. Open paths give a result that depends on where they sit, so close them first with **Close Paths**.
@@ -4284,7 +4419,7 @@ pub enum CentroidError {
 
 /// Finds the center of mass of the vector content as a position after its transform, treating it either as a solid sheet or as a thin wire. With no area or length to weigh, it falls back to the average of the anchor points.
 #[node_macro::node(
-	category("Vector: Measure"),
+	category("Vector", "Measure", 1, 2),
 	keywords("Polygon Center", "Center of Mass", "Center of Gravity", "Geometric Center"),
 	icon("NodeCentroid"),
 	path(core_types::vector),
@@ -5153,7 +5288,7 @@ mod test {
 	#[test]
 	fn bevel_rect() {
 		let source = Rect::new(0., 0., 100., 100.).to_path(DEFAULT_ACCURACY);
-		let beveled = super::bevel(Footprint::default(), vector_item_from_bezpath(source), Item::new_from_element(2_f64.sqrt() * 10.));
+		let beveled = super::bevel_corners(Footprint::default(), vector_item_from_bezpath(source), Item::new_from_element(2_f64.sqrt() * 10.));
 		let paths = item_paths(&beveled);
 		let beveled = beveled.element();
 
@@ -5182,7 +5317,7 @@ mod test {
 		source.line_to(Point::ZERO);
 		source.push(curve.as_path_el());
 
-		let beveled = super::bevel((), vector_item_from_bezpath(source), Item::new_from_element(2_f64.sqrt() * 10.));
+		let beveled = super::bevel_corners((), vector_item_from_bezpath(source), Item::new_from_element(2_f64.sqrt() * 10.));
 		let paths = item_paths(&beveled);
 		let beveled = beveled.element();
 
@@ -5210,7 +5345,7 @@ mod test {
 		let transform = DAffine2::from_scale_angle_translation(DVec2::splat(10.), 1., DVec2::new(99., 77.));
 		let vector_item = Vector::item_from_bezpath(&source).with_attribute(ATTR_TRANSFORM, transform);
 
-		let beveled = super::bevel((), vector_item, Item::new_from_element(2_f64.sqrt() * 100.));
+		let beveled = super::bevel_corners((), vector_item, Item::new_from_element(2_f64.sqrt() * 100.));
 		let paths = item_paths(&beveled);
 		let beveled = beveled.element();
 
@@ -5234,7 +5369,7 @@ mod test {
 		source.line_to(Point::new(100., 100.));
 		source.line_to(Point::new(0., 100.));
 
-		let beveled = super::bevel(Footprint::default(), vector_item_from_bezpath(source), Item::new_from_element(999.));
+		let beveled = super::bevel_corners(Footprint::default(), vector_item_from_bezpath(source), Item::new_from_element(999.));
 		let paths = item_paths(&beveled);
 		let beveled = beveled.element();
 
@@ -5259,7 +5394,7 @@ mod test {
 
 		let subpath = BezPath::from_path_segments([line, point, curve].into_iter());
 
-		let beveled_item = super::bevel(Footprint::default(), vector_item_from_bezpath(subpath), Item::new_from_element(5.));
+		let beveled_item = super::bevel_corners(Footprint::default(), vector_item_from_bezpath(subpath), Item::new_from_element(5.));
 		let paths = item_paths(&beveled_item);
 		let beveled = beveled_item.element();
 
@@ -5291,19 +5426,199 @@ mod test {
 		assert!(appearance.has_painted_cover(Cover::Fill), "the fill of a rank-0 vector should be styled like a list element");
 	}
 
-	// Fill's automatic gradient placement measures rank-0 vector content instead of falling back to the unit box
+	/// A red square stroked in black beside a group, scaled by 2, of a list of two unpainted squares 10 and 20 across and a text item.
+	fn nested_groups() -> List<Graphic> {
+		let square = |size: f64| vector_item_from_bezpath(Rect::new(0., 0., size, size).to_path(DEFAULT_ACCURACY));
+		let solid = |color: Color| Graphic::from(List::new_from_element(color));
+
+		let mut painted = Appearance::new_single(Coverage::new_fill(), solid(Color::RED));
+		painted.replace_or_insert(Coverage::new_stroke(&Stroke::new(4.)), solid(Color::BLACK), DAffine2::IDENTITY, CoverPlacement::Above);
+
+		let squares: List<Vector> = [square(10.), square(20.).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(3.)))].into_iter().collect();
+		let nested: List<Graphic> = [Graphic::VectorList(squares), Graphic::Text(item("Text".to_string()))]
+			.into_iter()
+			.map(Item::new_from_element)
+			.collect();
+
+		[
+			Item::new_from_element(Graphic::from(square(10.).with_attribute(ATTR_APPEARANCE, painted))),
+			Item::new_from_element(Graphic::GraphicList(nested)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(2.))),
+		]
+		.into_iter()
+		.collect()
+	}
+
+	fn appearances(content: &mut impl VisitPaintableItems) -> Vec<Appearance> {
+		let mut appearances = Vec::new();
+		content.visit_paintable_items(DAffine2::IDENTITY, &mut |item| appearances.push(item.appearance().cloned().unwrap_or_default()));
+		appearances
+	}
+
+	fn fill_group(paint: Graphic) -> Vec<Appearance> {
+		let content = item(Graphic::GraphicList(nested_groups()));
+		let mut filled = super::fill(
+			(),
+			content,
+			item(paint),
+			item(Color::BLACK),
+			item(Gradient::default()),
+			item(0.),
+			item(0.),
+			item(false),
+			item(DAffine2::IDENTITY),
+		);
+		appearances(&mut filled)
+	}
+
 	#[test]
-	fn vector_item_mut_reaches_a_rank_0_vector_graphic() {
-		let transform = DAffine2::from_translation(DVec2::new(7., 3.));
-		let item = create_vector_item(Rect::new(0., 0., 10., 10.).to_path(DEFAULT_ACCURACY), transform);
-		let mut content = Item::new_from_element(Graphic::Vector(Box::new(item)));
+	fn fill_replaces_the_fill_of_every_item_at_any_depth() {
+		let blue = Graphic::from(List::new_from_element(Color::BLUE));
+		let appearances = fill_group(blue.clone());
 
-		let mut visited = Vec::new();
-		content.for_each_vector_mut(|vector, vector_paths, vector_transform| visited.push((vector.bounding_box(vector_paths), vector_transform)));
+		assert_eq!(appearances.len(), 4, "both squares, the list's second, and the text should be reached");
+		assert!(appearances.iter().all(|appearance| appearance.first_paint_of(Cover::Fill) == Some(&blue)));
 
-		assert_eq!(visited.len(), 1, "the lone vector should be visited exactly once");
-		assert_eq!(visited[0].1, transform, "its own transform attribute should come along for placement");
-		assert!(visited[0].0.is_some(), "its geometry should be measurable for the automatic gradient bounds");
+		assert_eq!(
+			appearances[0].first_paint_of(Cover::Stroke),
+			Some(&Graphic::from(List::new_from_element(Color::BLACK))),
+			"the stroke should stay as it was"
+		);
+		assert_eq!(appearances[0].len(), 2, "the fill should replace the one already there");
+		assert!(appearances[1..].iter().all(|appearance| !appearance.has_cover(Cover::Stroke)));
+	}
+
+	#[test]
+	fn fill_fits_an_unplaced_gradient_to_each_item() {
+		let gradient = Graphic::Gradient(item(Gradient::from(vec![Color::BLACK, Color::WHITE])));
+		let lengths: Vec<f64> = fill_group(gradient)
+			.iter()
+			.take(3)
+			.map(|appearance| {
+				let Some(Graphic::Gradient(gradient)) = appearance.first_paint_of(Cover::Fill) else {
+					panic!("expected a gradient fill")
+				};
+				gradient.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM).matrix2.x_axis.length()
+			})
+			.collect();
+
+		assert!((lengths[0] - lengths[1]).abs() < 1e-9, "squares of the same size should get the same gradient: {lengths:?}");
+		assert!((lengths[2] - 2. * lengths[0]).abs() < 1e-9, "a square twice as large should get a gradient twice as long: {lengths:?}");
+	}
+
+	#[test]
+	fn stroke_is_measured_in_the_space_of_the_group_it_is_applied_to() {
+		let content = item(Graphic::GraphicList(nested_groups()));
+		let paint = item(Graphic::from(Color::BLUE));
+		let mut stroked = super::stroke(
+			(),
+			content,
+			paint,
+			item(6.),
+			item(Default::default()),
+			item(Default::default()),
+			item(Default::default()),
+			item(4.),
+			item(DashPattern::default()),
+			item(0.),
+		);
+
+		let strokes: Vec<Stroke> = appearances(&mut stroked).iter().filter_map(Appearance::first_stroke_params).collect();
+		assert!(strokes.iter().all(|stroke| stroke.weight == 6.));
+
+		// Each is stamped with every scale between it and the group, so none of them scales the stroke
+		let scales: Vec<f64> = strokes.iter().map(|stroke| stroke.transform.matrix2.x_axis.x).collect();
+		assert_eq!(scales, [1., 2., 6., 2.]);
+	}
+
+	#[test]
+	fn vary_colors_gives_a_group_one_color() {
+		let colors = |appearances: Vec<Appearance>, cover: Cover| -> Vec<Option<Graphic>> { appearances.iter().map(|appearance| appearance.first_paint_of(cover).cloned()).collect() };
+		let gradient = || item(Gradient::from(vec![Color::BLACK, Color::WHITE]));
+		let solid = |color: Color| Some(Graphic::ColorList(List::new_from_element(color)));
+
+		let mut filled = super::vary_fill_colors((), nested_groups(), gradient(), item(false), item(false), item(0), item(0)).unwrap();
+		assert_eq!(
+			colors(appearances(&mut filled), Cover::Fill),
+			[solid(Color::BLACK), solid(Color::WHITE), solid(Color::WHITE), solid(Color::WHITE)],
+			"the gradient should span the square and the group beside it, which is filled throughout"
+		);
+
+		let mut stroked = super::vary_stroke_colors((), nested_groups(), gradient(), item(true), item(false), item(0), item(0)).unwrap();
+		assert_eq!(
+			colors(appearances(&mut stroked), Cover::Stroke),
+			[solid(Color::WHITE), None, None, None],
+			"only existing strokes should be recolored"
+		);
+	}
+
+	fn protect(content: Item<Graphic>, fill: Option<Protection>, stroke: Option<Protection>) -> Item<Graphic> {
+		let (has_fill, has_stroke) = (item(fill.is_some()), item(stroke.is_some()));
+		super::protect_appearance((), content, has_fill, item(fill.unwrap_or_default()), has_stroke, item(stroke.unwrap_or_default()))
+	}
+
+	fn fill_blue(content: Item<Graphic>) -> Item<Graphic> {
+		let (paint, backup_color, backup_gradient) = (item(Graphic::from(Color::BLUE)), item(Color::BLACK), item(Gradient::default()));
+		super::fill((), content, paint, backup_color, backup_gradient, item(0.), item(0.), item(false), item(DAffine2::IDENTITY))
+	}
+
+	fn stroke_blue(content: Item<Graphic>) -> Item<Graphic> {
+		let (align, cap, join) = (item(Default::default()), item(Default::default()), item(Default::default()));
+		super::stroke(
+			(),
+			content,
+			item(Graphic::from(Color::BLUE)),
+			item(6.),
+			align,
+			cap,
+			join,
+			item(4.),
+			item(DashPattern::default()),
+			item(0.),
+		)
+	}
+
+	#[test]
+	fn protected_appearances_are_kept_by_later_paint_nodes() {
+		let group = item(Graphic::GraphicList(nested_groups()));
+		let paints = |mut content: Item<Graphic>, cover: Cover| -> Vec<Option<Graphic>> { appearances(&mut content).iter().map(|appearance| appearance.first_paint_of(cover).cloned()).collect() };
+		let (original_fills, original_strokes) = (paints(group.clone(), Cover::Fill), paints(group.clone(), Cover::Stroke));
+
+		// Only the fill is protected, where it's missing as well as where it's painted
+		let protected = stroke_blue(fill_blue(protect(group.clone(), Some(Protection::Protect), None)));
+		assert_eq!(paints(protected.clone(), Cover::Fill), original_fills);
+		assert_eq!(paints(protected, Cover::Stroke), vec![Some(Graphic::from(Color::BLUE)); 4]);
+
+		let protected = stroke_blue(fill_blue(protect(group.clone(), None, Some(Protection::Protect))));
+		assert_eq!(paints(protected.clone(), Cover::Fill), vec![Some(Graphic::from(Color::BLUE)); 4]);
+		assert_eq!(paints(protected, Cover::Stroke), original_strokes);
+	}
+
+	#[test]
+	fn protected_items_are_kept_by_the_vary_nodes_without_shifting_the_colors_of_others() {
+		let square = || item(Graphic::from(vector_item_from_bezpath(Rect::new(0., 0., 10., 10.).to_path(DEFAULT_ACCURACY))));
+		let content: List<Graphic> = [square(), protect(square(), Some(Protection::Protect), None), square()].into_iter().collect();
+
+		let gradient = item(Gradient::from(vec![Color::RED, Color::GREEN, Color::BLUE]));
+		let mut varied = super::vary_fill_colors((), content, gradient, item(false), item(false), item(0), item(0)).unwrap();
+
+		let fills: Vec<Option<Graphic>> = appearances(&mut varied).iter().map(|appearance| appearance.first_paint_of(Cover::Fill).cloned()).collect();
+		let solid = |color: Color| Some(Graphic::ColorList(List::new_from_element(color)));
+		assert_eq!(fills, [solid(Color::RED), None, solid(Color::BLUE)]);
+	}
+
+	#[test]
+	fn unprotecting_lets_later_paint_nodes_change_the_appearance_again() {
+		let group = item(Graphic::GraphicList(nested_groups()));
+		let protected = protect(group.clone(), Some(Protection::Protect), Some(Protection::Protect));
+
+		// The coverages that held the place of missing fills and strokes are gone again
+		let mut unprotected = protect(protected, Some(Protection::Unprotect), Some(Protection::Unprotect));
+		let covers = |appearance: &Appearance| appearance.covers().cloned().collect::<Vec<_>>();
+		let original: Vec<_> = appearances(&mut group.clone()).iter().map(covers).collect();
+		assert_eq!(appearances(&mut unprotected).iter().map(covers).collect::<Vec<_>>(), original);
+
+		let filled = appearances(&mut fill_blue(unprotected));
+		assert!(filled.iter().all(|appearance| appearance.first_paint_of(Cover::Fill) == Some(&Graphic::from(Color::BLUE))));
 	}
 
 	fn round_corners_of(bezpath: BezPath, transform: DAffine2) -> Vec<BezPath> {
@@ -5500,7 +5815,7 @@ mod test {
 		assert_eq!(super::offset_path((), collapsed.clone(), item(5.), item(StrokeJoin::Miter), item(4.)).unwrap(), collapsed);
 		assert_eq!(super::simplify((), collapsed.clone(), item(5.)), collapsed);
 		assert_eq!(super::decimate((), collapsed.clone(), item(5.)), collapsed);
-		assert_eq!(super::bevel((), collapsed.clone(), item(10.)), collapsed);
+		assert_eq!(super::bevel_corners((), collapsed.clone(), item(10.)), collapsed);
 	}
 
 	// Kurbo drops a subpath that simplifies down to nothing, so one without length passes through
@@ -5715,7 +6030,7 @@ mod test {
 		push_path(&mut paths, CurveType::Linear, [0, 1, 2, 3, 1], []);
 		push_path(&mut paths, CurveType::Linear, [4, 5, 6], []);
 
-		let beveled = super::bevel((), Item::new_from_element(vector).with_attribute(ATTR_PATHS, paths), item(10.));
+		let beveled = super::bevel_corners((), Item::new_from_element(vector).with_attribute(ATTR_PATHS, paths), item(10.));
 		assert!(beveled.element().segment_iter(item_paths(&beveled)).count() > 6);
 	}
 

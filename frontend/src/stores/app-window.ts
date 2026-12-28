@@ -9,14 +9,12 @@ type AppWindowStoreState = {
 	platform: AppWindowPlatform;
 	maximized: boolean;
 	fullscreen: boolean;
-	viewportHolePunch: boolean;
 	uiScale: number;
 };
 const initialState: AppWindowStoreState = {
 	platform: "Web",
 	maximized: false,
 	fullscreen: false,
-	viewportHolePunch: false,
 	uiScale: 1,
 };
 
@@ -53,13 +51,6 @@ export function createAppWindowStore(subscriptions: SubscriptionsRouter) {
 		});
 	});
 
-	subscriptions.subscribeFrontendMessage("UpdateViewportHolePunch", (data) => {
-		update((state) => {
-			state.viewportHolePunch = data.active;
-			return state;
-		});
-	});
-
 	subscriptions.subscribeFrontendMessage("UpdateUIScale", (data) => {
 		update((state) => {
 			state.uiScale = data.scale;
@@ -77,6 +68,5 @@ export function destroyAppWindowStore() {
 	subscriptions.unsubscribeFrontendMessage("UpdatePlatform");
 	subscriptions.unsubscribeFrontendMessage("UpdateMaximized");
 	subscriptions.unsubscribeFrontendMessage("UpdateFullscreen");
-	subscriptions.unsubscribeFrontendMessage("UpdateViewportHolePunch");
 	subscriptions.unsubscribeFrontendMessage("UpdateUIScale");
 }

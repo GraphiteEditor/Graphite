@@ -8,6 +8,11 @@ pub struct AutoPanning {
 }
 
 impl AutoPanning {
+	#[cfg(test)]
+	pub fn is_active(&self) -> bool {
+		self.subscribed_to_animation_frame
+	}
+
 	pub fn start(&mut self, messages: &[Message], responses: &mut VecDeque<Message>) {
 		if !self.subscribed_to_animation_frame {
 			self.subscribed_to_animation_frame = true;

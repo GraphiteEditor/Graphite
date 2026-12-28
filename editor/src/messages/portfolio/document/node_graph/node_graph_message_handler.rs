@@ -1,14 +1,16 @@
 use super::context_menus;
 use super::graph_ui::{self, ConnectorKey, GraphName, GraphUiPart, GraphUiState, PointerHits};
 use super::node_inspector;
+use super::placing_node::PlacingNode;
 use super::utility_types::{ContextMenuInformation, DragStart};
 use crate::consts::{DOUBLE_CLICK_ALLOWED_TRAVEL, DOUBLE_CLICK_MILLISECONDS, GRID_SIZE, WIRE_DRAG_NODE_EXPAND_DELAY_MILLISECONDS};
 use crate::messages::input_mapper::utility_types::macros::{action_shortcut, action_shortcut_manual};
+use crate::messages::input_mapper::utility_types::pointer::MouseKeys;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::document_message_handler::navigation_controls;
 use crate::messages::portfolio::document::graph_operation::utility_types::ModifyInputsContext;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, NodeInspectorContext, resolve_document_node_type};
-use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, FrontendGraphDataType, NodeEvaluationError};
+use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, FrontendGraphDataType, IncompleteCause, NodeEvaluationError};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::layers_in_view::LayersInView;
 use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
@@ -93,6 +95,10 @@ pub struct NodeGraphMessageHandler {
 	pub box_selection: Option<([DVec2; 2], bool)>,
 	/// Restore the selection before box selection if it is aborted
 	pub selection_before_pointer_down: Vec<NodeId>,
+	/// The new node following the pointer until it's placed.
+	pub placing_node: Option<PlacingNode>,
+	/// Whether the node shelf was last sent as being for a read-only network, or `None` to send it anew.
+	pub node_shelf_read_only: Option<bool>,
 	/// Whether the drag began on a layer's grip, which moves layers with only their chains, without pushing the ones they meet in their stack.
 	drag_by_grip: bool,
 	disconnecting: Option<InputConnector>,
@@ -126,7 +132,7 @@ pub struct NodeGraphMessageHandler {
 	/// Index of selected node to be deselected on pointer up when shift clicking an already selected node
 	pub deselect_on_pointer_up: Option<usize>,
 	/// Adds the auto panning functionality to the node graph when dragging a node or selection box to the edge of the viewport.
-	auto_panning: AutoPanning,
+	pub(super) auto_panning: AutoPanning,
 	/// The node to preview on mouse up if alt-clicked
 	preview_on_mouse_up: Option<NodeId>,
 	/// The index of the import that is being moved
@@ -175,7 +181,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 		match message {
 			// TODO: automatically remove broadcast messages.
 			NodeGraphMessage::AddNodes { nodes, new_ids } => {
-				let Some(new_layer_id) = new_ids.get(&NodeId(0)).cloned().or_else(|| nodes.first().map(|(node_id, _)| *node_id)) else {
+				let Some(new_layer_id) = new_ids.get(&NodeId(0)).or_else(|| new_ids.get(&nodes.first()?.0)).copied() else {
 					log::error!("No nodes to add in AddNodes");
 					return;
 				};
@@ -349,18 +355,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 
 				let mut node_template = document_node_type.default_node_template();
 				self.close_context_menu(responses);
-
-				// A freshly added Text node carries no font, so give it the default font (registered like the Text tool does)
-				if node_type == DefinitionIdentifier::ProtoNode(graphene_std::text::text::IDENTIFIER) {
-					let font_resource_id = graph_craft::application_io::resource::ResourceId::new();
-					if let Some(font_input) = node_template.input_mut(graphene_std::text::text::FontInput) {
-						*font_input = NodeInput::value(TaggedValue::Resource(font_resource_id), false);
-					}
-					responses.add(DocumentMessage::Resource(ResourceMessage::AddFont {
-						resource_id: font_resource_id,
-						font: graphene_std::text::Font::default(),
-					}));
-				}
+				Self::give_text_node_default_font(&node_type, &mut node_template, responses);
 
 				if add_transaction {
 					responses.add(DocumentMessage::AddTransaction);
@@ -426,6 +421,40 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				self.end_wire_in_progress(network_interface, selection_network_path, responses);
 				responses.add(NodeGraphMessage::SendGraph);
 			}
+			NodeGraphMessage::StartPlacingNode { node_type } => {
+				if !graph_view_overlay_open || network_interface.is_read_only(breadcrumb_network_path) {
+					return;
+				}
+
+				self.start_placing_node(node_type, network_interface, breadcrumb_network_path, ipp, viewport, responses);
+			}
+			NodeGraphMessage::NewLayer => {
+				// A button still held is one it's being dragged out of, since a click only acts once released
+				let dragged = ipp.mouse.mouse_keys.contains(MouseKeys::LEFT);
+				if !dragged && Self::selection_places_new_layer(network_interface, breadcrumb_network_path) {
+					responses.add(DocumentMessage::CreateEmptyFolder);
+				} else {
+					responses.add(NodeGraphMessage::StartPlacingNode {
+						node_type: Some(DefinitionIdentifier::Network("Merge".into())),
+					});
+				}
+			}
+			NodeGraphMessage::UpdatePlacingNode => {
+				if self.placing_node.is_some() && !self.move_placing_node(network_interface, breadcrumb_network_path, ipp, viewport, responses) {
+					responses.add(NodeGraphMessage::UpdateWireInsertionPreview);
+				}
+			}
+			NodeGraphMessage::FinishPlacingNode => {
+				if self.placing_node.is_some() {
+					responses.add(DocumentMessage::StartTransaction);
+					responses.add(NodeGraphMessage::InsertPlacedNode);
+					responses.add(DocumentMessage::EndTransaction);
+				}
+			}
+			NodeGraphMessage::InsertPlacedNode => self.insert_placed_node(network_interface, preferences.graph_wire_style, responses),
+			NodeGraphMessage::CancelPlacingNode => {
+				self.cancel_placing_node(responses);
+			}
 			NodeGraphMessage::ContextMenuClosed => {
 				// Dismissing the node catalog opened by dropping a wire into empty space also lets go of the wire, ending its drag's history step
 				if self.context_menu.take().is_some() && self.wire_in_progress_from_connector.is_some() {
@@ -433,23 +462,6 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					responses.add(DocumentMessage::AbortTransaction);
 					self.update_node_graph_hints(responses);
 				}
-			}
-			NodeGraphMessage::CreateEmptySubgraph { node_id, xy } => {
-				let node_id = node_id.unwrap_or_else(NodeId::new);
-				let (x, y) = xy.unwrap_or_else(|| {
-					network_interface
-						.node_graph_ptz(breadcrumb_network_path)
-						.map_or((0, 0), |ptz| ((-ptz.pan.x / GRID_SIZE as f64) as i32, (-ptz.pan.y / GRID_SIZE as f64) as i32))
-				});
-
-				responses.add(DocumentMessage::AddTransaction);
-				responses.add(NodeGraphMessage::InsertNode {
-					node_id,
-					node_template: Box::new(NodeTemplate::empty_subgraph()),
-				});
-				responses.add(NodeGraphMessage::ShiftNodePosition { node_id, x, y });
-				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![node_id] });
-				responses.add(NodeGraphMessage::SendGraph);
 			}
 			NodeGraphMessage::ConnectUpstreamOutputToInput { downstream_input, input_connector } => {
 				let Some(upstream_node) = network_interface.upstream_output_connector(&downstream_input, selection_network_path) else {
@@ -746,9 +758,11 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				if selected_nodes.is_empty() {
 					return;
 				}
-				let new_ids = selected_nodes.iter().map(|id| (*id, *id)).collect::<HashMap<NodeId, NodeId>>();
+				let copy_ids = selected_nodes.iter().map(|id| (*id, *id)).collect::<HashMap<NodeId, NodeId>>();
 
-				let copied_nodes = network_interface.copy_nodes(&new_ids, breadcrumb_network_path).collect::<Vec<_>>();
+				let copied_nodes = network_interface.copy_nodes(&copy_ids, breadcrumb_network_path).collect::<Vec<_>>();
+				// Node IDs are unique across the document's networks, so undoing or removing this step can't confuse the merged nodes with their originals
+				let new_ids = copied_nodes.iter().map(|(node_id, _)| (*node_id, NodeId::new())).collect::<HashMap<_, _>>();
 				let selected_node_ids = copied_nodes.iter().map(|(node_id, _)| *node_id).collect::<HashSet<_>>();
 				let selected_node_ids_vec = copied_nodes.iter().map(|(node_id, _)| *node_id).collect::<Vec<_>>();
 				// Mapping of the encapsulating node inputs/outputs to where it needs to be connected
@@ -785,6 +799,8 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					}
 				}
 				for node_id in nodes_sorted_top_to_bottom {
+					let Some(&merged_node_id) = new_ids.get(&node_id) else { continue };
+
 					for input_index in 0..network_interface.number_of_inputs(&node_id, breadcrumb_network_path) {
 						let current_input_connector = InputConnector::node_at_index(node_id, input_index);
 						let Some(upstream_connector) = network_interface.upstream_output_connector(&current_input_connector, breadcrumb_network_path) else {
@@ -802,7 +818,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 							input_connections.push(upstream_connector);
 							input_connections.len() - 1
 						});
-						import_connections.push((current_input_connector, import_index));
+						import_connections.push((InputConnector::node_at_index(merged_node_id, input_index), import_index));
 					}
 					for output_index in 0..network_interface.number_of_outputs(&node_id, breadcrumb_network_path) {
 						let current_output_connector = OutputConnector::node(node_id, output_index);
@@ -825,7 +841,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						}
 						if !connect_output_to.is_empty() {
 							// Every output connected to some non selected node forms a new export
-							export_connections.push(current_output_connector);
+							export_connections.push(OutputConnector::node(merged_node_id, output_index));
 							output_connections.push(connect_output_to);
 						}
 					}
@@ -853,8 +869,9 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				for _ in 0..output_connections.len() {
 					responses.add(NodeGraphMessage::AddExport);
 				}
+				let merged_node_ids = new_ids.values().copied().collect();
 				responses.add(NodeGraphMessage::AddNodes { nodes: copied_nodes, new_ids });
-				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: selected_node_ids_vec.clone() });
+				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: merged_node_ids });
 
 				// Shift the nodes back to the origin
 				responses.add(NodeGraphMessage::ShiftSelectedNodesByAmount {
@@ -982,6 +999,20 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				alt_click,
 				right_click,
 			} => {
+				if self.placing_node.is_some() {
+					// It's placed or canceled by the whole double-click, so that doesn't also enter a node
+					self.latest_left_press = None;
+					self.double_click_used_by_press = true;
+
+					if right_click {
+						self.cancel_placing_node(responses);
+					} else {
+						self.press_placing_node();
+						self.move_placing_node(network_interface, breadcrumb_network_path, ipp, viewport, responses);
+					}
+					return;
+				}
+
 				self.graph_ui
 					.change_highlights(|highlights| highlights.pressed_part = if right_click { None } else { highlights.hovered_part }, responses);
 				responses.add(NodeGraphMessage::UpdateHoveredConnector);
@@ -1125,7 +1156,16 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						let has_selected_layers = !affected_layer_ids.is_empty();
 						let all_selected_layers_locked = has_selected_layers && affected_layer_ids.iter().all(|id| network_interface.is_locked(id, selection_network_path));
 
+						let is_output = network_interface.nested_network(selection_network_path).is_some_and(|network| {
+							let feeds = |export: &NodeInput| matches!(export, NodeInput::Node { node_id: export_node_id, .. } if *export_node_id == node_id);
+							network.exports.iter().any(feeds)
+						});
+						let previewed = network_interface.previewing(selection_network_path).previews(node_id);
+						let has_outputs = network_interface.number_of_outputs(&node_id, selection_network_path) > 0;
+
 						ContextMenuData::ModifyNode {
+							previewed,
+							can_toggle_preview: previewed || (!is_output && has_outputs),
 							can_be_layer,
 							currently_is_node,
 							node_id,
@@ -1392,6 +1432,13 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				self.update_node_graph_hints(responses);
 			}
 			NodeGraphMessage::PointerMove { shift } => {
+				if self.placing_node.is_some() {
+					self.move_placing_node(network_interface, breadcrumb_network_path, ipp, viewport, responses);
+					responses.add(NodeGraphMessage::UpdateHoveredConnector);
+					self.auto_pan_placing_node(ipp, viewport, responses);
+					return;
+				}
+
 				if selection_network_path != breadcrumb_network_path {
 					log::error!("Selection network path does not match breadcrumb network path in PointerMove");
 					return;
@@ -1557,6 +1604,12 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				responses.add(NodeGraphMessage::UpdateHoveredConnector);
 			}
 			NodeGraphMessage::PointerUp => {
+				if self.placing_node.is_some() {
+					self.move_placing_node(network_interface, breadcrumb_network_path, ipp, viewport, responses);
+					self.release_placing_node(ipp, viewport, responses);
+					return;
+				}
+
 				self.graph_ui.change_highlights(
 					|highlights| {
 						let pressed_part = highlights.pressed_part.take();
@@ -1790,7 +1843,8 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				self.update_node_graph_hints(responses);
 			}
 			NodeGraphMessage::PointerOutsideViewport { shift } => {
-				if self.drag_start.is_some() || self.box_selection.is_some() || (self.wire_in_progress_from_connector.is_some() && self.context_menu.is_none()) {
+				let placing_node = self.placing_node.is_some();
+				if placing_node || self.drag_start.is_some() || self.box_selection.is_some() || (self.wire_in_progress_from_connector.is_some() && self.context_menu.is_none()) {
 					let _ = self.auto_panning.shift_viewport(ipp, viewport, responses);
 				} else {
 					// Auto-panning
@@ -1800,7 +1854,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			}
 			// Middle-clicking a node toggles its visibility
 			NodeGraphMessage::MiddleClick => {
-				if !graph_view_overlay_open || network_interface.is_read_only(breadcrumb_network_path) {
+				if !graph_view_overlay_open || self.placing_node.is_some() || network_interface.is_read_only(breadcrumb_network_path) {
 					return;
 				}
 				let Some(node_id) = network_interface.node_from_click(ipp.mouse.position, breadcrumb_network_path) else {
@@ -1816,6 +1870,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				self.expand_wire_hovered_node_after_delay(ipp.time, ipp.mouse.position, network_interface, selection_network_path, responses);
 			}
 			NodeGraphMessage::AnimationTick => self.graph_ui.animation_tick(graph_view_overlay_open, responses),
+			NodeGraphMessage::StartReveal { waiting_since } => self.graph_ui.start_reveal(waiting_since),
 			NodeGraphMessage::ShakeNode => {
 				let Some((drag_start, _)) = &mut self.drag_start else {
 					log::error!("Drag start should be initialized when shaking a node");
@@ -2091,6 +2146,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				responses.add(InspectorMessage::Refresh);
 				responses.add(EventMessage::GraphChanged);
 				if graph_view_overlay_open {
+					responses.add(NodeGraphMessage::UpdatePlacingNode);
 					responses.add(PortfolioMessage::UpdateGraphUi { part: GraphUiPart::All });
 					responses.add(NodeGraphMessage::UpdateLayersInView);
 				}
@@ -2153,7 +2209,6 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				if let Some(positions_before) = positions_before {
 					self.begin_glide(positions_before, network_interface, selection_network_path, responses);
 					responses.add(NodeGraphMessage::SendGraph);
-					responses.add(DocumentMessage::RenderRulers);
 					responses.add(DocumentMessage::RenderScrollbars);
 				}
 			}
@@ -2162,7 +2217,6 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 
 				if graph_view_overlay_open {
 					responses.add(NodeGraphMessage::SendGraph);
-					responses.add(DocumentMessage::RenderRulers);
 					responses.add(DocumentMessage::RenderScrollbars);
 				}
 			}
@@ -2184,7 +2238,6 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				}
 
 				if graph_view_overlay_open {
-					responses.add(DocumentMessage::RenderRulers);
 					responses.add(DocumentMessage::RenderScrollbars);
 				}
 			}
@@ -2434,7 +2487,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					.transform_point2(viewport_location);
 
 				let in_viewport = viewport.is_in_bounds(viewport.logical(viewport_location) + viewport.offset());
-				let shown = graph_view_overlay_open && in_viewport;
+				let shown = graph_view_overlay_open && in_viewport && self.placing_node.is_none();
 				let pointer_free = ipp.mouse.mouse_keys.is_empty();
 				// Moving nodes or drawing a selection box can't grab a connector, so none is shown hovered meanwhile
 				let can_grab_connector = shown && pointer_free && self.drag_start.is_none() && self.box_selection.is_none() && !network_interface.is_read_only(breadcrumb_network_path);
@@ -2458,7 +2511,11 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			}
 			NodeGraphMessage::UpdateWireInsertionPreview => {
 				// Only a drag in progress inserts anything on drop, and one that hasn't started moving yet inserts nothing
-				let target = if self.drag_start.is_some() && !self.begin_dragging {
+				let target = if let Some(placing_node) = &self.placing_node {
+					placing_node
+						.wire_to_insert_on(network_interface, preferences.graph_wire_style)
+						.map(|(_, input_connector)| input_connector)
+				} else if self.drag_start.is_some() && !self.begin_dragging {
 					Self::wire_to_insert_on(network_interface, preferences.graph_wire_style, selection_network_path).map(|(_, _, input_connector)| input_connector)
 				} else {
 					None
@@ -2569,16 +2626,6 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					responses,
 				);
 			}
-			NodeGraphMessage::UpdateNewNodeGraph => {
-				let Some(selected_nodes) = network_interface.selected_nodes_mut(selection_network_path) else {
-					log::error!("Could not get selected nodes in NodeGraphMessage::UpdateNewNodeGraph");
-					return;
-				};
-				selected_nodes.clear_selected_nodes();
-				responses.add(EventMessage::SelectionChanged);
-
-				responses.add(NodeGraphMessage::SendGraph);
-			}
 			NodeGraphMessage::UpdateTypes {
 				resolved_types,
 				node_graph_errors,
@@ -2600,6 +2647,15 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				if selection_network_path == breadcrumb_network_path {
 					self.update_graph_bar_left(network_interface, breadcrumb_network_path, responses);
 					self.send_node_bar_layout(responses);
+				}
+
+				// Sent only as it changes, since it holds the whole node catalog
+				let read_only = network_interface.is_read_only(breadcrumb_network_path);
+				if graph_view_overlay_open && self.node_shelf_read_only.replace(read_only) != Some(read_only) {
+					responses.add(LayoutMessage::SendLayout {
+						layout: context_menus::node_shelf(read_only),
+						layout_target: LayoutTarget::NodeShelf,
+					});
 				}
 			}
 			NodeGraphMessage::UpdateGraphBarRight => {
@@ -2753,6 +2809,22 @@ impl NodeGraphMessageHandler {
 		self.update_node_graph_hints(responses);
 	}
 
+	/// A freshly added Text node carries no font, so this gives it the default font, registered like the Text tool does.
+	pub(super) fn give_text_node_default_font(node_type: &DefinitionIdentifier, node_template: &mut NodeTemplate, responses: &mut VecDeque<Message>) {
+		if *node_type != DefinitionIdentifier::ProtoNode(graphene_std::text::text::IDENTIFIER) {
+			return;
+		}
+
+		let font_resource_id = graph_craft::application_io::resource::ResourceId::new();
+		if let Some(font_input) = node_template.input_mut(graphene_std::text::text::FontInput) {
+			*font_input = NodeInput::value(TaggedValue::Resource(font_resource_id), false);
+		}
+		responses.add(DocumentMessage::Resource(ResourceMessage::AddFont {
+			resource_id: font_resource_id,
+			font: graphene_std::text::Font::default(),
+		}));
+	}
+
 	pub fn abort_node_drag(&mut self, network_interface: &mut NodeNetworkInterface, network_path: &[NodeId], responses: &mut VecDeque<Message>) -> bool {
 		if self.drag_start.take().is_none() {
 			return false;
@@ -2769,7 +2841,7 @@ impl NodeGraphMessageHandler {
 	}
 
 	/// Stops highlighting the wire a dragged node would be inserted onto.
-	fn clear_wire_insertion_preview(&mut self, responses: &mut VecDeque<Message>) {
+	pub(super) fn clear_wire_insertion_preview(&mut self, responses: &mut VecDeque<Message>) {
 		if self.wire_insertion_preview.take().is_some() {
 			responses.add(PortfolioMessage::UpdateGraphUi { part: GraphUiPart::InsertionTarget });
 		}
@@ -2832,6 +2904,7 @@ impl NodeGraphMessageHandler {
 			self.update_node_graph_hints(responses);
 		}
 		self.abort_node_drag(network_interface, network_path, responses);
+		self.cancel_placing_node(responses);
 		self.clear_wire_insertion_preview(responses);
 		self.graph_ui.stop_animations(responses);
 		self.close_context_menu(responses);
@@ -3068,7 +3141,8 @@ impl NodeGraphMessageHandler {
 	pub fn actions_additional_if_node_graph_is_open(&self) -> ActionList {
 		let mut common = actions!(NodeGraphMessageDiscriminant; EnterNestedNetwork, PointerDown, PointerMove, PointerUp);
 
-		if self.has_selection {
+		// Commands on the selection wait while a new node follows the pointer, where Delete would look like the way to drop it
+		if self.has_selection && self.placing_node.is_none() {
 			common.extend(actions!(NodeGraphMessageDiscriminant;
 				Copy,
 				Cut,
@@ -3085,6 +3159,12 @@ impl NodeGraphMessageHandler {
 		if self.drag_start.is_some() {
 			common.extend(actions!(NodeGraphMessageDiscriminant;
 				ShakeNode,
+			));
+		}
+
+		if self.placing_node.is_some() {
+			common.extend(actions!(NodeGraphMessageDiscriminant;
+				FinishPlacingNode,
 			));
 		}
 
@@ -3117,10 +3197,8 @@ impl NodeGraphMessageHandler {
 			log::error!("Could not get bounding box for node: {selected_node_id}");
 			return None;
 		};
-		let node_bbox = kurbo::Rect::new(node_bbox[0].x, node_bbox[0].y, node_bbox[1].x, node_bbox[1].y).to_path(DEFAULT_ACCURACY);
 
-		let inputs = network_interface.node_graph_input_connectors(selection_network_path).into_iter();
-		let mut wires_to_check = inputs.flat_map(|input| network_interface.input_wires(&input, selection_network_path)).collect::<HashSet<_>>();
+		let mut wires_to_check = Self::wires_in(network_interface, selection_network_path);
 		// Prevent inserting on a link that is connected upstream to the selected node
 		for upstream_node in network_interface.upstream_flow_back_from_nodes(vec![selected_node_id], selection_network_path, network_interface::FlowType::UpstreamFlow) {
 			for input_index in 0..network_interface.number_of_inputs(&upstream_node, selection_network_path) {
@@ -3128,47 +3206,49 @@ impl NodeGraphMessageHandler {
 			}
 		}
 
-		let overlapping_wires = wires_to_check
-			.into_iter()
-			.filter_map(|input| {
-				// Prevent inserting a layer into a chain
-				if network_interface.is_layer(&selected_node_id, selection_network_path)
-					&& input.node_id().is_some_and(|input_node_id| network_interface.is_chain(&input_node_id, selection_network_path))
-				{
-					return None;
-				}
+		let is_layer = network_interface.is_layer(&selected_node_id, selection_network_path);
+		let wire = Self::wire_beneath(network_interface, graph_wire_style, selection_network_path, node_bbox, is_layer, wires_to_check)?;
+		Some((selected_node_id, insert_node_input_index, wire))
+	}
 
-				let (wire, is_stack) = network_interface.vector_wire_from_input(&input, graph_wire_style, selection_network_path)?;
+	/// The input fed by each of a network's wires.
+	pub(super) fn wires_in(network_interface: &NodeNetworkInterface, network_path: &[NodeId]) -> HashSet<InputConnector> {
+		let inputs = network_interface.node_graph_input_connectors(network_path).into_iter();
+		inputs.flat_map(|input| network_interface.input_wires(&input, network_path)).collect()
+	}
 
-				let inside = bezpath_is_inside_bezpath(&wire, &node_bbox, None, None);
-				let intersect = wire
-					.segments()
-					.any(|segment| node_bbox.segments().filter_map(|segment| segment.as_line()).any(|line| !segment.intersect_line(line).is_empty()));
+	/// The one wire, of those given, that a node or layer with the given bounds overlaps and could be inserted onto.
+	pub(super) fn wire_beneath(
+		network_interface: &NodeNetworkInterface,
+		graph_wire_style: WireStyle,
+		network_path: &[NodeId],
+		[min, max]: [DVec2; 2],
+		is_layer: bool,
+		wires: HashSet<InputConnector>,
+	) -> Option<InputConnector> {
+		let bounds = kurbo::Rect::new(min.x, min.y, max.x, max.y).to_path(DEFAULT_ACCURACY);
 
-				(intersect || inside).then_some((input, is_stack))
-			})
-			.collect::<Vec<_>>();
+		let overlapping_wires = wires.into_iter().filter_map(|input| {
+			// Prevent inserting a layer into a chain
+			if is_layer && input.node_id().is_some_and(|input_node_id| network_interface.is_chain(&input_node_id, network_path)) {
+				return None;
+			}
+
+			let (wire, is_stack) = network_interface.vector_wire_from_input(&input, graph_wire_style, network_path)?;
+
+			let inside = bezpath_is_inside_bezpath(&wire, &bounds, None, None);
+			let intersect = wire
+				.segments()
+				.any(|segment| bounds.segments().filter_map(|segment| segment.as_line()).any(|line| !segment.intersect_line(line).is_empty()));
+
+			(intersect || inside).then_some((input, is_stack))
+		});
+		let (stack_wires, node_wires): (Vec<_>, Vec<_>) = overlapping_wires.partition(|(_, is_stack)| *is_stack);
 
 		// Prioritize vertical thick lines and cancel if there are multiple potential wires
-		let (stack_wires, node_wires): (Vec<_>, Vec<_>) = overlapping_wires.into_iter().partition(|(_, is_stack)| *is_stack);
-		let stack_wires = stack_wires.into_iter().map(|(input, _)| input).collect::<Vec<_>>();
-		let node_wires = node_wires.into_iter().map(|(input, _)| input).collect::<Vec<_>>();
-
-		let overlapping_wire = if network_interface.is_layer(&selected_node_id, selection_network_path) {
-			if stack_wires.len() == 1 {
-				stack_wires.first()
-			} else if stack_wires.is_empty() && node_wires.len() == 1 {
-				node_wires.first()
-			} else {
-				None
-			}
-		} else if node_wires.len() == 1 {
-			node_wires.first()
-		} else {
-			None
-		};
-
-		overlapping_wire.map(|input| (selected_node_id, insert_node_input_index, *input))
+		let candidates = if is_layer && !stack_wires.is_empty() { stack_wires } else { node_wires };
+		let [(wire, _)] = candidates.as_slice() else { return None };
+		Some(*wire)
 	}
 
 	/// Duplicates the selected nodes and selects the copies, returning whether there were any to duplicate, since a lone dot has no copy.
@@ -3199,6 +3279,11 @@ impl NodeGraphMessageHandler {
 		});
 	}
 
+	/// Whether a new layer goes by the selected one, which only the document's own network supports.
+	fn selection_places_new_layer(network_interface: &NodeNetworkInterface, breadcrumb_network_path: &[NodeId]) -> bool {
+		breadcrumb_network_path.is_empty() && network_interface.selected_nodes().selected_layers(network_interface.document_metadata()).next().is_some()
+	}
+
 	/// Updates the buttons for visibility, locked, and preview
 	fn update_graph_bar_left(&mut self, network_interface: &mut NodeNetworkInterface, breadcrumb_network_path: &[NodeId], responses: &mut VecDeque<Message>) {
 		let Some(subgraph_path_names) = Self::collect_subgraph_names(network_interface, breadcrumb_network_path) else {
@@ -3219,16 +3304,40 @@ impl NodeGraphMessageHandler {
 
 		let has_selection = selected_nodes.has_selected_nodes();
 		let read_only = network_interface.is_read_only(breadcrumb_network_path);
+		let new_layer_joins_selection = Self::selection_places_new_layer(network_interface, breadcrumb_network_path);
 		let selection_includes_layers = network_interface.selected_nodes().selected_layers(network_interface.document_metadata()).count() > 0;
 		let selection_all_locked = network_interface.selected_nodes().selected_unlocked_layers(network_interface).count() == 0;
 		let selection_all_visible = selected_nodes.selected_nodes().all(|node_id| network_interface.is_visible(node_id, breadcrumb_network_path));
 
-		let mut selected_layers = selected_nodes.selected_layers(network_interface.document_metadata());
-		let selected_layer = selected_layers.next();
-		let has_multiple_selection = selected_layers.next().is_some();
-		for _ in selected_layers {}
-
 		let mut widgets = vec![
+			TextButton::new("New Custom Node")
+				.tooltip_label("New Custom Node")
+				.tooltip_description("Add an empty subgraph, which can be entered to build a node of your own out of other nodes.")
+				.drags_out(true)
+				.on_update(|_| NodeGraphMessage::StartPlacingNode { node_type: None }.into())
+				.disabled(read_only)
+				.widget_instance(),
+			Separator::new(SeparatorStyle::Related).widget_instance(),
+			// The node catalog opens as a context menu at the button, built only once it's clicked
+			PopoverButton::new()
+				.icon("Node")
+				.tooltip_label("New Node")
+				.tooltip_description("To add a node at the pointer location, perform the shortcut in an open area of the graph.")
+				.tooltip_shortcut(action_shortcut_manual!(Key::MouseRight))
+				.on_update(|_| {
+					let sections = context_menus::node_catalog_menu(|node_type| NodeGraphMessage::StartPlacingNode { node_type: Some(node_type.clone()) }.into());
+					ContextMenuMessage::Show {
+						sections,
+						search: Some(String::new()),
+						on_close: None,
+					}
+					.into()
+				})
+				.disabled(read_only)
+				.widget_instance(),
+			//
+			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+			//
 			IconButton::new(if selection_all_visible { "EyeVisible" } else { "EyeHidden" }, 24)
 				.hover_icon(if selection_all_visible { "EyeHide" } else { "EyeShow" })
 				.tooltip_label(if selection_all_visible { "Hide Selected" } else { "Show Selected" })
@@ -3246,59 +3355,6 @@ impl NodeGraphMessageHandler {
 			//
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			//
-			{
-				let single_layer_selected = selection_includes_layers && !has_multiple_selection;
-
-				// The node catalog opens as a context menu at the button, built only once it's clicked
-				PopoverButton::new()
-					.icon("Node")
-					.tooltip_label("New Node")
-					.tooltip_description("To add a node at the pointer location, perform the shortcut in an open area of the graph.")
-					.tooltip_shortcut(action_shortcut_manual!(Key::MouseRight))
-					.on_update(move |_| {
-						let sections = context_menus::node_catalog_menu(move |node_type| {
-							if let (true, Some(layer)) = (single_layer_selected, selected_layer) {
-								NodeGraphMessage::CreateNodeInLayerWithTransaction {
-									node_type: node_type.clone(),
-									layer: LayerNodeIdentifier::new_unchecked(layer.to_node()),
-								}
-								.into()
-							} else {
-								let node_id = NodeId::new();
-								Message::Batched {
-									messages: Box::new([
-										NodeGraphMessage::CreateNodeFromContextMenu {
-											node_id: Some(node_id),
-											node_type: node_type.clone(),
-											xy: None,
-											add_transaction: true,
-										}
-										.into(),
-										NodeGraphMessage::SelectedNodesSet { nodes: vec![node_id] }.into(),
-									]),
-								}
-							}
-						});
-						ContextMenuMessage::Show {
-							sections,
-							search: Some(String::new()),
-							on_close: None,
-						}
-						.into()
-					})
-					.disabled(read_only)
-					.widget_instance()
-			},
-			Separator::new(SeparatorStyle::Related).widget_instance(),
-			TextButton::new("New Custom Node")
-				.tooltip_label("New Custom Node")
-				.tooltip_description("Add an empty subgraph, which can be entered to build a node of your own out of other nodes.")
-				.on_update(|_| NodeGraphMessage::CreateEmptySubgraph { node_id: None, xy: None }.into())
-				.disabled(read_only)
-				.widget_instance(),
-			//
-			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-			//
 			IconButton::new("Folder", 24)
 				.tooltip_label("Group Selected")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::GroupSelectedLayers))
@@ -3310,9 +3366,14 @@ impl NodeGraphMessageHandler {
 				.widget_instance(),
 			IconButton::new("NewLayer", 24)
 				.tooltip_label("New Layer")
-				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::CreateEmptyFolder))
-				.on_update(|_| DocumentMessage::CreateEmptyFolder.into())
-				.disabled(!breadcrumb_network_path.is_empty())
+				.tooltip_description(if new_layer_joins_selection {
+					"Add an empty layer above the selected one, or inside it if it's an artboard. Drag into the graph to place it freely instead."
+				} else {
+					"Add an empty layer that isn't wired to anything yet."
+				})
+				.drags_out(true)
+				.on_update(|_| NodeGraphMessage::NewLayer.into())
+				.disabled(read_only)
 				.widget_instance(),
 			IconButton::new("Trash", 24)
 				.tooltip_label("Delete Selected")
@@ -3322,17 +3383,9 @@ impl NodeGraphMessageHandler {
 				.widget_instance(),
 		];
 
-		let mut selection = selected_nodes.selected_nodes();
-		let (selection, no_other_selections) = (selection.next(), selection.count() == 0);
-
-		let Some(network) = network_interface.nested_network(breadcrumb_network_path) else {
-			warn!("No network in update_selection_action_buttons");
-			return;
-		};
-		let previewing = network_interface.previewing(breadcrumb_network_path).previewed().map(|previewed| previewed.node_id);
-
-		// If only one node is selected then show the preview or stop previewing button
-		if let Some(node_id) = previewing {
+		// Previewing is begun from a node's context menu, but it can be ended here since the node may be out of view
+		if let Some(previewed) = network_interface.previewing(breadcrumb_network_path).previewed() {
+			let node_id = previewed.node_id;
 			let button = TextButton::new("End Preview")
 				.icon("FrameAll")
 				.tooltip_label("End Preview")
@@ -3340,22 +3393,6 @@ impl NodeGraphMessageHandler {
 				.on_update(move |_| NodeGraphMessage::TogglePreview { node_id }.into())
 				.widget_instance();
 			widgets.extend([Separator::new(SeparatorStyle::Unrelated).widget_instance(), button]);
-		} else if let Some(&node_id) = selection {
-			let selection_is_not_already_the_output = !network
-				.exports
-				.iter()
-				.any(|export| matches!(export, NodeInput::Node { node_id: export_node_id, .. } if *export_node_id == node_id));
-			let has_outputs = network_interface.number_of_outputs(&node_id, breadcrumb_network_path) > 0;
-			if selection_is_not_already_the_output && no_other_selections && has_outputs && !read_only {
-				let button = TextButton::new("Preview")
-					.icon("FrameAll")
-					.tooltip_label("Preview")
-					.tooltip_description("Temporarily set the graph output to the selected node or layer. Perform the shortcut on a node or layer for quick access.")
-					.tooltip_shortcut(action_shortcut_manual!(Key::Alt, Key::MouseLeft))
-					.on_update(move |_| NodeGraphMessage::TogglePreview { node_id }.into())
-					.widget_instance();
-				widgets.extend([Separator::new(SeparatorStyle::Unrelated).widget_instance(), button]);
-			}
 		}
 
 		let subgraph_path_names_length = subgraph_path_names.len();
@@ -3665,6 +3702,34 @@ impl NodeGraphMessageHandler {
 		errors.into_iter().map(|(node, text)| (fed(node), text)).filter(|(node, _)| shown.insert(*node)).collect()
 	}
 
+	/// The full paths from the root network of the nodes left without a complete result by this cause, wherever they are in the document.
+	// O(errors × nesting depth)
+	pub(crate) fn incomplete_node_paths(&self, cause: IncompleteCause, network_interface: &NodeNetworkInterface) -> Vec<Vec<NodeId>> {
+		// Evaluation errors come from the last graph that compiled, so a type error hides them
+		let graph_errors = &network_interface.resolved_types.node_graph_errors;
+		let error_paths: Vec<_> = match graph_errors.is_empty() {
+			true => self.evaluation_errors.iter().filter(|error| error.cause == cause).map(|error| &error.node_path).collect(),
+			false if cause == IncompleteCause::Failed => graph_errors.iter().map(|error| &error.node_path).collect(),
+			false => Vec::new(),
+		};
+
+		let mut found = HashSet::new();
+		error_paths
+			.into_iter()
+			.filter_map(|path| {
+				// An error within a node that isn't a subgraph in the document belongs to that node
+				let (node, network_path) = (1..=path.len()).rev().filter_map(|length| path[..length].split_last()).find(|(node, network_path)| {
+					let network = network_interface.view(network_path);
+					network.and_then(|network| network.node(node)).is_ok()
+				})?;
+				let shown_node = network_interface.fed_input(&InputConnector::primary_input(*node), network_path).node_id().unwrap_or(*node);
+
+				Some([network_path, &[shown_node]].concat())
+			})
+			.filter(|path| found.insert(path.clone()))
+			.collect()
+	}
+
 	/// Sends the Layers panel the details of the given layers, which it needs only for the rows it has in view.
 	// O(given layers × nesting depth), apart from what the active tool would edit in the selected layers
 	fn update_layer_panel(
@@ -3729,7 +3794,7 @@ impl NodeGraphMessageHandler {
 				let tool_target_insertion = match tool_target {
 					Some(target @ ResolvedEditTarget::Inserted { definition, index }) => Some(LayerPanelChainInsertion {
 						index: *index as u32,
-						icon: resolve_document_node_type(definition).and_then(|definition| definition.icon).unwrap_or("NodeCustomNode").to_string(),
+						icon: resolve_document_node_type(definition).and_then(|definition| definition.icon).unwrap_or("NodeIconFallback").to_string(),
 						name: definition.implementation_name_from_identifier(),
 						description: target.tooltip_description().to_string(),
 					}),
@@ -3778,7 +3843,7 @@ impl NodeGraphMessageHandler {
 		}
 	}
 
-	fn update_node_graph_hints(&self, responses: &mut VecDeque<Message>) {
+	pub(super) fn update_node_graph_hints(&self, responses: &mut VecDeque<Message>) {
 		// A wire is in progress and its start and end connectors are set
 		let wiring = self.wire_in_progress_from_connector.is_some();
 
@@ -3790,6 +3855,16 @@ impl NodeGraphMessageHandler {
 
 		// An import or export is being dragged to a new position
 		let reordering_import_export = self.is_reordering_import_export() && self.end_index.is_some();
+
+		if self.placing_node.is_some() {
+			HintData(vec![
+				HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
+				HintGroup(vec![HintInfo::mouse(MouseMotion::Lmb, ""), HintInfo::keys([Key::Enter], "Place Node").prepend_slash()]),
+				HintGroup(vec![HintInfo::keys_and_mouse([Key::Alt], MouseMotion::Lmb, "Place and Add Another")]),
+			])
+			.send_layout(responses);
+			return;
+		}
 
 		// Cancel the ongoing action
 		if wiring || dragging_nodes || dragging_box_selection || reordering_import_export {
@@ -3844,6 +3919,8 @@ impl Default for NodeGraphMessageHandler {
 			in_read_only_network: false,
 			widgets: [LayoutGroup::row(Vec::new()), LayoutGroup::row(Vec::new())],
 			drag_start: None,
+			placing_node: None,
+			node_shelf_read_only: None,
 			begin_dragging: false,
 			nodes_added_in_drag: false,
 			node_has_moved_in_drag: false,
@@ -3890,6 +3967,7 @@ impl PartialEq for NodeGraphMessageHandler {
 			&& self.in_read_only_network == other.in_read_only_network
 			&& self.widgets == other.widgets
 			&& self.drag_start == other.drag_start
+			&& self.placing_node == other.placing_node
 			&& self.begin_dragging == other.begin_dragging
 			&& self.nodes_added_in_drag == other.nodes_added_in_drag
 			&& self.node_has_moved_in_drag == other.node_has_moved_in_drag

@@ -2,17 +2,17 @@
 
 use crate::corpus::Entry;
 use graphene_cli::export::{ExportSettings, FileType, RenderedFrame};
-use graphene_cli::{compile_document, open_document};
+use graphene_cli::{GraphCompiler, compile_document, open_document};
 use image::RgbaImage;
 use std::error::Error;
 use std::path::Path;
 use std::time::Duration;
 
 /// One image per time in `entry.times`, with straight alpha so transparency regressions show.
-pub(crate) async fn render(document: &Path, entry: &Entry) -> Result<Vec<RgbaImage>, Box<dyn Error>> {
+pub(crate) async fn render(document: &Path, entry: &Entry, compiler: GraphCompiler) -> Result<Vec<RgbaImage>, Box<dyn Error>> {
 	entry.validate()?;
 
-	let renderer = compile_document(open_document(document, false).await?).await?.into_renderer()?;
+	let renderer = compile_document(open_document(document, false).await?, compiler).await?.into_renderer()?;
 	let settings = ExportSettings {
 		file_type: FileType::Png,
 		scale: entry.scale,

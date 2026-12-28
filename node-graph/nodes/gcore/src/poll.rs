@@ -31,7 +31,7 @@ impl FallbackTrigger {
 }
 
 /// Uses the fallback in place of the content while the content is still loading, where it failed, or both.
-#[node_macro::node(category("Routing"), keywords("Catch", "Placeholder"), icon("NodeFallback"), version(2))]
+#[node_macro::node(category("Value", "Routing", 3, 1), keywords("Catch", "Placeholder"), icon("NodeFallback"), version(2))]
 fn fallback<T>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
 	/// The content to use normally. It may take time to load, like a resource fetched from the web, or it may fail.
@@ -132,7 +132,7 @@ fn fallback<T>(
 }
 
 /// Keeps the value a failed node still gave, and hides its error. A failure without a value still stops everything that depends on it.
-#[node_macro::node(category("Routing"), keywords("Ignore Error"), icon("NodeSuppressError"))]
+#[node_macro::node(category("Value", "Routing", 3, 2), keywords("Ignore Error"), icon("NodeSuppressError"))]
 fn suppress_error<T>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
 	/// The content whose error is hidden, as long as the failing node still produced a stand-in value to continue with.
@@ -174,7 +174,7 @@ fn suppress_error<T>(
 }
 
 /// Raises an error with the message while the condition is true, so a custom node can reject input it can't work with.
-#[node_macro::node(category("Routing"), keywords("Warning", "Report Error", "Assert", "Raise Error"), icon("NodeThrowError"))]
+#[node_macro::node(category("Value", "Routing", 3, 3), keywords("Warning", "Report Error", "Assert", "Raise Error"), icon("NodeThrowError"))]
 fn throw_error<T>(
 	_: impl Ctx,
 	/// The value passed through unchanged while the condition is false.

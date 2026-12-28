@@ -335,10 +335,17 @@ pub fn contours_stroke_inclusive_bounding_box(contours: &[BezPath], transform: D
 		StrokeCap::Square => kurbo::Cap::Square,
 	};
 
+	// Dashes without a length draw as dots of their caps, which kurbo leaves out, so the whole undashed stroke stands in for them
+	let dash_lengths = if stroke.dash_lengths.iter().any(|&length| length <= 0.) {
+		Vec::new()
+	} else {
+		stroke.dash_lengths.clone()
+	};
+
 	let stroke_style = kurbo::Stroke::new(kurbo_width)
 		.with_caps(cap)
 		.with_join(join)
-		.with_dashes(stroke.dash_offset, stroke.dash_lengths.clone())
+		.with_dashes(stroke.dash_offset, dash_lengths)
 		.with_miter_limit(stroke.join_miter_limit);
 	let stroke_options = kurbo::StrokeOpts::default();
 	// Same tolerance as `solidify_stroke`, balanced between performance and curve accuracy
@@ -350,7 +357,7 @@ pub fn contours_stroke_inclusive_bounding_box(contours: &[BezPath], transform: D
 
 	let stroke_bounds = contours
 		.iter()
-		.map(|bezpath| {
+		.filter_map(|bezpath| {
 			// Match `solidify_stroke`'s pre/post-stroke transform pair so non-uniform `stroke.transform`
 			// (e.g. resisting layer scale) is applied while kurbo strokes, then undone before placing the
 			// stroked geometry back in the vector's local space
@@ -359,7 +366,7 @@ pub fn contours_stroke_inclusive_bounding_box(contours: &[BezPath], transform: D
 				stroked.apply_affine(inverse);
 			}
 			stroked.apply_affine(final_transform);
-			stroked.bounding_box()
+			(!stroked.is_empty()).then(|| stroked.bounding_box())
 		})
 		.reduce(|a, b| a.union(b))
 		.map(|rect| [DVec2::new(rect.x0, rect.y0), DVec2::new(rect.x1, rect.y1)]);
@@ -975,6 +982,33 @@ mod tests {
 
 	fn lone_anchor(position: DVec2) -> Vector {
 		<Vector as core_types::ops::FromAnchorPosition>::from_anchor_position(position)
+	}
+
+	#[test]
+	fn dotted_strokes_are_bounded_by_their_dots() {
+		let line = kurbo::Line::new((20., 20.), (70., 20.)).to_path(0.1);
+		let dotted = Stroke {
+			cap: StrokeCap::Round,
+			dash_lengths: vec![0., 10.],
+			..Stroke::new(10.)
+		};
+
+		let [min, max] = contours_stroke_inclusive_bounding_box(&[line], DAffine2::IDENTITY, Some(&dotted)).expect("the dots have bounds");
+		assert!(min.distance(DVec2::new(15., 15.)) < 0.1 && max.distance(DVec2::new(75., 25.)) < 0.1, "{min} to {max}");
+	}
+
+	// A line shorter than the gap its dashes start with draws nothing, so only its path counts rather than the origin
+	#[test]
+	fn strokes_drawing_nothing_leave_the_bounds_of_their_path() {
+		let short_line = kurbo::Line::new((20., 20.), (22., 20.)).to_path(0.1);
+		let gap_first = Stroke {
+			dash_lengths: vec![5., 10.],
+			dash_offset: 5.,
+			..Stroke::new(10.)
+		};
+
+		let bounds = contours_stroke_inclusive_bounding_box(&[short_line], DAffine2::IDENTITY, Some(&gap_first));
+		assert_eq!(bounds, Some([DVec2::new(20., 20.), DVec2::new(22., 20.)]));
 	}
 
 	// Bezpaths appended together come out as they do appended one at a time, IDs included, with the spans each one added counted

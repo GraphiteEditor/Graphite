@@ -179,14 +179,19 @@ impl EditorDelta {
 				input_index,
 				input,
 			}) => {
+				let id = storage_node_id(*node_id);
+				let index = (*input_index).try_into().map_err(|_| ConversionError::IndexOverflow(*input_index))?;
 				let new_input = convert_input(input)?;
-				construct_referenced_resource(Some(storage_node_id(*node_id)), &new_input, context, batch, ops)?;
+				construct_referenced_resource(Some(id), &new_input, context, batch, ops)?;
 
-				ops.push(RegistryDelta::ChangeNodeInput {
-					id: storage_node_id(*node_id),
-					index: (*input_index).try_into().map_err(|_| ConversionError::IndexOverflow(*input_index))?,
-					new_input,
-				});
+				ops.push(RegistryDelta::ChangeNodeInput { id, index, new_input });
+
+				// Replacing the input leaves the slot's attributes alone, so the ones describing the input itself follow it here
+				let encoded = convert_input_attributes(input)?;
+				for delta in input_derived_attribute_writes(&batch.input_attribute_keys(id, *input_index), &encoded) {
+					ops.push(RegistryDelta::ChangeNodeInputAttribute { id, index, delta });
+				}
+				batch.record_input_attributes(id, *input_index, &encoded);
 			}
 
 			EditorDelta::Graph(RuntimeDelta::SetExport { network, export_index, input }) => {
@@ -230,8 +235,9 @@ impl EditorDelta {
 					})
 					.collect::<Result<Vec<_>, ConversionError>>()?;
 
-				for slot in &inputs {
+				for (input_index, slot) in inputs.iter().enumerate() {
 					construct_referenced_resource(Some(storage_node_id(*node_id)), &slot.input, context, batch, ops)?;
+					batch.record_input_attributes(storage_node_id(*node_id), input_index, &slot.attributes);
 				}
 
 				ops.push(RegistryDelta::SetNodeInputs {
@@ -554,6 +560,26 @@ pub(super) fn ui_attribute_writes(current: Option<&Attributes>, encoded: &Attrib
 	deltas
 }
 
+/// The writes that bring a slot's attributes describing its input (an import's declared type, a reflection's
+/// metadata) in line with a new input, as the whole-document encoder would write them, leaving `ui::*` alone.
+/// Like [`ui_attribute_writes`], it restates even a value the slot already holds, since an earlier write in the batch may have cleared it.
+fn input_derived_attribute_writes(held_keys: &HashSet<String>, encoded: &Attributes) -> Vec<AttributeDelta> {
+	let derived = |key: &str| key == node_attr::input::IMPORT_TYPE || key == node_attr::REFLECTION_METADATA;
+
+	let clears = held_keys
+		.iter()
+		.filter(|key| derived(key) && !encoded.contains_key(key.as_str()))
+		.map(|key| AttributeDelta { key: key.clone(), value: None });
+	let writes = encoded.into_iter().map(|(key, value)| AttributeDelta {
+		key: key.clone(),
+		value: Some(value.value.clone()),
+	});
+
+	let mut deltas: Vec<_> = clears.chain(writes).collect();
+	deltas.sort_by(|a, b| a.key.cmp(&b.key));
+	deltas
+}
+
 /// Emits the removal of a node, recording it so the batch's resource liveness accounts for it at the end.
 fn construct_node_removal(
 	node_id: document_graph_storage::NodeId,
@@ -678,6 +704,8 @@ struct BatchRegistry<'a> {
 	input_resources: HashMap<document_graph_storage::NodeId, HashSet<ResourceId>>,
 	/// Resources the batch's own export writes reference, keyed by the network written to, for the same reason as `input_resources`.
 	export_resources: HashMap<document_graph_storage::NetworkId, HashSet<ResourceId>>,
+	/// Attributes the batch's own input writes gave each slot, for the same reason as `input_resources`.
+	input_attributes: HashMap<(document_graph_storage::NodeId, usize), HashSet<String>>,
 }
 
 impl<'a> BatchRegistry<'a> {
@@ -696,6 +724,7 @@ impl<'a> BatchRegistry<'a> {
 			removed: HashSet::new(),
 			input_resources: HashMap::new(),
 			export_resources: HashMap::new(),
+			input_attributes: HashMap::new(),
 		}
 	}
 
@@ -707,6 +736,23 @@ impl<'a> BatchRegistry<'a> {
 	/// Records that an export write on `network` references `resource`.
 	fn record_export_resource(&mut self, network: document_graph_storage::NetworkId, resource: ResourceId) {
 		self.export_resources.entry(network).or_default().insert(resource);
+	}
+
+	/// Records the attributes an input write gave a slot of `owner`.
+	fn record_input_attributes(&mut self, owner: document_graph_storage::NodeId, input_index: usize, attributes: &Attributes) {
+		if attributes.live().next().is_none() {
+			return;
+		}
+		let keys = attributes.live().map(|(key, _)| key.clone());
+		self.input_attributes.entry((owner, input_index)).or_default().extend(keys);
+	}
+
+	/// The attributes a slot may hold by now: those from before the batch, and any the batch's own writes gave it.
+	fn input_attribute_keys(&self, owner: document_graph_storage::NodeId, input_index: usize) -> HashSet<String> {
+		let stored = self.node(owner).and_then(|node| node.inputs().get(input_index)).into_iter().flat_map(|slot| slot.attributes.live());
+		let written = self.input_attributes.get(&(owner, input_index)).into_iter().flatten();
+
+		stored.map(|(key, _)| key).chain(written).cloned().collect()
 	}
 
 	/// Records a node an earlier delta in this batch added, so a later one can read it back.

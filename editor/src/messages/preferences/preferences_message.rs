@@ -18,6 +18,9 @@ pub enum PreferencesMessage {
 	BrushTool {
 		enabled: bool,
 	},
+	NewCompiler {
+		enabled: bool,
+	},
 	ModifyLayout {
 		zoom_with_scroll: bool,
 	},
@@ -29,9 +32,6 @@ pub enum PreferencesMessage {
 	},
 	UIScale {
 		scale: f64,
-	},
-	DisableUIAcceleration {
-		disable_ui_acceleration: bool,
 	},
 	SaveWithHistory {
 		enabled: bool,

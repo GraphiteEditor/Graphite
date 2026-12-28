@@ -270,10 +270,15 @@ impl<L: Layout> Gdd<L> {
 					entries.insert(self.layout.blob_path(&hash), Some(Resource::new_unchecked(record, hash.into())));
 				}
 			}
-			None if has_directory(self.layout.blobs_dir()) => {
-				entries.extend(self.working.list(self.layout.blobs_dir()).await?.into_iter().map(|path| (path, None)));
+			None => {
+				if has_directory(self.layout.blobs_dir()) {
+					entries.extend(self.working.list(self.layout.blobs_dir()).await?.into_iter().map(|path| (path, None)));
+				}
+				let unwritten_records = self.blobs.unwritten_records(export_session.all_blob_hashes());
+				for (hash, record) in unwritten_records {
+					entries.insert(self.layout.blob_path(&hash), Some(Resource::new_unchecked(record, hash.into())));
+				}
 			}
-			None => {}
 		}
 
 		for (path, resource) in entries {

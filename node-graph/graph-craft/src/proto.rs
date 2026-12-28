@@ -334,14 +334,14 @@ impl ProtoNetwork {
 			forwards_input: true,
 			..Default::default()
 		};
-		let memoize_node_id = NodeId(self.nodes.len() as u64);
+		let cache_node_id = NodeId(self.nodes.len() as u64);
 
 		self.nodes.push((
-			memoize_node_id,
+			cache_node_id,
 			ProtoNode {
 				construction_args: ConstructionArgs::Nodes(vec![node_id]),
 				call_argument: concrete!(Context),
-				identifier: graphene_core::memo::memoize::IDENTIFIER,
+				identifier: graphene_core::memo::cache::IDENTIFIER,
 				original_location: OriginalLocation {
 					path: path.clone(),
 					..Default::default()
@@ -370,7 +370,7 @@ impl ProtoNetwork {
 		self.nodes.push((
 			nullification_node_id,
 			ProtoNode {
-				construction_args: ConstructionArgs::Nodes(vec![memoize_node_id, nullification_value_node_id]),
+				construction_args: ConstructionArgs::Nodes(vec![cache_node_id, nullification_value_node_id]),
 				call_argument: concrete!(Context),
 				identifier: graphene_core::context_modification::context_modification::IDENTIFIER,
 				original_location: OriginalLocation {
@@ -1216,7 +1216,7 @@ mod test {
 			panic!("A nullification node should have node inputs")
 		};
 		let ConstructionArgs::Nodes(memoized) = &network.nodes[inputs[0].0 as usize].1.construction_args else {
-			panic!("A memoize node should have node inputs")
+			panic!("A Cache node should have node inputs")
 		};
 		assert_eq!(
 			network.nodes[memoized[0].0 as usize].1.identifier.as_str(),
@@ -1260,7 +1260,7 @@ mod test {
 		assert_eq!(features_of("reader"), ContextFeatures::ANIMATION_TIME | ContextFeatures::INDEX);
 		assert_eq!(features_of("repeat"), ContextFeatures::ANIMATION_TIME);
 		assert_eq!(features_of("wrap"), ContextFeatures::ANIMATION_TIME);
-		assert_eq!(features_of(graphene_core::memo::memoize::IDENTIFIER.as_str()), ContextFeatures::ANIMATION_TIME);
+		assert_eq!(features_of(graphene_core::memo::cache::IDENTIFIER.as_str()), ContextFeatures::ANIMATION_TIME);
 		assert_eq!(
 			features_of(graphene_core::context_modification::context_modification::IDENTIFIER.as_str()),
 			ContextFeatures::ANIMATION_TIME

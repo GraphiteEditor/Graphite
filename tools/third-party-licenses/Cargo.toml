@@ -14,7 +14,10 @@ publish.workspace = true
 workspace = true
 
 [features]
+default = ["npm"]
+npm = []
 desktop = ["dep:cef-dll-sys", "dep:scraper", "dep:lzma-rust2"]
+desktop-egui = ["dep:lzma-rust2"]
 
 [dependencies]
 # Workspace dependencies

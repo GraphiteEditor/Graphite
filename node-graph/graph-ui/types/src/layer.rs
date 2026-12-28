@@ -21,6 +21,8 @@ pub struct Layer {
 	pub read_only: bool,
 	pub selection: Selection,
 	pub previewed: bool,
+	/// Whether it's a new node following the pointer until it's placed.
+	pub placing: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, CacheHash)]

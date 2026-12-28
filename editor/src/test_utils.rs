@@ -2,9 +2,10 @@ use crate::application::{DEFAULT_ENVIRONMENT, Editor};
 use crate::builder::{Builder, EditorBuilder, RuntimeBuilder};
 use crate::messages::frontend::utility_types::RenderStatus;
 use crate::messages::input_mapper::utility_types::keyboard::ModifierKeys;
-use crate::messages::input_mapper::utility_types::pointer::{EditorPointerState, MouseKeys, ViewportPosition};
+use crate::messages::input_mapper::utility_types::pointer::{EditorPointerState, MouseKeys};
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
+use crate::messages::portfolio::document::utility_types::network_interface::NodeTemplate;
 use crate::messages::portfolio::document_locks::{DocumentLocks, LockFuture, MemoryLockManager, MemoryLocks};
 use crate::messages::portfolio::ingest::utility_types::{DataTransfer, IngestAction, TransferData};
 use crate::messages::portfolio::local_rooms::LocalRooms;
@@ -15,8 +16,8 @@ use crate::node_graph_executor::Instrumented;
 use crate::node_graph_executor::{EvaluationErrors, NodeRuntime};
 use crate::task::{Spawn, Task};
 use crate::test_utils::test_prelude::LayerNodeIdentifier;
-use document_container::AnyContainer;
 use document_container::store::{DocumentKey, DocumentStore, MemoryStore, StoreFuture};
+use document_container::{AnyContainer, ContainerError};
 use glam::{DVec2, UVec2};
 use graph_craft::application_io::resource::HashMapResourceStorage;
 use graph_craft::application_io::{ApplicationIo, PlatformApplicationIo};
@@ -61,7 +62,7 @@ impl EditorTestUtils {
 
 	/// An editor whose async work runs inline, over a document store other test editors may use too. Its locks are its own, so it
 	/// doesn't coordinate with them, which [`Self::create_window`] does.
-	pub fn create_with_store(document_store: Arc<MemoryStore>) -> Self {
+	pub fn create_with_store(document_store: Arc<dyn DocumentStore>) -> Self {
 		Self::create_with_store_and_spawner(document_store, BlockingSpawner)
 	}
 
@@ -363,6 +364,10 @@ impl EditorTestUtils {
 		self.handle_message(ContextMenuMessage::Close).await;
 	}
 
+	pub fn viewport(&self) -> &ViewportMessageHandler {
+		&self.editor.dispatcher.message_handlers.viewport_message_handler
+	}
+
 	pub fn portfolio_message_handler(&self) -> &PortfolioMessageHandler {
 		&self.editor.dispatcher.message_handlers.portfolio_message_handler
 	}
@@ -380,12 +385,22 @@ impl EditorTestUtils {
 	}
 
 	pub async fn move_mouse(&mut self, x: f64, y: f64, modifier_keys: ModifierKeys, mouse_keys: MouseKeys) {
-		let editor_mouse_state = EditorPointerState {
-			editor_position: ViewportPosition::new(x, y),
+		self.move_mouse_through(&[], DVec2::new(x, y), modifier_keys, mouse_keys).await;
+	}
+
+	/// Moves the pointer in one event that also reports the `earlier` positions it passed through, as after a slow frame.
+	pub async fn move_mouse_through(&mut self, earlier: &[DVec2], position: DVec2, modifier_keys: ModifierKeys, mouse_keys: MouseKeys) {
+		let state = |editor_position: DVec2| EditorPointerState {
+			editor_position,
 			mouse_keys,
 			..Default::default()
 		};
-		self.input(InputPreprocessorMessage::PointerMove { editor_mouse_state, modifier_keys }).await;
+		self.input(InputPreprocessorMessage::PointerMove {
+			editor_mouse_state: state(position),
+			modifier_keys,
+			earlier: earlier.iter().copied().map(state).collect(),
+		})
+		.await;
 	}
 
 	pub async fn mousedown(&mut self, editor_mouse_state: EditorPointerState, modifier_keys: ModifierKeys) {
@@ -541,12 +556,18 @@ impl EditorTestUtils {
 
 	/// Necessary for doing snapping since snaps outside of the viewport are discarded
 	pub async fn set_viewport_size(&mut self, top_left: DVec2, bottom_right: DVec2) {
+		self.set_viewport_beside_rulers(top_left, bottom_right, DVec2::ZERO).await;
+	}
+
+	/// Sizes the viewport within the window, where rulers take up the inset to its left and above it.
+	pub async fn set_viewport_beside_rulers(&mut self, top_left: DVec2, bottom_right: DVec2, inset: DVec2) {
 		self.handle_message(ViewportMessage::Update {
 			x: top_left.x,
 			y: top_left.y,
 			width: bottom_right.x - top_left.x,
 			height: bottom_right.y - top_left.y,
 			scale: 1.,
+			inset: inset.into(),
 		})
 		.await;
 	}
@@ -565,14 +586,18 @@ impl EditorTestUtils {
 		self.create_node(node_type, Some((x, y))).await
 	}
 
-	/// Adds an empty subgraph at the grid position, as the graph's New Custom Node button does.
+	/// Adds an empty subgraph at the grid position and selects it.
 	pub async fn create_empty_subgraph_at(&mut self, x: i32, y: i32) -> NodeId {
 		let node_id = NodeId::new();
-		self.handle_message(NodeGraphMessage::CreateEmptySubgraph {
-			node_id: Some(node_id),
-			xy: Some((x, y)),
+		self.handle_message(DocumentMessage::AddTransaction).await;
+		self.handle_message(NodeGraphMessage::InsertNode {
+			node_id,
+			node_template: Box::new(NodeTemplate::empty_subgraph()),
 		})
 		.await;
+		self.handle_message(NodeGraphMessage::ShiftNodePosition { node_id, x, y }).await;
+		self.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![node_id] }).await;
+		self.handle_message(NodeGraphMessage::SendGraph).await;
 		node_id
 	}
 
@@ -789,6 +814,41 @@ impl DocumentStore for SteppedStore {
 			YieldOnce::default().await;
 			self.0.list_removing().await
 		})
+	}
+}
+
+/// A document store whose every operation fails, like a browser that won't store files.
+pub struct UnavailableStore;
+
+impl UnavailableStore {
+	fn refuse<T: Send + 'static>() -> StoreFuture<'static, T> {
+		Box::pin(async { Err(ContainerError::Backend("unavailable".into())) })
+	}
+}
+
+impl DocumentStore for UnavailableStore {
+	fn list(&self) -> StoreFuture<'_, Vec<DocumentKey>> {
+		Self::refuse()
+	}
+
+	fn open(&self, _key: DocumentKey) -> StoreFuture<'_, AnyContainer> {
+		Self::refuse()
+	}
+
+	fn open_existing(&self, _key: DocumentKey) -> StoreFuture<'_, Option<AnyContainer>> {
+		Self::refuse()
+	}
+
+	fn begin_removal(&self, _key: DocumentKey) -> StoreFuture<'_, ()> {
+		Self::refuse()
+	}
+
+	fn remove(&self, _key: DocumentKey) -> StoreFuture<'_, ()> {
+		Self::refuse()
+	}
+
+	fn list_removing(&self) -> StoreFuture<'_, Vec<DocumentKey>> {
+		Self::refuse()
 	}
 }
 

@@ -15,8 +15,10 @@ publish.workspace = true
 workspace = true
 
 [features]
+default = ["graphite-desktop?/default"]
 main = ["dep:graphite-desktop"]
 helper = ["dep:graphite-desktop-ui-cef"]
+ui_egui = ["graphite-desktop?/ui_egui"]
 
 [[bin]]
 name = "graphite"
@@ -29,5 +31,5 @@ path = "src/helper.rs"
 required-features = ["helper"]
 
 [dependencies]
-graphite-desktop = { path = "../..", optional = true }
+graphite-desktop = { path = "../..", default-features = false, optional = true }
 graphite-desktop-ui-cef = { path = "../../ui-cef", optional = true }

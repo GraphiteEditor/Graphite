@@ -1,10 +1,17 @@
 use crate::incoming::{ArrivalSource, Incoming};
 use crate::packet::{MAX_PACKET_BYTES, PacketError, SyncPacket};
-use crate::transport::{Transport, TransportEvent, TransportPeerId};
+use crate::transport::PeerBuild;
+use crate::transport::{Transfer, Transport, TransportEvent, TransportPeerId};
+use crate::{BUILD, BUILD_COMMITTED_AT};
+use flate2::Compression;
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedSender;
 use matchbox_socket::{MessageLoopFuture, Packet, PeerState, WebRtcSocket};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
@@ -13,25 +20,81 @@ const CHANNEL: usize = 0;
 const CHUNK_BYTES: usize = 16 * 1024 - 1;
 const FRAME_FINAL: u8 = 1;
 const FRAME_MORE: u8 = 0;
+/// Opens a packet of several frames, followed by its total length.
+const FRAME_START: u8 = 2;
+/// The first frame on every link, followed by [`BUILD_COMMITTED_AT`] as a little endian `u64` and [`BUILD`]. Its
+/// layout must never change.
+const FRAME_BUILD: u8 = 3;
+const DEFLATE_FROM_BYTES: usize = CHUNK_BYTES;
+const PACKET_RAW: u8 = 0;
+const PACKET_DEFLATED: u8 = 1;
 
-/// Split a packet into `[flag][bytes]` chunks, the last carrying [`FRAME_FINAL`] so no length prefix is needed.
+fn build_frame() -> Packet {
+	[&[FRAME_BUILD], BUILD_COMMITTED_AT.to_le_bytes().as_slice(), BUILD.as_bytes()].concat().into()
+}
+
+fn announced_build(frame: &[u8]) -> Option<PeerBuild> {
+	let (&FRAME_BUILD, build) = frame.split_first()? else { return None };
+	let (committed_at, hash) = build.split_first_chunk()?;
+	Some(PeerBuild {
+		hash: String::from_utf8(hash.to_vec()).ok()?,
+		committed_at: u64::from_le_bytes(*committed_at),
+	})
+}
+
+/// Prefix the packet with its encoding, deflating it if it spans several frames.
+fn compress(bytes: &[u8]) -> Result<Vec<u8>, PacketError> {
+	let raw = || [&[PACKET_RAW], bytes].concat();
+	if bytes.len() < DEFLATE_FROM_BYTES {
+		return Ok(raw());
+	}
+
+	let mut encoder = DeflateEncoder::new(vec![PACKET_DEFLATED], Compression::default());
+	encoder.write_all(bytes)?;
+	let deflated = encoder.finish()?;
+	Ok(if deflated.len() <= bytes.len() { deflated } else { raw() })
+}
+
+fn inflate(bytes: &[u8]) -> Result<Cow<'_, [u8]>, PacketError> {
+	match bytes.split_first() {
+		Some((&PACKET_RAW, body)) => Ok(Cow::Borrowed(body)),
+		Some((&PACKET_DEFLATED, body)) => {
+			let mut inflated = Vec::new();
+			// One byte more reveals an oversized packet
+			DeflateDecoder::new(body).take(MAX_PACKET_BYTES as u64 + 1).read_to_end(&mut inflated)?;
+			if inflated.len() > MAX_PACKET_BYTES {
+				return Err(PacketError::TooLarge(inflated.len()));
+			}
+			Ok(Cow::Owned(inflated))
+		}
+		Some((&encoding, _)) => Err(PacketError::UnknownEncoding(encoding)),
+		None => Err(PacketError::Empty),
+	}
+}
+
+/// Split a packet into `[flag][bytes]` chunks, the last carrying [`FRAME_FINAL`]. A packet of several frames opens
+/// with [`FRAME_START`] and its length.
 fn frames(bytes: &[u8]) -> Vec<Packet> {
-	// Chunking an empty packet would yield no frame at all.
-	let chunks: Vec<&[u8]> = if bytes.is_empty() { vec![&[]] } else { bytes.chunks(CHUNK_BYTES).collect() };
+	if bytes.len() <= CHUNK_BYTES {
+		return vec![std::iter::once(FRAME_FINAL).chain(bytes.iter().copied()).collect()];
+	}
 
-	chunks
-		.iter()
-		.enumerate()
-		.map(|(index, chunk)| {
-			let flag = if index + 1 == chunks.len() { FRAME_FINAL } else { FRAME_MORE };
-			std::iter::once(flag).chain(chunk.iter().copied()).collect()
-		})
-		.collect()
+	let total = (bytes.len() as u32).to_le_bytes();
+	let (first, rest) = bytes.split_at(CHUNK_BYTES - total.len());
+	let chunks: Vec<&[u8]> = rest.chunks(CHUNK_BYTES).collect();
+
+	let start = [&[FRAME_START], total.as_slice(), first].concat().into();
+	let following = chunks.iter().enumerate().map(|(index, chunk)| {
+		let flag = if index + 1 == chunks.len() { FRAME_FINAL } else { FRAME_MORE };
+		std::iter::once(flag).chain(chunk.iter().copied()).collect()
+	});
+	std::iter::once(start).chain(following).collect()
 }
 
 /// Per-peer reassembly of framed packets. The channel is ordered per peer, so a packet ends at its first [`FRAME_FINAL`].
 struct Reassembler {
 	partial: HashMap<TransportPeerId, Vec<u8>>,
+	announced: HashMap<TransportPeerId, usize>,
 	limit: usize,
 }
 
@@ -39,7 +102,9 @@ impl Default for Reassembler {
 	fn default() -> Self {
 		Self {
 			partial: HashMap::new(),
-			limit: MAX_PACKET_BYTES,
+			announced: HashMap::new(),
+			// The encoding tag comes on top of the packet
+			limit: MAX_PACKET_BYTES + 1,
 		}
 	}
 }
@@ -51,7 +116,13 @@ struct Oversized;
 impl Reassembler {
 	/// The packet's bytes once its final frame lands.
 	fn accept(&mut self, peer: TransportPeerId, frame: &[u8]) -> Result<Option<Vec<u8>>, Oversized> {
-		let Some((&flag, chunk)) = frame.split_first() else { return Ok(None) };
+		let Some((&flag, mut chunk)) = frame.split_first() else { return Ok(None) };
+		if flag == FRAME_START {
+			let Some((total, rest)) = chunk.split_first_chunk() else { return Ok(None) };
+			self.announced.insert(peer, u32::from_le_bytes(*total) as usize);
+			chunk = rest;
+		}
+
 		let buffer = self.partial.entry(peer).or_default();
 		if buffer.len() + chunk.len() > self.limit {
 			self.forget(peer);
@@ -59,11 +130,23 @@ impl Reassembler {
 		}
 		buffer.extend_from_slice(chunk);
 
-		Ok((flag == FRAME_FINAL).then(|| std::mem::take(buffer)))
+		if flag != FRAME_FINAL {
+			return Ok(None);
+		}
+		self.announced.remove(&peer);
+		Ok(Some(std::mem::take(buffer)))
 	}
 
 	fn forget(&mut self, peer: TransportPeerId) {
 		self.partial.remove(&peer);
+		self.announced.remove(&peer);
+	}
+
+	/// The bytes of the announced packets still arriving.
+	fn transfer(&self) -> Option<Transfer> {
+		let received = self.announced.keys().filter_map(|peer| self.partial.get(peer)).map(Vec::len).sum();
+		let total = self.announced.values().sum();
+		(total > 0).then_some(Transfer { received, total })
 	}
 }
 
@@ -107,7 +190,9 @@ pub struct Room {
 	outgoing: UnboundedSender<(TransportPeerId, Packet)>,
 	inbox: Arc<Mutex<Inbox>>,
 	incoming: Reassembler,
-	/// Peers reported gone for sending an oversized packet, ignored until the socket sees them leave.
+	/// Peers whose build matches, the only ones reported and sent to.
+	compatible: HashSet<TransportPeerId>,
+	/// Peers refused or dropped for an oversized packet, ignored until they leave.
 	dropped: HashSet<TransportPeerId>,
 }
 
@@ -147,6 +232,7 @@ impl Room {
 				outgoing,
 				inbox,
 				incoming: Reassembler::default(),
+				compatible: HashSet::new(),
 				dropped: HashSet::new(),
 			},
 			driver,
@@ -155,6 +241,26 @@ impl Room {
 
 	pub fn incoming(&self) -> Incoming {
 		Incoming::new(Arc::clone(&self.inbox))
+	}
+
+	/// Accepts the peer if its first frame names this build.
+	fn greet(&mut self, peer: TransportPeerId, frame: &[u8]) -> Option<TransportEvent> {
+		let build = announced_build(frame);
+		if build.as_ref().is_some_and(|build| build.hash == BUILD) {
+			self.compatible.insert(peer);
+			return Some(TransportEvent::PeerConnected(peer));
+		}
+
+		log::warn!("Refusing link {peer}, which runs build {build:?} instead of {BUILD}");
+		self.dropped.insert(peer);
+		Some(TransportEvent::Incompatible(peer, build))
+	}
+
+	fn drop_oversized(&mut self, peer: TransportPeerId, events: &mut Vec<TransportEvent>) {
+		log::warn!("Dropping link {peer}, whose packet grew past {MAX_PACKET_BYTES} bytes");
+		self.compatible.remove(&peer);
+		self.dropped.insert(peer);
+		events.push(TransportEvent::PeerDisconnected(peer));
 	}
 
 	fn send_chunks(&mut self, bytes: &[u8], peers: &[TransportPeerId]) {
@@ -171,17 +277,17 @@ impl Room {
 
 impl Transport for Room {
 	fn send(&mut self, to: TransportPeerId, packet: &SyncPacket) -> Result<(), PacketError> {
-		if self.dropped.contains(&to) {
+		if !self.compatible.contains(&to) {
 			return Ok(());
 		}
-		let bytes = packet.encode()?;
+		let bytes = compress(&packet.encode()?)?;
 		self.send_chunks(&bytes, &[to]);
 		Ok(())
 	}
 
 	fn broadcast_except(&mut self, excluded: Option<TransportPeerId>, packet: &SyncPacket) -> Result<(), PacketError> {
-		let bytes = packet.encode()?;
-		let peers: Vec<_> = self.socket.connected_peers().filter(|&peer| Some(peer) != excluded && !self.dropped.contains(&peer)).collect();
+		let bytes = compress(&packet.encode()?)?;
+		let peers: Vec<_> = self.compatible.iter().copied().filter(|&peer| Some(peer) != excluded).collect();
 		self.send_chunks(&bytes, &peers);
 		Ok(())
 	}
@@ -192,10 +298,16 @@ impl Transport for Room {
 		// Errs only once the socket loop ended, which its future reports, after handing over the changes before that.
 		for (peer, state) in self.socket.try_update_peers().unwrap_or_default() {
 			match state {
-				PeerState::Connected => events.push(TransportEvent::PeerConnected(peer)),
+				// Reported once its build frame arrives
+				PeerState::Connected => {
+					if self.outgoing.unbounded_send((peer, build_frame())).is_err() {
+						log::error!("Greeting link {peer} failed, as the socket loop ended");
+					}
+				}
 				PeerState::Disconnected => {
 					self.incoming.forget(peer);
-					if !self.dropped.remove(&peer) {
+					self.dropped.remove(&peer);
+					if self.compatible.remove(&peer) {
 						events.push(TransportEvent::PeerDisconnected(peer));
 					}
 				}
@@ -207,18 +319,27 @@ impl Transport for Room {
 			if self.dropped.contains(&peer) {
 				continue;
 			}
+			if !self.compatible.contains(&peer) {
+				events.extend(self.greet(peer, &frame));
+				continue;
+			}
 			let bytes = match self.incoming.accept(peer, &frame) {
 				Ok(Some(bytes)) => bytes,
 				Ok(None) => continue,
 				Err(Oversized) => {
-					log::warn!("Dropping link {peer}, whose packet grew past {MAX_PACKET_BYTES} bytes");
-					self.dropped.insert(peer);
-					events.push(TransportEvent::PeerDisconnected(peer));
+					self.drop_oversized(peer, &mut events);
 					continue;
 				}
 			};
 
-			events.push(match SyncPacket::decode(&bytes) {
+			let inflated = match inflate(&bytes) {
+				Err(PacketError::TooLarge(_)) => {
+					self.drop_oversized(peer, &mut events);
+					continue;
+				}
+				inflated => inflated,
+			};
+			events.push(match inflated.and_then(|bytes| SyncPacket::decode(&bytes)) {
 				Ok(packet) => TransportEvent::Packet(peer, packet),
 				Err(error) => TransportEvent::Malformed(peer, error),
 			});
@@ -229,6 +350,10 @@ impl Transport for Room {
 
 	fn close(&mut self) {
 		self.socket.close();
+	}
+
+	fn incoming_transfer(&self) -> Option<Transfer> {
+		self.incoming.transfer()
 	}
 }
 
@@ -266,6 +391,61 @@ mod tests {
 	}
 
 	#[test]
+	fn the_build_frame_names_this_build() {
+		let this_build = PeerBuild {
+			hash: BUILD.into(),
+			committed_at: BUILD_COMMITTED_AT,
+		};
+		assert_eq!(announced_build(&build_frame()), Some(this_build));
+
+		let frame = [&[FRAME_BUILD], 7_u64.to_le_bytes().as_slice(), b"ab"].concat();
+		let other_build = PeerBuild { hash: "ab".into(), committed_at: 7 };
+		assert_eq!(announced_build(&frame), Some(other_build));
+
+		assert_eq!(announced_build(&frames(b"hello")[0]), None, "a build that never sent a build frame names none");
+	}
+
+	#[test]
+	fn a_packet_spanning_several_frames_is_deflated() {
+		let bytes: Vec<u8> = (0..CHUNK_BYTES * 8).map(|index| (index % 7) as u8).collect();
+		let compressed = compress(&bytes).unwrap();
+
+		assert_eq!(compressed[0], PACKET_DEFLATED);
+		assert!(frames(&compressed).len() < frames(&bytes).len(), "deflating saved no frame");
+		assert_eq!(inflate(&compressed).unwrap(), bytes.as_slice());
+	}
+
+	#[test]
+	fn a_packet_that_does_not_shrink_is_sent_raw() {
+		let mut state = 1_u32;
+		let noise: Vec<u8> = (0..CHUNK_BYTES * 4)
+			.map(|_| {
+				state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+				(state >> 24) as u8
+			})
+			.collect();
+		let compressed = compress(&noise).unwrap();
+
+		assert_eq!(compressed[0], PACKET_RAW);
+		assert_eq!(inflate(&compressed).unwrap(), noise.as_slice());
+	}
+
+	#[test]
+	fn a_packet_within_one_frame_is_sent_raw() {
+		let bytes = b"hello".to_vec();
+		let compressed = compress(&bytes).unwrap();
+
+		assert_eq!(compressed[0], PACKET_RAW);
+		assert_eq!(inflate(&compressed).unwrap(), bytes.as_slice());
+	}
+
+	#[test]
+	fn a_packet_with_an_unknown_encoding_is_rejected() {
+		assert!(matches!(inflate(&[7, 1, 2]), Err(PacketError::UnknownEncoding(7))));
+		assert!(matches!(inflate(&[]), Err(PacketError::Empty)));
+	}
+
+	#[test]
 	fn a_small_packet_is_one_frame() {
 		let bytes = b"hello".to_vec();
 		let framed = frames(&bytes);
@@ -290,13 +470,35 @@ mod tests {
 			let bytes: Vec<u8> = (0..length).map(|index| (index % 251) as u8).collect();
 			let framed = frames(&bytes);
 
-			assert_eq!(framed.len(), length.div_ceil(CHUNK_BYTES), "wrong frame count for {length} bytes");
+			let expected_frames = if length <= CHUNK_BYTES { 1 } else { (length + 4).div_ceil(CHUNK_BYTES) };
+			assert_eq!(framed.len(), expected_frames, "wrong frame count for {length} bytes");
 			assert!(framed.iter().all(|frame| frame.len() <= CHUNK_BYTES + 1), "a frame exceeded the SCTP limit");
-			assert!(framed.iter().rev().skip(1).all(|frame| frame[0] == FRAME_MORE), "only the last frame is final");
+			assert!(framed.iter().skip(1).rev().skip(1).all(|frame| frame[0] == FRAME_MORE), "only the last frame is final");
 			assert_eq!(framed.last().expect("at least one frame")[0], FRAME_FINAL);
 
 			assert_eq!(round_trip(&bytes), vec![bytes], "{length} bytes did not round trip");
 		}
+	}
+
+	#[test]
+	fn a_packet_of_several_frames_reports_its_progress() {
+		let sender = peer(1);
+		let mut incoming = Reassembler::default();
+		let bytes = vec![5; CHUNK_BYTES * 2];
+		let framed = frames(&bytes);
+
+		assert_eq!(framed[0][0], FRAME_START);
+		assert_eq!(incoming.transfer(), None, "nothing announced yet");
+
+		assert_eq!(incoming.accept(sender, &framed[0]), Ok(None));
+		let received = CHUNK_BYTES - 4;
+		assert_eq!(incoming.transfer(), Some(Transfer { received, total: bytes.len() }));
+
+		for frame in &framed[1..framed.len() - 1] {
+			assert_eq!(incoming.accept(sender, frame), Ok(None));
+		}
+		assert_eq!(incoming.accept(sender, framed.last().unwrap()), Ok(Some(bytes)));
+		assert_eq!(incoming.transfer(), None, "a finished packet is no longer in progress");
 	}
 
 	#[test]

@@ -3,7 +3,7 @@
 use document_container::AnyContainer;
 use document_container::backends::memory::MemoryBackend;
 use document_format::{GddV1, GddV1Layout};
-use document_graph_storage::{HotOp, Network, NetworkId, PeerId, RegistryDelta, ResourceId, Session, UserId};
+use document_graph_storage::{HotOp, Network, NetworkId, PeerId, RegistryDelta, ResourceId, Session, TimeStamp, UserId};
 use graphene_resource::ResourceHash;
 use peer_transport::mock::MockNetwork;
 use peer_transport::{Event, SyncTarget};
@@ -178,6 +178,11 @@ fn blobs_reach_peers_as_deltas_and_with_a_sync() {
 	assert!(late.is_synced());
 	assert_eq!(late.blobs(), host.blobs(), "a sync carries every blob");
 
+	host.retire(TimeStamp {
+		counter: u64::MAX,
+		peer: PeerId(u64::MAX),
+	})
+	.expect("retire");
 	let (working, layout) = host.into_storage();
 	let record = futures::executor::block_on(working.read(&layout.blob_path(&latest))).expect("the host wrote the record");
 	assert_eq!(record.as_slice()[0], 1, "an edit arrives as a delta");

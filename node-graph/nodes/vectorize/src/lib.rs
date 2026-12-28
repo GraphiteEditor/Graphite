@@ -37,7 +37,13 @@ const BROWSER_MAX_MEGABYTES: f64 = 1000.;
 /// Traces an image into a stack of filled and stroked shapes, drawn bottom to top as an artist would layer them.
 ///
 /// The trace runs in slices, one per evaluation, showing the shapes traced so far until it is done.
-#[node_macro::node(category("Raster"), keywords("Trace Bitmap", "Vector Trace", "Live Trace", "Raster to Vector"), icon("NodeVectorize"), memoize, version(2))]
+#[node_macro::node(
+	category("Image", 1, 2),
+	keywords("Trace Bitmap", "Vector Trace", "Live Trace", "Raster to Vector"),
+	icon("NodeVectorize"),
+	memoize,
+	version(2)
+)]
 fn vectorize(
 	_: impl Ctx,
 	/// The image to trace.
@@ -454,6 +460,7 @@ mod test {
 			panic!("the canceled trace went on")
 		};
 		assert!(boxed.0.len() >= shown.len(), "the canceled trace dropped its shapes");
+		assert!(boxed.1.error().is::<core_types::WorkStopped>(), "the canceled trace counts as a failure");
 		assert!(runtime.progress().is_empty());
 		assert!(!runtime.cancel(SOURCE), "a canceled trace can be canceled again");
 

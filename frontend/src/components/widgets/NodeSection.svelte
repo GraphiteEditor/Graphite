@@ -110,9 +110,9 @@
 			</div>
 			<TextLabel tooltipLabel={widgetData.name} tooltipDescription={widgetData.description}>{widgetData.name}</TextLabel>
 			{#if typeof widgetData.progress === "number"}
-				<ProgressBar fraction={widgetData.progress} label={`${Math.floor(Math.min(Math.max(widgetData.progress, 0), 1) * 100)}%`} />
+				<ProgressBar fraction={widgetData.progress} />
 				<IconButton
-					icon="CloseX"
+					icon="Close"
 					tooltipDescription="Stop the work in progress, keeping its result so far."
 					size={24}
 					action={(e) => {
@@ -499,7 +499,7 @@
 			.progress-bar {
 				flex: 1 1 auto;
 				min-width: 0;
-				margin-left: 8px;
+				margin: 0 16px;
 			}
 		}
 
@@ -578,6 +578,32 @@
 
 				> .parameter-expose-button + .text-label:first-of-type {
 					margin-left: 8px;
+				}
+
+				> .corner-radius-input {
+					flex: 1 1 0;
+				}
+
+				// Without room for its four fields in a line, they're arranged like the corners they round, spaced as if in two rows
+				&:has(> .corner-radius-input) {
+					container-type: inline-size;
+					align-items: flex-start;
+
+					@container (width < 345px) {
+						> .corner-radius-input {
+							display: grid;
+							grid-template-columns: 1fr 1fr;
+							gap: 8px 4px;
+
+							.bottom-left {
+								grid-area: 2 / 1;
+							}
+
+							.bottom-right {
+								grid-area: 2 / 2;
+							}
+						}
+					}
 				}
 
 				// A label with no expose button before it lines up with the parameter names that follow one

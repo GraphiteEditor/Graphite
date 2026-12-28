@@ -732,6 +732,24 @@ impl NodeNetwork {
 		}
 	}
 
+	/// A node that an input or export in this network, or in one it uses, is wired to without it being there.
+	/// A shared document can hold such a wire while the node is still on its way from another person.
+	pub fn missing_input_node(&self) -> Option<NodeId> {
+		fn missing_within(network: &NodeNetwork) -> Option<NodeId> {
+			let mut inputs = network.exports.iter().chain(network.nodes.values().flat_map(|node| &node.inputs));
+			let missing = inputs.find_map(|input| input.as_node().filter(|node_id| !network.nodes.contains_key(node_id)));
+
+			let mut nested = network.nodes.values().filter_map(|node| match &node.implementation {
+				DocumentNodeImplementation::Network(network) => Some(network),
+				_ => None,
+			});
+			missing.or_else(|| nested.find_map(missing_within))
+		}
+
+		let used_definitions = self.reachable_definitions();
+		missing_within(self).or_else(|| used_definitions.iter().filter_map(|id| self.definitions.get(id)).find_map(missing_within))
+	}
+
 	/// Replace all references in the graph of a node ID with a new node ID defined by the function `f`.
 	pub fn map_ids(&mut self, f: impl Fn(NodeId) -> NodeId + Copy) {
 		self.exports.iter_mut().for_each(|output| {

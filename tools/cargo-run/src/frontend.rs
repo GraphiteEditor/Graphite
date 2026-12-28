@@ -108,7 +108,9 @@ fn best_effort_remove_dir_all(dir: &Path) {
 }
 
 pub fn build_wasm(release: bool, native: bool) -> Result<(), Error> {
-	sequence(build_wasm_steps(release, native)).wait();
+	if !sequence(build_wasm_steps(release, native)).wait() {
+		return Err(Error::WasmBuild);
+	}
 	Ok(())
 }
 
@@ -134,9 +136,9 @@ pub fn build_wasm_steps(release: bool, native: bool) -> Vec<Expression> {
 
 	if release {
 		let wasm_file = pkg_dir.join(format!("{OUT_NAME}_bg.wasm"));
-		// `-O3` favors runtime speed over binary size and `-g` preserves the name section,
-		// which the panic hook reads at runtime to spot node-graph panics (see wrapper `lib.rs`).
+		// `-O3` favors runtime speed over binary size and `-g` preserves the function names, which the stack traces in crash reports show
 		steps.push(cmd!("wasm-opt", "-O3", "-g", &wasm_file, "-o", &wasm_file));
+		steps.push(utils::internal("wasm-names").arg(&wasm_file).dir(workspace_dir()));
 	}
 
 	steps
@@ -168,8 +170,10 @@ pub fn vite() -> Expression {
 pub fn watch(release: bool) -> Result<(), Error> {
 	use crate::cmd::prelude::*;
 
-	setup()?;
-	build_wasm(release, false)?;
+	// Serve even after a failed build, since fixing the code then rebuilds it
+	if let Err(e) = build_wasm(release, false) {
+		eprintln!("Error: {e}");
+	}
 
 	let vite = vite().env("FORCE_COLOR", "1").env("CARGO_TERM_COLOR", "always");
 	let rust = utils::internal("watch")

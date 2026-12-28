@@ -30,7 +30,7 @@ pub enum BooleanOperationError {
 
 /// Combines the geometric forms of one or more closed paths into a new vector path that results from cutting or joining the paths by the chosen method.
 #[node_macro::node(
-	category("Vector: Path"),
+	category("Vector", "Path", 2, 1),
 	keywords("Unite", "Subtract", "Exclude", "Difference", "Pathfinder", "Cut Shapes", "Intersect", "Union", "Unify", "Join", "Trim"),
 	icon("NodeBooleanOperation"),
 	memoize,
@@ -217,7 +217,6 @@ fn flatten_vector(graphic_list: &List<Graphic>) -> Result<List<Vector>, BooleanO
 			let parent_opacity: f64 = graphic_list.attribute_cloned_or(ATTR_OPACITY, index, 1.);
 			let parent_fill: f64 = graphic_list.attribute_cloned_or(ATTR_OPACITY_FILL, index, 1.);
 			let layer_path: NodeIdPath = graphic_list.attribute_cloned_or_default(ATTR_EDITOR_LAYER_PATH, index);
-			let parent_appearance = graphic_list.attribute::<Appearance>(ATTR_APPEARANCE, index).and_then(Appearance::declared).cloned();
 
 			let compose_parent = |mut item: Item<Vector>| {
 				if parent_has_transform || item.attribute::<DAffine2>(ATTR_TRANSFORM).is_some() {
@@ -234,12 +233,6 @@ fn flatten_vector(graphic_list: &List<Graphic>) -> Result<List<Vector>, BooleanO
 				}
 				if parent_has_layer_path {
 					item.set_attribute(ATTR_EDITOR_LAYER_PATH, layer_path.clone());
-				}
-				// Appearance cascades into each child whose own is undeclared, since a declared child wins wholesale
-				if let Some(appearance) = &parent_appearance
-					&& item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::declared).is_none()
-				{
-					item.set_attribute(ATTR_APPEARANCE, appearance.clone());
 				}
 
 				item
@@ -270,13 +263,6 @@ fn flatten_vector(graphic_list: &List<Graphic>) -> Result<List<Vector>, BooleanO
 					if parent_has_fill {
 						for fill in graphic.iter_attribute_values_mut_or_default::<f64>(ATTR_OPACITY_FILL) {
 							*fill *= parent_fill;
-						}
-					}
-					if let Some(appearance) = &parent_appearance {
-						for value in graphic.iter_attribute_values_mut_or_default::<Appearance>(ATTR_APPEARANCE) {
-							if value.is_empty() {
-								*value = appearance.clone();
-							}
 						}
 					}
 

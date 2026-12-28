@@ -95,11 +95,11 @@ Additional print statements are available that *should* be committed:
 
 - `log::error!()` is for descriptive user-facing error messages arising from a bug
 - `log::warn!()` is for non-critical problems that likely indicate a bug somewhere
-- `log::trace!()` is for verbose logs of ordinary internal activity, hidden by default but viewable by activating *Help* > *Debug: Print Trace Logs*
+- `log::trace!()` is for verbose logs of ordinary internal activity, hidden by default but viewable by activating *Help* > *Developer Debug* > *Print Trace Logs* in a debug build
 
 ## Message system logs
 
-To also view logs of the messages dispatched by the message system, activate *Help* > *Debug: Print Messages* > *Only Names*. Or use *Full Contents* for a more verbose view containing the actual data being passed. This is an invaluable window into the activity of the message flow and works well together with `log::debug!()` printouts for tracking down message-related defects.
+To also view logs of the messages dispatched by the message system, activate *Help* > *Developer Debug* > *Print Messages: Only Names* in a debug build. Or use *Print Messages: Full Contents* for a more verbose view containing the actual data being passed. This is an invaluable window into the activity of the message flow and works well together with `log::debug!()` printouts for tracking down message-related defects.
 
 ## Node/layer and document IDs
 

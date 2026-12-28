@@ -1,5 +1,6 @@
 use super::document::utility_types::document_metadata::LayerNodeIdentifier;
 use super::persistent_state::{PersistentStateMessage, PersistentStateMessageContext, PersistentStateMessageHandler};
+use super::status_bar::StatusBarInfo;
 use super::tab_sync::{TabPacket, TabRoom};
 use super::utility_types::PanelType;
 use crate::application::{Environment, generate_uuid};
@@ -15,8 +16,8 @@ use crate::messages::portfolio::document::DocumentMessageContext;
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::graph_ui;
 use crate::messages::portfolio::document_storage_io::{
-	DocumentStoreHandle, attach_container, close_stored_document, copy_guest_storage, list_stored_documents, load_legacy_document, load_stored_document, mark_stored_document_removed,
-	open_document_file, open_guest_storage, open_takeover_container, remove_stored_document, remove_undecoded_document, wait_for_held_document, write_document_contents,
+	DocumentContents, DocumentStoreHandle, attach_container, close_stored_document, copy_guest_storage, list_stored_documents, load_legacy_document, load_stored_document,
+	mark_stored_document_removed, open_document_file, open_guest_storage, open_takeover_container, remove_stored_document, remove_undecoded_document, wait_for_held_document,
 };
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
@@ -69,14 +70,25 @@ pub struct PortfolioMessageHandler {
 	restore_select: Option<DocumentId>,
 	/// The stored document being decoded. Only one decodes at a time to bound memory.
 	decoding: Option<DocumentId>,
+	/// The document that would be to blame if the editor crashed now, from before it is decoded until its first render.
+	opening_document: Option<DocumentId>,
+	/// Documents that crashed the editor when opened, which stay closed until the user tries one again.
+	crashed_documents: HashSet<DocumentId>,
+	/// The document whose opening ended the previous session, until the user is told of it once the stored documents are listed.
+	crashed_last_session: Option<DocumentId>,
+	crash_log: Option<String>,
 	/// Documents decoded after the selected one, such as shared ones whose sessions go on.
 	queued_decodes: VecDeque<DocumentId>,
 	store_unavailable: bool,
+	/// Set when some documents are stored where they can't be listed, so the resources only they use look unused.
+	keeps_unused_resources: bool,
 	/// Files being opened into containers this tab already holds, which the store listing must not restore.
 	opening_files: HashSet<DocumentId>,
 	/// Documents another tab writes. Selecting one joins that tab's room, and it is taken over once that tab lets it go.
 	written_elsewhere: HashSet<DocumentId>,
 	joining: HashSet<DocumentId>,
+	/// Whether a document changed, opened, failed to open, or closed since unused resources were last collected.
+	resource_collection_due: bool,
 	/// The persisted session's documents, kept aside until the store listing tells which of them this tab can open.
 	/// The session isn't written back while this is `Some`, since this tab doesn't know its documents yet.
 	restoring_documents: Option<Vec<DocumentInfo>>,
@@ -88,6 +100,9 @@ pub struct PortfolioMessageHandler {
 	/// The saved flag of each tab as the other windows know it, so only a change is sent to them.
 	shared_saved_flags: HashMap<DocumentId, bool>,
 	shared_session_tokens: HashMap<DocumentId, Option<String>>,
+	status_bar_info: StatusBarInfo,
+	/// Documents renamed before they were decoded, with a stored name that is still the old one.
+	renamed_while_loading: HashSet<DocumentId>,
 }
 
 #[message_handler_data]
@@ -136,9 +151,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				}
 
-				let context = PersistentStateMessageContext {
-					persisted_state: self.persisted_state_snapshot(),
-				};
+				let mut persisted_state = self.persisted_state_snapshot();
+				// Closing a browser tab while it opens a document would look like a crash
+				if environment.is_web() {
+					persisted_state.opening_document = None;
+				}
+				let context = PersistentStateMessageContext { persisted_state };
 				self.persistent_state.process_message(message, responses, context);
 			}
 			PortfolioMessage::FailedDocuments(message) => {
@@ -198,8 +216,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 			// Messages
 			PortfolioMessage::Init => {
-				self.executor.forget_canvas_images();
-
 				// Tell frontend to load persistent preferences
 				responses.add(FrontendMessage::TriggerLoadPreferences);
 
@@ -280,31 +296,44 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			}
 			PortfolioMessage::AutoSaveAllDocuments => {
 				for document_id in self.document_ids.iter() {
-					if let Some(document) = self.documents.get(document_id)
-						&& !document.is_auto_saved()
+					if let Some(document) = self.documents.get_mut(document_id)
+						&& document.with_current_state(|document| !document.is_auto_saved() || document.has_unsaved_view_settled())
 					{
 						responses.add(PortfolioMessage::AutoSaveDocument { document_id: *document_id });
 					}
 				}
 
-				responses.add(PortfolioMessage::GarbageCollectResources);
+				if self.resource_collection_due {
+					responses.add(PortfolioMessage::GarbageCollectResources);
+				}
 			}
-			PortfolioMessage::AutoSaveDocument { document_id } => {
+			message @ (PortfolioMessage::AutoSaveDocument { document_id } | PortfolioMessage::AutoSaveDocumentBeforeUnload { document_id }) => {
 				let Some(document) = self.documents.get_mut(&document_id) else { return };
 				let Some(container) = document.container.clone() else { return };
+				self.resource_collection_due = true;
 
-				document.with_current_state(|document| match write_document_contents(&container, document) {
-					Ok(()) => {
-						document.commit_storage_snapshot(&resource_storage.resources_mut());
-						document.set_auto_save_state(true);
+				let is_unloading = matches!(message, PortfolioMessage::AutoSaveDocumentBeforeUnload { .. });
+				document.with_current_state(|document| {
+					let contents = DocumentContents::of(document);
+					let contents_hash = contents.content_hash();
+					if is_unloading && document.is_stored_as(contents_hash) {
+						return;
 					}
-					Err(error) => {
-						document.set_auto_save_state(false);
-						log::error!("Autosave of {document_id:?} failed: {error}");
-						responses.add(DialogMessage::DisplayDialogError {
-							title: "Autosave is not working".to_string(),
-							description: format!("Save your documents manually to avoid losing changes.\n\n{error}"),
-						});
+
+					match contents.write(&container) {
+						Ok(()) => {
+							document.commit_storage_snapshot(&resource_storage.resources_mut());
+							document.set_auto_save_state(true);
+							document.set_auto_saved_contents(contents_hash);
+						}
+						Err(error) => {
+							document.set_auto_save_state(false);
+							log::error!("Autosave of {document_id:?} failed: {error}");
+							responses.add(DialogMessage::DisplayDialogError {
+								title: "Autosave is not working".to_string(),
+								description: format!("Save your documents manually to avoid losing changes.\n\n{error}"),
+							});
+						}
 					}
 				});
 				responses.add(PersistentStateMessage::WriteState);
@@ -350,6 +379,32 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				self.broadcast_tabs(&TabPacket::Closed(document_id));
 				self.close_document(document_id, responses);
 			}
+			PortfolioMessage::CloseSavedDocument { document_id, tool_finished } => {
+				let Some(document) = self.documents.get_mut(&document_id) else { return };
+				if !document.with_current_state(|document| document.is_saved()) {
+					return;
+				}
+
+				// Another window or person may hold work that hasn't arrived here, such as text being typed
+				let is_ours_alone = document.storage().is_some_and(|gdd| !gdd.is_shared() && gdd.role().is_none());
+				if !is_ours_alone {
+					return;
+				}
+
+				// The tool may still write its work into the document, such as typed text, which then keeps it open
+				if self.active_document_id == Some(document_id) && !tool_finished {
+					responses.add(EventMessage::ToolAbort);
+					responses.add(PortfolioMessage::CloseSavedDocument { document_id, tool_finished: true });
+					return;
+				}
+
+				// The frontend sends the text being typed only after this, so the document stays open to receive it
+				if self.active_document_id == Some(document_id) && tools.tool_state.tool_data.active_tool().has_uncommitted_text() {
+					return;
+				}
+
+				responses.add(PortfolioMessage::CloseDocument { document_id });
+			}
 			PortfolioMessage::CloseDocumentWithConfirmation { document_id } => {
 				// The details also cover a document that's still loading, so its unsaved changes are asked about too
 				let Some(details) = self.document_details(document_id) else { return };
@@ -364,9 +419,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 						can_save: self.documents.contains_key(&document_id),
 					};
 					dialog.send_dialog_to_frontend(responses);
-
-					// Select the document being closed
-					responses.add(PortfolioMessage::SelectDocument { document_id });
 				}
 			}
 			PortfolioMessage::CloseOtherDocuments { document_id } => {
@@ -388,15 +440,25 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 			}
 			PortfolioMessage::DeleteDocument { document_id } => {
+				self.executor.drop_measurements(document_id);
+
 				// A context menu still open may act on the document being removed
 				responses.add(ContextMenuMessage::Close);
 
 				let Some(document_index) = self.document_ids.iter().position(|&id| id == document_id) else {
 					return;
 				};
-				self.documents.remove(&document_id);
+				if let Some(mut document) = self.documents.remove(&document_id) {
+					document.node_graph_handler.cancel_placing_node(responses);
+				}
 				self.loading_documents.remove(&document_id);
+				self.crashed_documents.remove(&document_id);
+				if self.opening_document == Some(document_id) {
+					self.opening_document = None;
+				}
+				self.renamed_while_loading.remove(&document_id);
 				self.document_ids.remove(document_index);
+				self.resource_collection_due = true;
 				if self.restore_select == Some(document_id) {
 					self.restore_select = None;
 				}
@@ -404,31 +466,44 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if self.document_ids.is_empty() {
 					self.active_document_id = None;
 					responses.add(MenuBarMessage::SendLayout);
+					responses.add(PortfolioMessage::RequestStatusBarInfoLayout);
 				} else if self.active_document_id.is_none() {
 					self.select_after_load(responses);
 				} else if self.active_document_id == Some(document_id) {
-					let document_id = if document_index == self.document_ids.len() {
-						// If we closed the last document take the one previous (same as last)
-						*self.document_ids.back().unwrap()
-					} else {
-						// Move to the next tab
-						self.document_ids[document_index]
-					};
-					responses.add(PortfolioMessage::SelectDocument { document_id });
+					// Move to the next tab, or the previous one if there is none
+					let next = self.document_ids.range(document_index..);
+					let previous = self.document_ids.range(..document_index).rev();
+					match next.chain(previous).copied().find(|id| !self.crashed_documents.contains(id)) {
+						Some(document_id) => responses.add(PortfolioMessage::SelectDocument { document_id }),
+						None => {
+							self.active_document_id = None;
+							responses.add(MenuBarMessage::SendLayout);
+							responses.add(PortfolioMessage::RequestStatusBarInfoLayout);
+						}
+					}
 				}
 			}
 			PortfolioMessage::DestroyAllDocuments => {
+				if let Some(document) = self.active_document_mut() {
+					document.node_graph_handler.cancel_placing_node(responses);
+				}
+
 				// Empty the list of internal document data
 				self.documents.clear();
 				self.loading_documents.clear();
+				self.renamed_while_loading.clear();
 				self.written_elsewhere.clear();
 				self.document_ids.clear();
+				self.resource_collection_due = true;
 				self.active_document_id = None;
 				self.restore_select = None;
+				self.opening_document = None;
 				self.queued_decodes.clear();
 				responses.add(MenuBarMessage::SendLayout);
+				responses.add(PortfolioMessage::RequestStatusBarInfoLayout);
 				responses.add(PersistentStateMessage::WriteState);
 			}
+			PortfolioMessage::KeepUnusedResources => self.keeps_unused_resources = true,
 			PortfolioMessage::GarbageCollectResources => {
 				if !self.can_collect_resources() {
 					return;
@@ -450,6 +525,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if !self.can_collect_resources() {
 					return;
 				}
+				self.resource_collection_due = false;
 
 				let mut used_resources = HashSet::new();
 				for document in self.documents.values_mut() {
@@ -490,10 +566,16 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					documents,
 					current_document,
 					workspace_layout: _,
+					opening_document,
+					crashed_documents,
+					crash_log,
 				} = state;
 
+				self.crashed_documents = crashed_documents.into_iter().chain(opening_document).collect();
+				self.crash_log = crash_log;
 				self.restoring_documents = Some(documents);
-				self.restore_select = current_document;
+				self.crashed_last_session = opening_document;
+				self.restore_select = current_document.filter(|id| !self.crashed_documents.contains(id));
 
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 				responses.add(list_stored_documents(self.document_store.clone()));
@@ -502,7 +584,27 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// Without a listing this tab can't know its documents, so it keeps the session from being written
 				let Some(stored) = document_ids else {
 					self.store_unavailable = true;
-					Self::storage_error("The stored documents could not be listed, so they cannot be opened.".to_string(), responses);
+					let unopened = match self.restoring_documents.as_deref() {
+						Some([_, ..]) => "The documents left open last time couldn't be opened, though they may still be stored.\n\n",
+						_ => "",
+					};
+					let (title, reason, closing) = if environment.is_web() {
+						(
+							"Documents won't be kept in this browser",
+							"This browser isn't letting Graphite store files (as happens in a private window)",
+							"the page is closed or reloaded",
+						)
+					} else {
+						(
+							"Documents won't be kept between sessions",
+							"Graphite can't read the folder where it keeps open documents",
+							"Graphite is closed",
+						)
+					};
+					responses.add(DialogMessage::DisplayDialogError {
+						title: title.to_string(),
+						description: format!("{unopened}{reason}, so documents and their images and fonts won't be there after {closing}.\n\nSave your work as a file to keep it."),
+					});
 					return;
 				};
 				let restoring = self.restoring_documents.take().unwrap_or_default();
@@ -543,7 +645,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 				// Only the selected and the shared documents are decoded now, the others once they are selected
 				let is_shared = |id: &DocumentId| self.loading_documents.get(id).is_some_and(|info| info.session_token.is_some());
-				self.queued_decodes = self.document_ids.iter().copied().filter(|id| stored.contains(id) && is_shared(id)).collect();
+				let crashed = |id: &DocumentId| self.crashed_documents.contains(id);
+				self.queued_decodes = self.document_ids.iter().copied().filter(|id| stored.contains(id) && is_shared(id) && !crashed(id)).collect();
 				for &document_id in stored.iter().filter(|id| !self.queued_decodes.contains(id)) {
 					self.document_store.locks().release(document_id);
 				}
@@ -553,6 +656,10 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 				self.decode_next(resource_storage.resources_mut(), responses);
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+
+				if let Some(document_id) = self.crashed_last_session.take().filter(|id| self.document_ids.contains(id)) {
+					responses.add(PortfolioMessage::ShowCrashedDocumentDialog { document_id });
+				}
 
 				if self.tabs.is_none() {
 					let tabs = TabRoom::new(self.document_store.rooms().join_tabs());
@@ -568,8 +675,13 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				saved_state,
 			} => {
 				self.pending_opens = self.pending_opens.saturating_sub(1);
+				self.resource_collection_due = true;
 				if self.decoding == Some(document_id) {
 					self.decoding = None;
+				}
+				// Only the document about to be shown can still crash as it renders
+				if self.opening_document == Some(document_id) && (document.is_none() || self.restore_select != Some(document_id)) {
+					self.opening_document = None;
 				}
 				let Some(info) = self.loading_documents.remove(&document_id) else {
 					responses.add(close_stored_document(self.document_store.clone(), document_id, None));
@@ -579,6 +691,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 				match document.map(|boxed| *boxed) {
 					Some(mut document) => {
+						if let Some(token) = info.session_token.clone()
+							&& !self.written_elsewhere.contains(&document_id)
+						{
+							responses.add(SyncMessage::ResumeJoin { document_id, token });
+						}
+
 						// The legacy file carries no name, so a document the session does not know gets a fresh one.
 						document.name = if info.name.trim().is_empty() {
 							self.generate_new_document_name(Some(document_id))
@@ -589,6 +707,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 						document.set_save_state(info.is_saved && saved_state.is_some_and(|saved_state| saved_state == document.saved_state_hash()));
 						self.load_document(document, document_id, resource_storage.resources_mut(), responses);
 						self.attach_storage(document_id, gdd, declarations, resource_storage, preferences, responses);
+
+						if self.renamed_while_loading.remove(&document_id)
+							&& let Some(document) = self.documents.get_mut(&document_id)
+						{
+							document.stage_name_attribute();
+						}
 					}
 					None => {
 						self.document_ids.retain(|id| *id != document_id);
@@ -731,6 +855,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if self.decoding == Some(document_id) {
 					self.decoding = None;
 				}
+				if self.opening_document == Some(document_id) {
+					self.opening_document = None;
+				}
 				if self.loading_documents.contains_key(&document_id) && self.written_elsewhere.insert(document_id) {
 					responses.add(wait_for_held_document(self.document_store.clone(), document_id));
 					if self.active_document_id == Some(document_id) {
@@ -749,6 +876,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				self.loading_documents.insert(document_id, info);
 				if self.active_document_id == Some(document_id) {
 					self.restore_select = Some(document_id);
+					responses.add(PortfolioMessage::RequestStatusBarInfoLayout);
 				}
 
 				responses.add(DialogMessage::DisplayDialogError {
@@ -817,12 +945,14 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				document_id,
 				document_name,
 				document_path,
+				is_stored,
 				document,
 				gdd,
 				declarations,
 			} => {
 				self.pending_opens = self.pending_opens.saturating_sub(1);
 				self.opening_files.remove(&document_id);
+				self.resource_collection_due = true;
 
 				let Some(mut document) = document.map(|boxed| *boxed) else {
 					let document_name = opened_document_name(document_name, document_path.as_deref());
@@ -835,11 +965,15 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				document.path = document_path;
 
 				self.load_document(document, document_id, resource_storage.resources_mut(), responses);
+				if !is_stored {
+					self.keep_document_in_memory(document_id, responses);
+				}
 				self.attach_storage(document_id, gdd, declarations, resource_storage, preferences, responses);
 				responses.add(PortfolioMessage::SelectDocument { document_id });
 			}
 			PortfolioMessage::StorageAttached {
 				document_id,
+				is_stored,
 				container,
 				gdd,
 				declarations,
@@ -849,30 +983,36 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(remove_stored_document(self.document_store.clone(), document_id));
 					return;
 				};
-				let Some(container) = container else {
-					Self::storage_error("The document's storage could not be opened, so it will not be autosaved.".to_string(), responses);
-					return;
-				};
+				let Some(container) = container else { return };
 				document.container = Some(container);
+				if !is_stored {
+					self.keep_document_in_memory(document_id, responses);
+				}
 				self.attach_storage(document_id, gdd, declarations, resource_storage, preferences, responses);
 				self.save_if_needed(document_id, responses);
+
+				if let Some(document) = self.documents.get_mut(&document_id) {
+					document.start_waiting_save(document_id, responses);
+				}
 			}
 			PortfolioMessage::NextDocument => {
 				if let Some(active_document_id) = self.active_document_id {
 					let current_index = self.document_index(active_document_id);
-					let next_index = (current_index + 1) % self.document_ids.len();
-					let next_id = self.document_ids[next_index];
+					let following = self.document_ids.range(current_index + 1..).chain(self.document_ids.range(..=current_index));
 
-					responses.add(PortfolioMessage::SelectDocument { document_id: next_id });
+					if let Some(&document_id) = following.into_iter().find(|id| !self.crashed_documents.contains(id)) {
+						responses.add(PortfolioMessage::SelectDocument { document_id });
+					}
 				}
 			}
 			PortfolioMessage::PrevDocument => {
 				if let Some(active_document_id) = self.active_document_id {
-					let len = self.document_ids.len();
 					let current_index = self.document_index(active_document_id);
-					let prev_index = (current_index + len - 1) % len;
-					let prev_id = self.document_ids[prev_index];
-					responses.add(PortfolioMessage::SelectDocument { document_id: prev_id });
+					let preceding = self.document_ids.range(..current_index).rev().chain(self.document_ids.range(current_index..).rev());
+
+					if let Some(&document_id) = preceding.into_iter().find(|id| !self.crashed_documents.contains(id)) {
+						responses.add(PortfolioMessage::SelectDocument { document_id });
+					}
 				}
 			}
 			PortfolioMessage::CenterLayers { layers } => {
@@ -942,8 +1082,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					if final_translation_offset_doc.abs_diff_eq(glam::DVec2::ZERO, 1e-9) {
 						return;
 					}
-
-					responses.add(DocumentMessage::AddTransaction);
 
 					for &item_id in &top_level_items_to_center {
 						if document.network_interface.is_artboard(&item_id.to_node(), &document.node_graph_handler.network) {
@@ -1080,19 +1218,32 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				});
 			}
 			PortfolioMessage::RequestStatusBarInfoLayout => {
-				#[cfg(not(target_family = "wasm"))]
-				let widgets = vec![TextLabel::new("Graphite 1.0.0-RC6").disabled(true).widget_instance()]; // TODO: After the RCs, call this "Graphite (beta) x.y.z"
-				#[cfg(target_family = "wasm")]
-				let widgets = vec![];
-
-				let row = LayoutGroup::row(widgets);
-
-				responses.add(LayoutMessage::SendLayout {
-					layout: Layout(vec![row]),
-					layout_target: LayoutTarget::StatusBarInfo,
-				});
+				let active_document = self.active_document_id.and_then(|document_id| Some((document_id, self.documents.get(&document_id)?)));
+				self.status_bar_info.update(active_document, &self.executor, ipp.time, responses);
+			}
+			PortfolioMessage::ShowCrashedDocumentDialog { document_id } => {
+				let Some(details) = self.document_details(document_id) else { return };
+				let dialog = simple_dialogs::CrashedDocumentDialog {
+					document: details,
+					crash_log: self.crash_log.clone(),
+					host: environment.host,
+				};
+				dialog.send_dialog_to_frontend(responses);
+			}
+			PortfolioMessage::OpenCrashedDocument { document_id } => {
+				self.crashed_documents.remove(&document_id);
+				responses.add(PortfolioMessage::SelectDocument { document_id });
 			}
 			PortfolioMessage::SelectDocument { document_id } => {
+				if self.crashed_documents.contains(&document_id) {
+					// The frontend highlights a clicked tab right away, so it goes back to the one that stays active
+					responses.add(FrontendMessage::UpdateActiveDocument {
+						document_id: self.active_document_id.unwrap_or(document_id),
+					});
+					responses.add(PortfolioMessage::ShowCrashedDocumentDialog { document_id });
+					return;
+				}
+
 				let mut reveal = None;
 
 				// The document we are leaving won't get the pointer up that ends a wire drag in its graph, so abort the drag there before switching
@@ -1100,6 +1251,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					&& let Some(document) = self.active_document_mut()
 				{
 					document.node_graph_handler.graph_ui.stop_animations(responses);
+					document.node_graph_handler.cancel_placing_node(responses);
 					let wire_ended = document.end_node_graph_wire_in_progress(responses);
 					if wire_ended {
 						responses.add(DocumentMessage::AbortTransaction);
@@ -1137,6 +1289,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					self.restore_select = Some(document_id);
 					self.decode_next(resource_storage.resources_mut(), responses);
 					responses.add(MenuBarMessage::SendLayout);
+					responses.add(PortfolioMessage::RequestStatusBarInfoLayout);
 					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 					responses.add(FrontendMessage::UpdateActiveDocument { document_id });
 					return;
@@ -1150,10 +1303,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// Set the new active document ID
 				self.active_document_id = Some(document_id);
 				self.restore_select = None;
+				self.opening_document = self.documents.get(&document_id).filter(|document| !document.is_loaded).map(|_| document_id);
 
 				self.end_history_preview_without_panel(responses);
 
 				responses.add(MenuBarMessage::SendLayout);
+				responses.add(PortfolioMessage::RequestStatusBarInfoLayout);
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 				responses.add(FrontendMessage::UpdateActiveDocument { document_id });
 				responses.add(ToolMessage::InitTools);
@@ -1176,7 +1331,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				};
 				if let Some(reveal) = reveal {
-					document.node_graph_handler.graph_ui.continue_reveal(reveal, responses);
+					document.node_graph_handler.graph_ui.continue_reveal(reveal, ipp.time as f64, responses);
 				}
 				if !document.is_loaded {
 					document.is_loaded = true;
@@ -1185,35 +1340,54 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(InspectorMessage::Clear);
 				}
 			}
-			PortfolioMessage::RenameDocument { new_name } => {
-				let resolved_name = self.resolve_document_name(new_name, self.active_document_id);
-				if let Some(document_id) = self.active_document_id {
-					self.broadcast_tabs(&TabPacket::Renamed {
-						document_id,
-						name: resolved_name.trim().to_string(),
-					});
+			PortfolioMessage::RenameDocument { document_id, new_name } => {
+				let new_name = self.resolve_document_name(new_name, Some(document_id));
+				if self.document_details(document_id).is_none_or(|details| details.name == new_name) {
+					return;
 				}
-				responses.add(DocumentMessage::RenameDocument { new_name: resolved_name });
+				self.broadcast_tabs(&TabPacket::Renamed { document_id, name: new_name.clone() });
+
+				// A document that isn't decoded yet takes its name from its details once it is
+				if let Some(info) = self.loading_documents.get_mut(&document_id) {
+					if info.name != new_name {
+						info.name = new_name;
+						info.path = None;
+						info.is_saved = false;
+						self.renamed_while_loading.insert(document_id);
+						responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+					}
+					return;
+				}
+
+				responses.add(PortfolioMessage::DocumentPassMessage {
+					document_id,
+					message: DocumentMessage::RenameDocument { new_name },
+				});
 			}
 			PortfolioMessage::SubmitDocumentExport {
 				name,
 				file_type,
 				scale_factor,
 				bounds,
+				text_as_outlines,
+				animation_time,
 				artboard_name,
 				artboard_count,
 			} => {
-				let document_id = self.active_document_id.expect("Tried to render non-existent document");
-				let document = self.documents.get_mut(&document_id).expect("Tried to render non-existent document");
+				// Another window may have closed the document while the dialog was open
+				let Some(document_id) = self.active_document_id else { return };
+				let Some(document) = self.documents.get(&document_id) else { return };
 				let export_config = ExportConfig {
 					name,
 					file_type,
 					scale_factor,
 					bounds,
+					text_as_outlines,
+					animation_time,
 					artboard_name,
 					artboard_count,
 				};
-				let result = self.executor.submit_document_export(document, export_config);
+				let result = self.executor.submit_document_export(document, document_id, export_config);
 
 				if let Err(description) = result {
 					responses.add(DialogMessage::DisplayDialogError {
@@ -1244,6 +1418,11 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(PortfolioMessage::SubmitGraphRender { document_id, ignore_hash: false });
 				}
 			}
+			PortfolioMessage::UseNewCompiler { enabled } => {
+				if self.executor.use_new_compiler(enabled) {
+					responses.add(PortfolioMessage::SubmitActiveGraphRender);
+				}
+			}
 			PortfolioMessage::SubmitGraphRender { document_id, ignore_hash } => {
 				let node_to_inspect = self.node_to_inspect();
 
@@ -1252,7 +1431,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				};
 
-				let graph_ui_config = graph_ui::config(document, preferences.graph_wire_style);
+				let graph_ui_config = graph_ui::config(document, viewport, preferences.graph_wire_style);
 				if graph_ui_config.is_none() && document.resources.awaiting_resources() {
 					return;
 				}
@@ -1273,19 +1452,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				}
 
-				// TODO: Remove this when we do the SVG rendering with a separate library on desktop, thus avoiding a need for the hole punch.
-				// TODO: See #3796.
-				#[cfg(not(target_family = "wasm"))]
-				responses.add_front(FrontendMessage::UpdateViewportHolePunch {
-					active: document.render_mode != graphene_std::vector::style::RenderMode::SvgPreview || graph_ui_config.is_some(),
-				});
-
 				let result = self.executor.submit_node_graph_evaluation(
 					document,
 					document_id,
 					physical_resolution,
 					scale,
-					timing_information,
+					animation.timing_information(Some(document_id)),
 					node_to_inspect,
 					ignore_hash,
 					pointer_position,
@@ -1302,37 +1474,11 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					Ok(message) => responses.add_front(message),
 				}
 			}
-			PortfolioMessage::SubmitEyedropperPreviewRender => {
-				use crate::consts::EYEDROPPER_PREVIEW_AREA_RESOLUTION;
+			PortfolioMessage::SampleArtwork { sample } => {
+				self.executor.submit_artwork_sample(sample);
 
-				let Some(document_id) = self.active_document_id else { return };
-				let Some(document) = self.documents.get_mut(&document_id) else { return };
-
-				let resolution = glam::UVec2::splat(EYEDROPPER_PREVIEW_AREA_RESOLUTION);
-				let scale = viewport.scale();
-
-				// The render's pixels are physical, so its half width in logical pixels shrinks with the scale
-				let preview_offset_in_viewport = ipp.mouse.position - glam::DVec2::splat(EYEDROPPER_PREVIEW_AREA_RESOLUTION as f64 / 2. / scale);
-				let preview_offset_in_viewport = DAffine2::from_translation(preview_offset_in_viewport);
-
-				let document_to_viewport = document.metadata().document_to_viewport;
-
-				let preview_transform = preview_offset_in_viewport.inverse() * document_to_viewport;
-				let pointer_position = document_to_viewport.inverse().transform_point2(ipp.mouse.position);
-
-				let result = self
-					.executor
-					.submit_eyedropper_preview(document, document_id, preview_transform, pointer_position, resolution, scale, timing_information);
-
-				match result {
-					Err(description) => {
-						responses.add(DialogMessage::DisplayDialogError {
-							title: "Unable to update node graph".to_string(),
-							description,
-						});
-					}
-					Ok(message) => responses.add_front(message),
-				}
+				#[cfg(not(target_family = "wasm"))]
+				responses.add(FrontendMessage::WakeNodeRuntime);
 			}
 			PortfolioMessage::PollNodeGraphEvaluation => {
 				let Some(document_id) = self.active_document_id else { return };
@@ -1345,6 +1491,11 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					for (_, document) in self.documents.iter_mut().filter(|(id, _)| **id != document_id) {
 						document.layers_in_view.forget_thumbnails_in_background(&dropped_thumbnails);
 					}
+				}
+
+				if self.opening_document == Some(document_id) && self.executor.last_rendered_document() == Some(document_id) {
+					self.opening_document = None;
+					responses.add(PersistentStateMessage::WriteState);
 				}
 			}
 			PortfolioMessage::SubmitInspectContextOverrides { overrides } => {
@@ -1377,7 +1528,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			}
 			PortfolioMessage::UpdateDocumentWidgets => {
 				if let Some(document) = self.active_document() {
-					document.update_document_widgets(responses, animation.is_playing(), timing_information.animation_time);
+					document.update_document_widgets(responses, animation.is_playing(self.active_document_id), timing_information.animation_time);
 				}
 			}
 			PortfolioMessage::UpdateOpenDocumentsList => {
@@ -1411,10 +1562,13 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				CloseActiveDocumentWithConfirmation,
 				CloseAllDocuments,
 				CloseAllDocumentsWithConfirmation,
-				ToggleRulers,
 				NextDocument,
 				PrevDocument,
 			));
+			// The rulers measure the artwork, so the node graph has none
+			if !document.graph_view_overlay_open {
+				common.extend(actions!(PortfolioMessageDiscriminant; ToggleRulers));
+			}
 			common.extend(actions!(IngestMessageDiscriminant; Import));
 		}
 
@@ -1450,17 +1604,25 @@ impl PortfolioMessageHandler {
 			pending_opens: Default::default(),
 			restore_select: Default::default(),
 			decoding: Default::default(),
+			opening_document: Default::default(),
+			crashed_documents: Default::default(),
+			crashed_last_session: Default::default(),
+			crash_log: Default::default(),
 			queued_decodes: Default::default(),
 			store_unavailable: Default::default(),
+			keeps_unused_resources: Default::default(),
 			opening_files: Default::default(),
 			written_elsewhere: Default::default(),
 			joining: Default::default(),
+			resource_collection_due: true,
 			restoring_documents: Default::default(),
 			tabs: None,
 			unannounced: Default::default(),
 			closed: Default::default(),
 			shared_saved_flags: Default::default(),
 			shared_session_tokens: Default::default(),
+			status_bar_info: Default::default(),
+			renamed_while_loading: Default::default(),
 		}
 	}
 
@@ -1520,6 +1682,9 @@ impl PortfolioMessageHandler {
 			documents: self.document_ids.iter().filter_map(|id| self.document_details(*id)).collect(),
 			current_document: self.active_document_id.or(self.restore_select),
 			workspace_layout: Some(self.workspace.panel_layout.clone()),
+			opening_document: self.opening_document,
+			crashed_documents: self.document_ids.iter().copied().filter(|id| self.crashed_documents.contains(id)).collect(),
+			crash_log: None,
 		}
 	}
 
@@ -1573,6 +1738,7 @@ impl PortfolioMessageHandler {
 		}
 
 		self.documents.insert(document_id, new_document);
+		self.resource_collection_due = true;
 
 		if is_shown {
 			if self.active_document().is_some() {
@@ -1749,8 +1915,14 @@ impl PortfolioMessageHandler {
 	}
 
 	/// The resources of documents that are not loaded yet are unknown, so GC waits for every load and for a successful store listing.
+	/// Those of documents that failed to load stay unknown until they are discarded.
 	fn can_collect_resources(&self) -> bool {
-		self.persistent_state.loaded() && self.pending_opens == 0 && self.loading_documents.is_empty() && !self.store_unavailable
+		self.persistent_state.loaded()
+			&& self.pending_opens == 0
+			&& self.loading_documents.is_empty()
+			&& !self.failed_documents.has_failures()
+			&& !self.store_unavailable
+			&& !self.keeps_unused_resources
 	}
 
 	fn save_if_needed(&self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
@@ -1764,14 +1936,14 @@ impl PortfolioMessageHandler {
 
 	/// Selects the restored document once it is loaded, or the first document when it failed or the session named none.
 	fn select_after_load(&mut self, responses: &mut VecDeque<Message>) {
-		let openable = |id: &DocumentId| self.document_ids.contains(id) && (self.documents.contains_key(id) || self.joining.contains(id) || !self.written_elsewhere.contains(id));
-		let listed = |id: &DocumentId| self.document_ids.contains(id);
+		let listed = |id: &DocumentId| self.document_ids.contains(id) && !self.crashed_documents.contains(id);
+		let openable = |id: &DocumentId| listed(id) && (self.documents.contains_key(id) || self.joining.contains(id) || !self.written_elsewhere.contains(id));
 		let target = self
 			.restore_select
 			.filter(openable)
 			.or_else(|| self.document_ids.iter().copied().find(openable))
 			.or_else(|| self.restore_select.filter(listed))
-			.or_else(|| self.document_ids.front().copied());
+			.or_else(|| self.document_ids.iter().copied().find(listed));
 		let Some(target) = target else {
 			self.restore_select = None;
 			return;
@@ -1799,9 +1971,21 @@ impl PortfolioMessageHandler {
 		let Some(document_id) = next else { return };
 
 		self.queued_decodes.retain(|&id| id != document_id);
+		self.opening_document = Some(document_id);
+		responses.add(PersistentStateMessage::WriteState);
 		self.decoding = Some(document_id);
 		self.pending_opens += 1;
 		responses.add(load_stored_document(self.document_store.clone(), document_id, resources));
+	}
+
+	/// Leaves a document the store couldn't hold out of other windows, which can't take it over, and says it won't be kept.
+	fn keep_document_in_memory(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
+		self.unannounced.remove(&document_id);
+
+		// When the stored documents couldn't be listed, the notice at startup already said documents won't be kept
+		if !self.store_unavailable {
+			Self::storage_error("The document's storage could not be opened, so it will not be autosaved.".to_string(), responses);
+		}
 	}
 
 	fn storage_error(description: String, responses: &mut VecDeque<Message>) {
@@ -1886,6 +2070,31 @@ mod tests {
 	use crate::test_utils::EditorTestUtils;
 
 	#[tokio::test]
+	async fn renaming_a_document_keeps_the_active_document_and_its_selection() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let background = editor.portfolio_message_handler().active_document_id().unwrap();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+		let active = editor.portfolio_message_handler().active_document_id().unwrap();
+		let selected = |editor: &EditorTestUtils| editor.active_document().network_interface.selected_nodes().selected_nodes().copied().collect::<Vec<_>>();
+		let selected_before = selected(&editor);
+		assert!(!selected_before.is_empty());
+
+		for (document_id, new_name) in [(background, "Background"), (active, "Active")] {
+			editor
+				.handle_message(PortfolioMessage::RenameDocument {
+					document_id,
+					new_name: new_name.into(),
+				})
+				.await;
+			assert_eq!(editor.portfolio_message_handler().document(document_id).unwrap().name, new_name);
+			assert_eq!(editor.portfolio_message_handler().active_document_id(), Some(active));
+			assert_eq!(selected(&editor), selected_before);
+		}
+	}
+
+	#[tokio::test]
 	async fn resources_stay_uncollected_while_a_stored_document_is_not_open() {
 		use graph_craft::application_io::resource::ResourceStorage;
 
@@ -1903,5 +2112,67 @@ mod tests {
 		store.remove(document_key(DocumentId(7))).await.unwrap();
 		editor.handle_message(PortfolioMessage::GarbageCollectResources).await;
 		assert!(!resources.contains(&unused));
+	}
+
+	#[tokio::test]
+	async fn unused_resources_are_collected_only_after_a_document_changes_or_fails_to_open() {
+		use graph_craft::application_io::resource::ResourceStorage;
+
+		async fn auto_save(editor: &mut EditorTestUtils) {
+			editor.handle_message(PortfolioMessage::AutoSaveAllDocuments).await;
+		}
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.handle_message(PersistentStateMessage::LoadState { state: PersistedState::default() }).await;
+
+		// Saving a document's changes makes a collection due at the next autosave
+		auto_save(&mut editor).await;
+		auto_save(&mut editor).await;
+
+		let resources = editor.editor.dispatcher.message_handlers.resource_storage_message_handler.resources_mut();
+		let unused = resources.store(b"unused");
+		auto_save(&mut editor).await;
+		assert!(resources.contains(&unused), "nothing changed since the last collection");
+
+		editor.draw_rect(0., 0., 100., 100.).await;
+		auto_save(&mut editor).await;
+		auto_save(&mut editor).await;
+		assert!(!resources.contains(&unused), "the open document changed");
+
+		// Opening an archive stores its resources before the document inside turns out to be unreadable
+		let unused = resources.store(b"unused");
+		editor
+			.handle_message(PortfolioMessage::OpenDocumentFile {
+				document_name: None,
+				document_path: None,
+				content: b"not an archive".to_vec(),
+				fresh_identity: false,
+			})
+			.await;
+		auto_save(&mut editor).await;
+		assert!(!resources.contains(&unused), "a document failed to open");
+	}
+
+	#[tokio::test]
+	async fn resources_stay_uncollected_until_documents_that_failed_to_load_are_discarded() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.handle_message(PersistentStateMessage::LoadState { state: PersistedState::default() }).await;
+		assert!(editor.portfolio_message_handler().can_collect_resources());
+
+		let info = DocumentInfo {
+			id: DocumentId(7),
+			name: String::new(),
+			path: None,
+			is_saved: true,
+			session: None,
+			session_token: None,
+		};
+		editor.portfolio_message_handler_mut().failed_documents.record_failure(info.id, info);
+		assert!(!editor.portfolio_message_handler().can_collect_resources());
+
+		editor.handle_message(FailedDocumentsMessage::DiscardFailedToLoadDocuments).await;
+		assert!(editor.portfolio_message_handler().can_collect_resources());
 	}
 }

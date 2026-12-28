@@ -85,23 +85,29 @@ fn parse(parsed: Output) -> Vec<LicenseEntry> {
 }
 
 fn run() -> Result<Output, Error> {
-	// Written to a file because cargo-about refuses to write to stdout when any ancestor process is PowerShell
-	let output_file = std::env::temp_dir().join(format!("graphite-cargo-about-{}.json", std::process::id()));
+	let mut command = Command::new("cargo");
+	command.args(["about", "generate", "--format", "json", "--locked"]).current_dir(env!("CARGO_WORKSPACE_DIR"));
 
-	let output = Command::new("cargo")
-		.args(["about", "generate", "--format", "json", "--locked", "--output-file"])
-		.arg(&output_file)
-		.current_dir(env!("CARGO_WORKSPACE_DIR"))
-		.output()
-		.map_err(|e| Error::Io(e, "Failed to run cargo about generate".into()))?;
+	// Written to a file because cargo-about refuses to write to stdout when any ancestor process is PowerShell
+	#[cfg(windows)]
+	let output_file = std::env::temp_dir().join(format!("graphite-cargo-about-{}.json", std::process::id()));
+	#[cfg(windows)]
+	command.arg("--output-file").arg(&output_file);
+
+	let output = command.output().map_err(|e| Error::Io(e, "Failed to run cargo about generate".into()))?;
 
 	if !output.status.success() {
 		return Err(Error::Command(format!("cargo about generate failed:\n{}", String::from_utf8_lossy(&output.stderr))));
 	}
 
-	let json = fs::read(&output_file);
-	let _ = fs::remove_file(&output_file);
-	let json = json.map_err(|e| Error::Io(e, "Failed to read the cargo about generate output".into()))?;
+	#[cfg(windows)]
+	let json = {
+		let json = fs::read(&output_file);
+		let _ = fs::remove_file(&output_file);
+		json.map_err(|e| Error::Io(e, "Failed to read the cargo about generate output".into()))?
+	};
+	#[cfg(not(windows))]
+	let json = output.stdout;
 	let json = String::from_utf8(json).map_err(|e| Error::Utf8(e, "cargo about generate returned invalid UTF-8".into()))?;
 
 	serde_json::from_str(&json).map_err(|e| Error::Json(e, "Failed to parse cargo about generate JSON".into()))

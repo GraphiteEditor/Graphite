@@ -1,4 +1,4 @@
-// Comments on the PR with the title review's feedback, then tells the workflow whether to pass or fail the check that approves the title.
+// Comments on the PR with the title review's feedback, then posts the verdict as the commit status that approves the title.
 // The decision was made from untrusted input, so the comment uses only this file's wording plus suggested titles inside code blocks.
 
 import fs from "fs";
@@ -17,8 +17,10 @@ import {
 	listReviewComments,
 	makeDecision,
 	parseDecision,
+	postStatus,
 	readEvent,
 	requireEnvironment,
+	reviewKey,
 } from "./shared.ts";
 
 const ANNOTATIONS = {
@@ -35,12 +37,11 @@ const ANNOTATIONS = {
 };
 
 const repository = requireEnvironment("GITHUB_REPOSITORY");
-const { number: pullRequestNumber, title } = readEvent().pull_request;
+const { number: pullRequestNumber, title, head } = readEvent().pull_request;
 
 const decision = readDecision();
 const retried = RETRIED_OUTCOMES.includes(decision.outcome);
 const passed = PASSING_OUTCOMES.includes(decision.outcome);
-const superseded = decision.outcome === "superseded";
 
 // New feedback replaces earlier comments so the latest is at the bottom of the conversation, while carried-over and retried outcomes leave them be
 if (decision.outcome !== "unchanged" && decision.outcome !== "still_approved" && !retried) {
@@ -51,11 +52,13 @@ if (decision.outcome !== "unchanged" && decision.outcome !== "still_approved" &&
 	}
 }
 
-console.log(`::${passed || superseded ? "notice" : "error"}::${ANNOTATIONS[decision.outcome]}`);
+console.log(`::notice::${ANNOTATIONS[decision.outcome]}`);
 
-// Later runs tell verdicts, retries, and superseded runs apart by which of the workflow's last steps each one ran
-const result = passed ? "approved" : superseded ? "superseded" : retried ? "retry" : "verdict";
-fs.appendFileSync(requireEnvironment("GITHUB_OUTPUT"), `result=${result}\n`);
+// A newer run posts the status when the title changed during this one. Without a review key, the next push or title edit tries again.
+if (decision.outcome !== "superseded") {
+	const state = passed ? "success" : retried ? "error" : "failure";
+	await postStatus(repository, head.sha, state, ANNOTATIONS[decision.outcome], retried ? undefined : reviewKey(pullRequestNumber, title));
+}
 
 function readDecision(): Decision {
 	try {

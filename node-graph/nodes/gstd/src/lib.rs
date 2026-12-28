@@ -6,6 +6,7 @@ pub mod render_background;
 pub mod render_cache;
 pub mod render_node;
 pub mod render_pixel_preview;
+pub mod render_svg_preview;
 pub mod text;
 pub use blending_nodes;
 pub use brush_nodes as brush;
@@ -16,7 +17,7 @@ pub use graphene_core::debug;
 pub use graphic_nodes;
 pub use graphic_types::{
 	Appearance, Artboard, BevelDirection, BevelStyle, BevelTechnique, BlendIfChannel, Cover, CoverPlacement, Coverage, Effect, EffectKind, EffectOperation, Effects, GlowSource, GlowTechnique,
-	Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution, Vector, stamp_coverage,
+	Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution, Protection, Vector, stamp_coverage,
 };
 pub use graphic_types::{DisplaceMode, RadialBlurMethod, WarpStyle, WaveType};
 pub use math_nodes;

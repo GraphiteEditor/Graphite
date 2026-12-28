@@ -3,9 +3,7 @@ use keymap::{ToCharRepresentation, ToNativeKeycode, ToVKBits};
 
 use cef::sys::{cef_event_flags_t, cef_key_event_type_t, cef_mouse_button_type_t};
 use cef::{Browser, ImplBrowser, ImplBrowserHost, KeyEvent, MouseEvent};
-use graphite_desktop_ui_types::{
-	InputEvent, InputEventKind, KeyAction, Modifiers, MouseButton, PINCH_ZOOM_SPEED, PointerAction, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, SCROLL_SPEED_X, SCROLL_SPEED_Y,
-};
+use graphite_desktop_ui_types::{InputEvent, InputEventKind, KeyAction, Modifiers, MouseButton, PINCH_ZOOM_SPEED, PointerAction, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED};
 use winit::dpi::PhysicalPosition;
 use winit::keyboard::{Key, KeyLocation, NamedKey};
 
@@ -69,13 +67,13 @@ pub(crate) fn process(state: &mut InputState, browser: &Browser, event: &InputEv
 				}
 				PointerAction::ScrollLines { x, y } => {
 					let flags = event_flags(&event.modifiers, &state.buttons);
-					let delta_x = (x * SCROLL_LINE_WIDTH * SCROLL_SPEED_X) as i32;
-					let delta_y = (y * SCROLL_LINE_HEIGHT * SCROLL_SPEED_Y) as i32;
+					let delta_x = (x * SCROLL_LINE_WIDTH).round() as i32;
+					let delta_y = (y * SCROLL_LINE_HEIGHT).round() as i32;
 					host.send_mouse_wheel_event(Some(&mouse_event(position, flags)), delta_x, delta_y);
 				}
-				PointerAction::ScrollPixels { x, y } => {
+				PointerAction::ScrollPixels { x, y, .. } => {
 					let flags = event_flags(&event.modifiers, &state.buttons) | PRECISION_SCROLLING_DELTA;
-					host.send_mouse_wheel_event(Some(&mouse_event(position, flags)), (x * SCROLL_SPEED_X) as i32, (y * SCROLL_SPEED_Y) as i32);
+					host.send_mouse_wheel_event(Some(&mouse_event(position, flags)), (x * TOUCHPAD_SCROLL_SPEED) as i32, (y * TOUCHPAD_SCROLL_SPEED) as i32);
 				}
 				PointerAction::Zoom(delta) => {
 					if !delta.is_normal() {

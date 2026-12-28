@@ -123,16 +123,6 @@
 		--color-data-invalid: #d6536e; // Same as --color-error-red
 		--color-data-invalid-dim: #a7324a;
 
-		// Icon colors named in the icon assets, which don't follow the data colors above
-		--color-icon-graphic: #68c587;
-		--color-icon-graphic-dim: #37754c;
-		--color-icon-raster: #e4bb72;
-		--color-icon-raster-dim: #9a7b43;
-		--color-icon-color: #ce6ea7;
-		--color-icon-color-dim: #924071;
-		--color-icon-gradient: #af81eb;
-		--color-icon-gradient-dim: #6c489b;
-
 		--color-overlay-blue: #00a8ff;
 
 		--color-none: white;

@@ -20,8 +20,6 @@
 	export let majorMarkSpacing: number;
 	export let cursorPosition: { x: number; y: number } | undefined = undefined;
 	export let selectionQuad: [number, number][] | undefined = undefined;
-	// Whether a press on it drags out a guide, which it does over the canvas but not over the node graph
-	export let pressable = true;
 
 	let rulerInput: HTMLDivElement | undefined;
 	let rulerLength = 0;
@@ -204,9 +202,9 @@
 <div class="ruler-input">
 	<div
 		class={`ruler-area ${direction === "Horizontal" ? "horizontal" : "vertical"}`}
-		on:pointerdown={(e) => e.button === 0 && pressable && rulerInput?.setPointerCapture(e.pointerId)}
+		on:pointerdown={(e) => e.button === 0 && rulerInput?.setPointerCapture(e.pointerId)}
 		bind:this={rulerInput}
-		data-ruler={pressable ? (direction === "Horizontal" ? "Top" : "Left") : undefined}
+		data-ruler={direction === "Horizontal" ? "Top" : "Left"}
 	>
 		<svg style:width={svgBounds.width} style:height={svgBounds.height} style:stroke-width={`${markThickness}px`}>
 			<path d={svgPath} />

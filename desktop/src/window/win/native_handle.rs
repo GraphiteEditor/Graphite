@@ -19,8 +19,13 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::PCWSTR;
+use windows::core::{BOOL, PCWSTR};
+use winit::event::WindowEvent;
 use winit::window::Window;
+
+use super::touchpad::Touchpad;
+use crate::window::WindowPlacement;
+use crate::window::placement::Bounds;
 
 #[derive(Default)]
 struct NativeWindowState {
@@ -34,6 +39,7 @@ pub(super) struct NativeWindowHandle {
 	helper: HWND,
 	prev_window_message_handler: isize,
 	state: Arc<Mutex<NativeWindowState>>,
+	touchpad: Option<Touchpad>,
 }
 impl NativeWindowHandle {
 	pub(super) fn new(window: &dyn Window) -> NativeWindowHandle {
@@ -78,13 +84,21 @@ impl NativeWindowHandle {
 			panic!("SetWindowLongPtrW failed");
 		}
 
+		// Without this, touchpad gestures still arrive as coarser mouse wheel messages
+		let touchpad = Touchpad::new(main).inspect_err(|error| tracing::error!("Failed to set up touchpad gestures: {error}")).ok();
+
 		let native_handle = NativeWindowHandle {
 			main,
 			helper,
 			prev_window_message_handler,
 			state: Arc::new(Mutex::new(NativeWindowState::default())),
+			touchpad,
 		};
 		registry::insert(&native_handle);
+
+		// Either window can cover the monitor. Tell the shell before showing them so it keeps the taskbar accessible.
+		keep_taskbar_accessible(main);
+		keep_taskbar_accessible(helper);
 
 		// Place the helper over the main window and show it without activation.
 		unsafe { position_helper(main, helper) };
@@ -138,17 +152,50 @@ impl NativeWindowHandle {
 		// Force window update
 		let _ = unsafe { SetWindowPos(main, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE) };
 
+		unsafe { center_in_work_area(main) };
+
 		native_handle
 	}
 
 	pub(super) fn destroy(&self) {
 		registry::remove_by_main(self.main);
+		let _ = unsafe { RemovePropW(self.main, NON_RUDE_HWND) };
+		if let Some(touchpad) = &self.touchpad {
+			touchpad.destroy();
+		}
 
 		// Undo subclassing and destroy the helper window.
 		let _ = unsafe { SetWindowLongPtrW(self.main, GWLP_WNDPROC, self.prev_window_message_handler) };
 		if !self.helper.is_invalid() {
 			let _ = unsafe { DestroyWindow(self.helper) };
 		}
+	}
+
+	pub(super) fn prepare_fullscreen_change(&self, fullscreen: bool) {
+		// Winit explicitly marks the window fullscreen when entering and returns to the shell's automatic detection when leaving
+		if fullscreen {
+			let _ = unsafe { RemovePropW(self.main, NON_RUDE_HWND) };
+		} else {
+			keep_taskbar_accessible(self.main);
+		}
+	}
+
+	pub(super) fn restore_placement(&self, placement: &WindowPlacement) {
+		unsafe { restore_placement(self.main, placement) };
+	}
+
+	pub(super) fn placement(&self) -> Option<WindowPlacement> {
+		unsafe { placement(self.main) }
+	}
+
+	/// Keeps the window from being drawn on the screen even while it's shown.
+	pub(super) fn set_cloaked(&self, cloaked: bool) {
+		let cloaked = BOOL::from(cloaked);
+		let _ = unsafe { DwmSetWindowAttribute(self.main, DWMWA_CLOAK, &cloaked as *const _ as *const _, size_of::<BOOL>() as u32) };
+	}
+
+	pub(super) fn touchpad_events(&self) -> Vec<WindowEvent> {
+		self.touchpad.as_ref().map(Touchpad::frame_events).unwrap_or_default()
 	}
 
 	// Rendering should be disabled when window is minimized
@@ -264,9 +311,16 @@ unsafe extern "system" fn main_window_handle_message(hwnd: HWND, msg: u32, wpara
 			unsafe { position_helper(hwnd, handle.helper) };
 		}
 
+		DM_POINTERHITTEST => {
+			if let Some(touchpad) = &handle.touchpad {
+				touchpad.pointer_hit_test(wparam);
+			}
+		}
+
 		// If the main window is destroyed, destroy the helper too.
 		// Should only be needed if windows forcefully destroys the main window.
 		WM_DESTROY => {
+			let _ = unsafe { RemovePropW(hwnd, NON_RUDE_HWND) };
 			let _ = unsafe { DestroyWindow(handle.helper) };
 		}
 
@@ -297,6 +351,9 @@ unsafe extern "system" fn helper_window_handle_message(hwnd: HWND, msg: u32, wpa
 
 		// Invisible; no background erase.
 		WM_ERASEBKGND => return LRESULT(1),
+		WM_NCDESTROY => {
+			let _ = unsafe { RemovePropW(hwnd, NON_RUDE_HWND) };
+		}
 
 		// Tell windows what resize areas we are hitting, this is used to decide what cursor to show.
 		WM_NCHITTEST => {
@@ -331,6 +388,114 @@ unsafe extern "system" fn helper_window_handle_message(hwnd: HWND, msg: u32, wpa
 	unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+// Opt out of the shell's fullscreen detection for windows with a custom frame
+// https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-itaskbarlist2-markfullscreenwindow
+const NON_RUDE_HWND: PCWSTR = windows::core::w!("NonRudeHWND");
+
+fn keep_taskbar_accessible(hwnd: HWND) {
+	let enabled = HANDLE(std::ptr::without_provenance_mut(1));
+	if let Err(error) = unsafe { SetPropW(hwnd, NON_RUDE_HWND, Some(enabled)) } {
+		tracing::warn!("Failed to keep the taskbar accessible: {error}");
+	}
+}
+
+// Center the window in the part of the monitor the taskbar leaves free, shrinking it if it doesn't fit there.
+unsafe fn center_in_work_area(main: HWND) {
+	let mut rect = RECT::default();
+	if unsafe { GetWindowRect(main, &mut rect) }.is_err() {
+		return;
+	}
+	let Some(monitor_info) = monitor_info(unsafe { MonitorFromWindow(main, MONITOR_DEFAULTTONEAREST) }) else {
+		return;
+	};
+	let work_area = monitor_info.rcWork;
+
+	let (work_width, work_height) = (work_area.right - work_area.left, work_area.bottom - work_area.top);
+	// Leaves room for the resize band, without which a window filling the monitor would also count as fullscreen
+	let width = (rect.right - rect.left).min(work_width - RESIZE_BAND_THICKNESS * 2);
+	let height = (rect.bottom - rect.top).min(work_height - RESIZE_BAND_THICKNESS * 2);
+	let x = work_area.left + (work_width - width) / 2;
+	let y = work_area.top + (work_height - height) / 2;
+
+	let _ = unsafe { SetWindowPos(main, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE) };
+}
+
+// Places the still hidden window where it goes when it isn't maximized.
+unsafe fn restore_placement(main: HWND, placement: &WindowPlacement) {
+	let (Some((x, y)), Some((width, height))) = (placement.position, placement.size) else { return };
+	let window = Bounds::new(x, y, width as i32, height as i32);
+
+	// Moving to a monitor of another scale resizes the window, which the second time undoes
+	for _ in 0..2 {
+		if let Err(error) = unsafe { SetWindowPos(main, None, window.x, window.y, window.width, window.height, SWP_NOZORDER | SWP_NOACTIVATE) } {
+			tracing::error!("Failed to restore the window placement: {error}");
+		}
+	}
+
+	// The monitor it was on may be gone, or have changed its resolution
+	let scale = f64::from(unsafe { GetDpiForWindow(main) }) / f64::from(USER_DEFAULT_SCREEN_DPI);
+	let title_bar = rect(window.draggable_strip(scale));
+	let monitor = monitor_info(unsafe { MonitorFromRect(&title_bar, MONITOR_DEFAULTTONEAREST) });
+	if !monitor.is_some_and(|monitor| window.title_bar_is_reachable(bounds(monitor.rcWork), scale)) {
+		unsafe { center_in_work_area(main) };
+	}
+}
+
+unsafe fn placement(main: HWND) -> Option<WindowPlacement> {
+	let mut window_placement = WINDOWPLACEMENT {
+		length: size_of::<WINDOWPLACEMENT>() as u32,
+		..Default::default()
+	};
+	unsafe { GetWindowPlacement(main, &mut window_placement) }.ok()?;
+
+	let minimized = window_placement.showCmd == SW_SHOWMINIMIZED.0 as u32;
+	let maximized = window_placement.showCmd == SW_SHOWMAXIMIZED.0 as u32 || (minimized && window_placement.flags.contains(WPF_RESTORETOMAXIMIZED));
+
+	let window = if minimized || maximized {
+		unsafe { normal_bounds(main, window_placement.rcNormalPosition, maximized) }?
+	} else {
+		// A snapped window's normal position is where it was before being snapped
+		let mut window = RECT::default();
+		unsafe { GetWindowRect(main, &mut window) }.ok()?;
+		bounds(window)
+	};
+
+	Some(WindowPlacement {
+		position: Some((window.x, window.y)),
+		size: Some((window.width.try_into().ok()?, window.height.try_into().ok()?)),
+		maximized,
+	})
+}
+
+// Where a minimized or maximized window goes back to, on the monitor it's maximized on.
+unsafe fn normal_bounds(main: HWND, normal_position: RECT, maximized: bool) -> Option<Bounds> {
+	// This position is given relative to the part of the monitor that the taskbar leaves free
+	let from = monitor_info(unsafe { MonitorFromRect(&normal_position, MONITOR_DEFAULTTONEAREST) })?;
+	let mut window = bounds(normal_position);
+	window.x += from.rcWork.left - from.rcMonitor.left;
+	window.y += from.rcWork.top - from.rcMonitor.top;
+
+	// Dragging the window to the top of another monitor maximizes it there, but leaves this position on the monitor it came from
+	let to = monitor_info(unsafe { MonitorFromWindow(main, MONITOR_DEFAULTTONEAREST) })?;
+	if maximized && to.rcMonitor != from.rcMonitor {
+		window = window.moved_between_screens(bounds(from.rcWork), bounds(to.rcWork));
+	}
+	Some(window)
+}
+
+fn bounds(rect: RECT) -> Bounds {
+	Bounds::new(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+}
+
+fn rect(bounds: Bounds) -> RECT {
+	RECT {
+		left: bounds.x,
+		top: bounds.y,
+		right: bounds.x.saturating_add(bounds.width),
+		bottom: bounds.y.saturating_add(bounds.height),
+	}
+}
+
 const RESIZE_BAND_THICKNESS: i32 = 8;
 
 // Position the helper window to match the main window's location and size (plus the resize band size).
@@ -338,15 +503,19 @@ unsafe fn position_helper(main: HWND, helper: HWND) {
 	let mut r = RECT::default();
 	let _ = unsafe { GetWindowRect(main, &mut r) };
 
-	let x = r.left - RESIZE_BAND_THICKNESS;
-	let y = r.top - RESIZE_BAND_THICKNESS;
-	let w = (r.right - r.left) + RESIZE_BAND_THICKNESS * 2;
-	let h = (r.bottom - r.top) + RESIZE_BAND_THICKNESS * 2;
+	// A maximized or fullscreen window has no edges to drag, and without a band the helper's region is empty and takes no input
+	let resizable = !unsafe { IsZoomed(main) }.as_bool() && !is_effectively_fullscreen(r);
+	let band = if resizable { RESIZE_BAND_THICKNESS } else { 0 };
+
+	let x = r.left - band;
+	let y = r.top - band;
+	let w = (r.right - r.left) + band * 2;
+	let h = (r.bottom - r.top) + band * 2;
 
 	let _ = unsafe { SetWindowPos(helper, Some(main), x, y, w, h, SWP_NOACTIVATE | SWP_NOSENDCHANGING) };
 
 	let outer = unsafe { CreateRectRgn(0, 0, w, h) };
-	let inner = unsafe { CreateRectRgn(RESIZE_BAND_THICKNESS, RESIZE_BAND_THICKNESS, w - RESIZE_BAND_THICKNESS, h - RESIZE_BAND_THICKNESS) };
+	let inner = unsafe { CreateRectRgn(band, band, w - band, h - band) };
 	let _ = unsafe { CombineRgn(Some(outer), Some(outer), Some(inner), RGN_DIFF) };
 	let _ = unsafe { DeleteObject(inner.into()) };
 	if unsafe { SetWindowRgn(helper, Some(outer), false) } == 0 {
@@ -396,18 +565,9 @@ unsafe fn calculate_resize_direction(helper: HWND, lparam: LPARAM) -> Option<u32
 // Check if the rect is effectively fullscreen, meaning it would cover the entire monitor.
 // We need to use this heuristic because Windows doesn't provide a way to check for fullscreen state.
 fn is_effectively_fullscreen(rect: RECT) -> bool {
-	let hmon = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) };
-	if hmon.is_invalid() {
+	let Some(monitor_info) = monitor_info(unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) }) else {
 		return false;
-	}
-
-	let mut monitor_info = MONITORINFO {
-		cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-		..Default::default()
 	};
-	if !unsafe { GetMonitorInfoW(hmon, &mut monitor_info) }.as_bool() {
-		return false;
-	}
 
 	// Allow a tiny tolerance for DPI / rounding issues
 	const EPS: i32 = 1;
@@ -415,4 +575,45 @@ fn is_effectively_fullscreen(rect: RECT) -> bool {
 		&& (rect.top - monitor_info.rcMonitor.top).abs() <= EPS
 		&& (rect.right - monitor_info.rcMonitor.right).abs() <= EPS
 		&& (rect.bottom - monitor_info.rcMonitor.bottom).abs() <= EPS
+}
+
+fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFO> {
+	let mut monitor_info = MONITORINFO {
+		cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+		..Default::default()
+	};
+	unsafe { GetMonitorInfoW(monitor, &mut monitor_info) }.as_bool().then_some(monitor_info)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use windows::core::w;
+
+	#[test]
+	fn a_window_is_restored_hidden_to_where_it_was_unless_that_is_out_of_reach() {
+		let (x, y, width, height) = (120, 90, 700, 500);
+		let main = unsafe { CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), None, WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, None, None, None, None) }.unwrap();
+		let at = |position: (i32, i32)| WindowPlacement {
+			position: Some(position),
+			size: Some((width, height)),
+			maximized: false,
+		};
+
+		unsafe { restore_placement(main, &at((x, y))) };
+		assert_eq!(unsafe { placement(main) }, Some(at((x, y))));
+		assert!(!unsafe { IsWindowVisible(main) }.as_bool());
+
+		// Where nothing is remembered, it stays where it is
+		unsafe { restore_placement(main, &WindowPlacement::default()) };
+		assert_eq!(unsafe { placement(main) }, Some(at((x, y))));
+
+		// Windows only moves a window by itself when none of it would show, while this one's title bar alone is out of reach
+		unsafe { restore_placement(main, &at((x, -300))) };
+		let moved = unsafe { placement(main) }.unwrap().position.unwrap();
+		let work_area = monitor_info(unsafe { MonitorFromWindow(main, MONITOR_DEFAULTTONEAREST) }).unwrap().rcWork;
+		assert!(moved.1 >= work_area.top, "{moved:?}");
+
+		let _ = unsafe { DestroyWindow(main) };
+	}
 }

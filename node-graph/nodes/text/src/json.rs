@@ -1,4 +1,5 @@
 use core_types::list::{Item, List};
+use core_types::path::{PathSegment, parse_path};
 use core_types::{ATTR_TYPE, Ctx};
 use serde_json::Value;
 
@@ -18,7 +19,7 @@ pub enum JsonError {
 // ===========
 
 /// Reformats a JSON string with control over indentation, line breaking, and spacing. Trailing commas are tolerated, while otherwise-invalid JSON gives an error.
-#[node_macro::node(name("Format JSON"), category("String: JSON"), keywords("Pretty Print JSON", "Minify JSON"), icon("NodeFormatJson"))]
+#[node_macro::node(name("Format JSON"), category("Text", "JSON", 2, 1), keywords("Pretty Print JSON", "Minify JSON"), icon("NodeFormatJson"))]
 fn format_json(
 	_: impl Ctx,
 	/// The JSON string to reformat.
@@ -196,8 +197,8 @@ fn format_value(value: &serde_json::Value, depth: usize, indent: &str, colon: &s
 ///
 /// This is useful in conjunction with the nodes:
 /// • **String to Number**: convert numeric query results to numbers.
-/// • **String Value** → **Equals**: convert "true", "false", or "null" query results to bools.
-#[node_macro::node(name("Query JSON"), category("String: JSON"), keywords("JSON Get", "Parse JSON", "Index JSON"), icon("NodeQueryJson"))]
+/// • **String** → **Equals**: convert "true", "false", or "null" query results to bools.
+#[node_macro::node(name("Query JSON"), category("Text", "JSON", 1, 1), keywords("JSON Get", "Parse JSON", "Index JSON"), icon("NodeQueryJson"))]
 fn query_json(
 	_: impl Ctx,
 	/// The JSON string to extract a value from.
@@ -222,7 +223,7 @@ fn query_json(
 	let unquote_strings = *unquote_strings.element();
 
 	let cleaned = strip_trailing_commas(json.element());
-	let segments = parse_json_path(path.trim()).ok_or_else(|| JsonError::InvalidPath(path.trim().to_string()))?;
+	let segments = parse_path(path.trim()).ok_or_else(|| JsonError::InvalidPath(path.trim().to_string()))?;
 
 	let result = if cleaned.trim().is_empty() {
 		String::new()
@@ -246,8 +247,13 @@ fn query_json(
 /// This is useful in conjunction with the nodes:
 /// • **Index Elements**: access the `N`th query result.
 /// • **String to Number**: convert numeric query results to numbers.
-/// • **String Value** → **Equals**: convert "true", "false", or "null" query results to bools.
-#[node_macro::node(name("Query JSON All"), category("String: JSON"), keywords("JSON Get All", "Parse JSON All", "Index JSON All"), icon("NodeQueryJsonAll"))]
+/// • **String** → **Equals**: convert "true", "false", or "null" query results to bools.
+#[node_macro::node(
+	name("Query JSON All"),
+	category("Text", "JSON", 1, 2),
+	keywords("JSON Get All", "Parse JSON All", "Index JSON All"),
+	icon("NodeQueryJsonAll")
+)]
 fn query_json_all(
 	_: impl Ctx,
 	/// The JSON string to extract values from.
@@ -268,7 +274,7 @@ fn query_json_all(
 	unquote_strings: Item<bool>,
 ) -> Result<List<String>, JsonError> {
 	let cleaned = strip_trailing_commas(json.element());
-	let segments = parse_json_path(path.element().trim()).ok_or_else(|| JsonError::InvalidPath(path.element().trim().to_string()))?;
+	let segments = parse_path(path.element().trim()).ok_or_else(|| JsonError::InvalidPath(path.element().trim().to_string()))?;
 	if cleaned.trim().is_empty() {
 		return Ok(List::new());
 	}
@@ -278,150 +284,6 @@ fn query_json_all(
 	resolve_all(&value, &segments, !*unquote_strings.element(), &mut results);
 
 	Ok(results.into_iter().map(|(text, ty)| Item::new_from_element(text).with_attribute(ATTR_TYPE, ty.to_string())).collect())
-}
-
-/// A parsed segment of a JSON access path.
-enum JsonPathSegment {
-	/// Access an object key, e.g. `.name` or `["my key"]`.
-	Key(String),
-	/// Access an array element by index, e.g. `[0]` or `[-1]`.
-	Index(i32),
-	/// Iterate all elements of an array or object values, e.g. `[]`.
-	IterateAll,
-}
-
-/// Parses a JSON access path like `users[0].name` or `.["my key"][].value` into segments.
-/// Returns `None` on syntax errors.
-fn parse_json_path(path: &str) -> Option<Vec<JsonPathSegment>> {
-	let mut segments = Vec::new();
-	let mut chars = path.chars().peekable();
-
-	// Skip optional leading dot
-	if chars.peek() == Some(&'.') {
-		chars.next();
-
-		if chars.peek() == Some(&'.') {
-			return None;
-		}
-	}
-
-	while chars.peek().is_some() {
-		if chars.peek() == Some(&'[') {
-			chars.next(); // consume '['
-
-			if chars.peek() == Some(&']') {
-				// Empty brackets: iterate all
-				chars.next();
-				segments.push(JsonPathSegment::IterateAll);
-			} else if matches!(chars.peek(), Some(&'"') | Some(&'\'')) {
-				// Quoted key: ["my key"] or ['my key']
-				let closing_quote = chars.next().unwrap(); // consume opening quote
-				let mut key = String::new();
-				while let Some(&c) = chars.peek() {
-					if c == closing_quote {
-						chars.next(); // consume closing quote
-						break;
-					}
-					if c == '\\' {
-						chars.next();
-						match chars.next() {
-							Some('"') => key.push('"'),
-							Some('\'') => key.push('\''),
-							Some('\\') => key.push('\\'),
-							Some('/') => key.push('/'),
-							Some('b') => key.push('\x08'),
-							Some('f') => key.push('\x0C'),
-							Some('n') => key.push('\n'),
-							Some('r') => key.push('\r'),
-							Some('t') => key.push('\t'),
-							Some('u') => {
-								// Decode a 4-hex-digit Unicode escape sequence, only consuming verified hex digits
-								let mut hex_digits = [0_u8; 4];
-								let mut count = 0;
-								for digit in &mut hex_digits {
-									match chars.peek() {
-										Some(c) if c.is_ascii_hexdigit() => {
-											*digit = chars.next().unwrap() as u8;
-											count += 1;
-										}
-										_ => break,
-									}
-								}
-
-								let hex = &hex_digits[..count];
-								if count == 4
-									&& let Ok(hex_str) = core::str::from_utf8(hex)
-									&& let Ok(code_point) = u32::from_str_radix(hex_str, 16)
-									&& let Some(byte) = char::from_u32(code_point)
-								{
-									key.push(byte);
-								} else {
-									key.push('\\');
-									key.push('u');
-									for &byte in hex {
-										key.push(byte as char);
-									}
-								}
-							}
-							Some(other) => {
-								key.push('\\');
-								key.push(other);
-							}
-							None => key.push('\\'),
-						}
-					} else {
-						key.push(c);
-						chars.next();
-					}
-				}
-				// Require the closing ']'
-				if chars.peek() == Some(&']') {
-					chars.next();
-				} else {
-					return None;
-				}
-				segments.push(JsonPathSegment::Key(key));
-			} else {
-				// Numeric index: [0] or [-1]
-				let mut num_str = String::new();
-				while let Some(&c) = chars.peek() {
-					if c == ']' {
-						chars.next();
-						break;
-					}
-					num_str.push(c);
-					chars.next();
-				}
-				if let Ok(index) = num_str.trim().parse::<i32>() {
-					segments.push(JsonPathSegment::Index(index));
-				} else {
-					return None;
-				}
-			}
-		} else if chars.peek() == Some(&'.') {
-			// Dot separator before next key
-			chars.next();
-
-			if chars.peek() == Some(&'.') || chars.peek().is_none() {
-				return None;
-			}
-		} else {
-			// Bare key: read until dot or bracket
-			let mut key = String::new();
-			while let Some(&c) = chars.peek() {
-				if c == '.' || c == '[' {
-					break;
-				}
-				key.push(c);
-				chars.next();
-			}
-			if !key.is_empty() {
-				segments.push(JsonPathSegment::Key(key));
-			}
-		}
-	}
-
-	Some(segments)
 }
 
 /// Converts a JSON value to its string representation.
@@ -446,22 +308,22 @@ fn json_value_type_name(value: &serde_json::Value) -> &'static str {
 }
 
 /// Navigates a JSON value by one path segment, returning the resulting value (or `None` if the path is invalid).
-fn json_navigate<'a>(value: &'a serde_json::Value, segment: &JsonPathSegment) -> Option<&'a serde_json::Value> {
+fn json_navigate<'a>(value: &'a serde_json::Value, segment: &PathSegment) -> Option<&'a serde_json::Value> {
 	match segment {
-		JsonPathSegment::Key(key) => value.as_object().and_then(|obj| obj.get(key)),
-		JsonPathSegment::Index(index) => {
+		PathSegment::Key(key) => value.as_object().and_then(|obj| obj.get(key)),
+		PathSegment::Index(index) => {
 			let arr = value.as_array()?;
 			let resolved = if *index < 0 { arr.len().checked_sub(index.unsigned_abs() as usize)? } else { *index as usize };
 			arr.get(resolved)
 		}
-		JsonPathSegment::IterateAll => None, // Handled by resolve_all
+		PathSegment::IterateAll => None, // Handled by resolve_all
 	}
 }
 
 /// Recursively resolves a path against a JSON value, fanning out at each `[]` and collecting leaf results.
-fn resolve_all(value: &serde_json::Value, segments: &[JsonPathSegment], quote_strings: bool, results: &mut Vec<(String, &'static str)>) {
+fn resolve_all(value: &serde_json::Value, segments: &[PathSegment], quote_strings: bool, results: &mut Vec<(String, &'static str)>) {
 	// Find the next IterateAll in the remaining segments
-	let Some(iterate_position) = segments.iter().position(|s| matches!(s, JsonPathSegment::IterateAll)) else {
+	let Some(iterate_position) = segments.iter().position(|s| matches!(s, PathSegment::IterateAll)) else {
 		// No more [] segments, navigate the rest linearly
 		let mut current = value;
 		for segment in segments {

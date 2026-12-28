@@ -11,6 +11,7 @@ pub mod history;
 pub mod ingest;
 pub mod local_rooms;
 pub mod persistent_state;
+mod status_bar;
 pub mod sync;
 mod tab_sync;
 pub mod utility_types;

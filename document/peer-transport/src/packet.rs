@@ -28,6 +28,8 @@ pub enum SyncPacket {
 		peer: PeerId,
 		user: UserId,
 		role: Role,
+		/// See [`Replica::join`](crate::Replica::join).
+		may_host: bool,
 		epoch: u64,
 		seq: u64,
 	},
@@ -143,6 +145,12 @@ pub enum PacketError {
 	Decode(#[from] rmp_serde::decode::Error),
 	#[error("packet of {0} bytes exceeds the limit of {MAX_PACKET_BYTES}")]
 	TooLarge(usize),
+	#[error("failed to compress or inflate packet: {0}")]
+	Compression(#[from] std::io::Error),
+	#[error("packet has the unknown encoding {0}")]
+	UnknownEncoding(u8),
+	#[error("packet is empty")]
+	Empty,
 }
 
 impl SyncPacket {

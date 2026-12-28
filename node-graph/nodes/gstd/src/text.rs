@@ -1,14 +1,16 @@
 use core_types::consts::{DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT};
 use core_types::list::{Item, List};
-use core_types::{ATTR_FONT, ATTR_FONT_SIZE, ATTR_LETTER_SPACING, ATTR_LETTER_TILT, ATTR_LINE_HEIGHT, ATTR_MAX_HEIGHT, ATTR_MAX_WIDTH, ATTR_TEXT_ALIGN, Ctx};
+use core_types::{ATTR_FONT, ATTR_FONT_SIZE, ATTR_LETTER_SPACING, ATTR_LETTER_TILT, ATTR_LINE_HEIGHT, ATTR_MAX_HEIGHT, ATTR_MAX_WIDTH, ATTR_TEXT_ALIGN, ATTR_TRANSFORM, Ctx};
+use glam::DAffine2;
 use graph_craft::application_io::resource::Resource;
 use graphic_types::Vector;
+use graphic_types::graphic::bake_transform_into_attributes;
 pub use text_nodes::*;
 
 /// Produces a styled text string carrying all typographic attributes.
 ///
 /// Use the **Text to Vector** node to convert this into vector geometry if desired.
-#[node_macro::node(category("Typography"), keywords("Font"), icon("NodeText"))]
+#[node_macro::node(category("Text", "Typography", 1, 1), keywords("Font"), icon("NodeText"), version(2))]
 fn text(
 	_: impl Ctx,
 	_primary: (),
@@ -99,7 +101,12 @@ fn text(
 }
 
 /// Converts a styled text string into a vector compound path.
-#[node_macro::node(category("Typography"), keywords("String to Curves", "Text to Path", "Outline Text"), icon("NodeTextToVector"), name("Text to Vector"))]
+#[node_macro::node(
+	category("Text", "Typography", 2, 1),
+	keywords("String to Curves", "Text to Path", "Outline Text"),
+	icon("NodeTextToVector"),
+	name("Text to Vector")
+)]
 fn text_to_vector(
 	_: impl Ctx,
 	/// A styled text string produced by the **Text** node (or any other string source).
@@ -110,7 +117,7 @@ fn text_to_vector(
 
 /// Splits a styled text string into a separate vector item for each of its glyphs (letterforms).
 #[node_macro::node(
-	category("Typography"),
+	category("Text", "Typography", 2, 2),
 	keywords("String to Curves", "Outline Glyphs", "Outline Letters", "Outline Characters", "Glyphs to Path", "Characters to Path", "Letters to Path"),
 	icon("NodeTextToVectorGlyphs"),
 	name("Text to Vector Glyphs")
@@ -120,5 +127,19 @@ fn text_to_vector_glyphs(
 	/// A styled text string produced by the **Text** node (or any other string source).
 	string: Item<String>,
 ) -> Result<List<Vector>, TextToVectorError> {
-	shape_text_item(&string, true)
+	let text_transform: DAffine2 = string.attribute_cloned_or_default(ATTR_TRANSFORM);
+	let glyphs = shape_text_item(&string, true)?;
+	if !text_transform.matrix2.determinant().is_normal() {
+		return Ok(glyphs);
+	}
+
+	// Each glyph sits at its own origin, so the text's paints and effects are moved back by it to stay in place across the whole text
+	Ok(glyphs
+		.into_iter()
+		.map(|mut glyph| {
+			let glyph_origin = text_transform.inverse() * glyph.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
+			bake_transform_into_attributes(glyph.attributes_mut(), glyph_origin.inverse());
+			glyph
+		})
+		.collect())
 }

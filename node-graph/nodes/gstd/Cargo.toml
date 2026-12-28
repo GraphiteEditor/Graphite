@@ -72,6 +72,7 @@ wgpu = { workspace = true }
 bytemuck = { workspace = true }
 thiserror = { workspace = true }
 url = { workspace = true }
+resvg = { workspace = true, features = ["raster-images"] }
 
 # Optional local dependencies
 graphene-canvas-utils = { workspace = true, optional = true }
@@ -80,7 +81,6 @@ graphene-canvas-utils = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
 wasm-bindgen-futures = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
-vello_gpu = { workspace = true }
 web-sys = { workspace = true, optional = true, features = [
 	"Window",
 	"Document",

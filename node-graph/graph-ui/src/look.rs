@@ -15,6 +15,8 @@ use vello_gpu::kurbo::{Affine, BezPath, Rect, Shape};
 
 pub(crate) const CARD_OPACITY: f32 = 0.33;
 pub(crate) const GRID_DOT_OPACITY: f32 = 0.2;
+/// A new node following the pointer, until it's placed.
+pub(crate) const PLACING_OPACITY: f64 = 0.5;
 pub(crate) const BACKDROP: SRGBA8 = SRGBA8::new_opaque(0x22, 0x22, 0x22);
 pub(crate) const SELECTED_DOT_RING_OPACITY: f32 = 0.5;
 pub(crate) const BORDER: SRGBA8 = SRGBA8::new_opaque(0x55, 0x55, 0x55);

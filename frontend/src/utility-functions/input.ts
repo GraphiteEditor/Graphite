@@ -116,7 +116,7 @@ export async function onKeyUp(e: KeyboardEvent, editor: EditorWrapper, dialogSto
 // Pointer events
 
 // On desktop, num lock marks events as observe-only, do not redirect them to the editor.
-function isObserveOnly(e: MouseEvent): boolean {
+export function isObserveOnly(e: MouseEvent): boolean {
 	return import.meta.env.MODE === "native" && e.getModifierState("NumLock");
 }
 
@@ -136,9 +136,16 @@ export function onPointerMove(e: PointerEvent, editor: EditorWrapper) {
 	const modifiers = makeKeyboardModifiersBitfield(e);
 	if (detectShake(e)) editor.onMouseShake(e.clientX, e.clientY, e.buttons, modifiers, e.timeStamp);
 
-	const coalesced = e.pointerType === "pen" && typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
-	const samples = coalesced.length > 0 ? coalesced : [e];
-	for (const sample of samples) editor.onMouseMove(sample.clientX, sample.clientY, sample.buttons, modifiers, ...pointerAttributes(sample));
+	// Where the pointer has been since the last event, usually up to and including this one. Browsers leave this out of insecure contexts.
+	const coalesced = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+	const earlierSamples = new Float64Array(coalesced.flatMap(pointerSample));
+	editor.onMouseMove(e.clientX, e.clientY, e.buttons, modifiers, ...pointerAttributes(e), earlierSamples);
+}
+
+/// Heard before anything pressed gets to act on the press, or to keep it from being heard.
+export function onPointerDownCapture(e: PointerEvent, editor: EditorWrapper) {
+	const onCanvas = e.target instanceof Element && e.target.closest("[data-viewport], [data-viewport-container], [data-node-graph]") && !e.target.closest("[data-floating-menu-content]");
+	if (!onCanvas && !isObserveOnly(e)) editor.leaveCanvas();
 }
 
 export function onPointerDown(e: PointerEvent, editor: EditorWrapper, dialogStore: DialogStore) {
@@ -177,6 +184,19 @@ export function onPointerDown(e: PointerEvent, editor: EditorWrapper, dialogStor
 		const modifiers = makeKeyboardModifiersBitfield(e);
 		editor.onMouseDown(e.clientX, e.clientY, e.buttons, modifiers, ...pointerAttributes(e));
 	}
+}
+
+/// Has the editor follow a press made on a button outside the canvas, as something is dragged out of that button, until the release.
+export function continuePressInCanvas(press: PointerEvent, editor: EditorWrapper) {
+	viewportPointerInteractionOngoing = true;
+	editor.onMouseHeld(press.clientX, press.clientY, press.buttons, makeKeyboardModifiersBitfield(press), ...pointerAttributes(press));
+}
+
+/// Has the editor drop a press it was following that was lost, rather than taking it as released.
+export function abandonPressInCanvas(e: PointerEvent, editor: EditorWrapper) {
+	viewportPointerInteractionOngoing = false;
+	editor.leaveCanvas();
+	editor.onMouseHeld(e.clientX, e.clientY, 0, makeKeyboardModifiersBitfield(e), ...pointerAttributes(e));
 }
 
 export function onPointerUp(e: PointerEvent, editor: EditorWrapper) {
@@ -325,6 +345,12 @@ function pointerAttributes(e: PointerEvent): [number, number | undefined, number
 	const isPen = e.pointerType === "pen";
 	const eraser = isPen && (e.buttons & 0b10_0000) !== 0; // Pen eraser end is reported as the 32 button bit
 	return [e.timeStamp, isPen ? e.pressure : undefined, isPen ? e.tiltX : undefined, isPen ? e.tiltY : undefined, isPen ? e.twist : undefined, isPen ? e.tangentialPressure : undefined, eraser];
+}
+
+// Keep the order of these in sync with how `on_mouse_move` reads them in `frontend/wrapper/src/editor_commands.rs`.
+function pointerSample(e: PointerEvent): number[] {
+	const sample = [e.clientX, e.clientY, e.timeStamp];
+	return e.pointerType === "pen" ? [...sample, e.pressure, e.tiltX, e.tiltY, e.twist, e.tangentialPressure] : sample;
 }
 
 // Keep heuristic and constants in sync with `ShakeTracker` in `desktop/src/input.rs`.

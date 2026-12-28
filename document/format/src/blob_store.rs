@@ -3,6 +3,9 @@
 //! A record holds a blob in full or as a copy delta against an older blob of the same node input. Most edits change only a
 //! few bytes of a value, so a delta is small. Records are not compressed. This lets an archive codec compress across them.
 //!
+//! A record is written once history names its blob. Until then the blob is only held in memory and sent to peers, so
+//! the frames of a drag never reach the working copy.
+//!
 //! Record layout is a kind byte, then the 32 base hash bytes for a delta, then the payload.
 
 use std::collections::{HashMap, HashSet};
@@ -22,10 +25,11 @@ pub(crate) struct BlobStore {
 	pub(crate) bytes: BlobBytes,
 	/// The records of blobs stored as deltas. Other blobs are stored in full.
 	delta_records: HashMap<BlobHash, Vec<u8>>,
+	unwritten: HashSet<BlobHash>,
 }
 
 impl BlobStore {
-	/// Hold a new blob and return the record to write for it. The record is a delta when `base` is held.
+	/// Hold a new blob and return its record for peers. The record is a delta when `base` is held.
 	/// Returns `None` for a blob that is already held.
 	pub(crate) fn insert(&mut self, hash: BlobHash, bytes: Vec<u8>, base: Option<BlobHash>) -> Option<Vec<u8>> {
 		if self.bytes.contains_key(&hash) {
@@ -42,6 +46,7 @@ impl BlobStore {
 		};
 
 		self.bytes.insert(hash, bytes);
+		self.unwritten.insert(hash);
 		Some(record)
 	}
 
@@ -75,7 +80,7 @@ impl BlobStore {
 			let unlisted_base = |hash: &BlobHash| record_base(self.delta_records.get(hash)?).filter(|base| !listed.contains(base) && self.bytes.contains_key(base));
 			for hash in chain_to(hash, unlisted_base) {
 				if listed.insert(hash)
-					&& let Some(record) = self.delta_records.get(&hash).cloned().or_else(|| self.full_record(&hash))
+					&& let Some(record) = self.record(&hash)
 				{
 					records.push((hash, record));
 				}
@@ -84,7 +89,7 @@ impl BlobStore {
 		records
 	}
 
-	/// Hold the blobs of records from a peer and return the records to write.
+	/// Hold the blobs of records from a peer and return the records of those it held.
 	/// Skips a record that is malformed, fails its hash check or needs a base that is not held.
 	#[cfg(feature = "network")]
 	pub(crate) fn absorb(&mut self, records: Vec<(BlobHash, Vec<u8>)>) -> Vec<(BlobHash, Vec<u8>)> {
@@ -109,7 +114,10 @@ impl BlobStore {
 				};
 
 				match self.hold_checked(*hash, bytes, record.clone()) {
-					Ok(()) => held.push((*hash, record.clone())),
+					Ok(()) => {
+						self.unwritten.insert(*hash);
+						held.push((*hash, record.clone()));
+					}
 					Err(error) => log::warn!("{error}"),
 				}
 				false
@@ -122,15 +130,81 @@ impl BlobStore {
 		held
 	}
 
+	pub(crate) fn unwritten(&self) -> impl Iterator<Item = BlobHash> + '_ {
+		self.unwritten.iter().copied()
+	}
+
+	pub(crate) fn unwritten_records(&self, hashes: impl IntoIterator<Item = BlobHash>) -> Vec<(BlobHash, Vec<u8>)> {
+		let mut hashes: Vec<_> = hashes.into_iter().filter(|hash| self.unwritten.contains(hash)).collect();
+		hashes.sort_unstable();
+		hashes.dedup();
+
+		let batch: HashSet<_> = hashes.iter().copied().collect();
+		let is_written_or_in_batch = |hash: &BlobHash| batch.contains(hash) || !self.unwritten.contains(hash);
+
+		hashes.into_iter().filter_map(|hash| Some((hash, self.record_on_nearest_base(hash, is_written_or_in_batch)?))).collect()
+	}
+
+	pub(crate) fn retain_and_rebase(&mut self, keep: &HashSet<BlobHash>) -> Vec<(BlobHash, Vec<u8>)> {
+		let is_kept_and_written = |hash: &BlobHash| keep.contains(hash) && !self.unwritten.contains(hash);
+		let base_of = |hash: &BlobHash| record_base(self.delta_records.get(hash)?);
+
+		let mut rebased: Vec<_> = self
+			.delta_records
+			.keys()
+			.copied()
+			.filter(|hash| keep.contains(hash) && base_of(hash).is_some_and(|base| !keep.contains(&base)))
+			.filter_map(|hash| Some((hash, self.record_on_nearest_base(hash, is_kept_and_written)?)))
+			.collect();
+		rebased.sort_unstable_by_key(|(hash, _)| *hash);
+
+		self.bytes.retain(|hash, _| keep.contains(hash));
+		self.delta_records.retain(|hash, _| keep.contains(hash));
+		self.unwritten.retain(|hash| keep.contains(hash));
+
+		rebased
+	}
+
+	fn record_on_nearest_base(&self, hash: BlobHash, is_base: impl Fn(&BlobHash) -> bool) -> Option<Vec<u8>> {
+		let bytes = self.bytes.get(&hash)?;
+		let base_of = |hash: &BlobHash| record_base(self.delta_records.get(hash)?);
+		let nearest_base = chain_to(hash, base_of).into_iter().rev().skip(1).find(|base| self.bytes.contains_key(base) && is_base(base));
+
+		match nearest_base {
+			Some(base) if base_of(&hash) == Some(base) => self.record(&hash),
+			Some(base) => Some(delta_record(base, self.bytes.get(&base)?, bytes)),
+			None => Some(full_record(bytes)),
+		}
+	}
+
+	pub(crate) fn mark_written(&mut self, hash: BlobHash, record: Vec<u8>) {
+		self.unwritten.remove(&hash);
+
+		match record_base(&record) {
+			Some(_) => self.delta_records.insert(hash, record),
+			None => self.delta_records.remove(&hash),
+		};
+	}
+
+	pub(crate) fn forget_unwritten(&mut self, is_needed: impl Fn(&BlobHash) -> bool) {
+		let unneeded: Vec<_> = self.unwritten.iter().copied().filter(|hash| !is_needed(hash)).collect();
+		for hash in unneeded {
+			self.unwritten.remove(&hash);
+			self.bytes.remove(&hash);
+			self.delta_records.remove(&hash);
+		}
+	}
+
+	fn record(&self, hash: &BlobHash) -> Option<Vec<u8>> {
+		match self.delta_records.get(hash) {
+			Some(record) if record_base(record).is_some_and(|base| self.bytes.contains_key(&base)) => Some(record.clone()),
+			_ => self.full_record(hash),
+		}
+	}
+
 	/// A full record of the held blob `hash`.
 	pub(crate) fn full_record(&self, hash: &BlobHash) -> Option<Vec<u8>> {
 		Some(full_record(self.bytes.get(hash)?))
-	}
-
-	/// Drop a blob whose record never got written.
-	pub(crate) fn forget(&mut self, hash: &BlobHash) {
-		self.bytes.remove(hash);
-		self.delta_records.remove(hash);
 	}
 
 	/// Read and decode the record of `hash` and the records of its bases. Each blob is checked against its hash.
@@ -207,7 +281,6 @@ fn split_delta_record(record: &[u8]) -> Option<(BlobHash, &[u8])> {
 }
 
 /// The base hash of a delta record.
-#[cfg(feature = "network")]
 fn record_base(record: &[u8]) -> Option<BlobHash> {
 	split_delta_record(record).map(|(base, _)| base)
 }
@@ -383,6 +456,51 @@ mod tests {
 		};
 		assert_eq!(decoded_base, base_hash);
 		assert_eq!(apply_copy_delta(&base, delta).unwrap(), changed);
+	}
+
+	#[test]
+	fn retaining_rebases_kept_blobs_onto_kept_bases() {
+		let versions: Vec<_> = (0..5_u8).map(|version| hashed(&[&[version][..], &[7; 2048]].concat())).collect();
+		let mut store = BlobStore::default();
+		for (index, (hash, bytes)) in versions.iter().enumerate() {
+			let record = store.insert(*hash, bytes.clone(), index.checked_sub(1).map(|previous| versions[previous].0)).unwrap();
+			store.mark_written(*hash, record);
+		}
+
+		let keep = HashSet::from([versions[1].0, versions[4].0]);
+		let rebased: HashMap<_, _> = store.retain_and_rebase(&keep).into_iter().collect();
+
+		assert_eq!(store.bytes.keys().copied().collect::<HashSet<_>>(), keep);
+		assert_eq!(rebased.len(), 2);
+		assert!(matches!(decode_record(&rebased[&versions[1].0]), Some(Record::Full(bytes)) if bytes == versions[1].1));
+
+		let Some(Record::Delta { base, delta }) = decode_record(&rebased[&versions[4].0]) else {
+			panic!("a delta record")
+		};
+		assert_eq!(base, versions[1].0);
+		assert_eq!(apply_copy_delta(&versions[1].1, delta).unwrap(), versions[4].1);
+	}
+
+	#[test]
+	fn unwritten_records_base_on_written_blobs_or_their_batch() {
+		let versions: Vec<_> = (0..4_u8).map(|version| hashed(&[&[version][..], &[7; 2048]].concat())).collect();
+		let mut store = BlobStore::default();
+		for (index, (hash, bytes)) in versions.iter().enumerate() {
+			store.insert(*hash, bytes.clone(), index.checked_sub(1).map(|previous| versions[previous].0));
+		}
+		let first_record = store.record(&versions[0].0).unwrap();
+		store.mark_written(versions[0].0, first_record);
+
+		let named = [versions[2].0, versions[3].0];
+		let records: HashMap<_, _> = store.unwritten_records(named).into_iter().collect();
+
+		assert_eq!(records.len(), 2);
+		let base_of = |hash: &BlobHash| match decode_record(&records[hash]) {
+			Some(Record::Delta { base, .. }) => Some(base),
+			_ => None,
+		};
+		assert_eq!(base_of(&versions[2].0), Some(versions[0].0), "skips the unwritten blob between");
+		assert_eq!(base_of(&versions[3].0), Some(versions[2].0), "keeps a base from the same batch");
 	}
 
 	#[test]

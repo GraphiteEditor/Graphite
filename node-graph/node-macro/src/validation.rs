@@ -529,7 +529,7 @@ mod tests {
 	#[test]
 	fn a_bare_concrete_parameter_is_rejected() {
 		let messages = violations(
-			quote::quote!(category("Test")),
+			quote::quote!(category("Test", 1, 1)),
 			quote::quote!(
 				fn scale(_: impl Ctx, content: Item<Vector>, factor: f64) -> Item<Vector> {
 					content
@@ -543,7 +543,7 @@ mod tests {
 	#[test]
 	fn ranked_parameters_and_the_unit_primary_sentinel_pass() {
 		let messages = violations(
-			quote::quote!(category("Test")),
+			quote::quote!(category("Test", 1, 1)),
 			quote::quote!(
 				fn circle(_: impl Ctx, _primary: (), radius: Item<f64>, points: List<DVec2>, erased: ListDyn) -> Item<Vector> {
 					Item::default()
@@ -556,7 +556,7 @@ mod tests {
 	#[test]
 	fn a_unit_typed_non_primary_parameter_is_rejected() {
 		let messages = violations(
-			quote::quote!(category("Test")),
+			quote::quote!(category("Test", 1, 1)),
 			quote::quote!(
 				fn weird(_: impl Ctx, content: Item<Vector>, marker: ()) -> Item<Vector> {
 					content
@@ -570,7 +570,7 @@ mod tests {
 	#[test]
 	fn a_bare_generic_parameter_with_ranked_rows_passes() {
 		let messages = violations(
-			quote::quote!(category("Test")),
+			quote::quote!(category("Test", 1, 1)),
 			quote::quote!(
 				fn to_thing<T>(_: impl Ctx, #[implementations(List<Graphic>, List<Vector>, ListDyn)] content: T) -> Item<Graphic> {
 					Item::default()
@@ -583,7 +583,7 @@ mod tests {
 	#[test]
 	fn a_bare_generic_parameter_with_a_bare_row_is_rejected() {
 		let messages = violations(
-			quote::quote!(category("Test")),
+			quote::quote!(category("Test", 1, 1)),
 			quote::quote!(
 				fn to_thing<T>(_: impl Ctx, #[implementations(List<Graphic>, f64)] content: T) -> Item<Graphic> {
 					Item::default()
@@ -597,7 +597,7 @@ mod tests {
 	#[test]
 	fn an_item_declared_parameter_with_bare_element_rows_passes() {
 		let messages = violations(
-			quote::quote!(category("Test")),
+			quote::quote!(category("Test", 1, 1)),
 			quote::quote!(
 				fn blend<T>(_: impl Ctx, #[implementations(Graphic, Vector)] content: Item<T>, mode: Item<f64>) -> Item<T> {
 					content
@@ -610,7 +610,7 @@ mod tests {
 	#[test]
 	fn a_lazy_input_with_a_bare_output_is_rejected() {
 		let messages = violations(
-			quote::quote!(category("Test")),
+			quote::quote!(category("Test", 1, 1)),
 			quote::quote!(
 				fn lazy_thing(_: impl Ctx, content: Item<Vector>, source: impl Node<Context, Output = f64>) -> Item<Vector> {
 					content
@@ -624,7 +624,7 @@ mod tests {
 	#[test]
 	fn a_lazy_generic_output_with_ranked_rows_passes() {
 		let messages = violations(
-			quote::quote!(category("Test")),
+			quote::quote!(category("Test", 1, 1)),
 			quote::quote!(
 				fn cache<T>(_: impl Ctx, #[implementations(Context -> Item<f64>, Context -> ListDyn)] value: impl Node<Context, Output = T>) -> T {
 					T::default()
@@ -637,7 +637,7 @@ mod tests {
 	#[test]
 	fn a_lazy_unit_row_is_rejected() {
 		let messages = violations(
-			quote::quote!(category("Test")),
+			quote::quote!(category("Test", 1, 1)),
 			quote::quote!(
 				fn cache<T>(_: impl Ctx, #[implementations(Context -> (), Context -> Item<f64>)] value: impl Node<Context, Output = T>) -> T {
 					T::default()
@@ -651,7 +651,7 @@ mod tests {
 	#[test]
 	fn a_lazy_generic_output_with_a_bare_row_is_rejected() {
 		let messages = violations(
-			quote::quote!(category("Test")),
+			quote::quote!(category("Test", 1, 1)),
 			quote::quote!(
 				fn cache<T>(_: impl Ctx, #[implementations(Context -> Item<f64>, Context -> f64)] value: impl Node<Context, Output = T>) -> T {
 					T::default()
@@ -675,7 +675,7 @@ mod tests {
 		assert_eq!(skip_impl_messages, Vec::<String>::new());
 
 		let data_field_messages = violations(
-			quote::quote!(category("Test")),
+			quote::quote!(category("Test", 1, 1)),
 			quote::quote!(
 				fn stateful(_: impl Ctx, content: Item<Vector>, #[data] cache: f64) -> Item<Vector> {
 					content
@@ -686,7 +686,7 @@ mod tests {
 	}
 
 	fn order_violation(input: TokenStream) -> Option<String> {
-		let parsed = parse_node_fn(quote::quote!(category("Test")), input).expect("The test node fn should parse");
+		let parsed = parse_node_fn(quote::quote!(category("Test", 1, 1)), input).expect("The test node fn should parse");
 		non_parameter_order_violation(&parsed).map(|(_, message)| message)
 	}
 
@@ -728,7 +728,7 @@ mod tests {
 	}
 
 	fn row_count_violations(input: TokenStream) -> Vec<String> {
-		let parsed = parse_node_fn(quote::quote!(category("Test")), input).expect("The test node fn should parse");
+		let parsed = parse_node_fn(quote::quote!(category("Test", 1, 1)), input).expect("The test node fn should parse");
 		implementations_row_count_violations(&parsed).into_iter().map(|(_, message)| message).collect()
 	}
 

@@ -1,32 +1,40 @@
+use graphite_desktop_ui_types::{InputEventKind, PointerAction};
 use rand::RngExt;
 use rfd::AsyncFileDialog;
+use std::cell::Cell;
 use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use winit::application::ApplicationHandler;
 use winit::data_transfer::TypeHint;
-use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, MouseButton, StartCause, WindowEvent};
-use winit::event_loop::run_on_demand::EventLoopExtRunOnDemand;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DndAction, EventLoop};
 use winit::window::WindowId;
 
 use crate::data_transfer::{self, TransferReads};
 use crate::dirs;
 use crate::event::{AppEvent, AppEventScheduler};
-use crate::input::InputState;
+use crate::frame_clock::{FrameClock, FrameTick};
+use crate::input::{InputState, PressHold};
 use crate::persist;
-use crate::preferences::{self, Acceleration};
-use crate::render::{RenderError, RenderState};
+use crate::preferences;
+use crate::render::{RenderError, RenderState, ViewportBounds};
 use crate::spawner::TokioSpawner;
 use crate::ui::{InputEvent, Ui, UiBackend, UiCommand};
 use crate::window::Window;
-use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, FrontendMessage, IngestAction};
+use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, FrontendMessage, IngestAction, InputMessage};
 use crate::wrapper::{DesktopWrapper, FolderStore, MmapResourceStorage, WgpuContext, WgpuExecutor, WgpuFeatures};
+
+mod frame_pacer;
+use frame_pacer::FramePacer;
+
+/// How far the pointer moves before a press on the title bar drags the window, in logical pixels.
+const WINDOW_DRAG_THRESHOLD: f64 = 4.;
 
 pub(crate) struct App {
 	render_state: Option<RenderState>,
@@ -37,14 +45,22 @@ pub(crate) struct App {
 	window_maximized: bool,
 	window_fullscreen: bool,
 	window_pending_drag: bool,
+	left_press_position: Option<PhysicalPosition<f64>>,
+	/// Where the pointer is in the window while dragging it, which stays the same as the window follows.
+	window_drag_position: Option<PhysicalPosition<f64>>,
 	transfer_reads: TransferReads,
 	input_state: InputState,
+	press_hold: PressHold,
 	app_event_receiver: Receiver<AppEvent>,
 	app_event_scheduler: AppEventScheduler,
 	desktop_wrapper: DesktopWrapper,
 	runtime_command_sender: Sender<RuntimeCommand>,
+	frame_clock: FrameClock,
+	frame_pacer: FramePacer,
+	/// More than one means the system is running its own loop, like Windows does while the window is moved or resized, which never gets to `about_to_wait`.
+	ticks_since_wait: u32,
 	ui: Ui,
-	ui_initialized: Option<Instant>,
+	ui_initialized: bool,
 	ui_frame_received: bool,
 	ui_startup_buffer: Vec<Vec<FrontendMessage>>,
 	preferences: preferences::DesktopPreferences,
@@ -108,43 +124,31 @@ impl App {
 			.name("graphite-node-runtime".to_string())
 			.stack_size(64 * 1024 * 1024) // 64 MB
 			.spawn(move || {
-				let mut update = false;
-				let mut frame_in_flight = false;
 				loop {
-					if update {
+					let first = start_render_receiver.recv_timeout(Duration::from_millis(100)).ok();
+					let timed_out = first.is_none();
+					let mut updated = false;
+					for command in first.into_iter().chain(start_render_receiver.try_iter()) {
+						match command {
+							RuntimeCommand::Update => updated = true,
+							RuntimeCommand::Run => {}
+							RuntimeCommand::Exit => return,
+						}
+					}
+
+					if updated || timed_out {
 						node_runtime.update();
 					}
 					let texture = async_runtime.block_on(node_runtime.run());
-					frame_in_flight |= texture.is_some();
-					rendering_app_event_scheduler.schedule(AppEvent::ViewportTexture(texture));
-
-					update = false;
-					let mut run = false;
-					while !run {
-						let first = start_render_receiver.recv_timeout(Duration::from_millis(100)).unwrap_or(RuntimeCommand::Update);
-						for command in std::iter::once(first).chain(start_render_receiver.try_iter()) {
-							match command {
-								RuntimeCommand::Update => {
-									frame_in_flight = false;
-									update = true;
-									run = true;
-								}
-								RuntimeCommand::RequestQueued if !frame_in_flight => {
-									update = true;
-									run = true;
-								}
-								RuntimeCommand::RequestQueued => {}
-								RuntimeCommand::Run => run = true,
-								RuntimeCommand::Exit => return,
-							}
-						}
-					}
+					rendering_app_event_scheduler.schedule(AppEvent::ViewportTexture { texture, updated });
 				}
 			});
 
 		if let Err(e) = node_runtime_thread {
 			tracing::error!("Failed to spawn node runtime thread: {e}");
 		}
+
+		let frame_clock = FrameClock::new(app_event_scheduler.clone());
 
 		Self {
 			render_state: None,
@@ -155,15 +159,21 @@ impl App {
 			window_maximized: false,
 			window_fullscreen: false,
 			window_pending_drag: false,
+			left_press_position: None,
+			window_drag_position: None,
 			transfer_reads: TransferReads::default(),
 			input_state: InputState::new(),
+			press_hold: PressHold::default(),
 			app_event_receiver,
 			app_event_scheduler,
 			desktop_wrapper,
 			ui,
 			ui_frame_received: false,
 			runtime_command_sender,
-			ui_initialized: None,
+			frame_clock,
+			frame_pacer: FramePacer::default(),
+			ticks_since_wait: 0,
+			ui_initialized: false,
 			ui_startup_buffer: Vec::new(),
 			preferences,
 			launch_documents: Some(launch_documents),
@@ -173,7 +183,7 @@ impl App {
 	}
 
 	pub(crate) fn run(mut self, mut event_loop: EventLoop) -> ExitReason {
-		event_loop.run_app_on_demand(&mut self).unwrap();
+		event_loop.run_on_demand_ext().unwrap().run_app_on_demand(&mut self).unwrap();
 		self.exit_reason
 	}
 
@@ -189,12 +199,14 @@ impl App {
 	}
 
 	fn restart_ui(&mut self) {
-		if let Err(error) = self.ui.restart(&self.preferences) {
+		if let Err(error) = self.ui.restart() {
 			tracing::error!("Failed to restart the UI: {error}");
 			self.exit(Some(ExitReason::Shutdown));
 			return;
 		}
-		self.ui_initialized = None;
+		self.ui_initialized = false;
+		let held = self.press_hold.reset();
+		self.dispatch_input(held);
 
 		self.window_size = PhysicalSize { width: 0, height: 0 };
 		self.window_scale = 1.;
@@ -253,6 +265,74 @@ impl App {
 		self.window_scale = scale;
 	}
 
+	fn process_input(&mut self, event: &WindowEvent) {
+		let ui_told_of_press = Cell::new(false);
+		self.input_state.process(
+			event,
+			|message| {
+				if let Some(message) = self.press_hold.pass(message, ui_told_of_press.get()) {
+					self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(DesktopWrapperMessage::Input(message)));
+				}
+			},
+			|input| {
+				let is_press = matches!(
+					input.kind,
+					InputEventKind::Pointer {
+						action: PointerAction::Press { .. },
+						..
+					}
+				);
+				ui_told_of_press.set(ui_told_of_press.get() || is_press);
+				self.ui.send(UiCommand::Input(input));
+			},
+		);
+		if ui_told_of_press.get() {
+			self.press_hold.ui_told_of_press();
+		}
+	}
+
+	fn dispatch_input(&mut self, messages: Vec<InputMessage>) {
+		for message in messages {
+			self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::Input(message));
+		}
+	}
+
+	fn begin_frame(&mut self, tick: FrameTick) {
+		if let Some(window) = &self.window {
+			if !window.can_render() {
+				if window.is_minimized() {
+					self.frame_clock.set_paused(true);
+				}
+				return;
+			}
+			self.frame_clock.follow(window.current_monitor());
+		}
+		self.frame_pacer.begin_frame(tick);
+
+		let touchpad_events = self.window.as_ref().map(Window::touchpad_events).unwrap_or_default();
+		for event in touchpad_events.into_iter().chain(self.input_state.momentum_event()) {
+			self.process_input(&event);
+		}
+
+		if self.ui_initialized {
+			let timestamp = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+			self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::AnimationFrame { timestamp });
+		}
+		self.ui.send(UiCommand::BeginFrame);
+	}
+
+	fn advance_frame(&mut self) {
+		let damaged = self.render_state.as_ref().is_some_and(RenderState::surface_outdated) && self.window.as_ref().is_some_and(Window::can_render);
+		if self.frame_pacer.draw_due(Instant::now(), damaged)
+			&& let Some(window) = &self.window
+		{
+			window.request_redraw();
+		}
+		if self.frame_pacer.runtime_update_due() {
+			let _ = self.runtime_command_sender.send(RuntimeCommand::Update);
+		}
+	}
+
 	fn handle_desktop_frontend_message(&mut self, message: DesktopFrontendMessage, responses: &mut Vec<DesktopWrapperMessage>) {
 		match message {
 			DesktopFrontendMessage::ToUi(messages) => self.send_or_queue_ui_message(messages),
@@ -260,7 +340,7 @@ impl App {
 				let app_event_scheduler = self.app_event_scheduler.clone();
 				let _ = thread::spawn(move || {
 					let mut dialog = AsyncFileDialog::new().set_title(title);
-					for filter in options.filters {
+					for filter in data_transfer::selectable_file_types(options.filters) {
 						dialog = dialog.add_filter(filter.name, &filter.extensions);
 					}
 
@@ -296,15 +376,21 @@ impl App {
 
 					let show_dialog = async move { dialog.save_file().await.map(|f| f.path().to_path_buf()) };
 
-					if let Some(path) = futures::executor::block_on(show_dialog) {
-						let message = DesktopWrapperMessage::SaveFileDialogResult { path, context };
-						app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(message));
-					}
+					let path = futures::executor::block_on(show_dialog);
+					let message = DesktopWrapperMessage::SaveFileDialogResult { path, context };
+					app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(message));
 				});
 			}
-			DesktopFrontendMessage::WriteFile { path, content } => {
-				if let Err(e) = fs::write(&path, content) {
+			DesktopFrontendMessage::WriteFile { path, content, document_id } => {
+				let result = fs::write(&path, content);
+				if let Err(e) = &result {
 					tracing::error!("Failed to write file {}: {}", path.display(), e);
+				}
+
+				if let Some(document_id) = document_id {
+					let result = result.map(|()| path).map_err(|e| e.to_string());
+					let message = DesktopWrapperMessage::DocumentWriteResult { document_id, result };
+					self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(message));
 				}
 			}
 			DesktopFrontendMessage::OpenUrl(url) => {
@@ -317,31 +403,23 @@ impl App {
 			DesktopFrontendMessage::UpdateViewportPhysicalBounds { x, y, width, height } => {
 				self.input_state.set_viewport_info(x, y, width, height, self.window_scale);
 
-				if let Some(render_state) = &mut self.render_state
-					&& let Some(window) = &self.window
-				{
-					let window_size = window.surface_size();
-
-					let viewport_offset_x = x / window_size.width as f64;
-					let viewport_offset_y = y / window_size.height as f64;
-					render_state.set_viewport_offset([viewport_offset_x as f32, viewport_offset_y as f32]);
-
-					let viewport_scale_x = if width != 0. { window_size.width as f64 / width } else { 1. };
-					let viewport_scale_y = if height != 0. { window_size.height as f64 / height } else { 1. };
-					render_state.set_viewport_scale([viewport_scale_x as f32, viewport_scale_y as f32]);
+				if let Some(render_state) = &mut self.render_state {
+					render_state.set_viewport_bounds(ViewportBounds { x, y, width, height });
 				}
 			}
 			DesktopFrontendMessage::WindowUpdateDirectInput { enabled } => {
 				self.input_state.set_direct_input(enabled);
 			}
 			DesktopFrontendMessage::WakeNodeRuntime => {
-				let _ = self.runtime_command_sender.send(RuntimeCommand::RequestQueued);
+				self.frame_pacer.request_runtime_update();
 			}
 			DesktopFrontendMessage::PersistenceWriteState { state } => {
 				persist::write_state(state);
 			}
 			DesktopFrontendMessage::PersistenceReadState => {
-				responses.push(DesktopWrapperMessage::LoadPersistedState { state: persist::read_state() });
+				responses.push(DesktopWrapperMessage::LoadPersistedState {
+					state: persist::read_state_with_crash(),
+				});
 			}
 			DesktopFrontendMessage::PersistenceUpdatePreferences { preferences } => {
 				let old_preferences = self.preferences.clone();
@@ -353,15 +431,11 @@ impl App {
 					&& let Some(render_state) = &mut self.render_state
 				{
 					render_state.set_present_mode(self.preferences.present_mode);
+					self.frame_pacer.set_present_mode(render_state.surface_configuration().present_mode);
 				}
 
 				if old_preferences.ui_scale != self.preferences.ui_scale {
 					self.resize();
-				}
-
-				if old_preferences.acceleration != self.preferences.acceleration {
-					tracing::info!("UI acceleration preference changed, restarting UI");
-					self.restart_ui();
 				}
 			}
 			DesktopFrontendMessage::PersistenceLoadPreferences => {
@@ -380,8 +454,8 @@ impl App {
 					window.update_menu(entries);
 				}
 			}
-			DesktopFrontendMessage::ClipboardRead => {
-				self.app_event_scheduler.schedule(AppEvent::ClipboardRead);
+			DesktopFrontendMessage::ClipboardRead { action } => {
+				self.app_event_scheduler.schedule(AppEvent::ClipboardRead(action));
 			}
 			DesktopFrontendMessage::ClipboardWrite(content) => {
 				self.app_event_scheduler.schedule(AppEvent::ClipboardWrite(content));
@@ -401,17 +475,21 @@ impl App {
 				}
 			}
 			DesktopFrontendMessage::WindowMaximize => {
-				if let Some(window) = &self.window {
+				if let Some(window) = &mut self.window {
 					window.toggle_maximize();
 				}
 			}
 			DesktopFrontendMessage::WindowFullscreen => {
 				if let Some(window) = &mut self.window {
 					window.toggle_fullscreen();
+
+					// With an auto-hiding taskbar, maximized and fullscreen can be the same size, so the title bar can't rely on a resize event
+					self.resize();
 				}
 			}
 			DesktopFrontendMessage::WindowDrag => {
-				self.window_pending_drag = true;
+				// The button may already be released by the time this arrives, and Winit ignores all later drags once one starts without it held
+				self.window_pending_drag = self.left_press_position.is_some();
 			}
 			DesktopFrontendMessage::WindowFocus => {
 				if let Some(window) = &self.window {
@@ -467,7 +545,7 @@ impl App {
 	}
 
 	fn send_or_queue_ui_message(&mut self, message: Vec<FrontendMessage>) {
-		if self.ui_initialized.is_some() {
+		if self.ui_initialized {
 			self.ui.send(UiCommand::Message(message));
 		} else {
 			self.ui_startup_buffer.push(message);
@@ -477,32 +555,43 @@ impl App {
 	fn user_event(&mut self, event_loop: &dyn ActiveEventLoop, event: AppEvent) {
 		match event {
 			AppEvent::UiInitialized => {
-				self.ui_initialized = Some(Instant::now());
+				self.ui_initialized = true;
 				self.ui_frame_received = false;
 				for message in self.ui_startup_buffer.drain(..) {
 					self.ui.send(UiCommand::Message(message));
 				}
 			}
+			AppEvent::TextFieldFocus { focused, answered_presses } => {
+				let released = self.press_hold.answer(focused, answered_presses);
+				self.dispatch_input(released);
+			}
 			AppEvent::DesktopWrapperMessage(message) => self.dispatch_desktop_wrapper_message(message),
-			AppEvent::ViewportTexture(texture) => {
+			AppEvent::ViewportTexture { texture, updated } => {
+				self.frame_pacer.runtime_answered(updated, texture.is_some());
 				if let Some(texture) = texture
 					&& let Some(render_state) = self.render_state.as_mut()
-					&& let Some(window) = self.window.as_ref()
 				{
 					render_state.bind_viewport_texture(texture);
-					window.request_redraw();
+				}
+			}
+			AppEvent::BeginFrame => {
+				// The system's own loop doesn't wake the app at the last frame's deadline, so it's checked here
+				self.ticks_since_wait += 1;
+				if self.ticks_since_wait > 1 {
+					self.advance_frame();
+				}
+
+				if let Some(tick) = self.frame_clock.take_tick() {
+					self.begin_frame(tick);
 				}
 			}
 			AppEvent::UiUpdate(texture) => {
 				if let Some(render_state) = self.render_state.as_mut() {
 					render_state.bind_ui_texture(texture);
 				}
-				if let Some(window) = &self.window {
-					window.request_redraw();
-				}
 				if !self.ui_frame_received {
 					self.ui_frame_received = true;
-					if self.ui_initialized.is_some()
+					if self.ui_initialized
 						&& let Some(window) = &self.window
 						&& let Some(render_state) = &self.render_state
 					{
@@ -510,14 +599,15 @@ impl App {
 					}
 				}
 			}
-			AppEvent::ClipboardRead => {
-				let read = event_loop
-					.clipboard()
-					.and_then(|id| id.map_or(Ok(()), |id| self.transfer_reads.start(event_loop, id, IngestAction::Paste)));
-				if let Err(e) = read {
-					tracing::error!("Failed to read from clipboard: {e}");
+			AppEvent::ClipboardRead(action) => match event_loop.clipboard() {
+				Ok(Some(id)) => {
+					if let Err(e) = self.transfer_reads.start(event_loop, id, action) {
+						tracing::error!("Failed to read from clipboard: {e}");
+					}
 				}
-			}
+				Ok(None) => {}
+				Err(e) => tracing::error!("Failed to read from clipboard: {e}"),
+			},
 			AppEvent::ClipboardWrite(content) => {
 				if let Err(e) = event_loop.set_clipboard(data_transfer::send(content)) {
 					tracing::error!("Failed to write to clipboard: {e}");
@@ -530,15 +620,23 @@ impl App {
 			}
 			AppEvent::Exit => {
 				tracing::info!("Exiting main event loop");
+				if let Some(window) = &mut self.window {
+					window.save_placement();
+				}
 				event_loop.exit();
 			}
-			AppEvent::UiCrashed if self.ui_initialized.is_some() => {
+			AppEvent::UiCrashed if self.ui_initialized => {
 				tracing::error!("UI process crashed, restarting it.");
 				self.restart_ui();
 			}
 			AppEvent::UiCrashed => {
 				tracing::error!("UI process crashed, exiting.");
 				self.exit(Some(ExitReason::Shutdown));
+			}
+			AppEvent::Focus => {
+				if let Some(window) = &self.window {
+					window.focus();
+				}
 			}
 			AppEvent::OpenFiles(paths) => {
 				// Accumulate launch documents until OpenLaunchDocuments message is received
@@ -571,16 +669,25 @@ impl App {
 			}
 		}
 	}
+
+	fn moved_enough_to_drag_window(&self, position: PhysicalPosition<f64>) -> bool {
+		let threshold = WINDOW_DRAG_THRESHOLD * self.window_scale;
+		self.left_press_position
+			.is_some_and(|press| (position.x - press.x).abs() > threshold || (position.y - press.y).abs() > threshold)
+	}
 }
+
 impl ApplicationHandler for App {
 	fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
 		let window = Window::new(event_loop, self.app_event_scheduler.clone());
+		self.frame_pacer.set_redraws_paced(window.paces_redraws());
 		self.window = Some(window);
 
 		let mut render_state = RenderState::new(self.window.as_ref().unwrap(), self.wgpu_executor.clone());
 		if self.preferences.present_mode.is_some() {
 			render_state.set_present_mode(self.preferences.present_mode);
 		}
+		self.frame_pacer.set_present_mode(render_state.surface_configuration().present_mode);
 		self.render_state = Some(render_state);
 
 		if let Some(window) = &self.window.as_ref() {
@@ -593,6 +700,10 @@ impl ApplicationHandler for App {
 	fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
 		while let Ok(event) = self.app_event_receiver.try_recv() {
 			self.user_event(event_loop, event);
+		}
+
+		if self.ticks_since_wait > 1 {
+			self.advance_frame();
 		}
 	}
 
@@ -614,11 +725,24 @@ impl ApplicationHandler for App {
 			));
 		}
 
-		self.input_state.process(
-			&event,
-			|message| self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(DesktopWrapperMessage::Input(message))),
-			|input| self.ui.send(UiCommand::Input(input)),
-		);
+		// Winit reports the release that ends a window drag at the window's corner, so it's replaced with one that isn't a click there
+		if let WindowEvent::PointerButton {
+			state: ElementState::Released,
+			button,
+			..
+		} = &event
+			&& button.clone().mouse_button() == Some(MouseButton::Left)
+			&& let Some(position) = self.window_drag_position.take()
+		{
+			self.left_press_position = None;
+			self.input_state.finish_window_drag(position, button, |input| self.ui.send(UiCommand::Input(input)));
+			return;
+		}
+
+		// Restoring the window always asks for a redraw, and the clock pauses again if the window is still minimized
+		self.frame_clock.set_paused(false);
+
+		self.process_input(&event);
 
 		match event {
 			WindowEvent::CloseRequested => {
@@ -627,6 +751,12 @@ impl ApplicationHandler for App {
 			WindowEvent::SurfaceResized(_) | WindowEvent::ScaleFactorChanged { .. } => {
 				self.resize();
 			}
+			// Saved ahead of closing too, since the system may shut down or the app may crash first
+			WindowEvent::Focused(false) => {
+				if let Some(window) = &mut self.window {
+					window.save_placement();
+				}
+			}
 			WindowEvent::RedrawRequested => {
 				#[cfg(target_os = "macos")]
 				self.resize();
@@ -634,6 +764,7 @@ impl ApplicationHandler for App {
 				let Some(render_state) = &mut self.render_state else { return };
 				if let Some(window) = &self.window {
 					if !window.can_render() {
+						self.frame_pacer.draw_skipped();
 						return;
 					}
 
@@ -647,18 +778,7 @@ impl ApplicationHandler for App {
 						}
 						Err(other) => tracing::error!("Render error: {:?}", other),
 					}
-					let _ = self.runtime_command_sender.send(RuntimeCommand::Update);
-				}
-
-				if !self.ui_frame_received
-					&& self.preferences.acceleration != Acceleration::Disabled
-					&& let Some(initialized) = self.ui_initialized
-					&& initialized.elapsed() > Duration::from_secs(3)
-				{
-					tracing::error!("UI acceleration not working, disabling it.");
-					let mut preferences = preferences::read();
-					preferences.disable_ui_acceleration = true;
-					self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::LoadPreferences { preferences });
+					self.frame_pacer.drawn();
 				}
 			}
 			WindowEvent::DragEntered { id, .. } => {
@@ -682,20 +802,20 @@ impl ApplicationHandler for App {
 				}
 			}
 
-			WindowEvent::PointerMoved { .. } | WindowEvent::PointerLeft { position: Some(_), .. } | WindowEvent::PointerEntered { .. }
-				if !self.input_state.pointer_locked() && self.window_pending_drag =>
+			// Dragging the window swallows the button's release, so a click has to be told apart from a drag for double-clicks to work
+			WindowEvent::PointerMoved { position, .. } | WindowEvent::PointerLeft { position: Some(position), .. } | WindowEvent::PointerEntered { position, .. }
+				if !self.input_state.pointer_locked() && self.window_pending_drag && self.moved_enough_to_drag_window(position) =>
 			{
 				self.window_pending_drag = false;
+				self.window_drag_position = Some(position);
 				if let Some(window) = &self.window {
 					window.start_drag();
 				}
 			}
 
-			WindowEvent::PointerButton {
-				button,
-				state: ElementState::Released,
-				..
-			} if button.clone().mouse_button() == Some(MouseButton::Left) => {
+			WindowEvent::PointerButton { button, state, position, .. } if button.clone().mouse_button() == Some(MouseButton::Left) => {
+				self.left_press_position = state.is_pressed().then_some(position);
+				self.window_drag_position = None;
 				self.window_pending_drag = false;
 			}
 
@@ -712,22 +832,15 @@ impl ApplicationHandler for App {
 		}
 	}
 
-	fn new_events(&mut self, _event_loop: &dyn ActiveEventLoop, cause: winit::event::StartCause) {
-		if let StartCause::ResumeTimeReached { .. } = cause
-			&& let Some(window) = &self.window
-		{
-			window.request_redraw();
-		}
-	}
-
 	fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
-		event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(10)));
+		self.ticks_since_wait = 0;
+		self.advance_frame();
+		event_loop.set_control_flow(self.frame_pacer.deadline().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
 	}
 }
 
 enum RuntimeCommand {
 	Update,
-	RequestQueued,
 	Run,
 	Exit,
 }

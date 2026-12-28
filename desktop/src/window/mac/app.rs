@@ -113,6 +113,7 @@ define_class!(
 				})
 				.collect::<Vec<_>>();
 
+			dispatch_event(AppEvent::Focus);
 			dispatch_event(AppEvent::OpenFiles(paths));
 		}
 	}

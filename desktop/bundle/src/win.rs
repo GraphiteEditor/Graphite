@@ -26,8 +26,10 @@ fn bundle(out_dir: &Path, app_bin: &Path) -> PathBuf {
 
 	clean_dir(&app_dir);
 
+	#[cfg(feature = "cef")]
 	copy_dir(&cef_path(), &app_dir);
 
+	#[cfg(feature = "cef")]
 	if let Err(e) = remove_unnecessary_cef_files(&app_dir) {
 		eprintln!("Failed to remove unnecessary CEF files: {}", e);
 	}
@@ -38,6 +40,7 @@ fn bundle(out_dir: &Path, app_bin: &Path) -> PathBuf {
 	bin_path
 }
 
+#[cfg(feature = "cef")]
 fn remove_unnecessary_cef_files(app_dir: &Path) -> Result<(), Box<dyn Error>> {
 	fs::remove_dir_all(app_dir.join("cmake"))?;
 	fs::remove_dir_all(app_dir.join("include"))?;

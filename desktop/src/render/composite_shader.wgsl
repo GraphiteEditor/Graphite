@@ -58,14 +58,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 	let ui_srgb = unpremultiply(ui_sample);
 
 	let viewport_coordinate = (in.tex_coords - immediates.viewport_offset) * immediates.viewport_scale;
-	if (viewport_coordinate.x < 0.0 || viewport_coordinate.x > 1.0 ||
-		viewport_coordinate.y < 0.0 || viewport_coordinate.y > 1.0) {
-		return srgb_to_linear(immediates.background_color);
-	}
+	let outside_viewport = viewport_coordinate.x < 0.0 || viewport_coordinate.x > 1.0 ||
+		viewport_coordinate.y < 0.0 || viewport_coordinate.y > 1.0;
 
 	var viewport_srgb = textureSample(t_viewport, s_diffuse, viewport_coordinate);
 
-	if (viewport_srgb.a < 0.001) {
+	if (outside_viewport || viewport_srgb.a < 0.001) {
 		viewport_srgb = immediates.background_color;
 	} else if (viewport_srgb.a < 0.999) {
 		viewport_srgb = blend(viewport_srgb, immediates.background_color);

@@ -3,12 +3,12 @@ pub use crate::utility_traits::{ActionList, AsMessage, ExtractField, Hierarchica
 pub use crate::utility_types::{DebugMessageTree, MessageData};
 
 // Message, MessageData, MessageDiscriminant, MessageHandler
-pub use crate::messages::animation::{AnimationMessage, AnimationMessageDiscriminant, AnimationMessageHandler};
+pub use crate::messages::animation::{AnimationMessage, AnimationMessageContext, AnimationMessageDiscriminant, AnimationMessageHandler};
 pub use crate::messages::app_window::{AppWindowMessage, AppWindowMessageDiscriminant, AppWindowMessageHandler};
 pub use crate::messages::broadcast::event::{EventMessage, EventMessageContext, EventMessageDiscriminant, EventMessageHandler};
 pub use crate::messages::broadcast::{BroadcastMessage, BroadcastMessageDiscriminant, BroadcastMessageHandler};
 pub use crate::messages::clipboard::{ClipboardMessage, ClipboardMessageContext, ClipboardMessageDiscriminant, ClipboardMessageHandler};
-pub use crate::messages::color_picker::{ColorPickerMessage, ColorPickerMessageDiscriminant, ColorPickerMessageHandler};
+pub use crate::messages::color_picker::{ColorPickerMessage, ColorPickerMessageContext, ColorPickerMessageDiscriminant, ColorPickerMessageHandler};
 pub use crate::messages::context_menu::{ContextMenuMessage, ContextMenuMessageContext, ContextMenuMessageDiscriminant, ContextMenuMessageHandler};
 pub use crate::messages::debug::{DebugMessage, DebugMessageDiscriminant, DebugMessageHandler};
 pub use crate::messages::defer::{DeferMessage, DeferMessageDiscriminant, DeferMessageHandler};

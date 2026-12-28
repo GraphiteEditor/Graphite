@@ -1,15 +1,17 @@
 <script lang="ts">
-	import { createEventDispatcher } from "svelte";
+	import { createEventDispatcher, getContext } from "svelte";
 	import MenuList from "/src/components/floating-menus/MenuList.svelte";
 	import ConditionalWrapper from "/src/components/layout/ConditionalWrapper.svelte";
 	import IconLabel from "/src/components/widgets/labels/IconLabel.svelte";
 	import TextLabel from "/src/components/widgets/labels/TextLabel.svelte";
 	import type { IconName } from "/src/icons";
 	import { menuBarKeyboardLeads } from "/src/stores/dropdown-menus";
+	import { dragOut } from "/src/utility-functions/drag-out";
 	import { styleText, widgetSizingStyles } from "/src/utility-functions/widgets";
-	import type { MenuListEntry, ActionShortcut, LayoutTarget, WidgetSizing } from "/wrapper/pkg/graphite_wasm_wrapper";
+	import type { MenuListEntry, ActionShortcut, EditorWrapper, LayoutTarget, WidgetSizing } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	const dispatch = createEventDispatcher<{ selectedEntryValuePath: string[] }>();
+	const editor = getContext<EditorWrapper>("editor");
 
 	let self: MenuList;
 	let open = false;
@@ -31,6 +33,7 @@
 	export let widgetId: bigint | undefined = undefined;
 	// Styling
 	export let emphasized = false;
+	export let error = false;
 	export let flush = false;
 	export let narrow = false;
 	export let sizing: Partial<WidgetSizing> | undefined = undefined;
@@ -38,6 +41,8 @@
 	export let tooltipLabel: string | undefined = undefined;
 	export let tooltipDescription: string | undefined = undefined;
 	export let tooltipShortcut: ActionShortcut | undefined = undefined;
+	// Whether dragging out of the button also runs its action
+	export let dragsOut = false;
 	// Callbacks
 	// TODO: Replace this with an event binding (and on other components that do this)
 	export let action: (() => void) | undefined;
@@ -64,11 +69,13 @@
 
 <ConditionalWrapper condition={menuListChildrenExists} wrapperClass="text-button-container" wrapperStyle={sizingStyle}>
 	<button
+		use:dragOut={{ editor, start: dragsOut && !disabled ? action : undefined }}
 		class="text-button"
 		class:open={self?.open}
 		class:keyboard-leads={menuListChildrenExists && $menuBarKeyboardLeads}
 		class:hover-icon={hoverIcon && !disabled}
 		class:emphasized
+		class:error
 		class:disabled
 		class:narrow
 		class:flush
@@ -195,6 +202,10 @@
 				--button-text-color: var(--color-8-uppergray);
 				--button-background-color: none;
 			}
+		}
+
+		&.error {
+			--button-text-color: var(--color-error-red);
 		}
 
 		.icon-label {

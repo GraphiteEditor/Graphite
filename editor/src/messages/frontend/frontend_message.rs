@@ -1,7 +1,7 @@
 use super::IconName;
-use super::utility_types::{MouseCursorIcon, PersistedState, RenderStatus};
+use super::utility_types::{JoiningDocument, MouseCursorIcon, PersistedState, RenderStatus};
 use crate::messages::app_window::app_window_message_handler::AppWindowPlatform;
-use crate::messages::frontend::utility_types::{DocumentInfo, EyedropperPreviewImage, FileDialogOptions, FileFilter, RasterizedImage};
+use crate::messages::frontend::utility_types::{DocumentInfo, EyedropperPreviewImage, FileDialogOptions, FileFilter};
 use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
 use crate::messages::layout::utility_types::math_expression::MathExpressionCompletions;
 use crate::messages::layout::utility_types::menu_search::MenuSearchResult;
@@ -13,7 +13,6 @@ use crate::messages::portfolio::document::utility_types::nodes::{LayerPanelEntry
 use crate::messages::portfolio::ingest::utility_types::{DataTransfer, IngestAction};
 use crate::messages::portfolio::utility_types::WorkspacePanelLayout;
 use crate::messages::prelude::*;
-use crate::messages::tool::tool_messages::eyedropper_tool::PrimarySecondary;
 use graph_craft::document::NodeId;
 use graphene_std::color::SRGBA8;
 use graphene_std::vector::style::FillChoice;
@@ -101,6 +100,11 @@ pub enum FrontendMessage {
 		filters: Vec<FileFilter>,
 		content: serde_bytes::ByteBuf,
 	},
+	/// Turns the name on a document's tab into a text field, as double-clicking it does.
+	TriggerDocumentTabRename {
+		#[serde(rename = "documentId")]
+		document_id: DocumentId,
+	},
 	TriggerFetchAndOpenDocument {
 		name: String,
 		filename: String,
@@ -119,7 +123,12 @@ pub enum FrontendMessage {
 	TriggerVisitLink {
 		url: String,
 	},
-	TriggerClipboardRead,
+	/// Reloads the page once the queued browser storage writes are done.
+	TriggerReloadPage,
+	TriggerClipboardRead {
+		#[serde(rename = "textOnly")]
+		text_only: bool,
+	},
 	TriggerClipboardWrite {
 		#[cfg_attr(feature = "wasm", tsify(type = "unknown"))]
 		content: DataTransfer,
@@ -139,6 +148,8 @@ pub enum FrontendMessage {
 	UpdateGradientStopColorPickerPosition {
 		color: SRGBA8, // TODO: Color (without `none`) -> Color (with `none`)
 		position: (f64, f64),
+		/// Whether this opens the color picker, rather than keeping an open one up to date.
+		opening: bool,
 	},
 	/// The Rust color picker handler picked a new color/gradient. The frontend `<ColorPicker />` forwards this as its `colorOrGradient` event.
 	ColorPickerColorChanged {
@@ -148,6 +159,10 @@ pub enum FrontendMessage {
 	ColorPickerStartHistoryTransaction,
 	/// The Rust color picker handler is committing the in-flight undo transaction. The frontend `<ColorPicker />` forwards this as its `commitHistoryTransaction` event.
 	ColorPickerCommitHistoryTransaction,
+	/// Whether the color picker is sampling a color from the viewport, when using the pointer there leaves it open.
+	UpdateColorPickerEyedropper {
+		active: bool,
+	},
 	/// Whether the network shown in the graph lies inside a built-in node, whose contents are read-only until made editable.
 	UpdateNetworkReadOnly {
 		#[serde(rename = "readOnly")]
@@ -219,12 +234,6 @@ pub enum FrontendMessage {
 	UpdateRenderStatus {
 		status: RenderStatus,
 	},
-	/// Gives the frontend the canvas images it lacks, and names every canvas the latest render uses so it can drop the rest.
-	UpdateImageData {
-		image_data: Vec<RasterizedImage>,
-		#[serde(rename = "canvasIdsInUse")]
-		canvas_ids_in_use: Vec<u64>,
-	},
 	UpdateDocumentLayerDetails {
 		data: LayerPanelEntry,
 	},
@@ -256,8 +265,9 @@ pub enum FrontendMessage {
 		primary_color: String,
 		#[serde(rename = "secondaryColor")]
 		secondary_color: String,
-		#[serde(rename = "setColorChoice")]
-		set_color_choice: Option<PrimarySecondary>,
+		/// The color that would be picked from under the pointer, if there is one.
+		#[serde(rename = "colorChoice")]
+		color_choice: String,
 	},
 	UpdateMouseCursor {
 		cursor: MouseCursorIcon,
@@ -283,6 +293,10 @@ pub enum FrontendMessage {
 		#[serde(rename = "canvasId")]
 		canvas_id: u64,
 	},
+	UpdateJoiningDocuments {
+		#[serde(rename = "joiningDocuments")]
+		joining_documents: Vec<JoiningDocument>,
+	},
 	UpdateOpenDocumentsList {
 		#[serde(rename = "openDocuments")]
 		open_documents: Vec<DocumentInfo>,
@@ -298,9 +312,6 @@ pub enum FrontendMessage {
 	UpdateFullscreen {
 		fullscreen: bool,
 	},
-	UpdateViewportHolePunch {
-		active: bool,
-	},
 	#[cfg(not(target_family = "wasm"))]
 	UpdateViewportPhysicalBounds {
 		x: f64,
@@ -312,7 +323,7 @@ pub enum FrontendMessage {
 		scale: f64,
 	},
 
-	/// Wakes the desktop's graph runtime so it draws the new overlays.
+	/// Wakes the desktop's graph runtime so it draws the new overlays or samples the artwork.
 	#[cfg(not(target_family = "wasm"))]
 	WakeNodeRuntime,
 

@@ -10,7 +10,7 @@
 		{%- if item.relative_path is ending_with("/_index.md") -%}
 			{{- outline.categories[key].name | default(value = fallback) | safe -}}
 		{%- else -%}
-			{{- outline.nodes[key] | default(value = fallback) | safe -}}
+			{{- outline.nodes[key].name | default(value = fallback) | safe -}}
 		{%- endif -%}
 	{%- else -%}
 		{{- item.title | safe -}}
@@ -51,13 +51,15 @@
 		{%- set_global sortable_entries = sortable_entries | concat(with = "0" ~ sort_position ~ title ~ sort_key_end ~ entry) -%}
 	{%- endfor -%}
 
-	{#- Nodes, ordered by name -#}
+	{#- Nodes, ordered by the node catalog's order within their category -#}
 	{%- for page in section.pages -%}
 		{%- set key = page.relative_path | trim_start_matches(pat = "learn/node-catalog/") | trim_end_matches(pat = ".md") -%}
 		{%- set fallback = page.title | default(value = key | split(pat = "/") | last | replace(from = "_", to = " ") | title) -%}
-		{%- set title = outline.nodes[key] | default(value = fallback) -%}
+		{%- set title = outline.nodes[key].name | default(value = fallback) -%}
+		{%- set order = outline.nodes[key].order | default(value = 999) -%}
+		{%- set sort_position = 1000 + order -%}
 		{%- set entry = page.relative_path ~ ",,,,," ~ page.path ~ ",,,,," ~ title -%}
-		{%- set_global sortable_entries = sortable_entries | concat(with = "1" ~ title ~ sort_key_end ~ entry) -%}
+		{%- set_global sortable_entries = sortable_entries | concat(with = "1" ~ sort_position ~ title ~ sort_key_end ~ entry) -%}
 	{%- endfor -%}
 
 	{%- for sortable_entry in sortable_entries | sort -%}

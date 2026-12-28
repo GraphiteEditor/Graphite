@@ -129,6 +129,7 @@ async fn other_areas_show_their_own_menus() {
 		.await;
 	let values = editor.context_menu_values();
 	assert!(values.contains(&"Close Others".to_string()), "{values:?}");
+	assert!(values.contains(&"Rename".to_string()), "{values:?}");
 
 	editor.handle_message(ContextMenuMessage::OpenArea { area: ContextMenuArea::WorkingColors }).await;
 	assert_eq!(editor.context_menu_values(), vec!["Swap".to_string(), "Reset".to_string()]);
@@ -281,6 +282,65 @@ fn node_catalog_branches_by_category() {
 			assert!(!entry.label.contains(": "), "{} repeats its category", entry.label);
 		}
 	}
+}
+
+#[test]
+fn node_shelf_holds_the_whole_catalog() {
+	use crate::messages::layout::utility_types::layout_widget::{LayoutGroup, Widget};
+	use crate::messages::portfolio::document::node_graph::context_menus::node_shelf;
+
+	let catalog = node_catalog_menu(|_| Message::NoOp);
+	let mut nodes: Vec<_> = catalog
+		.iter()
+		.flatten()
+		.filter(|category| category.value != "Debug")
+		.flat_map(|category| all_entries(&category.children))
+		.collect();
+	nodes.retain(|(_, entry)| entry.children.is_empty());
+	let mut in_menu: Vec<_> = nodes.into_iter().map(|(_, entry)| entry.value.clone()).collect();
+
+	let shelf = node_shelf(false);
+	let LayoutGroup::Row(row) = &shelf.0[0] else { panic!("the shelf should be a row of buttons") };
+	let panels: Vec<_> = row
+		.widgets
+		.iter()
+		.flat_map(|widget| match &*widget.widget {
+			Widget::RibbonButton(button) => button.panels.clone(),
+			Widget::Separator(_) => Vec::new(),
+			_ => panic!("the shelf should hold only ribbon buttons and separators"),
+		})
+		.collect();
+
+	assert!(
+		panels
+			.iter()
+			.all(|panel| !panel.entries.is_empty() && panel.entries.iter().flatten().all(|entry| entry.children.is_empty()))
+	);
+	let mut in_shelf: Vec<_> = panels.iter().flat_map(|panel| panel.entries.iter().flatten()).map(|entry| entry.value.clone()).collect();
+	in_menu.sort();
+	in_shelf.sort();
+	assert_eq!(in_shelf, in_menu);
+
+	let first_section = row.widgets.iter().take_while(|widget| matches!(&*widget.widget, Widget::RibbonButton(_))).count();
+	assert_eq!(first_section, catalog[0].len(), "the shelf's separator should be where the menu's divider is");
+	assert_eq!(catalog[0].last().map(|category| category.value.as_str()), Some("Compositing"));
+	assert!(
+		matches!(&*row.widgets.last().unwrap().widget, Widget::RibbonButton(_)),
+		"no separator should be left at the end where Debug isn't shown"
+	);
+	if cfg!(debug_assertions) {
+		let last_section: Vec<_> = catalog.last().unwrap().iter().map(|category| category.value.as_str()).collect();
+		assert_eq!(last_section, ["Debug"]);
+	}
+
+	let arithmetic = panels.iter().find(|panel| panel.label == "Arithmetic").expect("Numeric should have an Arithmetic panel");
+	let labels: Vec<Vec<_>> = arithmetic.entries.iter().map(|section| section.iter().map(|entry| entry.label.as_str()).collect()).collect();
+	let expected = [
+		vec!["Add", "Subtract", "Sum"],
+		vec!["Multiply", "Divide", "Product", "Reciprocal", "Modulo"],
+		vec!["Exponent", "Root", "Logarithm"],
+	];
+	assert_eq!(labels, expected, "the groups and their nodes should be in catalog order");
 }
 
 #[test]

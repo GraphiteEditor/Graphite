@@ -113,9 +113,21 @@ pub enum GraphOperationMessage {
 		transform_in: TransformIn,
 		skip_rerender: bool,
 	},
+	/// Corrects where a new layer was placed, now that the graph has evaluated what it's inside of.
+	SettlePlacedLayer {
+		layer: LayerNodeIdentifier,
+	},
+	ForgetPlacedLayer {
+		layer: LayerNodeIdentifier,
+	},
 	Vector {
 		layer: LayerNodeIdentifier,
 		modification_type: VectorModificationType,
+	},
+	/// Makes several edits as one, which spares storing and submitting the whole path again for each.
+	VectorEdits {
+		layer: LayerNodeIdentifier,
+		modification_types: Vec<VectorModificationType>,
 	},
 	NewBrushGroupLayer {
 		id: NodeId,
@@ -197,6 +209,8 @@ pub enum GraphOperationMessage {
 	NewSvg {
 		id: NodeId,
 		svg: String,
+		/// Given to the new layer only once the SVG parses, so a failed import touches nothing.
+		name: Option<String>,
 		transform: DAffine2,
 		parent: LayerNodeIdentifier,
 		insert_index: usize,

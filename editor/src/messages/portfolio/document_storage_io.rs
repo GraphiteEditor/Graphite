@@ -23,6 +23,7 @@ use document_graph_storage::{Declarations, PeerId, UserId};
 use graph_craft::application_io::resource::{DataSource, ResourceHash, ResourceStorage};
 use peer_transport::MemoryRooms;
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -110,10 +111,32 @@ pub(super) async fn list_stored_documents(store: DocumentStoreHandle) -> Message
 	PortfolioMessage::StoredDocumentsListed { document_ids, held }.into()
 }
 
-pub(super) fn write_document_contents(container: &AnyContainer, document: &DocumentMessageHandler) -> document_container::Result<()> {
-	container.write_non_blocking(legacy_path(), document.serialize_document().as_bytes())?;
-	let saved_state = if document.is_saved() { document.saved_state_hash() } else { UNSAVED.to_string() };
-	container.write_non_blocking(SAVED_STATE_PATH, saved_state.as_bytes())
+/// What an autosave writes for a document.
+#[derive(Hash)]
+pub(super) struct DocumentContents {
+	serialized: String,
+	/// Whether it's saved to a file of its own, and as what.
+	saved_state: String,
+}
+
+impl DocumentContents {
+	pub fn of(document: &DocumentMessageHandler) -> Self {
+		Self {
+			serialized: document.serialize_document(),
+			saved_state: if document.is_saved() { document.saved_state_hash() } else { UNSAVED.to_string() },
+		}
+	}
+
+	pub fn write(self, container: &AnyContainer) -> document_container::Result<()> {
+		container.write_non_blocking(legacy_path(), self.serialized.as_bytes())?;
+		container.write_non_blocking(SAVED_STATE_PATH, self.saved_state.as_bytes())
+	}
+
+	pub fn content_hash(&self) -> u64 {
+		let mut hasher = std::hash::DefaultHasher::new();
+		self.hash(&mut hasher);
+		hasher.finish()
+	}
 }
 
 pub(super) const SAVED_STATE_PATH: &str = "saved-state";
@@ -147,26 +170,21 @@ pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id
 	.into()
 }
 
-/// Opens the container for a document created in this session.
+/// Opens the container for a document created in this session, or one in memory when the store can't, since undo needs it.
 pub(super) async fn attach_container(store: DocumentStoreHandle, document_id: DocumentId, resources: ResourcesHandle) -> Message {
 	store.locks().claim(document_id).await;
-	let container = match store.open(document_key(document_id)).await {
-		Ok(container) => container,
+	let (container, is_stored) = match store.open(document_key(document_id)).await {
+		Ok(container) => (container, true),
 		Err(error) => {
 			log::error!("Opening storage for {document_id:?} failed: {error}");
-			return PortfolioMessage::StorageAttached {
-				document_id,
-				container: None,
-				gdd: None,
-				declarations: Declarations::new(),
-			}
-			.into();
+			(AnyContainer::Memory(MemoryBackend::new()), false)
 		}
 	};
 	let gdd = open_storage_or_fallback_to_legacy(container.clone(), document_id, &resources).await;
 	let declarations = load_declarations(gdd.as_ref(), &resources, document_id).await;
 	PortfolioMessage::StorageAttached {
 		document_id,
+		is_stored,
 		container: Some(container),
 		gdd: gdd.map(Box::new),
 		declarations,
@@ -282,7 +300,7 @@ pub(super) async fn wait_for_held_document(store: DocumentStoreHandle, document_
 }
 
 /// Materializes a `.gdd` archive in memory, loads and migrates it there, then moves it into a fresh store container.
-/// Each store write costs a round trip on OPFS, so the loading never waits on them.
+/// Each store write costs a round trip on OPFS, so the loading never waits on them. It stays in memory when the store can't hold it.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn open_document_file(
 	store: DocumentStoreHandle,
@@ -324,10 +342,16 @@ pub(super) async fn open_document_file(
 		(document, gdd) = (None, None);
 	}
 
+	let mut is_stored = true;
 	if document.is_some() {
 		let moved = async {
 			let stored = store.open(document_key(document_id)).await?;
-			queue_copy_with_manifest_last(&in_memory, &stored).await?;
+			if let Err(error) = queue_copy_with_manifest_last(&in_memory, &stored).await {
+				// A partial copy would be listed as a document that can't be read
+				stored.flush().await;
+				store.remove(document_key(document_id)).await?;
+				return Err(error);
+			}
 			Ok::<_, document_container::ContainerError>(stored)
 		}
 		.await;
@@ -343,7 +367,7 @@ pub(super) async fn open_document_file(
 			}
 			Err(error) => {
 				log::error!("Storing the opened document {document_id:?} failed: {error}");
-				(document, gdd) = (None, None);
+				is_stored = false;
 			}
 		}
 	}
@@ -353,6 +377,7 @@ pub(super) async fn open_document_file(
 		document_id,
 		document_name,
 		document_path,
+		is_stored,
 		document: document.map(Box::new),
 		gdd: gdd.map(Box::new),
 		declarations,

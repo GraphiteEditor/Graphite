@@ -1,8 +1,11 @@
 <script lang="ts">
-	import { onMount, onDestroy } from "svelte";
+	import { getContext, onMount, onDestroy } from "svelte";
 	import IconLabel from "/src/components/widgets/labels/IconLabel.svelte";
 	import type { IconName, IconSize } from "/src/icons";
-	import type { ActionShortcut, DragDropKinds } from "/wrapper/pkg/graphite_wasm_wrapper";
+	import { dragOut } from "/src/utility-functions/drag-out";
+	import type { ActionShortcut, DragDropKinds, EditorWrapper } from "/wrapper/pkg/graphite_wasm_wrapper";
+
+	const editor = getContext<EditorWrapper>("editor");
 
 	// Content
 	export let icon: IconName;
@@ -21,6 +24,8 @@
 	// `data-drag-droppable` attribute, where the consumer of the drag interaction looks for them before dispatching a `dragdrop` event on it.
 	export let actionDragDrop: (() => void) | undefined = undefined;
 	export let dragDropKinds: DragDropKinds = "None";
+	// Whether dragging out of the button also runs its action
+	export let dragsOut = false;
 
 	$: droppableKinds = actionDragDrop ? { None: undefined, Layers: "layers", LayersAndChainNodes: "layers chain-nodes" }[dragDropKinds] : undefined;
 
@@ -56,6 +61,7 @@
 	class:disabled
 	class:emphasized
 	bind:this={buttonElement}
+	use:dragOut={{ editor, start: dragsOut && !disabled ? action : undefined }}
 	on:click={click}
 	on:pointerleave={() => (hoverIconSuppressed = false)}
 	{disabled}

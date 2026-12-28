@@ -29,7 +29,7 @@ pub enum Token<'src> {
 	RBracket,
 	Semicolon,
 	Comma,
-	/// The range `a..b`.
+	/// The `..` between a range's ends, like `[a..b]`.
 	DotDot,
 	Plus,
 	Minus,

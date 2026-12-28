@@ -1,7 +1,12 @@
 use crate::messages::color_picker::color_picker_message::{HsvChannel, RgbChannel};
+use crate::messages::frontend::utility_types::{EyedropperPreviewImage, MouseCursorIcon};
+use crate::messages::input_mapper::utility_types::keyboard::{Key, MouseMotion};
+use crate::messages::input_mapper::utility_types::pointer::MouseKeys;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::layout::utility_types::widgets::input_widgets::{ColorPresetsInputUpdate, SliderInputUpdate, SliderMarker, VisualColorPickersInputUpdate};
 use crate::messages::prelude::*;
+use crate::messages::tool::tool_messages::eyedropper_tool::{EyedropperTarget, EyedropperToolData, disable_cursor_preview, show_cursor_preview};
+use crate::messages::tool::utility_types::{HintData, HintGroup, HintInfo};
 use graphene_std::Color;
 use graphene_std::color::SRGBA8;
 use graphene_std::core_types::misc::parse_css_color;
@@ -10,6 +15,23 @@ use graphene_std::vector::style::{FillChoice, Gradient, GradientHueDirection, Gr
 /// Bounds for a midpoint position (relative to the interval between two adjacent gradient stops).
 const MIN_MIDPOINT: f64 = 0.01;
 const MAX_MIDPOINT: f64 = 0.99;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ColorPickerEyedropper {
+	preview: EyedropperToolData,
+	/// Whether the left button is held after being pressed on the canvas.
+	pressed: bool,
+	/// Whether a pick is being read back, so one from before this sampling began isn't taken for its own.
+	picking: bool,
+	/// Whether it was canceled with that button held, when it stays only to keep the release from the active tool.
+	canceled: bool,
+}
+
+#[derive(ExtractField)]
+pub struct ColorPickerMessageContext<'a> {
+	pub input: &'a InputPreprocessorMessageHandler,
+	pub viewport: &'a ViewportMessageHandler,
+}
 
 #[derive(Debug, Clone, PartialEq, ExtractField)]
 pub struct ColorPickerMessageHandler {
@@ -39,6 +61,9 @@ pub struct ColorPickerMessageHandler {
 
 	allow_none: bool,
 	disabled: bool,
+
+	/// Present while a color is being sampled from the viewport.
+	eyedropper: Option<ColorPickerEyedropper>,
 }
 
 impl Default for ColorPickerMessageHandler {
@@ -64,15 +89,19 @@ impl Default for ColorPickerMessageHandler {
 			active_marker_is_midpoint: false,
 			allow_none: true,
 			disabled: false,
+			eyedropper: None,
 		}
 	}
 }
 
 #[message_handler_data]
-impl MessageHandler<ColorPickerMessage, ()> for ColorPickerMessageHandler {
-	fn process_message(&mut self, message: ColorPickerMessage, responses: &mut VecDeque<Message>, _context: ()) {
+impl MessageHandler<ColorPickerMessage, ColorPickerMessageContext<'_>> for ColorPickerMessageHandler {
+	fn process_message(&mut self, message: ColorPickerMessage, responses: &mut VecDeque<Message>, context: ColorPickerMessageContext) {
+		let ColorPickerMessageContext { input, viewport } = context;
+
 		match message {
 			ColorPickerMessage::Open { initial_value, allow_none, disabled } => {
+				self.end_eyedropper(responses);
 				self.allow_none = allow_none;
 				self.disabled = disabled;
 
@@ -122,6 +151,7 @@ impl MessageHandler<ColorPickerMessage, ()> for ColorPickerMessageHandler {
 				self.send_layouts(responses);
 			}
 			ColorPickerMessage::Close => {
+				self.end_eyedropper(responses);
 				responses.add(DocumentMessage::EndTransaction);
 			}
 			ColorPickerMessage::VisualUpdate { update } => {
@@ -196,12 +226,80 @@ impl MessageHandler<ColorPickerMessage, ()> for ColorPickerMessageHandler {
 				}
 				self.send_layouts(responses);
 			}
-			ColorPickerMessage::EyedropperColorCode { code } => {
-				let Some(color) = parse_css_color(&code) else { return };
-				responses.add(FrontendMessage::ColorPickerStartHistoryTransaction);
-				self.adopt_color(color);
-				self.emit_color(responses);
-				self.send_layouts(responses);
+			ColorPickerMessage::ToggleEyedropper => {
+				if self.active_eyedropper().is_some() {
+					self.end_eyedropper(responses);
+					return;
+				}
+				self.eyedropper = Some(ColorPickerEyedropper::default());
+
+				responses.add(FrontendMessage::UpdateColorPickerEyedropper { active: true });
+				responses.add(FrontendMessage::UpdateMouseCursor { cursor: MouseCursorIcon::None });
+				HintData(vec![
+					HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
+					HintGroup(vec![HintInfo::mouse(MouseMotion::Lmb, "Sample Color")]),
+				])
+				.send_layout(responses);
+			}
+			ColorPickerMessage::EyedropperPointerMove => {
+				let Some(eyedropper) = &mut self.eyedropper else { return };
+				if eyedropper.canceled {
+					// The release it waits for was lost
+					if !input.mouse.mouse_keys.contains(MouseKeys::LEFT) {
+						self.eyedropper = None;
+					}
+					return;
+				}
+
+				eyedropper.preview.follow_pointer(input, viewport);
+				eyedropper.preview.update_preview(responses, viewport, EyedropperTarget::ColorPicker);
+				// Panning or zooming gives the canvas back the tool's cursor
+				responses.add(FrontendMessage::UpdateMouseCursor { cursor: MouseCursorIcon::None });
+			}
+			ColorPickerMessage::EyedropperPress => {
+				let Some(eyedropper) = &mut self.eyedropper else { return };
+				eyedropper.pressed = true;
+			}
+			ColorPickerMessage::EyedropperRelease => {
+				let Some(eyedropper) = &mut self.eyedropper else { return };
+				if eyedropper.canceled {
+					self.eyedropper = None;
+					return;
+				}
+				if !std::mem::take(&mut eyedropper.pressed) {
+					return;
+				}
+
+				// Sampling goes on until the sample is known to have a color to pick
+				eyedropper.preview.follow_pointer(input, viewport);
+				eyedropper.preview.pick(responses, viewport, EyedropperTarget::ColorPicker);
+				eyedropper.picking = true;
+			}
+			ColorPickerMessage::EyedropperHidePreview => {
+				let Some(eyedropper) = &mut self.eyedropper else { return };
+				disable_cursor_preview(responses, &mut eyedropper.preview);
+			}
+			ColorPickerMessage::EyedropperCancel => self.end_eyedropper(responses),
+			ColorPickerMessage::EyedropperSample { data, width, height, color, pick } => {
+				// This can arrive after the sampling it was for has ended
+				let Some(eyedropper) = self.active_eyedropper() else { return };
+				if pick && !eyedropper.picking {
+					return;
+				}
+
+				if pick && let Some(color) = color {
+					self.end_eyedropper(responses);
+
+					responses.add(FrontendMessage::ColorPickerStartHistoryTransaction);
+					self.adopt_color(color.into());
+					self.emit_color(responses);
+					self.send_layouts(responses);
+				} else if eyedropper.preview.is_previewing() {
+					let pointer = eyedropper.preview.pointer_in_viewport(viewport);
+					let image = EyedropperPreviewImage { data: data.into(), width, height };
+					let new_and_old = [self.current_color(), self.old_color()].map(|color| color.unwrap_or(Color::TRANSPARENT));
+					show_cursor_preview(responses, image, color, pointer, new_and_old);
+				}
 			}
 			ColorPickerMessage::SwapNewWithOld => {
 				let temp = (self.hue, self.saturation, self.value, self.alpha, self.is_none);
@@ -275,13 +373,47 @@ impl MessageHandler<ColorPickerMessage, ()> for ColorPickerMessageHandler {
 	}
 
 	fn actions(&self) -> ActionList {
-		actions!(ColorPickerMessageDiscriminant;)
+		if self.is_sampling() {
+			actions!(ColorPickerMessageDiscriminant;
+				EyedropperPointerMove,
+				EyedropperPress,
+				EyedropperRelease,
+				EyedropperCancel,
+			)
+		} else {
+			actions!(ColorPickerMessageDiscriminant;)
+		}
 	}
 }
 
 impl ColorPickerMessageHandler {
+	/// Whether the pointer is sampling a color from the viewport, in place of using the active tool.
+	pub fn is_sampling(&self) -> bool {
+		self.eyedropper.is_some()
+	}
+
+	fn active_eyedropper(&self) -> Option<&ColorPickerEyedropper> {
+		self.eyedropper.as_ref().filter(|eyedropper| !eyedropper.canceled)
+	}
+
+	fn end_eyedropper(&mut self, responses: &mut VecDeque<Message>) {
+		let Some(mut eyedropper) = self.eyedropper.take_if(|eyedropper| !eyedropper.canceled) else {
+			return;
+		};
+
+		disable_cursor_preview(responses, &mut eyedropper.preview);
+		if eyedropper.pressed {
+			eyedropper.canceled = true;
+			self.eyedropper = Some(eyedropper);
+		}
+
+		responses.add(FrontendMessage::UpdateColorPickerEyedropper { active: false });
+		responses.add(ToolMessage::UpdateCursor);
+		responses.add(ToolMessage::UpdateHints);
+	}
+
 	// The picker's internal HSV state is HSV of sRGB display values
-	fn current_color(&self) -> Option<Color> {
+	pub(crate) fn current_color(&self) -> Option<Color> {
 		if self.is_none {
 			None
 		} else {
@@ -819,7 +951,7 @@ impl ColorPickerMessageHandler {
 						preset: FillChoice::from(fill_choice),
 					}
 					.into(),
-					ColorPresetsInputUpdate::EyedropperColorCode(code) => ColorPickerMessage::EyedropperColorCode { code: code.clone() }.into(),
+					ColorPresetsInputUpdate::ToggleEyedropper => ColorPickerMessage::ToggleEyedropper.into(),
 				})
 				.widget_instance(),
 		]));

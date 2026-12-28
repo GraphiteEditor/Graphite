@@ -929,17 +929,22 @@ impl EffectPasses {
 						capture_plane(recorder, plane, map, true)
 					});
 				}
-				// The fill's plane takes a median of its own, which an SVG takes as its map where the fill forks the content
-				EffectOperation::Median { radius } => {
+				// The fill's plane is filtered on its own, which an SVG takes as its map where the fill forks the content
+				EffectOperation::Median { radius } | EffectOperation::Kuwahara { radius, .. } => {
 					recorder.merge_beneath(content, &mut full, &mut filled, beneath.take());
-					let median_full = recorder.median(full.as_ref().unwrap_or(content), radius, lengths_to_pixels, frame.as_ref());
-					capture_plane(&mut recorder, 0, &median_full, true);
+
+					let filtered = |recorder: &mut PassRecorder, image: &wgpu::Texture| match *operation {
+						EffectOperation::Kuwahara { sharpness, stretch, gamma, .. } => recorder.kuwahara(image, radius * length_scale, sharpness, stretch, !gamma, frame.as_ref()),
+						_ => recorder.median(image, radius, lengths_to_pixels, frame.as_ref()),
+					};
+					let filtered_full = filtered(&mut recorder, full.as_ref().unwrap_or(content));
+					capture_plane(&mut recorder, 0, &filtered_full, true);
 					if let Some(filled) = filled.as_mut() {
-						let median_filled = recorder.median(filled, radius, lengths_to_pixels, frame.as_ref());
-						capture_plane(&mut recorder, 1, &median_filled, true);
-						recorder.replace(filled, median_filled);
+						let filtered_filled = filtered(&mut recorder, filled);
+						capture_plane(&mut recorder, 1, &filtered_filled, true);
+						recorder.replace(filled, filtered_filled);
 					}
-					recorder.replace_or_fill(&mut full, median_full);
+					recorder.replace_or_fill(&mut full, filtered_full);
 				}
 				EffectOperation::MotionBlur { angle, distance, gamma } => {
 					// Anchored at the effect space's origin, which is the content's, so the shear moves with it

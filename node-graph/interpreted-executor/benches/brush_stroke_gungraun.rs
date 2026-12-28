@@ -121,7 +121,7 @@ fn brush_layer(cache: &BrushCache, groups: &[Group]) -> NodeNetwork {
 		implementation: DocumentNodeImplementation::ProtoNode(implementation),
 		..Default::default()
 	};
-	// Each group's `Brush Strokes`, `Into Group` and `Extend` nodes, numbered after the layer's own
+	// Each group's `Brush Strokes`, `Group` and `Extend` nodes, numbered after the layer's own
 	let id = |index: usize, part: u64| NodeId(10 + 3 * index as u64 + part);
 
 	let mut nodes = Vec::new();
@@ -138,7 +138,7 @@ fn brush_layer(cache: &BrushCache, groups: &[Group]) -> NodeNetwork {
 			],
 		);
 		nodes.push((id(index, 0), strokes));
-		nodes.push((id(index, 1), node(graphic::into_group::IDENTIFIER, vec![NodeInput::node(id(index, 0), 0)])));
+		nodes.push((id(index, 1), node(graphic::group::IDENTIFIER, vec![NodeInput::node(id(index, 0), 0)])));
 		stack = Some(match stack {
 			None => id(index, 1),
 			Some(below) => {
@@ -158,8 +158,8 @@ fn brush_layer(cache: &BrushCache, groups: &[Group]) -> NodeNetwork {
 		],
 	);
 	nodes.push((BRUSH_NODE, brush));
-	// The layer node takes its content through `Into Group` before merging it into the stack
-	nodes.push((LAYER_NODE, node(graphic::into_group::IDENTIFIER, vec![NodeInput::node(BRUSH_NODE, 0)])));
+	// The layer node takes its content through `Group` before merging it into the stack
+	nodes.push((LAYER_NODE, node(graphic::group::IDENTIFIER, vec![NodeInput::node(BRUSH_NODE, 0)])));
 
 	NodeNetwork {
 		exports: vec![NodeInput::node(LAYER_NODE, 0)],

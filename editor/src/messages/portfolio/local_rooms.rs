@@ -2,7 +2,7 @@
 //! document's lock hosts its room and writes its container, and the others join as guests over an in-memory container.
 
 use super::document::utility_types::misc::DocumentId;
-use peer_transport::{LocalChannel, MemoryRooms};
+use peer_transport::{BUILD, LocalChannel, MemoryRooms};
 use std::sync::Arc;
 
 pub trait LocalRooms: Send + Sync {
@@ -18,7 +18,7 @@ impl LocalRooms for MemoryRooms {
 	}
 
 	fn join_tabs(&self) -> LocalChannel {
-		MemoryRooms::join(self, TABS_ROOM_NAME)
+		MemoryRooms::join(self, &tabs_room_name())
 	}
 }
 
@@ -30,15 +30,18 @@ pub fn platform_local_rooms() -> Arc<dyn LocalRooms> {
 	Arc::new(MemoryRooms::default())
 }
 
-const TABS_ROOM_NAME: &str = "graphite-tabs";
+// Windows of different builds never meet
+fn tabs_room_name() -> String {
+	format!("graphite-tabs-{BUILD}")
+}
 
 fn room_name(document_id: DocumentId) -> String {
-	format!("graphite-room-{:016x}", document_id.0)
+	format!("graphite-room-{:016x}-{BUILD}", document_id.0)
 }
 
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
 mod browser {
-	use super::{LocalRooms, TABS_ROOM_NAME, room_name};
+	use super::{LocalRooms, room_name, tabs_room_name};
 	use crate::application::generate_uuid;
 	use crate::messages::portfolio::document::utility_types::misc::DocumentId;
 	use crate::messages::portfolio::document_locks::browser::{lock_manager, request};
@@ -58,7 +61,7 @@ mod browser {
 		}
 
 		fn join_tabs(&self) -> LocalChannel {
-			join_room(TABS_ROOM_NAME)
+			join_room(&tabs_room_name())
 		}
 	}
 
@@ -83,7 +86,8 @@ mod browser {
 
 	/// A broadcast channel, with each endpoint holding a lock that the browser releases when its window goes away.
 	struct BroadcastMedium {
-		channel: BroadcastChannel,
+		/// `None` where the browser refuses it, which leaves this window alone in the room.
+		channel: Option<BroadcastChannel>,
 		_on_message: Closure<dyn FnMut(MessageEvent)>,
 		state: Rc<RefCell<MediumState>>,
 		mailbox: Mailbox,
@@ -95,14 +99,16 @@ mod browser {
 
 	impl BroadcastMedium {
 		fn open(room: &str, id: u128, mailbox: Mailbox) -> Self {
-			let channel = BroadcastChannel::new(room).expect("broadcast channels are available where Web Locks are");
+			let channel = BroadcastChannel::new(room).inspect_err(|error| log::warn!("Other windows can't be reached: {error:?}")).ok();
 			let delivered = mailbox.clone();
 			let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
 				if let Ok(bytes) = event.data().dyn_into::<Uint8Array>() {
 					delivered.deliver(bytes.to_vec());
 				}
 			});
-			channel.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+			if let Some(channel) = &channel {
+				channel.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+			}
 
 			let state = Rc::new(RefCell::new(MediumState {
 				queued: Some(Vec::new()),
@@ -143,7 +149,8 @@ mod browser {
 		}
 	}
 
-	fn post_bytes(channel: &BroadcastChannel, envelope: &[u8]) {
+	fn post_bytes(channel: &Option<BroadcastChannel>, envelope: &[u8]) {
+		let Some(channel) = channel else { return };
 		if let Err(error) = channel.post_message(&Uint8Array::from(envelope)) {
 			log::error!("Posting to the local room failed: {error:?}");
 		}
@@ -176,8 +183,10 @@ mod browser {
 			if let Some(release) = state.release_own_lock.take() {
 				let _ = release.call0(&JsValue::UNDEFINED);
 			}
-			self.channel.set_onmessage(None);
-			self.channel.close();
+			if let Some(channel) = &self.channel {
+				channel.set_onmessage(None);
+				channel.close();
+			}
 		}
 	}
 }

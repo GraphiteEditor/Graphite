@@ -20,6 +20,7 @@
 	import { getContext, onMount, onDestroy, afterUpdate, createEventDispatcher, tick } from "svelte";
 	import LayoutCol from "/src/components/layout/LayoutCol.svelte";
 	import { onFloatingMenuOpenChange } from "/src/utility-functions/input";
+	import { APPROACH_MOVES, isApproachingMenu } from "/src/utility-functions/menu-approach";
 	import { browserVersion } from "/src/utility-functions/platform";
 	import type { EditorWrapper, MenuDirection } from "/wrapper/pkg/graphite_wasm_wrapper";
 
@@ -42,6 +43,8 @@
 	export let minWidth = 0;
 	export let escapeCloses = true;
 	export let strayCloses = true;
+	// Whether pressing on the canvas closes the menu, like pressing anywhere else outside it does
+	export let canvasPressCloses = true;
 	// Whether a popover points at what it's anchored to with a tail, which it leaves room for
 	export let tail = true;
 	// Whether a menu opening up or down lines up with the start of what it's anchored to, as a dropdown does by default, or centers on it
@@ -52,6 +55,11 @@
 	export let slidesToFit = false;
 	// The tallest a scrolling menu grows before it scrolls, where that's less than the room the window leaves
 	export let maxHeight: number | undefined = undefined;
+	// The highest place in the window that a menu opening to the side can reach, in place of the window's top edge
+	export let highestTop: number | undefined = undefined;
+	// How long the pointer has to stay on a neighboring spawner before its menu takes over from this one, in milliseconds.
+	// This applies only where the pointer may be crossing the neighbor on a diagonal path into this menu.
+	export let hoverTransferDelay = 0;
 
 	const editor = getContext<EditorWrapper>("editor");
 	const menuId = String(Math.random()).substring(2);
@@ -84,6 +92,10 @@
 	let measureAgainAfterwards = false;
 	let minWidthParentWidth = 0;
 	let pointerStillDown = false;
+	// The neighboring spawner being hovered until its delay is up
+	let pendingTransfer: { spawner: HTMLElement; timer: ReturnType<typeof setTimeout> } | undefined = undefined;
+	// The pointer's latest positions, oldest first
+	let recentPointerPositions: { x: number; y: number }[] = [];
 	// Where a menu that slides to fit settled as it opened
 	let slidTop: number | undefined = undefined;
 
@@ -136,6 +148,8 @@
 		// Switching from open to closed
 		if (!isOpen && wasOpen) {
 			slidTop = undefined;
+			recentPointerPositions = [];
+			cancelPendingTransfer();
 
 			// Clean up observation of the now-closed floating menu
 			containerResizeObserver.disconnect();
@@ -194,6 +208,7 @@
 
 	onDestroy(() => {
 		onFloatingMenuOpenChange(menuId, false, editor);
+		cancelPendingTransfer();
 		containerResizeObserver.disconnect();
 		contentResizeObserver.disconnect();
 		dialogResizeObserver?.disconnect();
@@ -237,7 +252,9 @@
 
 		const overflowingLeft = floatingMenuContentBounds.left - windowEdgeMargin <= windowBounds.left;
 		const overflowingRight = floatingMenuContentBounds.right + windowEdgeMargin >= windowBounds.right;
-		const overflowingTop = floatingMenuContentBounds.top - windowEdgeMargin <= windowBounds.top;
+		const sideMenuTopEdge = highestTop === undefined ? windowEdgeMargin : highestTop;
+		const topEdge = direction === "Left" || direction === "Right" ? sideMenuTopEdge : windowEdgeMargin;
+		const overflowingTop = floatingMenuContentBounds.top - topEdge <= windowBounds.top;
 		const overflowingBottom = floatingMenuContentBounds.bottom + windowEdgeMargin >= windowBounds.bottom;
 
 		// TODO: Make this work for all types. This is currently limited to tooltips because they're inherently small and transient.
@@ -288,7 +305,7 @@
 
 			// A scrolling menu ends at the window's edge, scrolling what doesn't fit rather than running off the top or bottom
 			if (scrollableY) {
-				let top = direction === "Bottom" ? offset + floatingMenuBounds.y : windowEdgeMargin;
+				let top = direction === "Bottom" ? offset + floatingMenuBounds.y : topEdge;
 				const bottom = direction === "Top" ? floatingMenuBounds.y - offset : windowBounds.height - windowEdgeMargin;
 
 				// One that slides to fit is raised as it opens until it ends above the window's bottom, then holds that top while its content changes size
@@ -328,7 +345,7 @@
 			zeroedBorderHorizontal = direction === "Left" ? "Right" : "Left";
 
 			if (overflowingTop) {
-				floatingMenuContainer.style.setProperty("--content-top", `${windowEdgeMargin}px`);
+				floatingMenuContainer.style.setProperty("--content-top", `${topEdge}px`);
 				if (windowBounds.top + floatingMenuContainerBounds.top === 12) zeroedBorderVertical = "Top";
 			}
 			if (overflowingBottom) {
@@ -449,14 +466,17 @@
 		// Get the spawner element containing whatever element the user is hovering over now, if there is one
 		const targetSpawner: HTMLElement | undefined = target?.closest?.("[data-floating-menu-spawner]") || undefined;
 
+		if (hoverTransferDelay > 0) recentPointerPositions = [...recentPointerPositions.slice(-APPROACH_MOVES), { x: e.clientX, y: e.clientY }];
+
 		// HOVER TRANSFER
 		// Transfer from this open floating menu to a sibling floating menu if the pointer hovers to a valid neighboring floating menu spawner
+		if (pendingTransfer && pendingTransfer.spawner !== targetSpawner) cancelPendingTransfer();
 		if (strayCloses) hoverTransfer(self, ownSpawner, targetSpawner);
 
 		// POINTER STRAY
 		// Close the floating menu if the pointer has strayed far enough from its bounds (and it's not hovering over its own spawner)
 		const notHoveringOverOwnSpawner = ownSpawner !== targetSpawner;
-		if (strayCloses && notHoveringOverOwnSpawner && isPointerEventOutsideFloatingMenu(e, POINTER_STRAY_DISTANCE)) {
+		if (strayCloses && !contains("data-stray-does-not-close") && notHoveringOverOwnSpawner && isPointerEventOutsideFloatingMenu(e, POINTER_STRAY_DISTANCE)) {
 			dispatch("open", false);
 		}
 
@@ -528,15 +548,28 @@
 			else {
 				const foundTarget = filteredListOfDescendantSpawners.find((item: Element): boolean => item === targetSpawner);
 				// If the currently hovered spawner is one of the found valid hover-transferrable spawners, swap to it by clicking on it
-				if (foundTarget instanceof HTMLElement) {
-					dispatch("open", false);
-					foundTarget.click();
+				const menu = floatingMenuContent?.div()?.getBoundingClientRect();
+				const waits = hoverTransferDelay > 0 && ownSpawner && menu && isApproachingMenu(recentPointerPositions, ownSpawner.getBoundingClientRect(), menu, direction);
+				if (foundTarget instanceof HTMLElement && !waits) transferTo(foundTarget);
+				else if (foundTarget instanceof HTMLElement && !pendingTransfer) {
+					pendingTransfer = { spawner: foundTarget, timer: setTimeout(() => transferTo(foundTarget), hoverTransferDelay) };
 				}
 
 				// In either case, we are done searching
 				break;
 			}
 		}
+	}
+
+	function transferTo(spawner: HTMLElement) {
+		cancelPendingTransfer();
+		dispatch("open", false);
+		spawner.click();
+	}
+
+	function cancelPendingTransfer() {
+		clearTimeout(pendingTransfer?.timer);
+		pendingTransfer = undefined;
 	}
 
 	function keyDownHandler(e: KeyboardEvent) {
@@ -552,7 +585,21 @@
 		}
 	}
 
+	// Whether a menu nested within this one has the attribute, since this one closing would close it too
+	function contains(attribute: string): boolean {
+		return Boolean(floatingMenuContainer?.querySelector(`[data-floating-menu-content][${attribute}]`));
+	}
+
 	function pointerDownHandler(e: PointerEvent) {
+		// A click on the neighbor being hovered goes to its menu without waiting
+		if (pendingTransfer && e.button === BUTTON_LEFT && e.target instanceof Node && pendingTransfer.spawner.contains(e.target)) {
+			transferTo(pendingTransfer.spawner);
+			return;
+		}
+
+		const onCanvas = e.target instanceof Element && e.target.closest("[data-viewport], [data-viewport-container], [data-node-graph]");
+		if (onCanvas && (!canvasPressCloses || contains("data-canvas-press-does-not-close"))) return;
+
 		// Close the floating menu if the pointer clicked outside the floating menu (but within stray distance)
 		if (isPointerEventOutsideFloatingMenu(e)) {
 			dispatch("open", false);
@@ -627,7 +674,15 @@
 	{/if}
 	{#if displayContainer}
 		<div class="floating-menu-container" bind:this={floatingMenuContainer} on:wheel|stopPropagation>
-			<LayoutCol class="floating-menu-content" styles={{ "min-width": minWidthStyleValue }} {scrollableY} bind:this={floatingMenuContent} data-floating-menu-content>
+			<LayoutCol
+				class="floating-menu-content"
+				styles={{ "min-width": minWidthStyleValue }}
+				{scrollableY}
+				bind:this={floatingMenuContent}
+				data-floating-menu-content
+				data-stray-does-not-close={strayCloses ? undefined : ""}
+				data-canvas-press-does-not-close={canvasPressCloses ? undefined : ""}
+			>
 				<slot />
 			</LayoutCol>
 		</div>
@@ -741,8 +796,8 @@
 			}
 		}
 
-		&.top.start-aligned .floating-menu-container,
-		&.bottom.start-aligned .floating-menu-container {
+		&.top.start-aligned > .floating-menu-container,
+		&.bottom.start-aligned > .floating-menu-container {
 			justify-content: left;
 		}
 
@@ -839,22 +894,22 @@
 			}
 		}
 
-		&.top .floating-menu-container {
+		&.top > .floating-menu-container {
 			justify-content: center;
 			margin-bottom: var(--floating-menu-content-offset);
 		}
 
-		&.bottom .floating-menu-container {
+		&.bottom > .floating-menu-container {
 			justify-content: center;
 			margin-top: var(--floating-menu-content-offset);
 		}
 
-		&.left .floating-menu-container {
+		&.left > .floating-menu-container {
 			align-items: center;
 			margin-right: var(--floating-menu-content-offset);
 		}
 
-		&.right .floating-menu-container {
+		&.right > .floating-menu-container {
 			align-items: center;
 			margin-left: var(--floating-menu-content-offset);
 		}

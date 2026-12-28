@@ -5,7 +5,7 @@ const PERSISTENCE_STORE = "store";
 
 function emptyPersistedState(): PersistedState {
 	// eslint-disable-next-line camelcase
-	return { documents: [], current_document: undefined, workspace_layout: undefined };
+	return { documents: [], current_document: undefined, workspace_layout: undefined, opening_document: undefined, crashed_documents: [] };
 }
 
 function createDocumentInfo(id: bigint, name: string, isSaved: boolean): DocumentInfo {
@@ -39,7 +39,14 @@ export async function writePersistedState(state: PersistedState, writtenDocument
 
 export async function readPersistedState(editor: EditorWrapper) {
 	await migrateToNewFormat();
-	await migrateDocumentsToStore();
+	try {
+		await migrateDocumentsToStore();
+	} catch (error) {
+		// Those not moved yet stay in the database for the next start
+		// eslint-disable-next-line no-console
+		console.error("Moving documents to the browser's file storage failed:", error);
+		editor.keepUnusedResources();
+	}
 
 	const state = await databaseGet<PersistedState>("state");
 	editor.loadPersistedState(state ?? emptyPersistedState());

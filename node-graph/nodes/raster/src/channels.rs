@@ -20,7 +20,12 @@ pub struct Channels {
 /// Separates the input graphic into its red, green, blue, and alpha channels, each as an opaque grayscale graphic.
 ///
 /// Only the alpha channel holds the graphic's transparency, so masking the graphic by one of its color channels counts that transparency once.
-#[node_macro::node(category("Raster"), keywords("Split Channels", "Extract Channels", "Separate Channels"), icon("NodeImageToChannels"), version(2))]
+#[node_macro::node(
+	category("Compositing", "Channels", 1, 1),
+	keywords("Image to Channels", "Split Channels", "Extract Channels", "Separate Channels"),
+	icon("NodeIntoChannels"),
+	version(2)
+)]
 fn into_channels(
 	_: impl Ctx,
 	/// The graphic to split, read as it looks with any effects already applied to it.
@@ -45,9 +50,9 @@ fn into_channels(
 ///
 /// The inputs line up where they lie in the document. Unconnected color channels are black, and an unconnected alpha leaves the result opaque.
 #[node_macro::node(
-	category("Raster"),
+	category("Compositing", "Channels", 1, 2),
 	keywords("Channels to Image", "Merge Channels", "Combine Channels", "Join Channels"),
-	icon("NodeChannelsToImage"),
+	icon("NodeFromChannels"),
 	version(2)
 )]
 fn from_channels(
@@ -128,7 +133,7 @@ mod tests {
 
 		let executor = futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests())?;
 		let list = core_types::list::List::new_from_item(graphic.clone());
-		let draw = &mut |scene: &mut rendering::vello_scene_builder::VelloSceneBuilder| list.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default());
+		let draw = &mut |scene: &mut rendering::vello_scene_builder::VelloSceneBuilder| list.render_to(scene, DAffine2::IDENTITY, &RenderParams::default());
 		let texture = executor.render_vello(size, DAffine2::IDENTITY, draw).expect("the graphic should render");
 		let pixels = executor.read_texture_pixels(&texture).expect("the render should read back");
 		Some(pixels.as_chunks::<4>().0.to_vec())

@@ -73,14 +73,14 @@ fn item_wire_promotes_to_list_connector() {
 	assert!(result.is_some(), "The promoted wire should execute end-to-end");
 }
 
-// The layer content path: a rank-0 content wire enters Into Group's `List` connector by singleton raise, and the
+// The layer content path: a rank-0 content wire enters Group's `List` connector by singleton raise, and the
 // grouped `Item<Graphic>` raises again at Extend's `List` connector, so layers accept rank-0 chains without new machinery
 #[test]
 fn rank_0_content_promotes_through_the_layer_coercion_path() {
 	let content_node = ProtoNode::value(ConstructionArgs::Value(TaggedValue::TypeDefault(item!(Vector)).into()), vec![NodeId(0)]);
 
-	let mut into_group_node = ProtoNode::value(ConstructionArgs::Nodes(vec![NodeId(0)]), vec![NodeId(1)]);
-	into_group_node.identifier = ProtoNodeIdentifier::new("graphic_nodes::graphic::IntoGroupNode");
+	let mut group_node = ProtoNode::value(ConstructionArgs::Nodes(vec![NodeId(0)]), vec![NodeId(1)]);
+	group_node.identifier = ProtoNodeIdentifier::new("graphic_nodes::graphic::GroupNode");
 
 	let base_node = ProtoNode::value(ConstructionArgs::Value(TaggedValue::TypeDefault(list!(graphene_std::Graphic)).into()), vec![NodeId(2)]);
 
@@ -90,11 +90,11 @@ fn rank_0_content_promotes_through_the_layer_coercion_path() {
 	let network = ProtoNetwork {
 		inputs: vec![],
 		output: NodeId(3),
-		nodes: vec![(NodeId(0), content_node), (NodeId(1), into_group_node), (NodeId(2), base_node), (NodeId(3), extend_node)],
+		nodes: vec![(NodeId(0), content_node), (NodeId(1), group_node), (NodeId(2), base_node), (NodeId(3), extend_node)],
 	};
 	let mut typing_context = TypingContext::new(&crate::node_registry::NODE_REGISTRY);
 	typing_context.update(&network).expect("A rank-0 content wire should resolve the layer coercion path via promotion");
-	assert!(typing_context.promotions(NodeId(1)).is_some(), "The rank-0 content should be raised at Into Group's List connector");
+	assert!(typing_context.promotions(NodeId(1)).is_some(), "The rank-0 content should be raised at Group's List connector");
 	assert!(typing_context.promotions(NodeId(3)).is_some(), "The grouped Item<Graphic> should be raised at Extend's List connector");
 	let tree = BorrowTree::new(network, &typing_context).expect("The promotion adapters should instantiate");
 
@@ -252,12 +252,12 @@ fn generator_frames_over_a_list_parameter() {
 	assert_eq!(list.len(), 3, "One circle per radius slot");
 }
 
-/// Builds the compiler's cache chain (child, then Memoize, then Context Modification) around a value, as `insert_context_nullification_node` does.
+/// Builds the compiler's cache chain (child, then Cache, then Context Modification) around a value, as `insert_context_nullification_node` does.
 fn nullification_chain_network(value: TaggedValue) -> ProtoNetwork {
 	let value_node = ProtoNode::value(ConstructionArgs::Value(value.into()), vec![NodeId(0)]);
 
-	let mut memoize_node = ProtoNode::value(ConstructionArgs::Nodes(vec![NodeId(0)]), vec![NodeId(1)]);
-	memoize_node.identifier = graphene_core::memo::memoize::IDENTIFIER;
+	let mut cache_node = ProtoNode::value(ConstructionArgs::Nodes(vec![NodeId(0)]), vec![NodeId(1)]);
+	cache_node.identifier = graphene_core::memo::cache::IDENTIFIER;
 
 	let features_node = ProtoNode::value(ConstructionArgs::Value(TaggedValue::ContextModification(Default::default()).into()), vec![NodeId(2)]);
 
@@ -267,7 +267,7 @@ fn nullification_chain_network(value: TaggedValue) -> ProtoNetwork {
 	ProtoNetwork {
 		inputs: vec![],
 		output: NodeId(3),
-		nodes: vec![(NodeId(0), value_node), (NodeId(1), memoize_node), (NodeId(2), features_node), (NodeId(3), nullification_node)],
+		nodes: vec![(NodeId(0), value_node), (NodeId(1), cache_node), (NodeId(2), features_node), (NodeId(3), nullification_node)],
 	}
 }
 
@@ -345,24 +345,24 @@ fn position_value_converts_through_the_vector_input_adapter() {
 	assert!(result.is_some(), "The position should arrive as an Item<Vector> single-anchor path");
 }
 
-// 'Into Group' reduces whole lists, so a rank-0 position reaches it by singleton raise rather than a row of its own
+// 'Group' reduces whole lists, so a rank-0 position reaches it by singleton raise rather than a row of its own
 #[test]
-fn position_value_raises_into_the_into_group_reducer() {
+fn position_value_raises_into_the_group_reducer() {
 	use graphene_std::Graphic;
 
 	let position_node = ProtoNode::value(ConstructionArgs::Value(TaggedValue::DVec2(glam::DVec2::new(3., 4.)).into()), vec![NodeId(0)]);
 
-	let mut into_group_node = ProtoNode::value(ConstructionArgs::Nodes(vec![NodeId(0)]), vec![NodeId(1)]);
-	into_group_node.identifier = ProtoNodeIdentifier::new("graphic_nodes::graphic::IntoGroupNode");
+	let mut group_node = ProtoNode::value(ConstructionArgs::Nodes(vec![NodeId(0)]), vec![NodeId(1)]);
+	group_node.identifier = ProtoNodeIdentifier::new("graphic_nodes::graphic::GroupNode");
 
 	let network = ProtoNetwork {
 		inputs: vec![],
 		output: NodeId(1),
-		nodes: vec![(NodeId(0), position_node), (NodeId(1), into_group_node)],
+		nodes: vec![(NodeId(0), position_node), (NodeId(1), group_node)],
 	};
 	let mut typing_context = TypingContext::new(&crate::node_registry::NODE_REGISTRY);
-	typing_context.update(&network).expect("An Item<DVec2> wire should raise into Into Group's List<DVec2> row");
-	assert!(typing_context.promotions(NodeId(1)).is_some(), "The rank-0 position should be raised at Into Group's List connector");
+	typing_context.update(&network).expect("An Item<DVec2> wire should raise into Group's List<DVec2> row");
+	assert!(typing_context.promotions(NodeId(1)).is_some(), "The rank-0 position should be raised at Group's List connector");
 	let tree = BorrowTree::new(network, &typing_context).expect("The reducer constructor should instantiate");
 
 	let context: Context = None;

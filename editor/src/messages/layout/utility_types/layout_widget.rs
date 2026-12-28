@@ -75,14 +75,16 @@ define_layout_target!(
 	LayersPanelControlLeftBar,
 	/// The dropdown menu at the very top of the application: File, Edit, etc.
 	MenuBar,
-	/// Bar at the top of the node graph containing the location and the "Preview" and "Hide" buttons.
+	/// Bar at the top of the node graph containing the location and the buttons for adding nodes and acting on the selected ones.
 	NodeGraphControlBar,
+	/// The vertical buttons for the node catalog's categories, in the tool shelf's place while the node graph is open.
+	NodeShelf,
 	/// The body of the Inspector containing many collapsable sections.
 	Inspector,
 	CollaborationPanel,
 	/// The contextual input key/mouse combination shortcuts shown in the status bar at the bottom of the window.
 	StatusBarHints,
-	/// The version information shown in the status bar at the bottom right of the window.
+	/// The render status and version information shown in the status bar at the bottom right of the window.
 	StatusBarInfo,
 	/// The left side of the control bar directly above the canvas.
 	ToolOptions,
@@ -568,6 +570,7 @@ impl LayoutGroup {
 				Widget::NumberInput(x) => &mut x.tooltip_description,
 				Widget::ParameterChainToggle(x) => &mut x.tooltip_description,
 				Widget::PopoverButton(x) => &mut x.tooltip_description,
+				Widget::ProgressBar(x) => &mut x.tooltip_description,
 				Widget::TextAreaInput(x) => &mut x.tooltip_description,
 				Widget::TextButton(x) => &mut x.tooltip_description,
 				Widget::TextInput(x) => &mut x.tooltip_description,
@@ -575,12 +578,14 @@ impl LayoutGroup {
 				Widget::BreadcrumbTrailButtons(x) => &mut x.tooltip_description,
 				Widget::ReferencePointInput(_)
 				| Widget::RadioInput(_)
+				| Widget::RibbonButton(_)
 				| Widget::Separator(_)
 				| Widget::ShortcutLabel(_)
 				| Widget::WorkingColorsInput(_)
 				| Widget::ParameterExposeButton(_)
 				| Widget::ColorComparisonInput(_)
 				| Widget::ColorPresetsInput(_)
+				| Widget::CornerRadiusInput(_)
 				| Widget::SliderInput(_)
 				| Widget::TransferCurveInput(_)
 				| Widget::VisualColorPickersInput(_) => continue,
@@ -968,6 +973,7 @@ pub enum Widget {
 	ColorComparisonInput(ColorComparisonInput),
 	ColorInput(ColorInput),
 	ColorPresetsInput(ColorPresetsInput),
+	CornerRadiusInput(CornerRadiusInput),
 	TransferCurveInput(TransferCurveInput),
 	DropdownInput(DropdownInput),
 	IconButton(IconButton),
@@ -981,7 +987,9 @@ pub enum Widget {
 	ParameterExposeButton(ParameterExposeButton),
 	ReferencePointInput(ReferencePointInput),
 	PopoverButton(PopoverButton),
+	ProgressBar(ProgressBar),
 	RadioInput(RadioInput),
+	RibbonButton(RibbonButton),
 	Separator(Separator),
 	SliderInput(SliderInput),
 	TextAreaInput(TextAreaInput),
@@ -1001,6 +1009,7 @@ impl Widget {
 			Self::ColorComparisonInput(widget) => &mut widget.disabled,
 			Self::ColorInput(widget) => &mut widget.disabled,
 			Self::ColorPresetsInput(widget) => &mut widget.disabled,
+			Self::CornerRadiusInput(widget) => &mut widget.disabled,
 			Self::TransferCurveInput(widget) => &mut widget.disabled,
 			Self::DropdownInput(widget) => &mut widget.disabled,
 			Self::IconButton(widget) => &mut widget.disabled,
@@ -1011,13 +1020,14 @@ impl Widget {
 			Self::ReferencePointInput(widget) => &mut widget.disabled,
 			Self::PopoverButton(widget) => &mut widget.disabled,
 			Self::RadioInput(widget) => &mut widget.disabled,
+			Self::RibbonButton(widget) => &mut widget.disabled,
 			Self::SliderInput(widget) => &mut widget.disabled,
 			Self::TextAreaInput(widget) => &mut widget.disabled,
 			Self::TextButton(widget) => &mut widget.disabled,
 			Self::TextInput(widget) => &mut widget.disabled,
 			Self::TextLabel(widget) => &mut widget.disabled,
 			Self::VisualColorPickersInput(widget) => &mut widget.disabled,
-			Self::ImageButton(_) | Self::ImageLabel(_) | Self::ShortcutLabel(_) | Self::ParameterChainToggle(_) | Self::Separator(_) | Self::WorkingColorsInput(_) => {
+			Self::ImageButton(_) | Self::ImageLabel(_) | Self::ProgressBar(_) | Self::ShortcutLabel(_) | Self::ParameterChainToggle(_) | Self::Separator(_) | Self::WorkingColorsInput(_) => {
 				return;
 			}
 		};
@@ -1135,12 +1145,14 @@ impl DiffUpdate {
 				Widget::PopoverButton(widget) => widget.tooltip_shortcut.as_mut(),
 				Widget::TextButton(widget) => widget.tooltip_shortcut.as_mut(),
 				Widget::ImageButton(widget) => widget.tooltip_shortcut.as_mut(),
+				Widget::ProgressBar(widget) => widget.tooltip_shortcut.as_mut(),
 				Widget::ShortcutLabel(widget) => widget.shortcut.as_mut(),
 				Widget::IconLabel(_)
 				| Widget::ImageLabel(_)
 				| Widget::MathExpressionInput(_)
 				| Widget::ReferencePointInput(_)
 				| Widget::RadioInput(_)
+				| Widget::RibbonButton(_)
 				| Widget::Separator(_)
 				| Widget::TextAreaInput(_)
 				| Widget::TextInput(_)
@@ -1148,6 +1160,7 @@ impl DiffUpdate {
 				| Widget::WorkingColorsInput(_)
 				| Widget::ColorComparisonInput(_)
 				| Widget::ColorPresetsInput(_)
+				| Widget::CornerRadiusInput(_)
 				| Widget::SliderInput(_)
 				| Widget::TransferCurveInput(_)
 				| Widget::VisualColorPickersInput(_) => None,

@@ -8,6 +8,7 @@ mod upgrade;
 use clap::{Parser, Subcommand};
 use compare::Comparison;
 use corpus::{Corpus, Entry};
+use graphene_cli::GraphCompiler;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -64,6 +65,9 @@ enum Command {
 		/// Where to write the renders and diffs of mismatches.
 		#[clap(long, default_value = "target/regression")]
 		output: PathBuf,
+		/// The compiler that turns each document into a runnable graph. References are always rendered with the default.
+		#[clap(long, value_enum, default_value_t)]
+		compiler: GraphCompiler,
 	},
 	/// Report how many of the registered nodes the corpus's documents use.
 	Coverage {
@@ -132,11 +136,11 @@ async fn run(app: App) -> Result<bool, Box<dyn Error>> {
 			}
 			Ok(true)
 		}
-		Command::Check { names, output } => {
+		Command::Check { names, output, compiler } => {
 			let corpus = Corpus::open(&corpus_root()?)?;
 			let mut passed = true;
 			for entry in corpus.select(&names)? {
-				passed &= check(&corpus, &entry, &output).await;
+				passed &= check(&corpus, &entry, &output, compiler).await;
 			}
 			Ok(passed)
 		}
@@ -171,7 +175,7 @@ pub(crate) async fn add_document(corpus: &mut Corpus, document: &Path, entry: En
 }
 
 pub(crate) async fn bless(corpus: &Corpus, entry: &Entry) -> Result<(), Box<dyn Error>> {
-	let images = render::render(&corpus.document(&entry.name), entry).await?;
+	let images = render::render(&corpus.document(&entry.name), entry, GraphCompiler::default()).await?;
 	for (time, image) in entry.times.iter().zip(images) {
 		let reference = corpus.reference(&entry.name, *time);
 		create_parent(&reference)?;
@@ -182,8 +186,8 @@ pub(crate) async fn bless(corpus: &Corpus, entry: &Entry) -> Result<(), Box<dyn 
 }
 
 /// Whether every time of `entry` matches its reference. Mismatches leave their render and diff in `output`.
-async fn check(corpus: &Corpus, entry: &Entry, output: &Path) -> bool {
-	let images = match render::render(&corpus.document(&entry.name), entry).await {
+async fn check(corpus: &Corpus, entry: &Entry, output: &Path, compiler: GraphCompiler) -> bool {
+	let images = match render::render(&corpus.document(&entry.name), entry, compiler).await {
 		Ok(images) => images,
 		Err(error) => {
 			println!("FAIL {}: rendering failed: {error}", entry.name);

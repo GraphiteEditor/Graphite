@@ -1,0 +1,40 @@
+[package]
+name = "graphene-compiler-adapter"
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+readme.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+core-types = { workspace = true }
+graph-craft = { workspace = true }
+graphene-compiler = { workspace = true }
+graphene-core = { workspace = true }
+rustc-hash = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+document-loader = { workspace = true }
+futures = { workspace = true }
+glam = { workspace = true }
+graphene-animation = { workspace = true }
+graphene-std = { workspace = true }
+interpreted-executor = { workspace = true }
+preprocessor = { workspace = true }
+wgpu-executor = { workspace = true }
+
+[[bench]]
+name = "demos"
+harness = false
+
+[[bench]]
+name = "canary"
+harness = false

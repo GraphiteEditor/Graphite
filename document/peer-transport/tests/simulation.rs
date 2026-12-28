@@ -313,6 +313,18 @@ impl Peer {
 			Role::Guest => Replica::connect(endpoint, peer, user),
 			Role::Undecided => Replica::connect(endpoint, peer, user),
 		};
+		Self::with_replica(replica, transport, index, seed)
+	}
+
+	/// A peer joining by link, which waits for a host rather than becoming one.
+	fn joining(endpoint: MockEndpoint, index: u64, seed: u64) -> Self {
+		let transport = endpoint.id();
+		let replica = Replica::join(endpoint, PeerId(index), UserId(index));
+		Self::with_replica(replica, transport, index, seed)
+	}
+
+	fn with_replica(replica: Replica, transport: TransportPeerId, index: u64, seed: u64) -> Self {
+		let (peer, user) = (PeerId(index), UserId(index));
 		Self {
 			target: SimTarget::new(peer, seed),
 			replica,
@@ -1271,6 +1283,26 @@ fn undecided_peers_settle_on_a_host_and_the_rest_sync() {
 	assert_eq!(peers[2].replica.role(), Role::Guest, "a host is there, so the newcomer is its guest");
 	assert!(peers[2].replica.is_synced());
 	assert!(peers[2].session().registry().networks.contains_key(&NetworkId(9)));
+}
+
+/// A peer joining by link waits in the room before a copy of the document connects. The joiner has the lower id,
+/// yet the copy hosts after the grace period and the joiner syncs from it.
+#[test]
+fn a_joiner_waiting_first_lets_the_later_copy_host() {
+	let mut network = MockNetwork::new(0);
+	let mut peers = Vec::new();
+	let endpoint = network.endpoint();
+	let joiner = endpoint.id();
+	peers.push(Peer::joining(endpoint, 1, 0));
+	network.connect(joiner);
+	quiesce(&mut network, &mut peers);
+	assert_eq!(peers[0].replica.role(), Role::Undecided, "alone, a joiner does not host");
+
+	add_peer(&mut network, &mut peers, Role::Undecided, 0);
+	quiesce(&mut network, &mut peers);
+	assert_eq!(peers[1].replica.role(), Role::Host);
+	assert_eq!(peers[0].replica.role(), Role::Guest);
+	assert!(peers[0].replica.is_synced());
 }
 
 /// The host leaves two synced guests and one greeted but unsynced. The lowest synced id takes over and keeps

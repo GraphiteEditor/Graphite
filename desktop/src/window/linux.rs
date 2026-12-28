@@ -7,7 +7,9 @@ use winit::window::{Window, WindowAttributes};
 use crate::consts::{APP_ID, APP_NAME};
 use crate::event::AppEventScheduler;
 
-pub(super) struct NativeWindowImpl {}
+pub(super) struct NativeWindowImpl {
+	wayland: bool,
+}
 
 impl super::NativeWindow for NativeWindowImpl {
 	fn configure(attributes: WindowAttributes, event_loop: &dyn ActiveEventLoop) -> WindowAttributes {
@@ -20,7 +22,12 @@ impl super::NativeWindow for NativeWindowImpl {
 		}
 	}
 
-	fn new(_window: &dyn Window, _app_event_scheduler: AppEventScheduler) -> Self {
-		NativeWindowImpl {}
+	fn new(window: &dyn Window, _app_event_scheduler: AppEventScheduler) -> Self {
+		let wayland = window.cast_ref::<winit::platform::wayland::Window>().is_some();
+		NativeWindowImpl { wayland }
+	}
+
+	fn paces_redraws(&self) -> bool {
+		self.wayland
 	}
 }

@@ -61,7 +61,7 @@ static INPUT_CONVERSIONS: Lazy<HashMap<ProtoNodeIdentifier, Vec<Option<&'static 
 		.collect()
 });
 
-/// Proto nodes whose every implementation returns its one input's type unchanged (like Memoize), so a wire through one is constrained by what it feeds.
+/// Proto nodes whose every implementation returns its one input's type unchanged (like Cache), so a wire through one is constrained by what it feeds.
 static TYPE_PRESERVING_NODES: Lazy<HashSet<ProtoNodeIdentifier>> = Lazy::new(|| {
 	NODE_REGISTRY
 		.iter()
@@ -318,7 +318,8 @@ impl NodeNetworkInterface {
 						self.potential_valid_input_types(input_connector, network_path)
 							.into_iter()
 							.min_by_key(|ty| ty.nested_type().identifier_name())
-					}).unwrap_or(concrete!(()))
+					})
+					.unwrap_or(concrete!(()))
 			}
 			TypeSource::Error(e) => {
 				log::error!("Error getting tagged_value_from_input for {input_connector:?} {e}");
@@ -414,7 +415,7 @@ impl NodeNetworkInterface {
 	}
 
 	/// A check of which wire types an input accepts, built once so testing many types searches the node's matching implementations only once.
-	/// Unlike [`Self::input_accepts_type`], a node passing its input's type through unchanged (like Memoize) also needs the inputs it feeds to accept the type.
+	/// Unlike [`Self::input_accepts_type`], a node passing its input's type through unchanged (like Cache) also needs the inputs it feeds to accept the type.
 	fn type_acceptor(&self, input_connector: &InputConnector, network_path: &[NodeId]) -> Box<dyn Fn(&Type) -> bool> {
 		let accepts_here: Box<dyn Fn(&Type) -> bool> = match input_connector {
 			InputConnector::Export(export_index) => match network_path.split_last() {
@@ -774,13 +775,13 @@ mod tests {
 		editor.new_document().await;
 		let merge = editor.create_node_by_name_at(DefinitionIdentifier::Network("Merge".into()), 0, 0).await;
 
-		// A new import feeding a Memoize, which accepts most types, before a Path that needs a vector
+		// A new import feeding a Cache, which accepts most types, before a Path that needs a vector
 		editor.enter_editable_network(merge).await;
-		let memoize = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::memo::memoize::IDENTIFIER), -20, 10).await;
+		let cache = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::memo::cache::IDENTIFIER), -20, 10).await;
 		let path = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::vector::path::IDENTIFIER), -10, 10).await;
 		editor
 			.handle_message(NodeGraphMessage::CreateWire {
-				output_connector: OutputConnector::node(memoize, 0),
+				output_connector: OutputConnector::node(cache, 0),
 				input_connector: InputConnector::node_at_index(path, 0),
 			})
 			.await;
@@ -788,7 +789,7 @@ mod tests {
 		editor
 			.handle_message(NodeGraphMessage::AddImportAndConnect {
 				import_index,
-				input_connector: InputConnector::node_at_index(memoize, 0),
+				input_connector: InputConnector::node_at_index(cache, 0),
 			})
 			.await;
 
@@ -801,14 +802,14 @@ mod tests {
 				.collect::<Vec<_>>()
 		};
 
-		let memoize_types = type_names(&InputConnector::node_at_index(memoize, 0), &[merge]);
-		assert!(memoize_types.iter().any(|ty| ty == "Color"), "Memoize itself should accept a color, found {memoize_types:?}");
+		let cache_types = type_names(&InputConnector::node_at_index(cache, 0), &[merge]);
+		assert!(cache_types.iter().any(|ty| ty == "Color"), "Cache itself should accept a color, found {cache_types:?}");
 
 		let content_types = type_names(&InputConnector::node_at_index(merge, import_index), &[]);
 		assert!(content_types.iter().any(|ty| ty == "Vector"), "the input should accept a vector, found {content_types:?}");
 		assert!(
 			!content_types.iter().any(|ty| ty == "Color"),
-			"the input should not accept a color just because its Memoize does, found {content_types:?}"
+			"the input should not accept a color just because its Cache does, found {content_types:?}"
 		);
 	}
 

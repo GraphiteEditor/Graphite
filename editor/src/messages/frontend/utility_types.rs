@@ -28,6 +28,30 @@ pub enum SessionStatus {
 	Disconnected,
 }
 
+/// How far a document joining a session got, shown over its canvas until the host's state is rendered.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum JoinStage {
+	Connecting,
+	/// Another window of the same browser holds the document and is sending it.
+	ConnectingToWindow,
+	/// The host's state is arriving. Larger integers than `u32` reach the frontend as BigInts.
+	Receiving {
+		received: u32,
+		total: u32,
+	},
+	Building,
+	/// The session runs an older build and was offered to reload.
+	AwaitingUpdate,
+}
+
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(large_number_types_as_bigints))]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct JoiningDocument {
+	pub document_id: DocumentId,
+	pub stage: JoinStage,
+}
+
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(large_number_types_as_bigints))]
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PersistedState {
@@ -35,6 +59,15 @@ pub struct PersistedState {
 	pub current_document: Option<DocumentId>,
 	#[serde(default)]
 	pub workspace_layout: Option<WorkspacePanelLayout>,
+	/// The document being opened, written before any of it is read. Still being here at the next launch means opening it crashed the editor.
+	#[serde(default)]
+	pub opening_document: Option<DocumentId>,
+	/// Documents that crashed the editor when opened, which stay closed until the user tries one again.
+	#[serde(default)]
+	pub crashed_documents: Vec<DocumentId>,
+	/// What the previous session's crash printed, filled in as the state is read.
+	#[serde(default, skip_serializing)]
+	pub crash_log: Option<String>,
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
@@ -61,10 +94,6 @@ pub enum MouseCursorIcon {
 pub enum RenderStatus {
 	#[default]
 	Rendering,
-	/// Rendering a frame computed from provisional data, while async work is in progress.
-	Partial,
-	/// Rendering a frame computed from substitute data, because part of the graph failed.
-	Fallback,
 	Error,
 	Panic,
 }
@@ -81,6 +110,7 @@ pub enum FileType {
 	Tga,
 	Ico,
 	Svg,
+	Pdf,
 }
 
 impl FileType {
@@ -94,7 +124,13 @@ impl FileType {
 			FileType::Tga => "tga",
 			FileType::Ico => "ico",
 			FileType::Svg => "svg",
+			FileType::Pdf => "pdf",
 		}
+	}
+
+	/// Whether the file holds vector content rather than an image of the export's area.
+	pub fn is_vector(self) -> bool {
+		matches!(self, FileType::Svg | FileType::Pdf)
 	}
 
 	pub fn file_filter(self) -> FileFilter {
@@ -107,6 +143,7 @@ impl FileType {
 			FileType::Tga => "TGA Image",
 			FileType::Ico => "ICO Image",
 			FileType::Svg => "SVG Image",
+			FileType::Pdf => "PDF Document",
 		};
 		FileFilter {
 			name: name.into(),
@@ -132,7 +169,7 @@ impl FileType {
 			FileType::Bmp => ImageFormat::Bmp,
 			FileType::Tga => ImageFormat::Tga,
 			FileType::Ico => ImageFormat::Ico,
-			FileType::Svg => return Err("SVG cannot be exported from an image buffer".to_string()),
+			FileType::Svg | FileType::Pdf => return Err(format!("{} cannot be exported from an image buffer", self.extension().to_uppercase())),
 		};
 		if self == FileType::Ico && (width > 256 || height > 256) {
 			return Err("An ICO image can be at most 256 pixels wide and tall. Lower the scale factor or choose a smaller export area.".to_string());
@@ -152,6 +189,9 @@ impl FileType {
 
 			let image: RgbImage = image.convert();
 			image.write_to(&mut cursor, format)
+		} else if self == FileType::Tga {
+			// Left uncompressed because the image crate's compressed runs continue from one row into the next, which many readers reject
+			image.write_with_encoder(image::codecs::tga::TgaEncoder::new(&mut cursor).disable_rle())
 		} else {
 			image.write_to(&mut cursor, format)
 		};
@@ -167,6 +207,8 @@ pub enum ExportBounds {
 	#[default]
 	AllArtwork,
 	Selection,
+	/// Each artboard as its own page, for a file type that holds pages.
+	AllArtboards,
 	Artboard(LayerNodeIdentifier),
 }
 
@@ -176,15 +218,6 @@ pub struct EyedropperPreviewImage {
 	pub data: serde_bytes::ByteBuf,
 	pub width: u32,
 	pub height: u32,
-}
-
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(large_number_types_as_bigints))]
-#[derive(Clone, Debug, Default, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct RasterizedImage {
-	pub id: u64,
-	pub width: u32,
-	pub height: u32,
-	pub pixels: serde_bytes::ByteBuf,
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
@@ -229,8 +262,18 @@ mod tests {
 	}
 
 	#[test]
+	fn tga_is_written_uncompressed() {
+		// One color throughout, which a compressing encoder would write as a single run across the row break
+		let encoded = FileType::Tga.encode(2, 2, [255, 0, 0, 255].repeat(4)).unwrap();
+
+		// The header's third byte is the image type: 2 for uncompressed true-color, 10 for its compressed form
+		assert_eq!(encoded[2], 2);
+	}
+
+	#[test]
 	fn file_types_that_cannot_hold_the_image_say_so() {
 		assert!(FileType::Svg.encode(1, 1, vec![0; 4]).is_err());
+		assert!(FileType::Pdf.encode(1, 1, vec![0; 4]).is_err());
 		assert!(FileType::Png.encode(2, 2, vec![0; 4]).is_err());
 
 		let too_large = FileType::Ico.encode(257, 1, vec![0; 257 * 4]).unwrap_err();

@@ -1,6 +1,7 @@
 use super::tool_prelude::*;
 use crate::application::generate_uuid;
 use crate::consts::{BRUSH_FLOW_DEFAULT, BRUSH_HARDNESS_DEFAULT, BRUSH_SIZE_DEFAULT};
+use crate::messages::input_mapper::utility_types::pointer::PointerState;
 use crate::messages::portfolio::document::graph_operation::transform_utils::get_current_transform;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, resolve_proto_node_type};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
@@ -70,8 +71,12 @@ pub enum BrushToolMessage {
 	// Tool-specific messages
 	DragStart,
 	DragStop,
+	/// Sent by a press that added a brush layer, to begin its stroke in there.
+	DrawInAddedLayer,
 	PointerMove,
-	UpdateOptions { options: BrushToolMessageOptionsUpdate },
+	UpdateOptions {
+		options: BrushToolMessageOptionsUpdate,
+	},
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
@@ -90,6 +95,7 @@ pub enum BrushToolMessageOptionsUpdate {
 enum BrushToolFsmState {
 	#[default]
 	Ready,
+	AddingLayer,
 	Drawing,
 }
 
@@ -267,7 +273,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Brus
 				DragStop,
 				UpdateOptions,
 			),
-			BrushToolFsmState::Drawing => actions!(BrushToolMessageDiscriminant;
+			BrushToolFsmState::AddingLayer | BrushToolFsmState::Drawing => actions!(BrushToolMessageDiscriminant;
 				DragStop,
 				PointerMove,
 				Abort,
@@ -322,6 +328,9 @@ struct BrushToolData {
 	layer: Option<LayerNodeIdentifier>,
 	transform: DAffine2,
 	last_sample: (DVec2, Option<f64>),
+	/// Where the pointer has gone since the press that added a brush layer, for its stroke to begin with.
+	path_while_adding_layer: Vec<PointerState>,
+	released_while_adding_layer: bool,
 }
 
 enum BrushTarget {
@@ -421,6 +430,27 @@ impl BrushToolData {
 			&& matches!(value(brush_strokes::FlowInput::INDEX), Some(TaggedValue::Number(flow)) if *flow == options.flow)
 	}
 
+	/// Adds the pointer's state to the stroke, unless it's lifted or has barely changed since the last one added. Returns whether it was added.
+	fn trace(&mut self, pointer: &PointerState, viewport_to_layer: DAffine2) -> bool {
+		if pointer.pressure == Some(0.) {
+			return false;
+		}
+
+		let (last_position, last_pressure) = self.last_sample;
+		let moved = pointer.position.distance(last_position) >= SAMPLE_MERGE_DISTANCE;
+		let pressure_changed = match (pointer.pressure, last_pressure) {
+			(Some(pressure), Some(last_pressure)) => (pressure - last_pressure).abs() >= SAMPLE_MERGE_PRESSURE,
+			(pressure, last_pressure) => pressure.is_some() != last_pressure.is_some(),
+		};
+		if !moved && !pressure_changed {
+			return false;
+		}
+
+		self.push_sample(viewport_to_layer.transform_point2(pointer.position), pointer.pressure, pointer.time.unwrap_or(0.));
+		self.last_sample = (pointer.position, pointer.pressure);
+		true
+	}
+
 	fn push_sample(&mut self, position: DVec2, pressure: Option<f64>, elapsed_milliseconds: f64) {
 		self.stroke.position.push(position);
 		if let Channel::Samples(times) = &mut self.stroke.time {
@@ -459,28 +489,58 @@ impl Fsm for BrushToolFsmState {
 
 		let ToolMessage::Brush(event) = event else { return self };
 		match (self, event) {
-			(BrushToolFsmState::Ready, BrushToolMessage::DragStart) => {
-				responses.add(DocumentMessage::StartTransaction);
+			(BrushToolFsmState::AddingLayer, BrushToolMessage::PointerMove) => {
+				if !tool_data.released_while_adding_layer {
+					tool_data.path_while_adding_layer.extend(input.take_pointer_path());
+				}
 
-				// A new brush layer needs a graph run before the stroke can start.
+				BrushToolFsmState::AddingLayer
+			}
+			(BrushToolFsmState::AddingLayer, BrushToolMessage::DragStop) => {
+				tool_data.released_while_adding_layer = true;
+
+				BrushToolFsmState::AddingLayer
+			}
+			(BrushToolFsmState::AddingLayer, BrushToolMessage::Abort) => {
+				tool_data.path_while_adding_layer.clear();
+				responses.add(DocumentMessage::AbortTransaction);
+
+				BrushToolFsmState::Ready
+			}
+			(BrushToolFsmState::Ready, BrushToolMessage::DragStart) | (BrushToolFsmState::AddingLayer, BrushToolMessage::DrawInAddedLayer) => {
+				let in_added_layer = self == BrushToolFsmState::AddingLayer;
+				let path = if in_added_layer { std::mem::take(&mut tool_data.path_while_adding_layer) } else { Vec::new() };
+				let press = path.first().copied().unwrap_or(input.mouse);
+
+				if !in_added_layer {
+					responses.add(DocumentMessage::StartTransaction);
+				}
+
 				let Some((brush_layer, target)) = tool_data.resolve_target(document, tool_options) else {
+					if in_added_layer {
+						log::error!("The brush layer that was just added can't be found to draw in");
+						responses.add(DocumentMessage::AbortTransaction);
+						return BrushToolFsmState::Ready;
+					}
+
+					let parent = document.new_layer_parent(true);
 					new_brush_layer(document, responses);
-					responses.add(NodeGraphMessage::RunDocumentGraph);
-					responses.add(DeferMessage::AfterGraphRun {
-						messages: vec![BrushToolMessage::DragStart.into()],
-					});
-					return BrushToolFsmState::Ready;
+					tool_data.path_while_adding_layer = vec![press];
+					tool_data.released_while_adding_layer = false;
+
+					// The stroke begins ahead of any input that follows, unless only a graph run can tell where the layer's parent is
+					let draw = BrushToolMessage::DrawInAddedLayer;
+					if parent == LayerNodeIdentifier::ROOT_PARENT || document.metadata().is_evaluated(parent) {
+						responses.add(draw);
+					} else {
+						responses.add(DeferMessage::AfterGraphRun { messages: vec![draw.into()] });
+					}
+					return BrushToolFsmState::AddingLayer;
 				};
 
-				let pos = document
-					.network_interface
-					.document_metadata()
-					.downstream_transform_to_viewport(brush_layer)
-					.inverse()
-					.transform_point2(input.mouse.position);
-				let layer_position = tool_data.transform.inverse().transform_point2(pos);
+				let viewport_to_layer = (document.metadata().downstream_transform_to_viewport(brush_layer) * tool_data.transform).inverse();
 
-				let pressure = input.mouse.pressure;
+				let pressure = press.pressure;
 				tool_data.stroke = Stroke {
 					time: Channel::Samples(Vec::new()),
 					seed: generate_uuid(),
@@ -489,8 +549,11 @@ impl Fsm for BrushToolFsmState {
 				if pressure.is_some() {
 					tool_data.stroke.pressure = Channel::Samples(Vec::new());
 				}
-				tool_data.push_sample(layer_position, pressure, input.mouse.time.unwrap_or(0.));
-				tool_data.last_sample = (input.mouse.position, pressure);
+				tool_data.push_sample(viewport_to_layer.transform_point2(press.position), pressure, press.time.unwrap_or(0.));
+				tool_data.last_sample = (press.position, pressure);
+				for pointer in path.iter().skip(1) {
+					tool_data.trace(pointer, viewport_to_layer);
+				}
 
 				match target {
 					BrushTarget::Existing { strokes_node_id, strokes } => {
@@ -530,39 +593,26 @@ impl Fsm for BrushToolFsmState {
 				}
 				tool_data.update_stroke(responses);
 
+				// The pointer can be let go of during a wait for the graph
+				if in_added_layer && tool_data.released_while_adding_layer {
+					responses.add(BrushToolMessage::DragStop);
+				}
+
 				BrushToolFsmState::Drawing
 			}
 
 			(BrushToolFsmState::Drawing, BrushToolMessage::PointerMove) => {
-				let pressure = input.mouse.pressure;
+				let Some(layer) = tool_data.layer else { return BrushToolFsmState::Drawing };
+				let layer_to_viewport = document.metadata().downstream_transform_to_viewport(layer) * tool_data.transform;
+				let viewport_to_layer = layer_to_viewport.inverse();
 
-				if pressure == Some(0.) {
-					return BrushToolFsmState::Drawing;
+				let mut added = false;
+				for pointer in input.take_pointer_path() {
+					added |= tool_data.trace(&pointer, viewport_to_layer);
 				}
-
-				let (last_position, last_pressure) = tool_data.last_sample;
-				let moved = input.mouse.position.distance(last_position) >= SAMPLE_MERGE_DISTANCE;
-				let pressure_changed = match (pressure, last_pressure) {
-					(Some(pressure), Some(last_pressure)) => (pressure - last_pressure).abs() >= SAMPLE_MERGE_PRESSURE,
-					(pressure, last_pressure) => pressure.is_some() != last_pressure.is_some(),
-				};
-				if !moved && !pressure_changed {
-					return BrushToolFsmState::Drawing;
+				if added {
+					tool_data.update_stroke(responses);
 				}
-
-				if let Some(layer) = tool_data.layer {
-					let layer_position = document
-						.network_interface
-						.document_metadata()
-						.downstream_transform_to_viewport(layer)
-						.inverse()
-						.transform_point2(input.mouse.position);
-					let layer_position = tool_data.transform.inverse().transform_point2(layer_position);
-
-					tool_data.push_sample(layer_position, pressure, input.mouse.time.unwrap_or(0.));
-					tool_data.last_sample = (input.mouse.position, pressure);
-				}
-				tool_data.update_stroke(responses);
 
 				BrushToolFsmState::Drawing
 			}
@@ -603,7 +653,9 @@ impl Fsm for BrushToolFsmState {
 				HintGroup(vec![HintInfo::mouse(MouseMotion::LmbDrag, "Draw")]),
 				HintGroup(vec![HintInfo::multi_keys([[Key::BracketLeft], [Key::BracketRight]], "Shrink/Grow Brush")]),
 			]),
-			BrushToolFsmState::Drawing => HintData(vec![HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()])]),
+			BrushToolFsmState::AddingLayer | BrushToolFsmState::Drawing => {
+				HintData(vec![HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()])])
+			}
 		};
 
 		hint_data.send_layout(responses);
@@ -663,4 +715,153 @@ fn new_brush_layer(document: &DocumentMessageHandler, responses: &mut VecDeque<M
 	responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![id] });
 
 	LayerNodeIdentifier::new_unchecked(id)
+}
+
+#[cfg(test)]
+mod test_brush {
+	use crate::messages::input_mapper::utility_types::pointer::{EditorPointerState, MouseKeys};
+	use crate::test_utils::test_prelude::*;
+	use glam::DVec2;
+	use graph_craft::document::value::TaggedValue;
+
+	/// Where each stroke in the document was drawn through, in its layer's space.
+	fn stroke_positions(editor: &EditorTestUtils) -> Vec<Vec<DVec2>> {
+		let network = editor.active_document().network_interface.document_network();
+		let inputs = network.nodes.values().flat_map(|node| &node.inputs);
+		let strokes = inputs.filter_map(|input| match input.as_value() {
+			Some(TaggedValue::Strokes(strokes)) => Some(strokes),
+			_ => None,
+		});
+		strokes.flatten().map(|stroke| stroke.position.clone()).collect()
+	}
+
+	fn pointer(x: f64, y: f64, mouse_keys: MouseKeys) -> EditorPointerState {
+		EditorPointerState {
+			editor_position: DVec2::new(x, y),
+			mouse_keys,
+			..Default::default()
+		}
+	}
+
+	/// Draws an artboard, then presses with the Brush tool at (100, 100) and drags to (150, 170), all before the graph has run.
+	async fn drag_brush_in_unevaluated_artboard() -> EditorTestUtils {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		let modifier_keys = ModifierKeys::empty();
+		let press = |x: f64, y: f64| InputPreprocessorMessage::PointerDown {
+			editor_mouse_state: pointer(x, y, MouseKeys::LEFT),
+			modifier_keys,
+		};
+		editor.dispatch(ToolMessage::ActivateTool { tool_type: ToolType::Artboard });
+		editor.dispatch(press(60., 40.));
+		editor.dispatch(InputPreprocessorMessage::PointerMove {
+			editor_mouse_state: pointer(500., 400., MouseKeys::LEFT),
+			modifier_keys,
+			earlier: Vec::new(),
+		});
+		editor.dispatch(InputPreprocessorMessage::PointerUp {
+			editor_mouse_state: pointer(500., 400., MouseKeys::empty()),
+			modifier_keys,
+		});
+
+		editor.dispatch(ToolMessage::ActivateTool { tool_type: ToolType::Brush });
+		editor.dispatch(press(100., 100.));
+		editor.dispatch(InputPreprocessorMessage::PointerMove {
+			editor_mouse_state: pointer(150., 170., MouseKeys::LEFT),
+			modifier_keys,
+			earlier: vec![pointer(120., 160., MouseKeys::LEFT)],
+		});
+
+		editor
+	}
+
+	/// Checks that one stroke was drawn, through these viewport positions.
+	fn assert_stroke_in_artboard(editor: &EditorTestUtils, viewport_positions: &[(f64, f64)]) {
+		let document = editor.active_document();
+		let artboard = document.metadata().all_layers().find(|layer| document.network_interface.is_artboard(&layer.to_node(), &[])).unwrap();
+		let to_artboard = document.metadata().transform_to_viewport(artboard).inverse();
+		let expected: Vec<_> = viewport_positions.iter().map(|&point| to_artboard.transform_point2(point.into())).collect();
+
+		let positions = stroke_positions(editor);
+		assert_eq!(positions.len(), 1, "one stroke should have been drawn: {positions:?}");
+		let matches = positions[0].len() == expected.len() && positions[0].iter().zip(&expected).all(|(a, b)| a.abs_diff_eq(*b, 1e-6));
+		assert!(matches, "drawn through {:?} rather than {expected:?}", positions[0]);
+	}
+
+	#[tokio::test]
+	async fn a_stroke_begun_in_an_artboard_yet_to_be_evaluated_lands_where_it_is_drawn() {
+		let mut editor = drag_brush_in_unevaluated_artboard().await;
+		editor.eval_graph_until_finished().await.expect("The graph should evaluate");
+		editor.move_mouse(180., 120., ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(180., 120., ModifierKeys::empty()).await;
+
+		assert_stroke_in_artboard(&editor, &[(100., 100.), (120., 160.), (150., 170.), (180., 120.)]);
+	}
+
+	#[tokio::test]
+	async fn a_stroke_finished_in_an_artboard_yet_to_be_evaluated_ends_where_it_was_let_go() {
+		let mut editor = drag_brush_in_unevaluated_artboard().await;
+		editor.dispatch(InputPreprocessorMessage::PointerUp {
+			editor_mouse_state: pointer(150., 170., MouseKeys::empty()),
+			modifier_keys: ModifierKeys::empty(),
+		});
+		editor.dispatch(InputPreprocessorMessage::PointerMove {
+			editor_mouse_state: pointer(300., 300., MouseKeys::empty()),
+			modifier_keys: ModifierKeys::empty(),
+			earlier: Vec::new(),
+		});
+		editor.eval_graph_until_finished().await.expect("The graph should evaluate");
+
+		assert_stroke_in_artboard(&editor, &[(100., 100.), (120., 160.), (150., 170.)]);
+	}
+
+	#[tokio::test]
+	async fn right_clicking_cancels_a_stroke_that_is_waiting_for_its_artboard() {
+		let mut editor = drag_brush_in_unevaluated_artboard().await;
+		editor.dispatch(InputPreprocessorMessage::PointerDown {
+			editor_mouse_state: pointer(150., 170., MouseKeys::LEFT | MouseKeys::RIGHT),
+			modifier_keys: ModifierKeys::empty(),
+		});
+		editor.eval_graph_until_finished().await.expect("The graph should evaluate");
+
+		assert!(stroke_positions(&editor).is_empty(), "nothing should have been drawn");
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 1, "only the artboard should be left");
+	}
+
+	#[tokio::test]
+	async fn a_stroke_in_a_new_layer_goes_everywhere_the_pointer_went_before_the_graph_keeps_up() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.drag_tool(ToolType::Artboard, 60., 40., 500., 400., ModifierKeys::empty()).await;
+		let metadata = editor.active_document().metadata();
+		let to_artboard = metadata.transform_to_viewport(metadata.all_layers().next().unwrap()).inverse();
+		editor.select_tool(ToolType::Brush).await;
+
+		let modifier_keys = ModifierKeys::empty();
+		editor.dispatch(InputPreprocessorMessage::PointerDown {
+			editor_mouse_state: pointer(100., 100., MouseKeys::LEFT),
+			modifier_keys,
+		});
+		editor.dispatch(InputPreprocessorMessage::PointerMove {
+			editor_mouse_state: pointer(180., 120., MouseKeys::LEFT),
+			modifier_keys,
+			earlier: vec![pointer(120., 160., MouseKeys::LEFT), pointer(150., 170., MouseKeys::LEFT)],
+		});
+		editor.dispatch(InputPreprocessorMessage::PointerUp {
+			editor_mouse_state: pointer(180., 120., MouseKeys::empty()),
+			modifier_keys,
+		});
+		editor.eval_graph_until_finished().await.expect("The graph should evaluate");
+
+		let positions = stroke_positions(&editor);
+		assert_eq!(positions.len(), 1, "one stroke should have been drawn: {positions:?}");
+		let expected = [(100., 100.), (120., 160.), (150., 170.), (180., 120.)].map(|point| to_artboard.transform_point2(point.into()));
+		let matches = positions[0].len() == expected.len() && positions[0].iter().zip(&expected).all(|(a, b)| a.abs_diff_eq(*b, 1e-6));
+		assert!(matches, "drawn through {:?} rather than {expected:?}", positions[0]);
+
+		// Both the layer and its stroke came from the one press, leaving only the artboard without it
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 1);
+	}
 }

@@ -294,9 +294,6 @@ struct SplineToolData {
 	/// Where the pointer was pressed to start the spline, and where that press landed, both in viewport space.
 	press: Option<(DVec2, DVec2)>,
 	auto_panning: AutoPanning,
-	/// Viewport-space start position for newly created layers, used to compute local-space
-	/// positions before the deferred TransformSet has been reflected in metadata.
-	new_layer_viewport_start: Option<DVec2>,
 	/// The anchor a press would begin the spline from, or that its next point joins, with its layer and its position in that layer's space, and the view it was found in.
 	hovered_join: Option<((LayerNodeIdentifier, PointId, DVec2), DAffine2)>,
 }
@@ -305,7 +302,6 @@ impl SplineToolData {
 	fn cleanup(&mut self) {
 		self.hovered_join = None;
 		self.current_layer = None;
-		self.new_layer_viewport_start = None;
 		self.merge_layers = HashSet::new();
 		self.merge_endpoints = Vec::new();
 		self.press = None;
@@ -473,13 +469,10 @@ impl Fsm for SplineToolFsmState {
 				tool_options.drawing.apply_stroke_to_new_layer(layer, global_tool_data, responses);
 				tool_options.drawing.apply_stroke_order_to_new_layer(layer, responses);
 				tool_data.current_layer = Some(layer);
-				tool_data.new_layer_viewport_start = Some(viewport_vec);
 				tool_data.begin_snapping_gesture(snap_session, view, responses);
 
 				// Position the layer at the initial mouse position via Transform
-				responses.add(DeferMessage::AfterGraphRun {
-					messages: vec![translation_transform_set(document, layer, viewport_vec), NodeGraphMessage::RunDocumentGraph.into()],
-				});
+				responses.add(translation_transform_set(document, layer, viewport_vec));
 
 				SplineToolFsmState::Drawing
 			}
@@ -495,17 +488,7 @@ impl Fsm for SplineToolFsmState {
 
 				// Convert the snapped position to layer-local space
 				let viewport_pos = tool_data.snapped_point(snap_session, view);
-				let document_to_viewport = document.metadata().document_to_viewport;
-
-				// For newly created layers, the deferred TransformSet may not yet be reflected
-				// in the metadata, so compute local position from the known viewport start.
-				tool_data.next_point = if let Some(start) = tool_data.new_layer_viewport_start {
-					document_to_viewport.inverse().transform_vector2(viewport_pos - start)
-				} else {
-					let transform = document.metadata().transform_to_viewport(layer);
-					transform.inverse().transform_point2(viewport_pos)
-				};
-				tool_data.new_layer_viewport_start = None;
+				tool_data.next_point = document.metadata().transform_to_viewport(layer).inverse().transform_point2(viewport_pos);
 
 				if tool_data.points.last().is_none_or(|last_pos| last_pos.1.distance(tool_data.next_point) > DRAG_THRESHOLD) {
 					let preview_point = tool_data.preview_point;
@@ -549,16 +532,7 @@ impl Fsm for SplineToolFsmState {
 
 					// Convert the snapped position to layer-local space
 					let viewport_pos = joined.unwrap_or_else(|| tool_data.snapped_point(snap_session, view));
-					let document_to_viewport = document.metadata().document_to_viewport;
-
-					// For newly created layers, the deferred TransformSet may not yet be reflected
-					// in the metadata, so compute local position from the known viewport start.
-					tool_data.next_point = if let Some(start) = tool_data.new_layer_viewport_start {
-						document_to_viewport.inverse().transform_vector2(viewport_pos - start)
-					} else {
-						let transform = document.metadata().transform_to_viewport(layer);
-						transform.inverse().transform_point2(viewport_pos)
-					};
+					tool_data.next_point = document.metadata().transform_to_viewport(layer).inverse().transform_point2(viewport_pos);
 				}
 
 				extend_spline(tool_data, true, responses);

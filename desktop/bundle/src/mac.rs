@@ -10,8 +10,10 @@ const APP_ID: &str = "art.graphite.Graphite";
 const ICONS_FILE_NAME: &str = "graphite.icns";
 
 const EXEC_PATH: &str = "Contents/MacOS";
+#[cfg(feature = "cef")]
 const FRAMEWORKS_PATH: &str = "Contents/Frameworks";
 const RESOURCES_PATH: &str = "Contents/Resources";
+#[cfg(feature = "cef")]
 const CEF_FRAMEWORK: &str = "Chromium Embedded Framework.framework";
 const GRAPHITE_DOCUMENT_TYPE: &str = "art.graphite.document";
 const GRAPHITE_FILE_EXTENSION: &str = "graphite";
@@ -19,10 +21,13 @@ const GRAPHITE_MIME_TYPE: &str = "application/graphite+json";
 
 pub fn main() -> Result<(), Box<dyn Error>> {
 	let app_bin = build_bin("graphite-desktop-platform-mac", None, Some("main"))?;
+	#[cfg(feature = "cef")]
 	let helper_bin = build_bin("graphite-desktop-platform-mac", Some("helper"), Some("helper"))?;
 
 	let profile_path = profile_path();
-	let app_dir = bundle(&profile_path, &app_bin, &helper_bin);
+	let app_dir = bundle(&profile_path, &app_bin);
+	#[cfg(feature = "cef")]
+	bundle_cef(&app_dir, &helper_bin);
 
 	// TODO: Consider adding more useful cli
 	let args: Vec<String> = std::env::args().collect();
@@ -35,13 +40,24 @@ pub fn main() -> Result<(), Box<dyn Error>> {
 	Ok(())
 }
 
-fn bundle(out_dir: &Path, app_bin: &Path, helper_bin: &Path) -> PathBuf {
+fn bundle(out_dir: &Path, app_bin: &Path) -> PathBuf {
 	let app_dir = out_dir.join(APP_NAME).with_extension("app");
 
 	clean_dir(&app_dir);
 
 	create_app(&app_dir, APP_ID, APP_NAME, app_bin, false);
 
+	let resource_dir = app_dir.join(RESOURCES_PATH);
+	fs::create_dir_all(&resource_dir).expect("failed to create app resource dir");
+
+	let icon_file = workspace_path().join("branding/app-icons").join(ICONS_FILE_NAME);
+	fs::copy(icon_file, resource_dir.join(ICONS_FILE_NAME)).expect("failed to copy icon file");
+
+	app_dir
+}
+
+#[cfg(feature = "cef")]
+fn bundle_cef(app_dir: &Path, helper_bin: &Path) {
 	for helper_type in [None, Some("GPU"), Some("Renderer")] {
 		let helper_id_suffix = helper_type.map(|t| format!(".{t}")).unwrap_or_default();
 		let helper_id = format!("{APP_ID}.helper{helper_id_suffix}");
@@ -52,14 +68,6 @@ fn bundle(out_dir: &Path, app_bin: &Path, helper_bin: &Path) -> PathBuf {
 	}
 
 	copy_dir(&cef_path().join(CEF_FRAMEWORK), &app_dir.join(FRAMEWORKS_PATH).join(CEF_FRAMEWORK));
-
-	let resource_dir = app_dir.join(RESOURCES_PATH);
-	fs::create_dir_all(&resource_dir).expect("failed to create app resource dir");
-
-	let icon_file = workspace_path().join("branding/app-icons").join(ICONS_FILE_NAME);
-	fs::copy(icon_file, resource_dir.join(ICONS_FILE_NAME)).expect("failed to copy icon file");
-
-	app_dir
 }
 
 fn create_app(app_dir: &Path, id: &str, name: &str, bin: &Path, is_helper: bool) {

@@ -1,6 +1,10 @@
 use super::*;
+use crate::messages::portfolio::document::graph_operation::transform_utils::get_current_transform;
+use crate::messages::portfolio::document::graph_operation::utility_types::ModifyInputsContext;
 use crate::messages::portfolio::document::overlays::utility_types::LayerVectorSource;
+use crate::messages::portfolio::document::utility_types::document_metadata::{PlacedLayer, PlacementCorrection};
 use graphene_std::list::Item;
+use graphene_std::renderer::RenderMetadata;
 use graphene_std::vector::VectorGeometry;
 
 impl NodeNetworkInterface {
@@ -15,7 +19,18 @@ impl NodeNetworkInterface {
 			return Some(modified);
 		}
 
-		self.document_metadata.layer_vector_data.get(&layer).map(|item| VectorGeometry::from_item(item))
+		if let Some(item) = self.document_metadata.layer_vector_data.get(&layer) {
+			return Some(VectorGeometry::from_item(item));
+		}
+
+		// A new path that the graph has yet to evaluate where it was placed is only what its Path node adds, as long as nothing feeds into that
+		let is_new = self.document_metadata.placed_layers.contains_key(&layer) && !self.document_metadata.is_evaluated(layer);
+		let (path_node, modification) = self.layer_path_node(layer).filter(|_| is_new)?;
+		let is_fed = self.document_network().nodes.get(&path_node)?.inputs.first().is_some_and(|input| input.as_node().is_some());
+		let modification = modification.filter(|_| !is_fed)?;
+		let mut added = VectorGeometry::default();
+		modification.apply(&mut added.vector, &mut added.paths);
+		Some(added)
 	}
 
 	/// The visible Path node in a layer's chain, which the Pen and Path tools edit, and the changes to its incoming geometry it stores.
@@ -41,7 +56,7 @@ impl NodeNetworkInterface {
 			layer,
 			path_node: graph_layer.upstream_visible_node_id_from_name_in_layer(&DefinitionIdentifier::ProtoNode(graphene_std::vector::path::IDENTIFIER)),
 			local_transform_feeds,
-			layer_to_viewport: self.document_metadata.transform_to_viewport_including_local(layer, local_transform_feeds),
+			layer_to_viewport: self.document_metadata.transform_to_viewport_given_feeds(layer, local_transform_feeds, self),
 		}
 	}
 
@@ -67,6 +82,11 @@ impl NodeNetworkInterface {
 	pub fn load_structure(&mut self) {
 		self.document_metadata.mark_changed();
 		self.document_metadata.structure = HashMap::from_iter([(LayerNodeIdentifier::ROOT_PARENT, NodeRelations::default())]);
+
+		// A placed layer can be out of the structure for a moment as another is put on top of it, so only its deletion ends that
+		let mut placed_layers = std::mem::take(&mut self.document_metadata.placed_layers);
+		placed_layers.retain(|layer, _| self.document_network().nodes.contains_key(&layer.to_node()));
+		self.document_metadata.placed_layers = placed_layers;
 
 		// Only load structure if there is a root node
 		let Some(root_node) = self.root_node(&[]) else { return };
@@ -103,6 +123,7 @@ impl NodeNetworkInterface {
 		self.document_metadata.text_frames.retain(|layer, _| self.document_metadata.structure.contains_key(layer));
 		self.document_metadata.group_layers.retain(|layer| self.document_metadata.structure.contains_key(layer));
 		self.document_metadata.reset_composed_targets();
+		self.refresh_placed_layers();
 	}
 
 	/// Update the cached transforms of the layers, which a render made with the given view reported
@@ -111,6 +132,55 @@ impl NodeNetworkInterface {
 		self.document_metadata.upstream_footprints = upstream_footprints;
 		self.document_metadata.local_transforms = local_transforms;
 		self.document_metadata.rendered_document_to_viewport = document_to_viewport;
+	}
+
+	/// Notes that a layer was put where its Transform node now has it, which its transforms are read from until [`Self::forget_placed_layer`].
+	pub fn place_layer(&mut self, layer: LayerNodeIdentifier, parent_to_document: DAffine2, correction: PlacementCorrection) {
+		let to_document = parent_to_document;
+		self.document_metadata.placed_layers.insert(
+			layer,
+			PlacedLayer {
+				parent_to_document,
+				to_document,
+				correction,
+			},
+		);
+		self.refresh_placed_layers();
+	}
+
+	/// Reads where the placed layers are from their Transform nodes again, after an edit that may have changed those.
+	pub fn refresh_placed_layers(&mut self) {
+		if self.document_metadata.placed_layers.is_empty() {
+			return;
+		}
+
+		let identifier = DefinitionIdentifier::ProtoNode(graphene_std::transform_nodes::transform::IDENTIFIER);
+		let mut placed_layers = std::mem::take(&mut self.document_metadata.placed_layers);
+		for (&layer, placed) in &mut placed_layers {
+			let transform_node = ModifyInputsContext::locate_node_in_layer_chain(&identifier, layer, self).and_then(|node| self.document_node(&node, &[]));
+			let local_transform = transform_node.map_or(DAffine2::IDENTITY, |node| get_current_transform(&node.inputs));
+			placed.to_document = placed.parent_to_document * local_transform;
+		}
+		self.document_metadata.placed_layers = placed_layers;
+		self.document_metadata.mark_changed();
+	}
+
+	/// The placed layers that a render has now reported the transforms of.
+	pub fn evaluated_placed_layers(&self) -> Vec<LayerNodeIdentifier> {
+		let placed_layers = self.document_metadata.placed_layers.keys().copied();
+		placed_layers.filter(|&layer| self.document_metadata.is_evaluated(layer)).collect()
+	}
+
+	/// Goes back to reading the layer's transforms from what renders report, now that one has evaluated it where it was placed.
+	pub fn forget_placed_layer(&mut self, layer: LayerNodeIdentifier) {
+		if self.document_metadata.placed_layers.remove(&layer).is_some() {
+			self.document_metadata.mark_changed();
+		}
+	}
+
+	/// Forgets every placed layer, for a snapshot from history, which was taken before the renders since.
+	pub fn forget_placed_layers(&mut self) {
+		self.document_metadata.placed_layers.clear();
 	}
 
 	/// Update the cached first item's source id of the layers
@@ -165,6 +235,36 @@ impl NodeNetworkInterface {
 		self.document_metadata.mark_changed();
 		self.document_metadata.layer_effects_reach = new_layer_effects_reach;
 		self.document_metadata.layer_effects_frames = new_layer_effects_frames;
+	}
+
+	/// Gives a copied document, which starts without any layer metadata, the bounds of its layers from a render made in document space.
+	pub fn load_bounds_from_document_render(&mut self, render: RenderMetadata) {
+		self.load_structure();
+
+		let click_targets = self.keyed_by_layer(render.click_targets);
+		let group_layers = self.keyed_by_layer(render.group_layers.into_iter().map(|layer| (layer, ())).collect()).into_keys().collect();
+		let outlines = self.keyed_by_layer(render.outlines);
+		let vector_data = self.keyed_by_layer(render.vector_data);
+		let appearance_attributes = self.keyed_by_layer(render.appearance_attributes);
+		let effects_reach = self.keyed_by_layer(render.effects_reach);
+		let effects_frames = self.keyed_by_layer(render.effects_frames);
+
+		self.document_metadata.document_to_viewport = DAffine2::IDENTITY;
+		self.update_transforms(render.upstream_footprints, render.local_transforms, DAffine2::IDENTITY);
+		self.update_click_targets(click_targets, group_layers);
+		self.update_outlines(outlines);
+		self.update_vector_data(vector_data);
+		self.update_appearance_attributes(appearance_attributes);
+		self.update_effects_reach(effects_reach, effects_frames);
+	}
+
+	/// Keeps only the entries for the document's layers.
+	fn keyed_by_layer<T>(&self, entries: HashMap<NodeId, T>) -> HashMap<LayerNodeIdentifier, T> {
+		entries
+			.into_iter()
+			.filter(|(node_id, _)| self.document_network().nodes.contains_key(node_id) && self.is_layer(node_id, &[]))
+			.map(|(node_id, entry)| (LayerNodeIdentifier::new(node_id, self), entry))
+			.collect()
 	}
 }
 

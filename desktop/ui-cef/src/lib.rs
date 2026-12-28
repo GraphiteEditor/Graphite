@@ -153,6 +153,7 @@ impl UiInstance {
 			return;
 		};
 		match command {
+			UiCommand::BeginFrame => host.send(HostControlMessage::BeginFrame),
 			UiCommand::Input(event) => host.send(HostControlMessage::Input(event)),
 			UiCommand::Resized { width, height } => host.send(HostControlMessage::UpdateViewInfo(view::ViewInfoUpdate::Size { width, height })),
 			UiCommand::ScaleChanged(scale) => host.send(HostControlMessage::UpdateViewInfo(view::ViewInfoUpdate::Scale(scale))),
@@ -221,6 +222,7 @@ impl Drop for UiInstanceInner {
 
 #[derive(Debug)]
 pub enum UiCommand {
+	BeginFrame,
 	Input(InputEvent),
 	Resized { width: u32, height: u32 },
 	ScaleChanged(f64),

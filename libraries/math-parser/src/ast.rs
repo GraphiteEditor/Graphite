@@ -106,7 +106,7 @@ pub enum Syntax<'src> {
 		entries: Vec<Syntax<'src>>,
 		by_rows: bool,
 	},
-	/// The range `a..b`, the map sending parameter `0` to `a` and `1` to `b`, which vector corners make a box.
+	/// The range `[a..b]`, the map sending parameter `0` to `a` and `1` to `b`, which vector corners make a box.
 	Range {
 		from: Box<Syntax<'src>>,
 		to: Box<Syntax<'src>>,
@@ -228,7 +228,7 @@ pub enum MatrixNode {
 		function: ValuesToMatrix,
 		arguments: Vec<ValueNode>,
 	},
-	/// The range `a..b`.
+	/// The range `[a..b]`.
 	Range {
 		from: Box<ValueNode>,
 		to: Box<ValueNode>,

@@ -143,7 +143,8 @@ fn node_source(function: &syn::ItemFn, file: &Path, module_path: &[String]) -> O
 		{
 			version = literal.base10_parse().ok()?;
 		} else if list.path.is_ident("category")
-			&& let Ok(category) = syn::parse2::<syn::LitStr>(list.tokens.clone())
+			&& let Ok(arguments) = list.parse_args_with(Punctuated::<syn::Lit, syn::Token![,]>::parse_terminated)
+			&& let Some(syn::Lit::Str(category)) = arguments.first()
 		{
 			// Mirrors the registry's `is_hidden_category` and `is_development_category`
 			let category = category.value();
@@ -183,7 +184,7 @@ mod tests {
 	#[test]
 	fn data_fields_are_left_out_of_the_signature() {
 		let function: syn::ItemFn = syn::parse_quote! {
-			#[node_macro::node(category("Raster"))]
+			#[node_macro::node(category("Raster", 1, 1))]
 			fn lookup(_: impl Ctx, image: Item<Color>, #[data] cache: Cache) -> Item<Color> {
 				image
 			}

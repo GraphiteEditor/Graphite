@@ -98,8 +98,8 @@ impl SvgFilterPrimitives {
 			EffectOperation::FindEdges => self.uncovered_map(image, capture, Surroundings::Matted(1.)),
 			EffectOperation::MinimumMaximum { .. } | EffectOperation::Speckle { .. } | EffectOperation::Dissolve { .. } if forked => self.map_showing(capture, image),
 			EffectOperation::MinimumMaximum { radius, mode } => self.neighborhood_extreme(image, radius, mode == MinimumMaximumMode::Maximum),
-			// No SVG primitive ranks values, and the GPU's median runs on the content's own grid besides
-			EffectOperation::Median { .. } => self.map_showing(capture, image),
+			// No SVG primitive ranks values or weighs a pixel's surroundings by how even they are, and the GPU carries both out on the content's own grid besides
+			EffectOperation::Median { .. } | EffectOperation::Kuwahara { .. } => self.map_showing(capture, image),
 			// Random fields come from the GPU, one map for both the content and the fill since they don't depend on either
 			EffectOperation::Speckle { amount, distribution, .. } => self.speckle(image, noise_extent(amount / 100., distribution), EffectCapture { plane: 0, ..capture }),
 			EffectOperation::Dissolve { .. } => self.dissolve(image, EffectCapture { plane: 0, ..capture }),
@@ -830,6 +830,6 @@ mod tests {
 
 		// The gradient spans its own unit square rather than the 64 units in view
 		let defs = &render.svg_defs;
-		assert!(defs.contains("<mask") && defs.contains(r#"x1="0" y1="0" x2="1" y2="0">"#), "{defs}");
+		assert!(defs.contains("<mask") && defs.contains(r#"x1="0" y1="0" x2="1" y2="0""#), "{defs}");
 	}
 }

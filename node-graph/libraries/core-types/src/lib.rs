@@ -14,6 +14,7 @@ pub mod memo;
 pub mod misc;
 pub mod none;
 pub mod ops;
+pub mod path;
 pub mod poll;
 pub mod registry;
 pub mod runtime;
@@ -39,7 +40,7 @@ pub use list::{
 };
 pub use memo::MemoHash;
 pub use num_traits;
-pub use poll::{Finality, Interrupt, LazyInput, NodeError, Poll, PollInput, Status};
+pub use poll::{Finality, Interrupt, LazyInput, NodeError, Poll, PollInput, Status, WorkStopped};
 pub use runtime::{Generations, RuntimeHandle, SourceId};
 use std::any::TypeId;
 #[cfg(feature = "wasm")]

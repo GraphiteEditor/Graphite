@@ -528,7 +528,7 @@ pub struct MathExpressionToken {
 	pub subscript: Option<u32>,
 	/// The index among the tokens of the delimiter pairing with this one.
 	pub partner: Option<u32>,
-	/// For a comma or semicolon, the index among the tokens of the opener of the group whose parts it separates.
+	/// For a comma, semicolon, or `..`, the index among the tokens of the opener of the group whose parts it separates.
 	pub separates: Option<u32>,
 	/// The index among the tooltips of what hovering the token shows: a builtin's, constant's, or operator's documentation, or the
 	/// drawing of a matrix or range literal.
@@ -726,7 +726,49 @@ pub struct ColorPresetsInput {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ColorPresetsInputUpdate {
 	Preset(FillChoice<SRGBA8>),
-	EyedropperColorCode(String),
+	ToggleEyedropper,
+}
+
+/// Four corner radii in pixels.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Clone, Derivative, serde::Serialize, serde::Deserialize, WidgetBuilder)]
+#[derivative(Debug, PartialEq, Default)]
+pub struct CornerRadiusInput {
+	// Content
+	/// Clockwise from the top left.
+	#[widget_builder(constructor)]
+	pub radii: [f64; 4],
+	pub disabled: bool,
+
+	// Callbacks
+	#[serde(skip)]
+	#[derivative(Debug = "ignore", PartialEq = "ignore")]
+	pub on_update: WidgetCallback<CornerRadiusInput>,
+	#[serde(skip)]
+	#[derivative(Debug = "ignore", PartialEq = "ignore")]
+	pub on_commit: WidgetCallback<()>,
+}
+
+impl CornerRadiusInput {
+	pub fn set_radius(&mut self, corner: usize, radius: f64) {
+		if let Some(corner_radius) = self.radii.get_mut(corner) {
+			*corner_radius = radius;
+		}
+	}
+}
+
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum CornerRadiusInputUpdate {
+	Radius {
+		corner: u32,
+		radius: f64,
+	},
+	/// Typed text, evaluated as a math expression.
+	RadiusText {
+		corner: u32,
+		text: String,
+	},
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]

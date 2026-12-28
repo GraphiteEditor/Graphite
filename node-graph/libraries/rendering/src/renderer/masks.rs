@@ -87,8 +87,8 @@ fn holds_gpu_content(graphic: &Graphic) -> bool {
 		Graphic::Brushwork(_) | Graphic::Generator(_) => true,
 		Graphic::BrushworkList(list) => !list.is_empty(),
 		Graphic::GeneratorList(list) => !list.is_empty(),
-		Graphic::Graphic(item) => paints_hold(item.attribute(ATTR_APPEARANCE)) || holds_gpu_content(item.element()),
-		Graphic::GraphicList(list) => list_paints_hold(list) || list.iter_element_values().any(holds_gpu_content),
+		Graphic::Graphic(item) => holds_gpu_content(item.element()),
+		Graphic::GraphicList(list) => list.iter_element_values().any(holds_gpu_content),
 		Graphic::Vector(item) => paints_hold(item.attribute(ATTR_APPEARANCE)),
 		Graphic::VectorList(list) => list_paints_hold(list),
 		Graphic::Text(item) => paints_hold(item.attribute(ATTR_APPEARANCE)),
@@ -172,12 +172,6 @@ pub(super) fn masked_extent(effects: &Effects, placement: DAffine2) -> Option<[D
 /// Writes into the defs the mask carrying out the mask rows among the effects of content without edges, like a color or gradient filling everything, placed by `placement`, or `None` if there are none.
 /// This is for masks that leave the content without edges, so SVG leaves the other effects undone as it does for such content. Each mask's strength is worked out where its graphic reaches.
 pub(super) fn write_endless_content_mask(render: &mut SvgRender, effects: &Effects, placement: DAffine2, render_params: &RenderParams) -> Option<String> {
-	// The mask graphics' markup lies in the document, where the maps and images of their own effects reach it
-	let live_params = RenderParams {
-		inherited_appearance: None,
-		embeds_images: true,
-		..render_params.clone()
-	};
 	let mut rows = Vec::new();
 	for (operation, length_scale) in effects.operations().zip(effects.length_spans(placement)) {
 		let EffectOperation::Mask {
@@ -197,7 +191,8 @@ pub(super) fn write_endless_content_mask(render: &mut SvgRender, effects: &Effec
 		let mut mask_render = SvgRender::new();
 		mask_render.transform = render.transform;
 		mask_render.ancestors_reach = render.ancestors_reach + feather_reach;
-		mask.render_svg(&mut mask_render, &live_params);
+		// The mask graphic's markup lies in the document, where the maps and images of its own effects reach it
+		mask.render_svg(&mut mask_render, render_params);
 		render.take_gpu_images(&mut mask_render, render_params);
 		let markup = format!("<defs>{}</defs>{}", mask_render.svg_defs, mask_render.svg.to_svg_string());
 

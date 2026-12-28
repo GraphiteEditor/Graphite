@@ -24,6 +24,7 @@ pub(crate) fn profile_path() -> PathBuf {
 	workspace_path().join(format!("target/{}", env!("CARGO_PROFILE")))
 }
 
+#[cfg(feature = "cef")]
 pub(crate) fn cef_path() -> PathBuf {
 	PathBuf::from(env!("CEF_PATH"))
 }
@@ -37,6 +38,9 @@ pub(crate) fn build_bin(package: &str, bin: Option<&str>, features: Option<&str>
 	if let Some(features) = features {
 		args.push("--features");
 		args.push(features);
+	}
+	if cfg!(not(feature = "cef")) {
+		args.extend(["--no-default-features", "--features", "ui_egui"]);
 	}
 	run_command("cargo", &args)?;
 	let profile_path = profile_path();
@@ -62,6 +66,7 @@ pub(crate) fn clean_dir(dir: &Path) {
 	fs::create_dir_all(dir).unwrap();
 }
 
+#[cfg(feature = "cef")]
 pub(crate) fn copy_dir(src: &Path, dst: &Path) {
 	fs::create_dir_all(dst).unwrap();
 	for entry in fs::read_dir(src).unwrap() {

@@ -5,6 +5,7 @@ members = [
 	"desktop/ui-types",
 	"desktop/ui-cef",
 	"desktop/ui-cef/embedded-resources",
+	"desktop/ui-egui",
 	"desktop/bundle",
 	"desktop/platform/linux",
 	"desktop/platform/mac",
@@ -123,6 +124,9 @@ graph-ui-icons = { path = "node-graph/graph-ui/icons" }
 graph-ui-types = { path = "node-graph/graph-ui/types" }
 graphene-compiler = { path = "node-graph/compiler/core" }
 graphene-compiler-interface = { path = "node-graph/compiler/interface" }
+graphene-compiler-adapter = { path = "node-graph/compiler/adapter" }
+graphene-compiler-executor = { path = "node-graph/compiler/executor" }
+graphene-workspace = { path = "node-graph/compiler/workspace" }
 document-format = { path = "document/format" }
 document-graph-storage = { path = "document/graph-storage", default-features = false }
 document-container = { path = "document/container" }
@@ -225,14 +229,17 @@ web-sys = { version = "=0.3.106", features = [
 	"BroadcastChannel",
 	"MessageEvent",
 ] }
-winit = "0.31.0-beta.4"
+winit = "0.31.0-beta.5"
 keyboard-types = "0.8"
 url = "2.5"
 tokio = { version = "1.29", features = ["fs", "macros", "io-std", "rt", "rt-multi-thread"] }
 # Linebender ecosystem (BEGIN)
 kurbo = { version = "0.13", features = ["serde"] }
-vello_gpu = { version = "0.3", default-features = false, features = ["wgpu", "full_image_support"] }
-usvg = "0.49"
+vello_gpu = { version = "0.3", default-features = false, features = ["wgpu", "full_image_support", "text"] }
+glifo = { version = "0.4", default-features = false, features = ["std"] }
+krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
+usvg = "0.51"
+resvg = { version = "0.51", default-features = false }
 simplecss = "0.2"
 parley = { version = "0.12", default-features = false, features = ["std"] }
 skrifa = "0.44"
@@ -291,7 +298,7 @@ tinyvec = { version = "1", features = ["std"] }
 criterion = { version = "0.8", features = ["html_reports"] }
 gungraun = { version = "0.20" }
 ndarray = "0.17"
-ollev = "0.2.0"
+ollev = "0.3.1"
 dirs = "7.0"
 cef = "156"
 cef-dll-sys = "156"
@@ -308,6 +315,7 @@ scraper = "0.29"
 linesweeper = "0.5"
 smallvec = "1.13.2"
 zip = { version = "9", default-features = false }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 
 [workspace.lints]
 
@@ -319,6 +327,7 @@ core-types= { opt-level = 1 }
 interpreted-executor = { opt-level = 1 } # This is a mitigation for https://github.com/rustwasm/wasm-pack/issues/981 which is needed because the node_registry function is too large
 graphite-proc-macros = { opt-level = 1 }
 image = { opt-level = 2 }
+ollev = { opt-level = 3 } # The tracer is heavy number crunching that compiles quickly, about a quarter faster than at opt-level 1
 rustc-hash = { opt-level = 3 }
 serde_derive = { opt-level = 1 }
 syn = { opt-level = 1 }
@@ -342,3 +351,4 @@ fastnoise-lite = { git = "https://github.com/Keavon/FastNoiseLite.git", rev = "2
 vello_gpu = { git = "https://github.com/Keavon/vello.git", rev = "a1ba4a9512b65015d16cb81b0ae0f1dc651b5f1c" }
 vello_common = { git = "https://github.com/Keavon/vello.git", rev = "a1ba4a9512b65015d16cb81b0ae0f1dc651b5f1c" }
 vello_gpu_shaders = { git = "https://github.com/Keavon/vello.git", rev = "a1ba4a9512b65015d16cb81b0ae0f1dc651b5f1c" }
+glifo = { git = "https://github.com/Keavon/vello.git", rev = "a1ba4a9512b65015d16cb81b0ae0f1dc651b5f1c" }
