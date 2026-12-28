@@ -132,7 +132,7 @@ async fn other_areas_show_their_own_menus() {
 	assert!(values.contains(&"Rename".to_string()), "{values:?}");
 
 	editor.handle_message(ContextMenuMessage::OpenArea { area: ContextMenuArea::WorkingColors }).await;
-	assert_eq!(editor.context_menu_values(), vec!["Swap".to_string(), "Reset".to_string()]);
+	assert_eq!(editor.context_menu_values(), ["Swap", "Reset", "Random Primary", "Random Secondary"]);
 
 	editor.handle_message(ContextMenuMessage::Close).await;
 	assert!(editor.context_menu().is_none());
@@ -238,6 +238,26 @@ async fn working_colors_menu_swaps_the_colors() {
 	let colors = &editor.editor.dispatcher.message_handlers.tool_message_handler.tool_state.document_tool_data;
 	assert_eq!(colors.primary_color, Color::BLUE);
 	assert_eq!(colors.secondary_color, Color::RED);
+}
+
+#[tokio::test]
+async fn working_colors_menu_randomizes_only_the_color_picked() {
+	for (entry, randomizes_primary) in [("Random Primary", true), ("Random Secondary", false)] {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		// Random colors are opaque, so they can't come out the same as this one
+		let translucent = Color::RED.with_alpha(0.5);
+		editor.select_primary_color(translucent).await;
+		editor.select_secondary_color(translucent).await;
+
+		editor.handle_message(ContextMenuMessage::OpenArea { area: ContextMenuArea::WorkingColors }).await;
+		editor.pick_context_menu_entry(&[entry]).await;
+
+		let colors = &editor.editor.dispatcher.message_handlers.tool_message_handler.tool_state.document_tool_data;
+		assert_eq!(colors.primary_color != translucent, randomizes_primary, "{entry}");
+		assert_eq!(colors.secondary_color != translucent, !randomizes_primary, "{entry}");
+	}
 }
 
 #[test]

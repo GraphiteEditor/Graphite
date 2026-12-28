@@ -153,7 +153,7 @@ impl DocumentToolData {
 					.on_update(|_| ToolMessage::SwapColors.into())
 					.widget_instance(),
 				IconButton::new("WorkingColors", 16)
-					.tooltip_label("Reset Working Colors")
+					.tooltip_label("Reset to Black and White")
 					.tooltip_description("Sets the primary working color to black and the secondary to white.")
 					.tooltip_shortcut(action_shortcut!(ToolMessageDiscriminant::ResetColors))
 					.on_update(|_| ToolMessage::ResetColors.into())

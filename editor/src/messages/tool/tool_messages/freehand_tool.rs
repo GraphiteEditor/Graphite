@@ -1,12 +1,13 @@
 use super::tool_prelude::*;
 use crate::consts::{DRAG_THRESHOLD, SNAP_POINT_TOLERANCE};
+use crate::messages::input_mapper::utility_types::macros::action_shortcut;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 use crate::messages::portfolio::document::overlays::utility_functions::{end_directions, open_path_endpoint_overlays};
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::InputConnector;
 use crate::messages::tool::common_functionality::color_selector::{
-	DrawingToolState, apply_fill_color_pick, apply_fill_enabled, apply_stroke_color_pick, apply_stroke_enabled, apply_working_colors, reset_colors_on_deactivation, swap_fill_and_stroke,
+	DrawingToolState, apply_fill_color_pick, apply_fill_enabled, apply_stroke_color_pick, apply_stroke_enabled, apply_working_colors, reset_colors_on_deactivation, swap_fill_and_stroke_swatches,
 	sync_drawing_state,
 };
 use crate::messages::tool::common_functionality::drag_smoothing::smoothed_line;
@@ -90,7 +91,6 @@ pub enum FreehandOptionsUpdate {
 	StrokeColor(Option<Color>),
 	StrokeEnabled(bool),
 	Smooth(bool),
-	SwapFillAndStroke,
 	WorkingColorsChanged,
 }
 
@@ -155,12 +155,8 @@ impl LayoutHolder for FreehandTool {
 				.tooltip_description(
 					"Swaps the fill and stroke colors of the selected layers and of new shapes. A gradient fill leaves the stroke with no color, since strokes only take solid colors.",
 				)
-				.on_update(|_| {
-					FreehandToolMessage::UpdateOptions {
-						options: FreehandOptionsUpdate::SwapFillAndStroke,
-					}
-					.into()
-				})
+				.tooltip_shortcut(action_shortcut!(ToolMessageDiscriminant::SwapFillAndStroke))
+				.on_update(|_| ToolMessage::SwapFillAndStroke.into())
 				.widget_instance(),
 		);
 		widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
@@ -238,6 +234,12 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Free
 			return;
 		}
 
+		if matches!(&message, ToolMessage::SwapFillAndStroke) {
+			swap_fill_and_stroke_swatches(&mut self.options.drawing, context.document);
+			self.send_layout(responses, LayoutTarget::ToolOptions);
+			return;
+		}
+
 		let ToolMessage::Freehand(FreehandToolMessage::UpdateOptions { options }) = message else {
 			self.fsm_state.process_event(message, &mut self.data, context, &self.options, responses, true);
 			return;
@@ -259,9 +261,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Free
 				apply_stroke_enabled(&mut self.options.drawing, enabled, context.global_tool_data, context.document, responses);
 			}
 			FreehandOptionsUpdate::Smooth(smooth) => self.options.smooth = smooth,
-			FreehandOptionsUpdate::SwapFillAndStroke => {
-				swap_fill_and_stroke(&mut self.options.drawing, context.document, responses);
-			}
+
 			FreehandOptionsUpdate::WorkingColorsChanged => {
 				apply_working_colors(&mut self.options.drawing, context.global_tool_data, context.document);
 			}
