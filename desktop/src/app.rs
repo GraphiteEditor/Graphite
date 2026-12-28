@@ -475,7 +475,7 @@ impl App {
 				}
 			}
 			DesktopFrontendMessage::WindowMaximize => {
-				if let Some(window) = &self.window {
+				if let Some(window) = &mut self.window {
 					window.toggle_maximize();
 				}
 			}
@@ -620,6 +620,9 @@ impl App {
 			}
 			AppEvent::Exit => {
 				tracing::info!("Exiting main event loop");
+				if let Some(window) = &mut self.window {
+					window.save_placement();
+				}
 				event_loop.exit();
 			}
 			AppEvent::UiCrashed if self.ui_initialized => {
@@ -747,6 +750,12 @@ impl ApplicationHandler for App {
 			}
 			WindowEvent::SurfaceResized(_) | WindowEvent::ScaleFactorChanged { .. } => {
 				self.resize();
+			}
+			// Saved ahead of closing too, since the system may shut down or the app may crash first
+			WindowEvent::Focused(false) => {
+				if let Some(window) = &mut self.window {
+					window.save_placement();
+				}
 			}
 			WindowEvent::RedrawRequested => {
 				#[cfg(target_os = "macos")]

@@ -1,3 +1,4 @@
+use crate::window::WindowPlacement;
 use crate::wrapper::messages::PersistedState;
 
 pub(crate) fn read_state_with_crash() -> PersistedState {
@@ -53,6 +54,37 @@ pub(crate) fn write_state(state: PersistedState) {
 	if let Err(e) = write_atomically(&state_file_path(), data.as_bytes()) {
 		tracing::error!("Failed to write persistent data to disk: {e}");
 	}
+}
+
+pub(crate) fn read_window_placement() -> WindowPlacement {
+	let Ok(data) = std::fs::read_to_string(window_placement_file_path()) else {
+		return WindowPlacement::default();
+	};
+	let placement: WindowPlacement = ron::from_str(&data).unwrap_or_else(|e| {
+		tracing::error!("Failed to deserialize the window placement: {e}");
+		WindowPlacement::default()
+	});
+	placement.validated()
+}
+
+/// Returns whether it was written.
+pub(crate) fn write_window_placement(placement: &WindowPlacement) -> bool {
+	let data = match ron::ser::to_string_pretty(placement, Default::default()) {
+		Ok(d) => d,
+		Err(e) => {
+			tracing::error!("Failed to serialize the window placement: {e}");
+			return false;
+		}
+	};
+	if let Err(e) = write_atomically(&window_placement_file_path(), data.as_bytes()) {
+		tracing::error!("Failed to write the window placement to disk: {e}");
+		return false;
+	}
+	true
+}
+
+fn window_placement_file_path() -> std::path::PathBuf {
+	crate::dirs::app_data_dir().join(crate::consts::APP_WINDOW_PLACEMENT_FILE_NAME)
 }
 
 fn write_atomically(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
