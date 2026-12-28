@@ -1,5 +1,5 @@
 use crate::vector::flatten::WorkingVector;
-use crate::vector::misc::UnweldMethod;
+use crate::vector::misc::{BezierHandles, UnweldMethod};
 use crate::vector::path::{CurveType, Path, curve_types_of, path_flows, push_paths};
 use crate::vector::vector_types::largest_point_id;
 use crate::vector::{PointId, SegmentId, Vector};
@@ -474,9 +474,25 @@ fn weld_nearby_points(vector: &mut Vector, paths: &mut List<Path>, transform: DA
 		}
 	}
 
-	// Segments with endpoints that collapsed together drop out, handing on any path they began
+	// Segments with endpoints that collapsed together drop out, handing on any path they began, but a curve
+	// leaving and returning to one point still draws a loop, so it stays unless its handles lie within the distance too
 	let keep_segment: Vec<bool> = (0..working.segment_ids.len())
-		.map(|segment_index| point_index_map[working.segment_start[segment_index]] != point_index_map[working.segment_end[segment_index]])
+		.map(|segment_index| {
+			let (start, end) = (working.segment_start[segment_index], working.segment_end[segment_index]);
+			if point_index_map[start] != point_index_map[end] {
+				return true;
+			}
+
+			// Measured from where the collapsed endpoints end up, so a curve and its reverse are kept alike
+			let Some(merged) = point_index_map[start] else { return true };
+			let anchor = transform.transform_point2(merged_positions[merged]);
+			let away = |handle: DVec2| transform.transform_point2(handle).distance(anchor) > distance;
+			match working.segment_handles[segment_index] {
+				BezierHandles::Linear => false,
+				BezierHandles::Quadratic { handle } => away(handle),
+				BezierHandles::Cubic { handle_start, handle_end } => away(handle_start) || away(handle_end),
+			}
+		})
 		.collect();
 	working.carry_path_beginnings(&keep_segment);
 
@@ -711,6 +727,20 @@ mod tests {
 
 		assert_eq!(vector.0.len(), 2);
 		assert!(near(vector.0.element(0), (0.025, 0.)));
+	}
+
+	// A curve whose ends weld together keeps going either way it runs, since its handles reach beyond the distance from where its ends meet
+	#[test]
+	fn a_curve_closing_on_itself_survives_in_either_direction() {
+		for positions in [[(0., 0.), (1.82, 0.3), (1.82, -0.3), (0.9, 0.)], [(0.9, 0.), (1.82, -0.3), (1.82, 0.3), (0., 0.)]] {
+			let mut vector = pool(&positions);
+			let mut paths = List::new();
+			push_path(&mut paths, CurveType::Cubic, [0, 1, 2, 3], []);
+
+			vector.weld_all(&mut paths, DAffine2::IDENTITY, 1.);
+
+			assert!(references(&paths).iter().any(|path| path.len() > 1), "the curve remains when drawn from {:?}", positions[0]);
+		}
 	}
 
 	// Two lines meeting across a small gap join there, while two close points of another path stay apart since only one is an end

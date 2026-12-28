@@ -3236,7 +3236,7 @@ impl NodeGraphMessageHandler {
 
 			let (wire, is_stack) = network_interface.vector_wire_from_input(&input, graph_wire_style, network_path)?;
 
-			let inside = bezpath_is_inside_bezpath(&wire, &bounds, None, None);
+			let inside = bezpath_is_inside_bezpath(&wire, &bounds, None);
 			let intersect = wire
 				.segments()
 				.any(|segment| bounds.segments().filter_map(|segment| segment.as_line()).any(|line| !segment.intersect_line(line).is_empty()));
