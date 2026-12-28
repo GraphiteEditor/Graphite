@@ -89,7 +89,9 @@
 	let outsideArtboardsBackground: SRGBA8 | undefined = undefined;
 
 	// Cursor icon to display while hovering over the canvas
-	let canvasCursor = "default";
+	let toolCursor = "default";
+	let openHandCursor = false;
+	$: canvasCursor = openHandCursor ? "grab" : toolCursor;
 
 	// Cursor position for cursor floating menus like the Eyedropper tool zoom
 	let cursorLeft = 0;
@@ -319,7 +321,7 @@
 			cursorString = `url('data:image/svg+xml;utf8,${svg}') 8 8, alias`;
 		}
 
-		canvasCursor = cursorString;
+		toolCursor = cursorString;
 	}
 
 	function preventTextEditingScroll(e: Event) {
@@ -491,6 +493,9 @@
 		});
 
 		// Update mouse cursor icon
+		subscriptions.subscribeFrontendMessage("UpdateOpenHandCursor", (data) => {
+			openHandCursor = data.shown;
+		});
 		subscriptions.subscribeFrontendMessage("UpdateMouseCursor", (data) => {
 			updateMouseCursor(data.cursor);
 		});
@@ -555,6 +560,7 @@
 		subscriptions.unsubscribeFrontendMessage("UpdateDocumentScrollbars");
 		subscriptions.unsubscribeFrontendMessage("UpdateDocumentRulers");
 		subscriptions.unsubscribeFrontendMessage("UpdateMouseCursor");
+		subscriptions.unsubscribeFrontendMessage("UpdateOpenHandCursor");
 		subscriptions.unsubscribeFrontendMessage("TriggerTextCommit");
 		subscriptions.unsubscribeFrontendMessage("DisplayEditableTextbox");
 		subscriptions.unsubscribeFrontendMessage("DisplayEditableTextboxUpdateFontData");
