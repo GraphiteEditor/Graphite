@@ -16,6 +16,7 @@ export default defineConfig(({ mode }) => {
 			webkitUserSelectPrefix(),
 			svelte(),
 			wasmEditorReload(),
+			loadingScreen(),
 			staticAssets(),
 			mode !== "native" && thirdPartyLicenses(),
 			mode !== "native" && wasmSize(),
@@ -98,6 +99,33 @@ function wasmEditorReload(): PluginOption {
 
 			// Skip the default hot update for every file in the package
 			return [];
+		},
+	};
+}
+
+function loadingScreen(): PluginOption {
+	function artwork(filename: string): string {
+		const file = path.resolve(projectRootDir, "../branding/assets", filename);
+		return readFileSync(file, "utf8")
+			.replace(/<!--.*?-->|\/\*.*?\*\//gs, "")
+			.replace(/>\s+</g, "><")
+			.trim();
+	}
+
+	return {
+		name: "loading-screen",
+		config() {
+			// Bundle the brush strokes with the editor to keep the initial HTML small.
+			const strokes = artwork("graphite-loading-strokes.svg").replace(/<\/?svg[^>]*>/g, "");
+			return { define: { __LOADING_STROKES__: JSON.stringify(strokes) } };
+		},
+		transformIndexHtml(html) {
+			const screen = html.replace(/<svg id="loading-outline-replacement">\s*<\/svg>/, artwork("graphite-loading-outline.svg")).replace(/>\s+</g, "><");
+
+			// Let the browser paint the loading screen before Vite's render-blocking editor stylesheet arrives.
+			const stylesheet = /<link rel="stylesheet"[^>]*>/g;
+			const links = screen.match(stylesheet);
+			return links ? screen.replace(stylesheet, "").replace("</body>", `${links.join("\n")}\n\t</body>`) : screen;
 		},
 	};
 }

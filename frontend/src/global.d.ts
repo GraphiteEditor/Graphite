@@ -9,6 +9,7 @@ interface Window {
 // Build-time constants injected by plugins in `vite.config.ts`
 declare const __WASM_PART_COUNT__: number;
 declare const __WASM_SIZE__: number;
+declare const __LOADING_STROKES__: string;
 
 // Graphite's custom "pointerlockmove" event dispatched by input.ts for pointer lock in the CEF desktop app
 interface WindowEventMap {

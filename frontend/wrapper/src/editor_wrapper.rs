@@ -67,7 +67,7 @@ impl EditorWrapper {
 		let application_io = PlatformApplicationIo::new().await;
 		if application_io.gpu_executor().is_none() {
 			return Err(JsError::new(
-				"Graphite renders with WebGL 2, which this browser couldn't provide. Make sure hardware acceleration is turned on in the browser's settings. Updating the browser or graphics driver, or switching to a different browser, may also help.",
+				"WebGL 2 is unavailable. Make sure hardware acceleration is enabled, then restart or update your browser. If that doesn't help, switch to a different one or update your graphics driver.",
 			));
 		}
 
