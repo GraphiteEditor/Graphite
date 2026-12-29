@@ -9,6 +9,7 @@ use graphite_editor::messages::input_mapper::utility_types::keyboard::ModifierKe
 use graphite_editor::messages::tool::common_functionality::text_editing::CaretKey;
 use graphite_wasm_wrapper::EditorCommand;
 use std::collections::VecDeque;
+use std::ops::Range;
 
 #[derive(Clone, Default)]
 struct TextInputState {
@@ -18,8 +19,9 @@ struct TextInputState {
 	waiting: VecDeque<Event>,
 	/// Whether the editor is yet to say where a key moved the caret to, which what's typed after it waits for.
 	awaits_caret: bool,
-	/// Whether the widget's selection is text being composed with an input method, which it keeps selected.
-	composing: bool,
+	/// Set while the widget's selection is text being composed with an input method, which it keeps selected.
+	/// These are the characters in it that are being converted, or where the caret is if none are.
+	composing: Option<Range<usize>>,
 	/// Whether the editor was last told that the text has the focus.
 	unfocused: bool,
 }
@@ -56,7 +58,7 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id) {
 		edit_state.cursor.set_char_range(Some(CCursorRange::two(anchor, focus)));
 		edit_state.store(ui.ctx(), edit_id);
 		state.awaits_caret = false;
-		state.composing = false;
+		state.composing = None;
 	}
 	let caret = field.caret;
 
@@ -206,11 +208,12 @@ fn contents(ui: &Ui, edit_id: Id, state: &TextInputState) -> Contents {
 	let range = selection(ui, edit_id).unwrap_or_default();
 	let selection = [range.secondary, range.primary].map(|cursor| utf16_position(&state.text, cursor.index.0));
 
-	let composes = state.composing && selection[0] != selection[1];
+	let composing = state.composing.as_ref().filter(|_| selection[0] != selection[1]);
+	let converting = composing.map(|converting| [converting.start, converting.end].map(|index| utf16_position(&state.text, range.secondary.index.0 + index)));
 	Contents {
 		text: state.text.clone(),
-		selection: if composes { [selection[1]; 2] } else { selection },
-		composition: composes.then_some(selection),
+		selection: converting.unwrap_or(selection),
+		composition: composing.map(|_| selection),
 	}
 }
 
@@ -258,11 +261,14 @@ fn is_keyboard_event(event: &Event) -> bool {
 	matches!(event, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Copy | Event::Ime(_))
 }
 
-/// Whether an event leaves text being composed with an input method, if it's about that.
-fn composes(event: &Event) -> Option<bool> {
+/// What an event leaves being converted in text being composed with an input method, if it's about that.
+fn composes(event: &Event) -> Option<Option<Range<usize>>> {
 	match event {
-		Event::Ime(ImeEvent::Preedit { text, .. }) => Some(!text.is_empty()),
-		Event::Ime(ImeEvent::Commit(_)) => Some(false),
+		Event::Ime(ImeEvent::Preedit { text, active_range_chars }) => {
+			let end = text.chars().count();
+			Some((end > 0).then(|| active_range_chars.clone().unwrap_or(end..end)))
+		}
+		Event::Ime(ImeEvent::Commit(_)) => Some(None),
 		_ => None,
 	}
 }
@@ -453,6 +459,11 @@ mod tests {
 		editing.select(5, 5);
 		assert_eq!(editing.pass(vec![composing("h")]), [edit("Lake h", 6, 6, Some([5, 6]))]);
 		assert_eq!(editing.pass(vec![composing("hut")]), [edit("Lake hut", 8, 8, Some([5, 8]))]);
+		let converting = Event::Ime(ImeEvent::Preedit {
+			text: "😀hut".into(),
+			active_range_chars: Some(1..3),
+		});
+		assert_eq!(editing.pass(vec![converting]), [edit("Lake 😀hut", 7, 9, Some([5, 10]))]);
 		assert_eq!(editing.pass(vec![Event::Ime(ImeEvent::Commit("Hut".into()))]), [edit("Lake Hut", 8, 8, None)]);
 	}
 

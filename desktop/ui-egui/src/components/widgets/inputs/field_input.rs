@@ -9,6 +9,7 @@ use crate::theme::{self, *};
 use egui::class::{Classes, HasClasses};
 use egui::emath::GuiRounding;
 use egui::layers::ShapeIdx;
+use egui::style::ImeComposition;
 use egui::text::{CCursor, CCursorRange, LayoutJob};
 use egui::text_edit::TextEditOutput;
 use egui::widget_style::{AtomLayoutStyle, StyleArgs, TextVisuals, WidgetState, WidgetStyle};
@@ -454,6 +455,12 @@ pub(crate) fn style_text_edit(ui: &mut Ui, edit_id: Id, text_color: Color32) {
 	visuals.selection.bg_fill = style.selection;
 	visuals.selection.stroke = Stroke::new(1., text_color);
 	visuals.text_cursor.stroke = if selecting { Stroke::NONE } else { style.caret };
+	// Text being composed with an input method is underlined, as in browsers, with a thicker line below the part being converted
+	visuals.ime_composition = ImeComposition {
+		active_underline_stroke: Stroke::new(2., text_color),
+		inactive_underline_stroke: Stroke::new(1., text_color),
+		legacy_visuals: false,
+	};
 }
 
 /// Moves the caret, or selects text, by a press or drag that began in the padding just as if it began at the nearest end of the text.

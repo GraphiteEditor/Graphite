@@ -359,7 +359,7 @@ impl TextEditor {
 				selected.extend(Rect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1).path_elements(0.));
 			}
 		}
-		if !self.selection.is_collapsed() {
+		if !self.selection.is_collapsed() && self.composition.is_none() {
 			context.fill_path_unsnapped(&selected, transform, COLOR_OVERLAY_BLUE_40);
 		}
 
@@ -367,10 +367,13 @@ impl TextEditor {
 		context.fill_path_unsnapped(&glyphs, transform, color);
 
 		if let Some(composition) = &self.composition {
+			// The part being converted is selected
 			let composed = self.laid_out.selection_between(Selection::default(), composition.start, composition.end);
-			for underline in self.laid_out.underlines(&composed) {
-				let [start, end] = underline.map(|point| transform.transform_point2(point));
-				context.line(start, end, Some(color), None);
+			for (underlined, thickness) in [(&composed, 1.), (&self.selection, 2.)] {
+				for underline in self.laid_out.underlines(underlined) {
+					let [start, end] = underline.map(|point| transform.transform_point2(point));
+					context.line(start, end, Some(color), Some(thickness));
+				}
 			}
 		}
 
