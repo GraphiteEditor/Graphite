@@ -4,7 +4,7 @@ use graph_craft::Type;
 use graph_craft::document::{NodeId as RuntimeNodeId, NodeNetwork};
 use graphene_std::platform_application_io::ResourceHash;
 use migration_core::{Compiler, DeclarationResolver, MigrationHost, Node, ValueType};
-use preprocessor::Preprocessor;
+use preprocessor::{LegacyPreprocessorEnvironment, Preprocessor};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -34,9 +34,12 @@ struct StateCompiler<'a> {
 impl Compiler for StateCompiler<'_> {
 	fn input_type(&self, node: &Node, slot: usize) -> Option<Box<dyn ValueType>> {
 		let local_id = RuntimeNodeId(node.id().0);
-		let resource_hash = |resource| self.resource_hashes.get(&resource).copied();
+		let environment = LegacyPreprocessorEnvironment {
+			resolve_resource: &|resource| self.resource_hashes.get(&resource).copied(),
+			..Default::default() // ToDo: populate from registry
+		};
 
-		let value_type = self.preprocessor.input_type(&self.inlined, local_id, slot, &resource_hash)?;
+		let value_type = self.preprocessor.input_type(&self.inlined, local_id, slot, &environment)?;
 		Some(Box::new(LiveType(value_type)))
 	}
 }

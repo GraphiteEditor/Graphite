@@ -18,6 +18,7 @@ use graphene_std::variable_types::ResolvedVariables;
 use graphene_std::{Context, Poll};
 use interpreted_executor::layer_paths::write_layer_paths;
 use interpreted_executor::util::wrap_network_with_render_node_in_scope;
+use preprocessor::LegacyPreprocessorEnvironment;
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::Path;
@@ -134,8 +135,14 @@ pub fn compile_graph(mut network: NodeNetwork, layers: &[Vec<NodeId>], editor_ap
 
 	let preprocessor = preprocessor::Preprocessor::new();
 	let preprocessed = match gsd {
-		Some(gsd) => preprocessor.preprocess(&mut network, &|resource_id| gsd.registry().resources.get(&resource_id).and_then(|resource| resource.hash)),
-		None => preprocessor.preprocess(&mut network, &|_| None),
+		Some(gsd) => preprocessor.preprocess(
+			&mut network,
+			&LegacyPreprocessorEnvironment {
+				resolve_resource: &|resource_id| gsd.registry().resources.get(&resource_id).and_then(|resource| resource.hash),
+				..Default::default()
+			},
+		),
+		None => preprocessor.preprocess(&mut network, &LegacyPreprocessorEnvironment::default()),
 	};
 	preprocessed.map_err(|error| format!("Failed to expand network: {error:?}"))?;
 

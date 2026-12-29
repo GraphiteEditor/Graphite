@@ -16,7 +16,7 @@ pub fn setup_network(name: &str) -> (DynamicExecutor, OutputHandle, ProtoNetwork
 	let editor_api = std::sync::Arc::new(EditorApi::default());
 	let mut network = wrap_network_with_render_node_in_scope(network, editor_api, AsyncRuntime::new(std::sync::Arc::new(DummySpawner)).handle(), ResolvedVariables::default());
 	let preprocessor = preprocessor::Preprocessor::new();
-	preprocessor.preprocess(&mut network, &|_| None).unwrap();
+	preprocessor.preprocess(&mut network, &Default::default()).unwrap();
 	let proto_network = compile(network);
 	let mut executor = DynamicExecutor::default();
 	let output = executor.insert(proto_network.clone()).unwrap();

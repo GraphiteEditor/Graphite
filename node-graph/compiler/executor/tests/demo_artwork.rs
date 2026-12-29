@@ -107,7 +107,7 @@ fn context() -> Context<'static> {
 
 fn old_outcome(document: NodeNetwork, host: &Host, preprocessor: &Preprocessor) -> Result<Outcome, String> {
 	let mut network = wrap_network_in_scope(document, Arc::clone(&host.editor_api), host.runtime.clone(), ResolvedVariables::default());
-	preprocessor.preprocess(&mut network, &|_| None).map_err(|error| error.to_string())?;
+	preprocessor.preprocess(&mut network, &Default::default()).map_err(|error| error.to_string())?;
 	let proto_network = Compiler {}.compile_single(network).map_err(|error| error.to_string())?.network;
 
 	let mut executor = DynamicExecutor::default();

@@ -47,7 +47,7 @@ impl Spawn for NoSpawner {
 
 fn old_wrapped(document: NodeNetwork, runtime: RuntimeHandle, preprocessor: &Preprocessor) -> ProtoNetwork {
 	let mut network = wrap_network_with_render_node_in_scope(document, Arc::new(PlatformEditorApi::default()), runtime, ResolvedVariables::default());
-	preprocessor.preprocess(&mut network, &|_| None).expect("the wrapped demo preprocesses");
+	preprocessor.preprocess(&mut network, &Default::default()).expect("the wrapped demo preprocesses");
 	Compiler {}.compile_single(network).expect("the wrapped demo compiles").network
 }
 

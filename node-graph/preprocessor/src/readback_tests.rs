@@ -165,7 +165,7 @@ impl Compiled {
 	/// The output of the `network`, compiled beside those before it and sharing the nodes they have in common.
 	fn compile(&mut self, network: NodeNetwork) -> OutputHandle {
 		let mut network = wrap_network_in_scope(network, self.editor_api.clone(), self.runtime.handle(), ResolvedVariables::default());
-		Preprocessor::new().preprocess(&mut network, &|_| None).expect("preprocessing should succeed");
+		Preprocessor::new().preprocess(&mut network, &Default::default()).expect("preprocessing should succeed");
 		let proto_network = Compiler {}.compile_single(network).expect("the network should compile").network;
 		let output = self.dynamic_executor.insert(proto_network).expect("the network should type check and build");
 		self.runtime.update_sources(self.dynamic_executor.sources());
@@ -247,7 +247,7 @@ fn the_bake_takes_the_inputs_of_an_async_node() {
 	};
 	let runtime = AsyncRuntime::new(Arc::new(QueuedSpawner::default()));
 	network = wrap_network_in_scope(network, Arc::default(), runtime.handle(), ResolvedVariables::default());
-	Preprocessor::new().preprocess(&mut network, &|_| None).expect("preprocessing should succeed");
+	Preprocessor::new().preprocess(&mut network, &Default::default()).expect("preprocessing should succeed");
 
 	let bakes: Vec<_> = (network.definitions.values().flat_map(|definition| definition.nodes.values()))
 		.filter(|node| node.implementation == DocumentNodeImplementation::ProtoNode(graphene_std::bake::BAKED_INPUT))

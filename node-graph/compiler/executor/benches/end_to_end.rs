@@ -152,7 +152,7 @@ fn compiled_document(graph: &mut GraphRuntime, document: &NodeNetwork) -> Docume
 
 fn legacy_update(executor: &mut DynamicExecutor, document: &NodeNetwork, runtime: &RuntimeHandle, preprocessor: &Preprocessor) -> Result<DocumentNodeId, String> {
 	let mut network = wrap_network_with_render_node_in_scope(document.clone(), Arc::default(), runtime.clone(), ResolvedVariables::default());
-	preprocessor.preprocess(&mut network, &|_| None).map_err(|error| error.to_string())?;
+	preprocessor.preprocess(&mut network, &Default::default()).map_err(|error| error.to_string())?;
 	let proto_network = Compiler {}.compile_single(network).map_err(|error| error.to_string())?.network;
 	executor.insert(proto_network).map(|output| output.node()).map_err(|errors| format!("{errors:?}"))
 }

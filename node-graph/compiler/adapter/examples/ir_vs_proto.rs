@@ -67,7 +67,7 @@ fn main() {
 fn proto_identifiers(document: NodeNetwork, preprocessor: &Preprocessor) -> Result<IdentifierCounts, String> {
 	let runtime = AsyncRuntime::new(Arc::new(NoSpawner)).handle();
 	let mut network = wrap_network_in_scope(document, Arc::default(), runtime, ResolvedVariables::default());
-	preprocessor.preprocess(&mut network, &|_| None).map_err(|error| error.to_string())?;
+	preprocessor.preprocess(&mut network, &Default::default()).map_err(|error| error.to_string())?;
 	let proto_network = Compiler {}.compile_single(network).map_err(|error| error.to_string())?.network;
 
 	let mut typing = TypingContext::new(&NODE_REGISTRY);

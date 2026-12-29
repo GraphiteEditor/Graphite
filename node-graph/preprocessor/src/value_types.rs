@@ -1,25 +1,23 @@
 //! The compiler's answer to what type a wire carries, for document migrations.
 
-use crate::Preprocessor;
+use crate::{LegacyPreprocessorEnvironment, Preprocessor};
 use graph_craft::Type;
-use graph_craft::application_io::resource::ResourceId;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeId, NodeInput, NodeNetwork};
 use graph_craft::graphene_compiler::Compiler;
 use graph_craft::proto::TypingContext;
-use graphene_std::platform_application_io::ResourceHash;
 use interpreted_executor::node_registry::NODE_REGISTRY;
 use std::collections::HashSet;
 
 impl Preprocessor {
 	/// The value type slot `slot` of `node` carries in `inlined`, a network with no definitions left, by compiling only what feeds that slot.
 	/// `None` where that doesn't compile, or where instances of the node in several networks disagree. Costs one compile per instance.
-	pub fn input_type(&self, inlined: &NodeNetwork, node: NodeId, slot: usize, resource_hash: &dyn Fn(ResourceId) -> Option<ResourceHash>) -> Option<Type> {
+	pub fn input_type(&self, inlined: &NodeNetwork, node: NodeId, slot: usize, environment: &LegacyPreprocessorEnvironment) -> Option<Type> {
 		let instances: Vec<Vec<NodeId>> = inlined.recursive_nodes().filter(|(id, _, _)| **id == node).map(|(_, _, path)| path).collect();
 
 		let mut agreed = None;
 		for path in instances {
 			let input = inlined.nested_network(&path)?.nodes.get(&node)?.inputs.get(slot)?.clone();
-			let value_type = self.type_of_input(inlined, path, input, resource_hash)?;
+			let value_type = self.type_of_input(inlined, path, input, environment)?;
 
 			if agreed.as_ref().is_some_and(|agreed| *agreed != value_type) {
 				return None;
@@ -30,7 +28,7 @@ impl Preprocessor {
 	}
 
 	/// Follows `input` out of networks and through hidden nodes to the output that gives it its type, then compiles that output alone.
-	pub fn type_of_input(&self, root: &NodeNetwork, mut path: Vec<NodeId>, mut input: NodeInput, resource_hash: &dyn Fn(ResourceId) -> Option<ResourceHash>) -> Option<Type> {
+	pub fn type_of_input(&self, root: &NodeNetwork, mut path: Vec<NodeId>, mut input: NodeInput, environment: &LegacyPreprocessorEnvironment) -> Option<Type> {
 		let (source, output_index) = loop {
 			match input {
 				NodeInput::Node { node_id, output_index } => {
@@ -67,7 +65,7 @@ impl Preprocessor {
 
 		let mut scoped = super::mock_scopes(vec![NodeInput::node(NodeId(0), 0)], [(NodeId(0), content)]);
 
-		self.preprocess(&mut scoped, resource_hash).ok()?;
+		self.preprocess(&mut scoped, environment).ok()?;
 
 		// The compiler asserts every scope input resolves, so content reading any other scope stays unresolved
 		if !scope_inputs_resolve(&scoped, &HashSet::new()) {

@@ -62,7 +62,7 @@ impl GpuDocument {
 	/// Wraps and compiles the document graph into the executor, as the runtime does after an edit.
 	pub fn compile(&mut self, document: NodeNetwork) {
 		let mut network = wrap_network_with_render_node_in_scope(document, self.editor_api.clone(), self.runtime.handle(), ResolvedVariables::default());
-		self.preprocessor.preprocess(&mut network, &|_| None).expect("Failed to preprocess the document");
+		self.preprocessor.preprocess(&mut network, &Default::default()).expect("Failed to preprocess the document");
 		let proto_network = Compiler {}.compile_single(network).expect("Failed to compile the document").network;
 		self.output = self.executor.insert(proto_network).expect("Failed to update the executor");
 	}
