@@ -1,4 +1,4 @@
-//! Authoring surface for `.gdd` document migrations.
+//! Authoring surface for `.gsd` document migrations.
 //!
 //! Two tiers: a [`FormatMigration`] steps a document's serialized payloads from one format version
 //! to the next, and a [`NodeMigration`] (feature `typed`) steps one proto-node declaration to its

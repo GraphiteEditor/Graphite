@@ -556,7 +556,7 @@ mod test {
 
 			assert!(
 				document_container::archive::ArchiveFormat::detect(&data).is_some(),
-				"Demo artwork '{document_name}' is not a .gdd archive (remember to open and re-save it in Graphite)",
+				"Demo artwork '{document_name}' is not a .gsd archive (remember to open and re-save it in Graphite)",
 			);
 
 			let responses = editor.dispatch(IngestMessage::Ingest {

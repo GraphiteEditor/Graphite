@@ -6,7 +6,7 @@ use document_container::backends::memory::MemoryBackend;
 
 fn entries() -> Vec<(&'static str, &'static [u8])> {
 	vec![
-		("manifest.json", br#"{"format":"gdd"}"#),
+		("manifest.json", br#"{"format":"gsd"}"#),
 		("document.json", b"{\"registry\":\"...\"}"),
 		("history.jsonl", b"{\"rev\":1}\n{\"rev\":2}\n"),
 		("resources/abc123", &[0xDE, 0xAD, 0xBE, 0xEF]),
@@ -15,7 +15,7 @@ fn entries() -> Vec<(&'static str, &'static [u8])> {
 }
 
 fn assert_round_trip(restored: &MemoryBackend) {
-	assert_eq!(restored.read("manifest.json").unwrap().as_slice(), br#"{"format":"gdd"}"#);
+	assert_eq!(restored.read("manifest.json").unwrap().as_slice(), br#"{"format":"gsd"}"#);
 	assert_eq!(restored.read("document.json").unwrap().as_slice(), b"{\"registry\":\"...\"}");
 	assert_eq!(restored.read("history.jsonl").unwrap().as_slice(), b"{\"rev\":1}\n{\"rev\":2}\n");
 	assert_eq!(restored.read("resources/abc123").unwrap().as_slice(), &[0xDE, 0xAD, 0xBE, 0xEF]);
@@ -58,7 +58,7 @@ fn zip_deserialize_streams_into_folder_backend() {
 	let mut restored = FolderBackend::create(dir.path()).unwrap();
 	<Zip as Archive>::open(Cursor::new(buffer.get_ref()), &mut restored).unwrap();
 
-	assert_eq!(restored.read("manifest.json").unwrap().as_slice(), br#"{"format":"gdd"}"#);
+	assert_eq!(restored.read("manifest.json").unwrap().as_slice(), br#"{"format":"gsd"}"#);
 	assert_eq!(restored.read("resources/abc123").unwrap().as_slice(), &[0xDE, 0xAD, 0xBE, 0xEF]);
 }
 

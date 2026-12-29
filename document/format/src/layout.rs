@@ -1,4 +1,4 @@
-//! Path layout for a `.gdd` working copy.
+//! Path layout for a `.gsd` working copy.
 //!
 //! Layout owns basenames only — the codec choice for each payload is a runtime parameter at the
 //! read/write call site. Working-copy creation, exports, and migrations may all hit the same
@@ -21,7 +21,7 @@ pub trait Layout: Send + Sync {
 	/// The path of one blob record.
 	fn blob_path(&self, hash: &BlobHash) -> String;
 	/// The embedded legacy `.graphite` document, stored verbatim during the dual-write soak so the
-	/// new format can be validated against (and recovered from) the old one. Dropped once `.gdd`
+	/// new format can be validated against (and recovered from) the old one. Dropped once `.gsd`
 	/// becomes the sole source of truth.
 	fn legacy_path(&self) -> &str;
 	/// Where a rewrite of every payload is prepared, so a crash can't leave some rewritten and some not.
@@ -29,9 +29,9 @@ pub trait Layout: Send + Sync {
 }
 
 #[derive(Copy, Clone, Debug, Default)]
-pub struct GddV1Layout;
+pub struct GsdV1Layout;
 
-impl Layout for GddV1Layout {
+impl Layout for GsdV1Layout {
 	fn manifest_basename(&self) -> &str {
 		"manifest"
 	}

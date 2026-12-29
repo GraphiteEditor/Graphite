@@ -3,7 +3,7 @@
 
 use document_container::AnyContainer;
 use document_container::backends::memory::MemoryBackend;
-use document_format::{Error, GddV1, GddV1Layout, manifest};
+use document_format::{Error, GsdV1, GsdV1Layout, manifest};
 use document_graph_storage::{EncodedDeclaration, Implementation, NoMetadata, PeerId, UserId};
 use futures::executor::block_on;
 use graph_craft::application_io::resource::HashMapResourceStorage;
@@ -27,12 +27,12 @@ fn network_of(nodes: &[(u64, &'static str)]) -> NodeNetwork {
 	}
 }
 
-fn create() -> GddV1 {
-	GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(7), UserId(7), 1, "editor".into(), "std".into()).unwrap()
+fn create() -> GsdV1 {
+	GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(7), UserId(7), 1, "editor".into(), "std".into()).unwrap()
 }
 
-fn implementations(gdd: &GddV1) -> Vec<Implementation> {
-	let mut nodes: Vec<_> = gdd.registry().node_instances.iter().collect();
+fn implementations(gsd: &GsdV1) -> Vec<Implementation> {
+	let mut nodes: Vec<_> = gsd.registry().node_instances.iter().collect();
 	nodes.sort_by_key(|(id, _)| **id);
 	nodes.into_iter().map(|(_, node)| node.implementation().clone()).collect()
 }
@@ -40,12 +40,12 @@ fn implementations(gdd: &GddV1) -> Vec<Implementation> {
 #[test]
 fn opening_migrates_nodes_and_persists_the_result() {
 	block_on(async {
-		let mut gdd = create();
-		gdd.commit_from_runtime(&network_of(&[(1, "test_nodes::FadeNode")]), &NoMetadata, &ResourceRegistry::new(), &HashMapResourceStorage::new())
+		let mut gsd = create();
+		gsd.commit_from_runtime(&network_of(&[(1, "test_nodes::FadeNode")]), &NoMetadata, &ResourceRegistry::new(), &HashMapResourceStorage::new())
 			.unwrap();
-		let (working, layout) = gdd.into_storage();
+		let (working, layout) = gsd.into_storage();
 
-		let migrated = GddV1::open_in(working, layout).await.unwrap();
+		let migrated = GsdV1::open_in(working, layout).await.unwrap();
 		let target = EncodedDeclaration::new("test_nodes::OpacityNode".to_string(), 2).unwrap();
 		assert_eq!(implementations(&migrated), [Implementation::ProtoNode(target.id)]);
 		assert!(migrated.registry().resources.contains_key(&target.id), "the target declaration is a registered resource");
@@ -56,7 +56,7 @@ fn opening_migrates_nodes_and_persists_the_result() {
 		// The rewritten history persisted, so a reopen has nothing left to migrate
 		let registry = migrated.registry().clone();
 		let (working, layout) = migrated.into_storage();
-		let reopened = GddV1::open_in(working, layout).await.unwrap();
+		let reopened = GsdV1::open_in(working, layout).await.unwrap();
 		assert!(reopened.registry().value_equal(&registry));
 		assert!(!reopened.migrated());
 	});
@@ -66,15 +66,15 @@ fn opening_migrates_nodes_and_persists_the_result() {
 fn undo_and_redo_cross_migrated_history() {
 	block_on(async {
 		let store = HashMapResourceStorage::new();
-		let mut gdd = create();
-		gdd.commit_from_runtime(&network_of(&[(1, "test_nodes::FadeNode")]), &NoMetadata, &ResourceRegistry::new(), &store)
+		let mut gsd = create();
+		gsd.commit_from_runtime(&network_of(&[(1, "test_nodes::FadeNode")]), &NoMetadata, &ResourceRegistry::new(), &store)
 			.unwrap();
-		gdd.commit_from_runtime(&network_of(&[(1, "test_nodes::FadeNode"), (2, "test_nodes::FadeNode")]), &NoMetadata, &ResourceRegistry::new(), &store)
+		gsd.commit_from_runtime(&network_of(&[(1, "test_nodes::FadeNode"), (2, "test_nodes::FadeNode")]), &NoMetadata, &ResourceRegistry::new(), &store)
 			.unwrap();
-		gdd.undo().unwrap();
-		let (working, layout) = gdd.into_storage();
+		gsd.undo().unwrap();
+		let (working, layout) = gsd.into_storage();
 
-		let mut migrated = GddV1::open_in(working, layout).await.unwrap();
+		let mut migrated = GsdV1::open_in(working, layout).await.unwrap();
 		let target = Implementation::ProtoNode(EncodedDeclaration::new("test_nodes::OpacityNode".to_string(), 2).unwrap().id);
 		assert_eq!(implementations(&migrated), std::slice::from_ref(&target), "the undone node stays undone");
 
@@ -86,16 +86,16 @@ fn undo_and_redo_cross_migrated_history() {
 #[test]
 fn opening_steps_the_format_version() {
 	block_on(async {
-		let mut gdd = create();
-		gdd.update_manifest(|manifest| manifest.format_version = 1).unwrap();
-		let (working, layout) = gdd.into_storage();
+		let mut gsd = create();
+		gsd.update_manifest(|manifest| manifest.format_version = 1).unwrap();
+		let (working, layout) = gsd.into_storage();
 
-		let migrated = GddV1::open_in(working, layout).await.unwrap();
+		let migrated = GsdV1::open_in(working, layout).await.unwrap();
 		assert_eq!(migrated.manifest().format_version, manifest::SUPPORTED_FORMAT_VERSION);
 
 		let (working, layout) = migrated.into_storage();
 		assert_eq!(
-			GddV1::open_in(working, layout).await.unwrap().manifest().format_version,
+			GsdV1::open_in(working, layout).await.unwrap().manifest().format_version,
 			manifest::SUPPORTED_FORMAT_VERSION,
 			"the bump persisted"
 		);
@@ -105,11 +105,11 @@ fn opening_steps_the_format_version() {
 #[test]
 fn a_missing_format_step_fails_the_open() {
 	block_on(async {
-		let mut gdd = create();
-		gdd.update_manifest(|manifest| manifest.format_version = 0).unwrap();
-		let (working, layout) = gdd.into_storage();
+		let mut gsd = create();
+		gsd.update_manifest(|manifest| manifest.format_version = 0).unwrap();
+		let (working, layout) = gsd.into_storage();
 
-		let error = GddV1::open_in(working, layout).await.err().unwrap();
+		let error = GsdV1::open_in(working, layout).await.err().unwrap();
 		assert!(matches!(error, Error::Migration(ref runner_error) if runner_error.to_string().contains("version 0")), "{error}");
 	});
 }

@@ -3,7 +3,7 @@
 
 use document_container::AnyContainer;
 use document_container::backends::memory::MemoryBackend;
-use document_format::{GddV1, GddV1Layout};
+use document_format::{GsdV1, GsdV1Layout};
 use document_graph_storage::{EncodedDeclaration, Implementation, NoMetadata, PeerId, Registry, UserId};
 use futures::executor::block_on;
 use graph_craft::application_io::resource::HashMapResourceStorage;
@@ -103,9 +103,9 @@ fn stored(nodes: &[(u64, &'static str)]) -> AnyContainer {
 
 /// A document whose declaration bytes went to `store`, as the editor sends them to its global cache.
 fn stored_with_bytes_in(nodes: &[(u64, &'static str)], store: &HashMapResourceStorage) -> AnyContainer {
-	let mut gdd = GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(7), UserId(7), 1, "editor".into(), "std".into()).unwrap();
-	gdd.commit_from_runtime(&network_of(nodes), &NoMetadata, &ResourceRegistry::new(), store).unwrap();
-	gdd.into_storage().0
+	let mut gsd = GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(7), UserId(7), 1, "editor".into(), "std".into()).unwrap();
+	gsd.commit_from_runtime(&network_of(nodes), &NoMetadata, &ResourceRegistry::new(), store).unwrap();
+	gsd.into_storage().0
 }
 
 fn implementation_of(identifier: &str, version: u32) -> Implementation {
@@ -118,9 +118,9 @@ fn a_document_without_the_node_pays_nothing() {
 		let (host, store) = (Host::default(), EmptyStore::default());
 		let working = stored(&[(1, "test_nodes::OtherNode")]);
 
-		let gdd = GddV1::open_in_with(working, GddV1Layout, Some(&store), Some(&host)).await.unwrap();
+		let gsd = GsdV1::open_in_with(working, GsdV1Layout, Some(&store), Some(&host)).await.unwrap();
 
-		assert!(!gdd.migrated());
+		assert!(!gsd.migrated());
 		assert_eq!(host.asked.load(Ordering::Relaxed), 0, "the compiler is never built");
 		assert_eq!(store.loads.load(Ordering::Relaxed), 0, "no declaration is loaded");
 	});
@@ -132,17 +132,17 @@ fn opening_runs_it_in_one_pass_and_the_result_persists() {
 		let host = Host::default();
 		let working = stored(&[(1, "test_nodes::CopyNode")]);
 
-		let gdd = GddV1::open_in_with(working, GddV1Layout, None, Some(&host)).await.unwrap();
-		let anchor = *gdd.registry().node_instances.keys().next().unwrap();
-		assert_eq!(*gdd.registry().node_instances[&anchor].implementation(), implementation_of("test_nodes::VectorNode", 1));
-		assert!(gdd.migrated());
+		let gsd = GsdV1::open_in_with(working, GsdV1Layout, None, Some(&host)).await.unwrap();
+		let anchor = *gsd.registry().node_instances.keys().next().unwrap();
+		assert_eq!(*gsd.registry().node_instances[&anchor].implementation(), implementation_of("test_nodes::VectorNode", 1));
+		assert!(gsd.migrated());
 
 		let target = EncodedDeclaration::new("test_nodes::VectorNode".to_string(), 1).unwrap();
-		assert_eq!(gdd.declarations(&gdd).await[&target.id], target.proto, "the chosen declaration's bytes are stored");
+		assert_eq!(gsd.declarations(&gsd).await[&target.id], target.proto, "the chosen declaration's bytes are stored");
 
-		let registry = gdd.registry().clone();
-		let (working, layout) = gdd.into_storage();
-		let reopened = GddV1::open_in(working, layout).await.unwrap();
+		let registry = gsd.registry().clone();
+		let (working, layout) = gsd.into_storage();
+		let reopened = GsdV1::open_in(working, layout).await.unwrap();
 		assert!(reopened.registry().value_equal(&registry));
 		assert!(!reopened.migrated());
 	});
@@ -155,15 +155,15 @@ fn declarations_come_from_the_container_when_the_cache_lacks_them() {
 		let nodes = [(1, "test_nodes::CopyNode"), (2, "test_nodes::OtherNode")];
 
 		// An archive carries its declarations in the container, which a device's cache hasn't seen yet
-		let mut gdd = GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(7), UserId(7), 1, "editor".into(), "std".into()).unwrap();
-		gdd.commit_from_runtime(&network_of(&nodes), &NoMetadata, &ResourceRegistry::new(), &HashMapResourceStorage::new())
+		let mut gsd = GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(7), UserId(7), 1, "editor".into(), "std".into()).unwrap();
+		gsd.commit_from_runtime(&network_of(&nodes), &NoMetadata, &ResourceRegistry::new(), &HashMapResourceStorage::new())
 			.unwrap();
 		for (_, identifier) in nodes {
-			gdd.store(&EncodedDeclaration::new(identifier.to_string(), 1).unwrap().bytes);
+			gsd.store(&EncodedDeclaration::new(identifier.to_string(), 1).unwrap().bytes);
 		}
-		let working = gdd.into_storage().0;
+		let working = gsd.into_storage().0;
 
-		GddV1::open_in_with(working, GddV1Layout, Some(&store), Some(&host)).await.unwrap();
+		GsdV1::open_in_with(working, GsdV1Layout, Some(&store), Some(&host)).await.unwrap();
 
 		assert!(store.loads.load(Ordering::Relaxed) > 0, "the cache is asked first");
 		assert!(host.asked.load(Ordering::Relaxed) > 0);
@@ -177,7 +177,7 @@ fn declarations_come_from_the_cache_when_the_container_lacks_them() {
 		let (host, store) = (Host::default(), HashMapResourceStorage::new());
 		let working = stored_with_bytes_in(&[(1, "test_nodes::CopyNode"), (2, "test_nodes::OtherNode")], &store);
 
-		GddV1::open_in_with(working, GddV1Layout, Some(&store), Some(&host)).await.unwrap();
+		GsdV1::open_in_with(working, GsdV1Layout, Some(&store), Some(&host)).await.unwrap();
 
 		assert!(host.asked.load(Ordering::Relaxed) > 0);
 		assert_eq!(host.missing_declarations.load(Ordering::Relaxed), 0);
@@ -189,9 +189,9 @@ fn opening_without_a_host_takes_the_fallback() {
 	block_on(async {
 		let working = stored(&[(1, "test_nodes::CopyNode")]);
 
-		let gdd = GddV1::open_in(working, GddV1Layout).await.unwrap();
+		let gsd = GsdV1::open_in(working, GsdV1Layout).await.unwrap();
 
-		let node = gdd.registry().node_instances.values().next().unwrap();
+		let node = gsd.registry().node_instances.values().next().unwrap();
 		assert_eq!(*node.implementation(), implementation_of("test_nodes::FallbackNode", 2));
 	});
 }

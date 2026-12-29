@@ -1,4 +1,4 @@
-//! Container abstraction for the on-disk side of the `.gdd` document format.
+//! Container abstraction for the on-disk side of the `.gsd` document format.
 //!
 //! A [`Container`] is a virtual filesystem of named byte payloads.
 //! Backends include a loose folder, an in-memory map, and an OPFS-backed wasm store.
@@ -378,7 +378,7 @@ impl<C: Container + ?Sized> AsyncContainer for C {
 /// Type-erased container that dispatches to one of the in-tree backends.
 ///
 /// `AsyncContainer::read` returns `impl Future`, so `dyn AsyncContainer` is not object-safe.
-/// `AnyContainer` is the workaround: `Gdd` holds one of these by value, and the `AsyncContainer`
+/// `AnyContainer` is the workaround: `Gsd` holds one of these by value, and the `AsyncContainer`
 /// impl forwards to the active variant.
 #[derive(Clone)]
 pub enum AnyContainer {
