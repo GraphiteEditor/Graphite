@@ -21,12 +21,14 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON, MK_XBUTTON1, MK_XBUTTON2};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, IsWindowEnabled, MAPVK_VSC_TO_VK, MapVirtualKeyW, SetFocus, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR};
 use winit::event::WindowEvent;
 use winit::window::Window;
 
 use super::touchpad::Touchpad;
+use crate::event::{AppEvent, AppEventScheduler};
 use crate::window::WindowPlacement;
 use crate::window::placement::Bounds;
 use crate::wrapper::messages::MouseKeys;
@@ -45,9 +47,10 @@ pub(super) struct NativeWindowHandle {
 	state: Arc<Mutex<NativeWindowState>>,
 	touchpad: Option<Touchpad>,
 	held_mouse_buttons: Rc<Cell<MouseKeys>>,
+	app_event_scheduler: AppEventScheduler,
 }
 impl NativeWindowHandle {
-	pub(super) fn new(window: &dyn Window) -> NativeWindowHandle {
+	pub(super) fn new(window: &dyn Window, app_event_scheduler: AppEventScheduler) -> NativeWindowHandle {
 		// Extract Win32 HWND from winit.
 		let main = match window.window_handle().expect("No window handle").as_raw() {
 			RawWindowHandle::Win32(h) => HWND(h.hwnd.get() as *mut std::ffi::c_void),
@@ -99,6 +102,7 @@ impl NativeWindowHandle {
 			state: Arc::new(Mutex::new(NativeWindowState::default())),
 			touchpad,
 			held_mouse_buttons: Default::default(),
+			app_event_scheduler,
 		};
 		registry::insert(&native_handle);
 
@@ -287,6 +291,19 @@ unsafe fn ensure_helper_class() {
 	});
 }
 
+/// Windows sends the character from Alt+numpad on releasing Alt. Winit only associates WM_CHAR with key presses.
+fn alt_code_character(wparam: WPARAM, lparam: LPARAM) -> Option<char> {
+	let flags = (lparam.0 as u32) >> 16;
+	let scan_code = flags & 0xff;
+	if flags & KF_UP == 0 || unsafe { MapVirtualKeyW(scan_code, MAPVK_VSC_TO_VK) } != u32::from(VK_MENU.0) {
+		return None;
+	}
+
+	char::from_u32(wparam.0 as u32).filter(|character| !character.is_control())
+}
+
+const WM_CHECK_KEYBOARD_FOCUS: u32 = WM_APP + 1;
+
 // Main window message handler, called on the UI thread for every message the main window receives.
 unsafe extern "system" fn main_window_handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 	if msg == WM_NCCALCSIZE && wparam.0 != 0 {
@@ -324,6 +341,27 @@ unsafe extern "system" fn main_window_handle_message(hwnd: HWND, msg: u32, wpara
 				}
 			}
 			unsafe { position_helper(hwnd, handle.helper) };
+		}
+
+		// Clicking elsewhere during launch can leave the window active without keyboard focus.
+		// Windows then sends ordinary keystrokes as system keys and beeps. Let activation finish before checking.
+		WM_ACTIVATE if wparam.0 as u16 != WA_INACTIVE as u16 => {
+			let _ = unsafe { PostMessageW(Some(hwnd), WM_CHECK_KEYBOARD_FOCUS, WPARAM(0), LPARAM(0)) };
+		}
+		WM_CHECK_KEYBOARD_FOCUS => {
+			unsafe {
+				if GetForegroundWindow() == hwnd && GetActiveWindow() == hwnd && GetFocus().is_invalid() && IsWindowEnabled(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+					let _ = SetFocus(Some(hwnd));
+				}
+			}
+			return LRESULT(0);
+		}
+
+		WM_CHAR => {
+			if let Some(character) = alt_code_character(wparam, lparam) {
+				handle.app_event_scheduler.schedule(AppEvent::AltCode(character));
+				return LRESULT(0);
+			}
 		}
 
 		WM_MOUSEMOVE => {
@@ -616,6 +654,15 @@ fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFO> {
 mod tests {
 	use super::*;
 	use windows::core::w;
+
+	#[test]
+	fn only_characters_sent_on_releasing_alt_are_alt_codes() {
+		// WM_CHAR from Alt+0169, with Alt's scan code and the previous and released key state bits.
+		let alt_up = LPARAM(0xc038_0001_u32 as i32 as isize);
+		assert_eq!(alt_code_character(WPARAM('©' as usize), alt_up), Some('©'));
+		assert_eq!(alt_code_character(WPARAM('a' as usize), LPARAM(0x001e_0001)), None);
+		assert_eq!(alt_code_character(WPARAM(0), alt_up), None);
+	}
 
 	#[test]
 	fn a_window_is_restored_hidden_to_where_it_was_unless_that_is_out_of_reach() {

@@ -8,6 +8,7 @@ use crate::node_graph_executor::NodeGraphExecutor;
 
 #[derive(ExtractField)]
 pub struct InspectorMessageContext<'a> {
+	pub editing_text: Option<(Option<NodeId>, &'a str)>,
 	pub executor: &'a mut NodeGraphExecutor,
 	pub document_id: DocumentId,
 	pub network_interface: &'a mut NodeNetworkInterface,
@@ -26,6 +27,7 @@ pub struct InspectorMessageHandler {}
 impl MessageHandler<InspectorMessage, InspectorMessageContext<'_>> for InspectorMessageHandler {
 	fn process_message(&mut self, message: InspectorMessage, responses: &mut VecDeque<Message>, context: InspectorMessageContext) {
 		let InspectorMessageContext {
+			editing_text,
 			executor,
 			document_id,
 			network_interface,
@@ -50,7 +52,10 @@ impl MessageHandler<InspectorMessage, InspectorMessageContext<'_>> for Inspector
 					return;
 				}
 
+				// The node keeps its earlier text until the edit is committed
+				let editing_text = editing_text.filter(|_| selection_network_path.is_empty()).and_then(|(text_node, text)| Some((text_node?, text)));
 				let mut node_inspector_context = NodeInspectorContext {
+					editing_text,
 					responses,
 					executor,
 					document_id,

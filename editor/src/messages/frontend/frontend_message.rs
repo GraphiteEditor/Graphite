@@ -35,6 +35,9 @@ pub enum FrontendMessage {
 	},
 	DisplayEditableTextbox {
 		text: String,
+		/// The press in viewport coordinates when dragging into the text, otherwise select all.
+		#[serde(rename = "selectionStart")]
+		selection_start: Option<[f64; 2]>,
 		#[serde(rename = "lineHeightRatio")]
 		line_height_ratio: f64,
 		#[serde(rename = "fontSize")]

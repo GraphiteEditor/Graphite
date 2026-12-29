@@ -1,11 +1,17 @@
 //! Several editor windows over one document store and lock manager, with their async work interleaved by a seeded schedule.
 
 use crate::messages::frontend::utility_types::PersistedState;
+use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 use crate::messages::portfolio::document_locks::{DocumentLocks, MemoryLockManager};
 use crate::messages::portfolio::document_storage_io::document_key;
+use crate::messages::portfolio::fonts::FALLBACK_FONT_RESOURCE;
 use crate::messages::prelude::*;
+use crate::messages::tool::common_functionality::graph_modification_utils::get_text;
+use crate::test_utils::test_prelude::{LayerNodeIdentifier, ModifierKeys, ToolType};
 use crate::test_utils::{EditorTestUtils, QueuedSpawner, SteppedLocks, SteppedStore};
 use document_container::store::{DocumentStore, MemoryStore};
+use graph_craft::application_io::resource::ResourceHash;
+use graphene_std::text::Font;
 use peer_transport::{MemoryRooms, SessionToken};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -244,6 +250,117 @@ async fn two_windows_edit_a_document_together() {
 	let after_writer_edit = node_count(&windows[0], document_id);
 	assert!(after_writer_edit > after_guest_edit);
 	assert_eq!(node_count(&windows[1], document_id), after_writer_edit, "the writer's edit did not reach the guest");
+}
+
+/// Two windows sharing a document in which the second has the Text tool editing a layer reading "Before".
+async fn editing_text_in_two_windows() -> (Vec<Window>, DocumentId, LayerNodeIdentifier) {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store, &locks, 2);
+	let document_id = state.documents[0].id;
+
+	let font: Arc<[u8]> = Arc::from(FALLBACK_FONT_RESOURCE.as_ref());
+	for index in 0..2 {
+		let hash = ResourceHash::from(font.as_ref());
+		windows[index].editor.dispatch(ResourceStorageMessage::Store { data: font.clone() });
+		windows[index].editor.dispatch(FontsMessage::ResourceResolved { font: Font::default(), hash });
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id });
+	settle(&mut windows);
+
+	windows[1].editor.drag_tool(ToolType::Text, 200., 200., 400., 300., ModifierKeys::empty()).await;
+	finish_typing(&mut windows[1], "Before");
+	settle(&mut windows);
+	let layer = windows[1].editor.get_selected_layer().await.expect("the new text should be selected");
+	assert_eq!(text_of(&windows[0], document_id, layer), Some("Before"));
+
+	windows[1].editor.dispatch(TextToolMessage::EditSelected);
+	windows[1].editor.dispatch(TextToolMessage::UpdateBounds { new_text: "After".into() });
+	settle(&mut windows);
+	(windows, document_id, layer)
+}
+
+fn finish_typing(window: &mut Window, text: &str) {
+	window.editor.dispatch(TextToolMessage::TextChange {
+		new_text: text.into(),
+		is_left_or_right_click: false,
+	});
+}
+
+fn text_of(window: &Window, document_id: DocumentId, layer: LayerNodeIdentifier) -> Option<&str> {
+	let interface = &window.portfolio().documents[&document_id].network_interface;
+	interface.document_metadata().layer_exists(layer).then(|| get_text(layer, interface).unwrap().0.as_str())
+}
+
+#[tokio::test]
+async fn windows_keep_getting_each_others_edits_while_one_types() {
+	let (mut windows, document_id, layer) = editing_text_in_two_windows().await;
+	assert_eq!(text_of(&windows[0], document_id, layer), Some("Before"), "the other window lost the text being edited");
+
+	let before = node_count(&windows[1], document_id);
+	windows[0].editor.draw_rect(0., 0., 100., 100.).await;
+	settle(&mut windows);
+	assert!(node_count(&windows[1], document_id) > before, "the edit waited for the typing to finish");
+
+	finish_typing(&mut windows[1], "After");
+	settle(&mut windows);
+	assert_eq!(text_of(&windows[0], document_id, layer), Some("After"));
+
+	windows[1].editor.dispatch(DocumentMessage::Undo);
+	settle(&mut windows);
+	for window in &windows {
+		assert_eq!(text_of(window, document_id, layer), Some("Before"), "one undo should go straight back to the earlier text");
+	}
+}
+
+#[tokio::test]
+async fn new_text_in_a_document_closed_from_another_window_stays_out_of_the_next_document() {
+	let (store, state) = previous_session(&["A", "B"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store, &locks, 2);
+	let (closed, kept) = (state.documents[0].id, state.documents[1].id);
+
+	for index in 0..2 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+	windows[0].editor.dispatch(PortfolioMessage::SelectDocument { document_id: closed });
+	settle(&mut windows);
+	windows[0].editor.drag_tool(ToolType::Text, 200., 200., 400., 300., ModifierKeys::empty()).await;
+	windows[0].editor.dispatch(TextToolMessage::UpdateBounds { new_text: "Lake".into() });
+
+	windows[1].editor.dispatch(PortfolioMessage::CloseDocument { document_id: closed });
+	settle(&mut windows);
+	assert_eq!(windows[0].portfolio().active_document_id, Some(kept));
+	finish_typing(&mut windows[0], "Lake");
+	settle(&mut windows);
+	assert_eq!(node_count(&windows[0], kept), 0, "the text went in the wrong document");
+}
+
+#[tokio::test]
+async fn deleting_the_layer_someone_is_typing_in_ends_their_typing() {
+	let (mut windows, document_id, layer) = editing_text_in_two_windows().await;
+
+	windows[0].editor.dispatch(PortfolioMessage::DocumentPassMessage {
+		document_id,
+		message: NodeGraphMessage::DeleteNodes {
+			node_ids: vec![layer.to_node()],
+			delete_children: true,
+		}
+		.into(),
+	});
+	settle(&mut windows);
+	assert_eq!(text_of(&windows[1], document_id, layer), None, "the deletion waited for the typing to finish");
+
+	let context = OverlayContext::default();
+	windows[1].editor.dispatch(TextToolMessage::Overlays { context });
+	let tools = &windows[1].editor.editor.dispatcher.message_handlers.tool_message_handler;
+	assert!(tools.tool_state.tool_data.active_tool().uncommitted_text().is_none());
+	finish_typing(&mut windows[1], "After");
+	settle(&mut windows);
+	assert_eq!(text_of(&windows[0], document_id, layer), None);
 }
 
 #[tokio::test]

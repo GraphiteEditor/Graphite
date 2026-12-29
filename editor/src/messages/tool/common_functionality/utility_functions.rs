@@ -111,17 +111,23 @@ fn closest_candidate_point(
 }
 
 /// Calculates the bounding box of the layer's text, based on the settings for max width and height specified in the typesetting config.
-pub fn text_bounding_box(layer: LayerNodeIdentifier, document: &DocumentMessageHandler, fonts: &FontsMessageHandler, responses: &mut VecDeque<Message>) -> Quad {
+pub fn text_bounding_box(
+	layer: LayerNodeIdentifier,
+	document: &DocumentMessageHandler,
+	fonts: &FontsMessageHandler,
+	resource_storage: &ResourceStorageMessageHandler,
+	responses: &mut VecDeque<Message>,
+) -> Quad {
 	// Use the `editor:text_frame` attribute if available (handles multi-item glyphs and the 'Index Elements' node)
 	if let Some(&frame) = document.metadata().text_frames.get(&layer) {
 		return frame * Quad::from_box([DVec2::ZERO, DVec2::ONE]);
 	}
 
 	// Fallback: recompute from text content (e.g. layer hasn't rendered yet)
-	let Some((text, font, typesetting)) = get_text(layer, &document.network_interface, fonts, &document.resources) else {
+	let Some((text, font_id, typesetting)) = get_text(layer, &document.network_interface) else {
 		return Quad::from_box([DVec2::ZERO, DVec2::ZERO]);
 	};
-	let font = fonts.get_resource_or_queue_load(&font, responses);
+	let font = fonts.get_resource_or_queue_load(font_id.and_then(|id| document.resources.registry.hash(&id)), resource_storage, responses);
 	let far = graphene_std::text::bounding_box(text, &font, typesetting, false);
 	Quad::from_box([DVec2::ZERO, far])
 }

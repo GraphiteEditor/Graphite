@@ -24,6 +24,7 @@ pub struct ToolMessageContext<'a> {
 	pub document: &'a mut DocumentMessageHandler,
 	pub input: &'a InputPreprocessorMessageHandler,
 	pub fonts: &'a FontsMessageHandler,
+	pub resource_storage: &'a ResourceStorageMessageHandler,
 	pub node_graph: &'a NodeGraphExecutor,
 	pub preferences: &'a PreferencesMessageHandler,
 	pub viewport: &'a ViewportMessageHandler,
@@ -46,6 +47,7 @@ pub struct ToolMessageHandler {
 impl ToolMessageHandler {
 	fn handle_message(&mut self, message: ToolMessage, responses: &mut VecDeque<Message>, context: ToolMessageContext) {
 		let ToolMessageContext {
+			resource_storage,
 			document_id,
 			document,
 			input,
@@ -147,6 +149,7 @@ impl ToolMessageHandler {
 				let mut send_abort_to_tool = |old_tool: ToolType, new_tool: ToolType, update_hints_and_cursor: bool| {
 					if let Some(tool) = tool_data.tools.get_mut(&new_tool) {
 						let mut data = ToolActionMessageContext {
+							resource_storage,
 							document,
 							document_id,
 							global_tool_data: &self.tool_state.document_tool_data,
@@ -159,7 +162,10 @@ impl ToolMessageHandler {
 							fonts,
 						};
 
-						if let Some(tool_abort_message) = tool.event_to_message_map().tool_abort {
+						// The frontend's reply to TriggerTextCommit would come after the next tool has taken over.
+						if tool.uncommitted_text().is_some() {
+							tool.process_message(ToolMessage::Text(TextToolMessage::FinishEditing), responses, &mut data);
+						} else if let Some(tool_abort_message) = tool.event_to_message_map().tool_abort {
 							tool.process_message(tool_abort_message, responses, &mut data);
 						}
 
@@ -191,6 +197,7 @@ impl ToolMessageHandler {
 					&& let Some(switched_message) = tool.event_to_message_map().switched_to_another_tool
 				{
 					let mut data = ToolActionMessageContext {
+						resource_storage,
 						document,
 						document_id,
 						global_tool_data: &self.tool_state.document_tool_data,
@@ -294,6 +301,7 @@ impl ToolMessageHandler {
 				document_data.update_working_colors(responses);
 
 				let mut data = ToolActionMessageContext {
+					resource_storage,
 					document,
 					document_id,
 					global_tool_data: &self.tool_state.document_tool_data,
@@ -338,6 +346,7 @@ impl ToolMessageHandler {
 				let tool_data = &mut self.tool_state.tool_data;
 				let Some(tool) = tool_data.tools.get_mut(&tool_data.active_tool_type) else { return };
 				let mut data = ToolActionMessageContext {
+					resource_storage,
 					document,
 					document_id,
 					global_tool_data: &self.tool_state.document_tool_data,
@@ -442,6 +451,7 @@ impl ToolMessageHandler {
 
 					if tool_type == tool_data.active_tool_type || released_sample {
 						let mut data = ToolActionMessageContext {
+							resource_storage,
 							document,
 							document_id,
 							global_tool_data: &self.tool_state.document_tool_data,

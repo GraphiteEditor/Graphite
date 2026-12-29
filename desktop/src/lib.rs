@@ -113,6 +113,7 @@ pub fn start() -> ExitCode {
 					UiEvent::TextFieldFocus { focused, answered_presses } => scheduler.schedule(AppEvent::TextFieldFocus { focused, answered_presses }),
 					UiEvent::DropTarget(target) => scheduler.schedule(AppEvent::DropTargetChange(target)),
 					UiEvent::KeptAreas(areas) => scheduler.schedule(AppEvent::KeptAreasChange(areas)),
+					UiEvent::TextCaret { area, interrupted } => scheduler.schedule(AppEvent::TextCaretChange { area, interrupted }),
 					UiEvent::Message(message) => scheduler.schedule(AppEvent::DesktopWrapperMessage(message)),
 					UiEvent::Crashed => scheduler.schedule(AppEvent::UiCrashed),
 				}

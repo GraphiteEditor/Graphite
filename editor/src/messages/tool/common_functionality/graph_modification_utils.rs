@@ -5,11 +5,12 @@ use crate::messages::portfolio::document::utility_types::network_interface::{Flo
 use crate::messages::prelude::*;
 use glam::{DAffine2, DVec2};
 use graph_craft::ProtoNodeIdentifier;
+use graph_craft::application_io::resource::ResourceId;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, NodeId, NodeInput};
 use graphene_std::Color;
 use graphene_std::raster::BlendMode;
-use graphene_std::text::{Font, TypesettingConfig};
+use graphene_std::text::TypesettingConfig;
 use graphene_std::vector::misc::ManipulatorPointId;
 use graphene_std::vector::style::{FillChoice, PaintOrder, StrokeAlign, StrokeCap, StrokeJoin, initial_gradient_transform_for_bounding_box};
 use graphene_std::vector::{Gradient, GradientForm, GradientRamp, GradientSettings, PointId, SegmentId, VectorModificationType};
@@ -643,20 +644,22 @@ pub fn get_grid_id(layer: LayerNodeIdentifier, network_interface: &NodeNetworkIn
 	NodeGraphLayer::new(layer, network_interface).upstream_node_id_from_name(&DefinitionIdentifier::ProtoNode(graphene_std::vector::generator_nodes::grid::IDENTIFIER))
 }
 
-/// Gets properties from the Text node. Resolves the font selection by reading the resource id and lookup via the fonts message handler.
-pub fn get_text<'a>(
-	layer: LayerNodeIdentifier,
-	network_interface: &'a NodeNetworkInterface,
-	fonts: &FontsMessageHandler,
-	resources: &ResourceMessageHandler,
-) -> Option<(&'a String, Font, TypesettingConfig)> {
+/// Whether the layer's 'Text' node has text of its own, rather than getting it through a wire.
+pub fn has_editable_text(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> bool {
+	use graphene_std::text::text;
+	let parameters = NodeGraphLayer::new(layer, network_interface).find_node_parameters(text::IDENTIFIER);
+	parameters.is_some_and(|parameters| matches!(parameters.value(text::TextInput), Some(TaggedValue::String(_))))
+}
+
+/// Read the Text node's properties, keeping its resource ID even for fonts without a catalog name.
+pub fn get_text(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<(&String, Option<ResourceId>, TypesettingConfig)> {
 	use graphene_std::text::text;
 	let parameters = NodeGraphLayer::new(layer, network_interface).find_node_parameters(text::IDENTIFIER)?;
 
 	let Some(TaggedValue::String(text)) = parameters.value(text::TextInput) else { return None };
-	let font = match parameters.value(text::FontInput) {
-		Some(TaggedValue::Resource(resource_id)) => fonts.id_font(resources, *resource_id).unwrap_or_default(),
-		_ => Font::default(),
+	let font_id = match parameters.value(text::FontInput) {
+		Some(TaggedValue::Resource(id)) => Some(*id),
+		_ => None,
 	};
 	let Some(&TaggedValue::Number(font_size)) = parameters.value(text::SizeInput) else { return None };
 	let Some(&TaggedValue::Number(line_height_ratio)) = parameters.value(text::LineHeightInput) else {
@@ -691,7 +694,7 @@ pub fn get_text<'a>(
 		max_height: has_max_height.then_some(max_height),
 		align,
 	};
-	Some((text, font, typesetting))
+	Some((text, font_id, typesetting))
 }
 
 pub fn get_stroke_width(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<f64> {

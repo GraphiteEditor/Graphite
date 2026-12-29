@@ -91,6 +91,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 	let mut waiting_press = None;
 	let mut latest_drop_target = None;
 	let mut latest_kept_areas = None;
+	let mut latest_text_caret = None;
 
 	if events.send(UiEvent::Ready).is_err() {
 		return;
@@ -251,6 +252,16 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 			if latest_kept_areas.as_ref() != Some(&kept_areas) {
 				latest_kept_areas = Some(kept_areas.clone());
 				if events.send(UiEvent::KeptAreas(kept_areas)).is_err() {
+					return;
+				}
+			}
+
+			let ime = output.platform_output.ime;
+			let text_caret = ime.map(|ime| window_area(ime.cursor_rect, scale));
+			let interrupted = ime.is_some_and(|ime| ime.should_interrupt_composition);
+			if interrupted || latest_text_caret != Some(text_caret) {
+				latest_text_caret = Some(text_caret);
+				if events.send(UiEvent::TextCaret { area: text_caret, interrupted }).is_err() {
 					return;
 				}
 			}

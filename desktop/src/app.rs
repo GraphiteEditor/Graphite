@@ -639,6 +639,11 @@ impl App {
 				drag.target = target;
 			}
 			AppEvent::KeptAreasChange(areas) => self.input_state.set_kept_areas(areas),
+			AppEvent::TextCaretChange { area, interrupted } => {
+				if let Some(window) = &self.window {
+					window.set_text_caret(area, interrupted);
+				}
+			}
 			AppEvent::Exit => {
 				tracing::info!("Exiting main event loop");
 				if let Some(window) = &mut self.window {
@@ -684,6 +689,8 @@ impl App {
 					}
 				});
 			}
+			#[cfg(target_os = "windows")]
+			AppEvent::AltCode(character) => self.process_input(&WindowEvent::Ime(winit::event::Ime::Commit(character.to_string()))),
 			#[cfg(target_os = "macos")]
 			AppEvent::MenuEvent { id } => {
 				self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::MenuEvent { id });

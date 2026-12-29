@@ -1,5 +1,6 @@
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows::Win32::UI::Input::Ime::{CPS_CANCEL, ImmGetContext, ImmNotifyIME, ImmReleaseContext, NI_COMPOSITIONSTR};
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::core::HSTRING;
 use winit::event::WindowEvent;
@@ -35,8 +36,8 @@ impl super::NativeWindow for NativeWindowImpl {
 		attributes
 	}
 
-	fn new(window: &dyn Window, _app_event_scheduler: AppEventScheduler) -> Self {
-		let native_handle = native_handle::NativeWindowHandle::new(window);
+	fn new(window: &dyn Window, app_event_scheduler: AppEventScheduler) -> Self {
+		let native_handle = native_handle::NativeWindowHandle::new(window, app_event_scheduler);
 		NativeWindowImpl {
 			native_handle,
 			mouse_history: Default::default(),
@@ -71,6 +72,17 @@ impl super::NativeWindow for NativeWindowImpl {
 
 	fn held_mouse_buttons(&self) -> Option<MouseKeys> {
 		Some(self.native_handle.held_mouse_buttons())
+	}
+
+	fn cancel_composition(&self) {
+		let window = self.native_handle.window();
+		unsafe {
+			let context = ImmGetContext(window);
+			if !context.is_invalid() {
+				let _ = ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+				let _ = ImmReleaseContext(window, context);
+			}
+		}
 	}
 
 	fn passed_positions(&self, event: &WindowEvent, button_held: bool) -> Vec<PassedPosition> {

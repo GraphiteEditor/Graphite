@@ -75,6 +75,7 @@ pub struct DocumentMessageContext<'a> {
 	pub executor: &'a mut NodeGraphExecutor,
 	pub current_tool: &'a ToolType,
 	pub tool_edit_target: &'a EditTarget,
+	pub active_tools: Option<&'a ToolMessageHandler>,
 	pub preferences: &'a PreferencesMessageHandler,
 	pub data_panel_open: bool,
 	pub layers_panel_open: bool,
@@ -333,6 +334,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			viewport,
 			current_tool,
 			tool_edit_target,
+			active_tools,
 			preferences,
 			data_panel_open,
 			layers_panel_open,
@@ -340,6 +342,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			resource_storage,
 			fonts,
 		} = context;
+
+		let typing_text = active_tools.is_some_and(|tools| tools.tool_state.tool_data.active_tool().uncommitted_text().is_some());
 
 		match message {
 			// Sub-messages
@@ -385,6 +389,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			}
 			DocumentMessage::Inspector(message) => {
 				let context = InspectorMessageContext {
+					editing_text: active_tools.and_then(|tools| tools.tool_state.tool_data.active_tool().uncommitted_text()),
 					executor,
 					document_id,
 					network_interface: &mut self.network_interface,
@@ -573,6 +578,13 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				self.redo_with_history(document_id, responses);
 				self.resolve_unresolved_resources(document_id, responses);
 			}
+			// The text being typed is made a step of its own first, so these act on the document with it
+			DocumentMessage::Undo | DocumentMessage::Redo | DocumentMessage::ChangeHistoryLine { .. } if typing_text => {
+				responses.add(TextToolMessage::FinishEditing);
+				responses.add(message);
+			}
+			// Pointing at a step in the History panel doesn't interrupt typing
+			DocumentMessage::PreviewHistoryStep { rev: Some(_) } if typing_text => {}
 			DocumentMessage::ChangeHistoryLine { rev, change } => {
 				self.change_history_line(document_id, rev, change, viewport, &resource_storage.resources_mut(), responses);
 				self.resolve_unresolved_resources(document_id, responses);

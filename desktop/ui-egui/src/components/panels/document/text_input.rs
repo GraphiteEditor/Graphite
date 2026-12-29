@@ -2,6 +2,7 @@ use super::style::DocumentStyle;
 use super::text_outlines::{glyph_outlines, rasterize_outlines};
 use crate::components::editor::{self, Cx, TextToolInput};
 use crate::components::widgets::inputs::field_input;
+use crate::managers::clicks;
 use crate::stores::document::EditableTextbox;
 use crate::theme::FONT;
 use egui::os::OperatingSystem;
@@ -23,14 +24,20 @@ struct TextInputState {
 	text: String,
 	laid_out: Option<Arc<LaidOutText>>,
 	selection: Selection,
-	selecting: bool,
-	last_press: Option<Press>,
+	drag: Option<SelectionDrag>,
 	caret_shown_at: f64,
 	drawn: Option<DrawnText>,
 }
 
 #[derive(Clone, Copy)]
-struct Press {
+enum SelectionDrag {
+	CharactersOrWords,
+	// Parley extends a hard-line selection by wrapped lines. Keep both ends of the original paragraph to allow reversing direction.
+	Paragraph { start: Cursor, end: Cursor },
+}
+
+#[derive(Clone, Copy, Default)]
+struct PendingPress {
 	time: f64,
 	position: Pos2,
 	count: u32,
@@ -110,6 +117,8 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 	let id = id.with("text-tool-input");
 	let edit_id = id.with("edit");
 	let Some(textbox) = &cx.stores.document.editable_textbox else {
+		// The second press may reach the canvas before the tool's reply to the first click.
+		remember_repeated_press(ui, id);
 		editor::frame(ui.ctx(), |frame| frame.text_tool_input = None);
 		ui.data_mut(|data| {
 			data.remove::<TextInputState>(id);
@@ -119,11 +128,14 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 	};
 
 	let mut state: TextInputState = ui.data(|data| data.get_temp(id)).unwrap_or_default();
-	if state.generation != Some(textbox.generation) {
-		state.generation = Some(textbox.generation);
+	let opening = state.generation != Some(textbox.generation);
+	if opening {
+		state.drag = None;
 		state.text = textbox.text.clone();
 		ui.memory_mut(|memory| memory.request_focus(edit_id));
-		field_input::select_all_text(ui, edit_id, &state.text);
+		if textbox.selection_start.is_none() {
+			field_input::select_all_text(ui, edit_id, &state.text);
+		}
 	}
 
 	let viewport = ui.max_rect();
@@ -133,7 +145,17 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 
 	let selection_before = state.selection;
 	let mut laid_out = lay_out(&mut state, textbox);
-	state.selection = synced_selection(ui, edit_id, &laid_out, state.selection);
+	if opening
+		&& drawable
+		&& let Some([x, y]) = textbox.selection_start
+	{
+		let start = Affine::new(textbox.transform).inverse() * Point::new(x, y);
+		state.selection = Selection::from_point(&laid_out.layout, start.x as f32, start.y as f32);
+		state.drag = Some(SelectionDrag::CharactersOrWords);
+		store_selection(ui, edit_id, &laid_out.text, &state.selection);
+	} else {
+		state.selection = synced_selection(ui, edit_id, &laid_out, state.selection);
+	}
 
 	let focused = ui.memory(|memory| memory.has_focus(edit_id));
 	if focused {
@@ -171,7 +193,9 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 		size,
 		text: state.text.clone(),
 	};
-	let pressed = drawable && select_with_pointer(ui, id, edit_id, &input, screen_bounds(to_screen, size).intersect(viewport), &laid_out, &mut state);
+	let bounds = if drawable { screen_bounds(to_screen, size) } else { Rect::NOTHING };
+	let pressed = drawable && select_with_pointer(ui, id, &input, bounds.intersect(viewport), &laid_out, &mut state, opening);
+	state.generation = Some(textbox.generation);
 
 	let has_focus = ui.memory(|memory| memory.has_focus(edit_id));
 	field_input::report_selection(ui.ctx(), Some(character_range(&state.text, &state.selection)).filter(|_| has_focus), &state.text);
@@ -192,11 +216,23 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 			painter.image(texture.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
 		}
 
-		if has_focus && ui.input(|input| input.focused) && state.selection.is_collapsed() {
+		if has_focus && ui.input(|input| input.focused) {
 			let caret = state.selection.focus().geometry(&laid_out.layout, 0.);
 			let ends = [caret.y0, caret.y1].map(|y| transform_point(to_screen, Point::new(caret.x0, y)));
-			let in_view = viewport.intersects(Rect::from_two_pos(ends[0], ends[1]).expand(style.text_caret_width));
-			if in_view && laid_out.shows_caret(&caret) && caret_blinks_on(ui, state.caret_shown_at) {
+			let cursor_rect = Rect::from_two_pos(ends[0], ends[1]);
+
+			// The hidden TextEdit doesn't report an IME position, so use the selection's active end even between blinks
+			ui.output_mut(|output| {
+				output.ime = Some(egui::output::IMEOutput {
+					purpose: egui::IMEPurpose::Normal,
+					rect: bounds,
+					cursor_rect,
+					should_interrupt_composition: false,
+				});
+			});
+
+			let in_view = viewport.intersects(cursor_rect.expand(style.text_caret_width));
+			if state.selection.is_collapsed() && in_view && laid_out.shows_caret(&caret) && caret_blinks_on(ui, state.caret_shown_at) {
 				painter.line_segment(ends, Stroke::new(style.text_caret_width, color));
 			}
 		}
@@ -377,7 +413,8 @@ fn screen_bounds(to_screen: Affine, size: Vec2) -> Rect {
 }
 
 /// Places the caret and selects text where the pointer is once mapped back through the text's transform. Returns whether the text was pressed.
-fn select_with_pointer(ui: &Ui, id: Id, edit_id: Id, input: &TextToolInput, bounds: Rect, laid_out: &LaidOutText, state: &mut TextInputState) -> bool {
+fn select_with_pointer(ui: &Ui, id: Id, input: &TextToolInput, bounds: Rect, laid_out: &LaidOutText, state: &mut TextInputState, opening: bool) -> bool {
+	let edit_id = id.with("edit");
 	let response = ui.interact(bounds, id.with("pointer"), Sense::CLICK | Sense::DRAG);
 	let (press, release, pointer, is_down, shift) = ui.input(|input| {
 		let button = |is_press: bool| {
@@ -390,52 +427,102 @@ fn select_with_pointer(ui: &Ui, id: Id, edit_id: Id, input: &TextToolInput, boun
 	});
 	let layout = &laid_out.layout;
 
+	// The tool handled the first click. A second press belongs to the word, even in the opening pass.
+	let pending = if opening { ui.data_mut(|data| data.remove_temp::<PendingPress>(id)) } else { None };
+	let pending = pending.filter(|press| ui.input(|input| input.time) - press.time <= graphite_desktop_ui_types::MULTICLICK_TIMEOUT.as_secs_f64());
+	let count = if press.is_some() { clicks::count(ui.ctx()) } else { pending.map_or(1, |press| press.count) };
+	let press = press.or_else(|| pending.map(|press| press.position)).filter(|_| !opening || (state.drag.is_none() && count > 1));
+	let release = if opening && state.drag.is_some() {
+		release.or_else(|| editor::frame(ui.ctx(), |frame| frame.first_press.last_primary_release))
+	} else {
+		release
+	};
 	if let Some(press) = press {
-		state.selecting = input.contains(press) && editor::last_frame(ui.ctx(), |last| last.targets_canvas(press));
+		state.drag = (input.contains(press) && editor::last_frame(ui.ctx(), |last| last.targets_canvas(press))).then_some(SelectionDrag::CharactersOrWords);
 	}
-	let pressed_text = press.filter(|_| state.selecting);
+	let pressed_text = press.filter(|_| state.drag.is_some());
 	if let Some(press) = pressed_text {
-		let count = count_press(ui, state, press);
 		let Pos2 { x, y } = input.position_within(press);
 
 		state.selection = match count {
 			_ if shift => state.selection.shift_click_extension(layout, x, y),
 			1 => Selection::from_point(layout, x, y),
 			2 => Selection::word_from_point(layout, x, y),
-			_ => Selection::hard_line_from_point(layout, x, y),
+			_ => {
+				let paragraph = Selection::hard_line_from_point(layout, x, y);
+				state.drag = Some(SelectionDrag::Paragraph {
+					start: paragraph.anchor(),
+					end: paragraph.focus(),
+				});
+				paragraph
+			}
 		};
+	}
+	// The hidden TextEdit can surrender focus to the same press that opened it.
+	if opening || pressed_text.is_some() {
 		ui.memory_mut(|memory| memory.request_focus(edit_id));
 	}
 
 	// The drag may have moved on and ended since the last frame
 	let dragged_to = if is_down { pointer } else { release };
-	let dragged_to = dragged_to.filter(|position| state.selecting && Some(*position) != press);
-	if let Some(position) = dragged_to {
+	let dragged_to = dragged_to.filter(|position| Some(*position) != press).zip(state.drag);
+	if let Some((position, drag)) = dragged_to {
 		let Pos2 { x, y } = input.position_within(position);
-		state.selection = state.selection.extend_to_point(layout, x, y);
+		state.selection = match drag {
+			SelectionDrag::CharactersOrWords => state.selection.extend_to_point(layout, x, y),
+			SelectionDrag::Paragraph { start, end } => {
+				let target = Selection::hard_line_from_point(layout, x, y);
+				if target.anchor().index() < start.index() {
+					Selection::new(end.refresh(layout), target.anchor())
+				} else {
+					Selection::new(start.refresh(layout), target.focus())
+				}
+			}
+		};
 	}
 
 	if pressed_text.is_some() || dragged_to.is_some() {
 		store_selection(ui, edit_id, &laid_out.text, &state.selection);
 	}
-	state.selecting &= is_down;
+	if !is_down {
+		state.drag = None;
+	}
 
 	// The bounds of a rotated box cover more than the box
-	if state.selecting || (response.hovered() && pointer.is_some_and(|position| input.contains(position))) {
+	if state.drag.is_some() || (response.hovered() && pointer.is_some_and(|position| input.contains(position))) {
 		ui.ctx().set_cursor_icon(CursorIcon::Text);
 	}
 	pressed_text.is_some()
 }
 
-/// How many presses in a row this one makes, which egui only tells on release.
-fn count_press(ui: &Ui, state: &mut TextInputState, position: Pos2) -> u32 {
-	let time = ui.input(|input| input.time);
-	let (delay, distance) = ui.ctx().options(|options| (options.input_options.max_double_click_delay, options.input_options.max_click_dist));
-
-	let repeated = state.last_press.filter(|last| time - last.time < delay && last.position.distance(position) < distance);
-	let count = repeated.map_or(1, |last| last.count + 1);
-	state.last_press = Some(Press { time, position, count });
-	count
+fn remember_repeated_press(ui: &Ui, id: Id) {
+	let action = ui.input(|input| {
+		input.events.iter().rev().find_map(|event| match event {
+			Event::PointerButton {
+				pos,
+				button: egui::PointerButton::Primary,
+				pressed: true,
+				..
+			} => Some(Some(*pos)),
+			Event::PointerButton { pressed: true, .. } | Event::Key { pressed: true, .. } | Event::WindowFocused(false) => Some(None),
+			_ => None,
+		})
+	});
+	let Some(position) = action else { return };
+	let count = clicks::count(ui.ctx());
+	if let Some(position) = position
+		&& count > 1
+		&& editor::last_frame(ui.ctx(), |last| last.targets_canvas(position))
+	{
+		let press = PendingPress {
+			position,
+			count,
+			time: ui.input(|input| input.time),
+		};
+		ui.data_mut(|data| data.insert_temp(id, press));
+	} else {
+		ui.data_mut(|data| data.remove::<PendingPress>(id));
+	}
 }
 
 fn transformed_boxes(boxes: impl Iterator<Item = BoundingBox>, transform: Affine, color: Color32) -> Mesh {
@@ -510,6 +597,7 @@ mod tests {
 	fn textbox(text: &str, transform: [f64; 6]) -> EditableTextbox {
 		EditableTextbox {
 			text: text.into(),
+			selection_start: None,
 			font: FALLBACK_FONT_RESOURCE.clone(),
 			typesetting: TypesettingConfig { font_size: 20., ..Default::default() },
 			color: "#000000".into(),
@@ -635,6 +723,14 @@ mod tests {
 	}
 
 	#[test]
+	fn an_alt_code_replaces_the_selected_text() {
+		let mut editing = Editing::new(textbox("Lake", [1., 0., 0., 1., 100., 100.]));
+		editing.pass(vec![Event::Ime(egui::ImeEvent::Commit("©".into()))]);
+		assert_eq!(editing.selection(), Some((1, 1)));
+		assert!(editing.commands.contains(&EditorCommand::UpdateBounds { new_text: "©".into() }.into()));
+	}
+
+	#[test]
 	fn typing_goes_where_the_arrow_keys_moved_the_caret() {
 		let mut editing = Editing::new(textbox("Lake\nHut", [1., 0., 0., 1., 100., 100.]));
 		assert_eq!(editing.selection(), Some((8, 0)), "all of the text starts out selected");
@@ -668,6 +764,37 @@ mod tests {
 	}
 
 	#[test]
+	fn drag_into_editing_extends_from_the_press_across_lines() {
+		let mut editing = Editing::new(textbox("Lake\nHut", [2., 0., 0., 2., 100., 100.]));
+		let textbox = editing.stores.document.editable_textbox.as_mut().unwrap();
+		textbox.generation += 1;
+		textbox.selection_start = Some([101., 172.]);
+
+		let start = VIEWPORT.min + vec2(101., 172.);
+		let top = VIEWPORT.min + vec2(101., 124.);
+		editing.pass(vec![button(start, true), Event::PointerMoved(top)]);
+		assert_eq!(editing.selection(), Some((0, 5)), "up to the first line");
+
+		let end = VIEWPORT.min + vec2(300., 172.);
+		editing.pass(vec![button(end, false)]);
+		assert_eq!(editing.selection(), Some((8, 5)), "back past the anchor on release");
+		editing.pass(vec![Event::Text("house".into())]);
+		assert!(editing.commands.contains(&EditorCommand::UpdateBounds { new_text: "Lake\nhouse".into() }.into()));
+	}
+
+	#[test]
+	fn drag_into_editing_uses_the_release_even_if_the_editor_opens_a_frame_later() {
+		let mut editing = Editing::new(textbox("Lake\nHut", [1., 0., 0., 1., 100., 100.]));
+		let textbox = editing.stores.document.editable_textbox.as_mut().unwrap();
+		textbox.generation += 1;
+		textbox.selection_start = Some([101., 112.]);
+		let release = VIEWPORT.min + vec2(101., 136.);
+		editor::frame(&editing.ctx, |frame| frame.first_press = frame.first_press.next_pass(&[button(release, false)]));
+		editing.pass(vec![Event::PointerMoved(VIEWPORT.max)]);
+		assert_eq!(editing.selection(), Some((5, 0)));
+	}
+
+	#[test]
 	fn dragging_along_flipped_or_rotated_text_selects_from_its_start_to_its_end() {
 		let mut editing = Editing::new(textbox("Lake", [-4., 0., 0., 4., 500., 100.]));
 		editing.pass(vec![key(Key::End)]);
@@ -684,8 +811,38 @@ mod tests {
 	}
 
 	#[test]
+	fn triple_click_drag_selects_whole_wrapped_paragraphs_in_both_directions() {
+		let text = "Lake Hut\nLake Hut\nLake Hut";
+		let mut textbox = textbox(text, [1., 0., 0., 1., 100., 100.]);
+		textbox.typesetting.max_width = Some(55.);
+		let laid_out = LaidOutText::new(text, &textbox);
+		assert_eq!(laid_out.layout.len(), 6, "each paragraph wraps onto two lines");
+		let line = |index| {
+			let line = laid_out.layout.get(index).unwrap();
+			let metrics = line.metrics();
+			VIEWPORT.min + vec2(110., 100. + (metrics.block_min_coord + metrics.block_max_coord) / 2.)
+		};
+		let mut editing = Editing::new(textbox);
+		clicks::add_counts(&editing.ctx, [3, 3]);
+		editing.pass(vec![button(line(3), true)]);
+		assert_eq!(editing.selection(), Some((17, 9)), "the middle paragraph");
+
+		editing.pass(vec![Event::PointerMoved(line(4))]);
+		assert_eq!(editing.selection(), Some((26, 9)), "just inside the last paragraph");
+		editing.pass(vec![Event::PointerMoved(line(1))]);
+		assert_eq!(editing.selection(), Some((0, 17)), "just inside the first paragraph");
+		editing.pass(vec![Event::PointerMoved(line(2))]);
+		assert_eq!(editing.selection(), Some((17, 9)), "back in the starting paragraph");
+		editing.pass(vec![button(line(4), false)]);
+		assert_eq!(editing.selection(), Some((26, 9)), "the release also extends by paragraph");
+		editing.pass(vec![Event::Text("Boat".into())]);
+		assert!(editing.commands.contains(&EditorCommand::UpdateBounds { new_text: "Lake Hut\nBoat".into() }.into()));
+	}
+
+	#[test]
 	fn pressing_a_word_twice_selects_it() {
 		let mut editing = Editing::new(textbox("Lake Hut", [4., 0., 0., 4., 100., 100.]));
+		clicks::add_counts(&editing.ctx, [1, 1, 2, 2]);
 		let start = VIEWPORT.min + vec2(105., 148.);
 		editing.pass(vec![Event::PointerMoved(start)]);
 		editing.pass(vec![button(start, true)]);
@@ -693,6 +850,51 @@ mod tests {
 		assert_eq!(editing.selection(), Some((0, 0)));
 		editing.pass(vec![button(start, true)]);
 		assert_eq!(editing.selection(), Some((4, 0)));
+		editing.pass(vec![button(start, false)]);
+		assert_eq!(editing.selection(), Some((4, 0)));
+	}
+
+	#[test]
+	fn double_click_into_editing_selects_the_word_even_if_the_textbox_opens_late() {
+		for open_at in 0..=3 {
+			let mut editing = Editing::new(textbox("Lake Hut", [4., 0., 0., 4., 100., 100.]));
+			let mut waiting = editing.stores.document.editable_textbox.take();
+			let pos = VIEWPORT.min + vec2(300., 148.);
+			editing.pass(vec![Event::PointerMoved(pos)]);
+			clicks::add_counts(&editing.ctx, [1, 1, 2, 2]);
+			editing.pass(vec![button(pos, true)]);
+			editing.pass(vec![button(pos, false)]);
+
+			// The textbox can appear before the second press, on that press, on release, or one frame later.
+			for (step, events) in [vec![], vec![button(pos, true)], vec![button(pos, false)], vec![]].into_iter().enumerate() {
+				if step == open_at {
+					editing.stores.document.editable_textbox = waiting.take();
+				}
+				editing.pass(events);
+				if step == 0 && open_at == 0 {
+					assert_eq!(editing.selection(), Some((8, 0)), "a single click selects all immediately");
+				}
+			}
+			assert_eq!(editing.selection(), Some((8, 5)), "textbox opened on step {open_at}");
+			editing.pass(vec![Event::Text("Boat".into())]);
+			assert!(editing.commands.contains(&EditorCommand::UpdateBounds { new_text: "Lake Boat".into() }.into()));
+		}
+	}
+
+	#[test]
+	fn a_separate_click_after_opening_places_the_caret() {
+		let mut editing = Editing::new(textbox("Lake Hut", [4., 0., 0., 4., 100., 100.]));
+		let textbox = editing.stores.document.editable_textbox.take();
+		let pos = VIEWPORT.min + vec2(105., 148.);
+		clicks::add_counts(&editing.ctx, [1, 1, 1, 1]);
+		editing.pass(vec![button(pos, true)]);
+		editing.pass(vec![button(pos, false)]);
+		editing.stores.document.editable_textbox = textbox;
+		editing.pass(vec![]);
+		assert_eq!(editing.selection(), Some((8, 0)));
+		editing.pass(vec![button(pos, true)]);
+		editing.pass(vec![button(pos, false)]);
+		assert_eq!(editing.selection(), Some((0, 0)));
 	}
 
 	#[test]

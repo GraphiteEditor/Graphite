@@ -15,6 +15,7 @@ use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::edit_target::EditTarget;
 use crate::messages::tool::common_functionality::shapes::shape_utility::ShapeType;
 use crate::node_graph_executor::NodeGraphExecutor;
+use graph_craft::document::NodeId;
 use graphene_std::color::SRGBA8;
 use graphene_std::raster::color::Color;
 use std::borrow::Cow;
@@ -27,6 +28,7 @@ pub struct ToolActionMessageContext<'a> {
 	pub global_tool_data: &'a DocumentToolData,
 	pub input: &'a InputPreprocessorMessageHandler,
 	pub fonts: &'a FontsMessageHandler,
+	pub resource_storage: &'a ResourceStorageMessageHandler,
 	pub shape_editor: &'a mut ShapeState,
 	pub snap_session: &'a mut SnapSession,
 	pub node_graph: &'a NodeGraphExecutor,
@@ -272,9 +274,9 @@ pub trait ToolEditTarget {
 	/// What the tool edits in its current state, which may change between its modes and interactions.
 	fn edit_target(&self) -> EditTarget;
 
-	/// Whether the user is typing text that the document doesn't have yet.
-	fn has_uncommitted_text(&self) -> bool {
-		false
+	/// The text being typed on the canvas, which the document doesn't have until the edit is committed, and the 'Text' node it's for unless that's yet to be added.
+	fn uncommitted_text(&self) -> Option<(Option<NodeId>, &str)> {
+		None
 	}
 }
 

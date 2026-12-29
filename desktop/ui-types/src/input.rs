@@ -1,5 +1,5 @@
 use winit::dpi::PhysicalPosition;
-use winit::event::{ElementState, KeyEvent};
+use winit::event::{ElementState, Ime, KeyEvent};
 use winit::keyboard::{Key, KeyLocation, ModifiersState, PhysicalKey, SmolStr};
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -29,8 +29,25 @@ impl InputEvent {
 		})
 	}
 
+	/// A key that was already held when the window gained focus, which isn't a press.
+	pub fn held_key(event: &KeyEvent) -> InputEventBuilder {
+		InputEventBuilder::new(InputEventKind::HeldKey {
+			key: event.logical_key.clone(),
+			physical_key: event.physical_key,
+		})
+	}
+
+	/// Text being composed with an input method, as Chinese, Japanese, and Korean are typed.
+	pub fn ime(event: &Ime) -> InputEventBuilder {
+		InputEventBuilder::new(InputEventKind::Ime(event.clone()))
+	}
+
 	pub fn window_focused(focused: bool) -> InputEventBuilder {
 		InputEventBuilder::new(InputEventKind::WindowFocused(focused))
+	}
+
+	pub fn modifiers_changed(modifiers: ModifiersState) -> Self {
+		InputEventBuilder::new(InputEventKind::ModifiersChanged).modifiers(modifiers).build()
 	}
 
 	/// Something from another application being dragged over the window.
@@ -241,7 +258,13 @@ pub enum InputEventKind {
 		text: Option<SmolStr>,
 		action: KeyAction,
 	},
+	HeldKey {
+		key: Key,
+		physical_key: PhysicalKey,
+	},
+	Ime(Ime),
 	WindowFocused(bool),
+	ModifiersChanged,
 	Drag(DragAction),
 }
 

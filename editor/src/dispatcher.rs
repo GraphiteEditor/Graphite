@@ -361,6 +361,7 @@ impl Dispatcher {
 					};
 
 					let context = ToolMessageContext {
+						resource_storage: &self.message_handlers.resource_storage_message_handler,
 						document_id,
 						document,
 						input: &self.message_handlers.input_preprocessor_message_handler,

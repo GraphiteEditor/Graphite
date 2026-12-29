@@ -12,6 +12,10 @@ pub(crate) enum AppEvent {
 	},
 	DropTargetChange(Option<TransferTarget>),
 	KeptAreasChange(Vec<WindowArea>),
+	TextCaretChange {
+		area: Option<WindowArea>,
+		interrupted: bool,
+	},
 	UiInitialized,
 	DesktopWrapperMessage(DesktopWrapperMessage),
 	ViewportTexture {
@@ -22,6 +26,8 @@ pub(crate) enum AppEvent {
 	ClipboardRead(IngestAction),
 	Focus,
 	ClipboardWrite(DataTransfer),
+	#[cfg(target_os = "windows")]
+	AltCode(char),
 	Exit,
 	UiCrashed,
 	OpenFiles(Vec<std::path::PathBuf>),

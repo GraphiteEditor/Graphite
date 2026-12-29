@@ -1,6 +1,6 @@
 use crate::consts::APP_NAME;
 use crate::event::AppEventScheduler;
-use crate::ui::Cursor;
+use crate::ui::{Cursor, WindowArea};
 use crate::wrapper::messages::{MenuItem, MouseKeys};
 use crate::wrapper::{WgpuInstance, WgpuSurface};
 use rfd::AsyncFileDialog;
@@ -12,7 +12,7 @@ use winit::dpi::PhysicalPosition;
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::monitor::{Fullscreen, MonitorHandle};
-use winit::window::{Window as WinitWindow, WindowAttributes};
+use winit::window::{ImeCapabilities, ImeEnableRequest, ImeRequest, ImeRequestData, Window as WinitWindow, WindowAttributes};
 
 /// Somewhere the pointer was between two of its events.
 pub(crate) struct PassedPosition {
@@ -50,6 +50,8 @@ pub(crate) trait NativeWindow {
 	fn held_mouse_buttons(&self) -> Option<MouseKeys> {
 		None
 	}
+	/// Drops the text being composed with an input method.
+	fn cancel_composition(&self) {}
 	fn update_menu(&self, _entries: Vec<MenuItem>) {}
 	fn hide(&self) {}
 	fn hide_others(&self) {}
@@ -309,6 +311,27 @@ impl Window {
 
 	pub(crate) fn held_mouse_buttons(&self) -> Option<MouseKeys> {
 		self.native_handle.held_mouse_buttons()
+	}
+
+	/// Has input methods compose text at the caret, or keeps them off while there isn't one.
+	pub(crate) fn set_text_caret(&self, area: Option<WindowArea>, interrupted: bool) {
+		if self.winit_window.ime_capabilities().is_some() && (interrupted || area.is_none()) {
+			// Disabling the input method while it composes could deadlock on Windows, as winit then holds a lock that it takes again when the composition ends
+			self.native_handle.cancel_composition();
+			let _ = self.winit_window.request_ime_update(ImeRequest::Disable);
+		}
+
+		let Some(area) = area else { return };
+		let data = ImeRequestData::default().with_cursor_area(area.position.into(), area.size.into());
+		let request = if self.winit_window.ime_capabilities().is_some() {
+			ImeRequest::Update(data)
+		} else {
+			let Some(enable) = ImeEnableRequest::new(ImeCapabilities::new().with_cursor_area(), data) else {
+				return;
+			};
+			ImeRequest::Enable(enable)
+		};
+		let _ = self.winit_window.request_ime_update(request);
 	}
 
 	pub(crate) fn update_menu(&self, entries: Vec<MenuItem>) {

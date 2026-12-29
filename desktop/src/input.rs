@@ -2,7 +2,7 @@ use glam::DVec2;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use winit::dpi::PhysicalPosition;
-use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, ScrollSource, TabletToolButton, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
+use winit::event::{ButtonSource, ElementState, KeyEvent, MouseButton, MouseScrollDelta, PointerSource, ScrollSource, TabletToolButton, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
 use winit::keyboard::ModifiersState;
 
 use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, Pen, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED, WindowArea};
@@ -373,8 +373,17 @@ impl InputState {
 			}
 			WindowEvent::ModifiersChanged(modifiers) => {
 				self.modifiers = modifiers.state();
+				// On macOS the key event comes first, so it still carries the previous modifiers
+				ui_callback(InputEvent::modifiers_changed(self.modifiers));
 			}
+			WindowEvent::Ime(ime) => ui_callback(InputEvent::ime(ime).modifiers(self.modifiers).build()),
 			WindowEvent::Focused(focused) => ui_callback(InputEvent::window_focused(*focused).modifiers(self.modifiers).build()),
+			// Winit makes up a press of each key that's already held when the window gains focus, like the Enter that closed a file dialog
+			WindowEvent::KeyboardInput {
+				event: event @ KeyEvent { state: ElementState::Pressed, .. },
+				is_synthetic: true,
+				..
+			} => ui_callback(InputEvent::held_key(event).modifiers(self.modifiers).build()),
 			WindowEvent::KeyboardInput { event, .. } => ui_callback(InputEvent::key(event).modifiers(self.modifiers).build()),
 			_ => {}
 		}
@@ -710,6 +719,7 @@ mod tests {
 	use graphite_desktop_ui_types::{InputEventKind, PointerAction};
 	use winit::dpi::PhysicalSize;
 	use winit::event::{FingerId, Force, PointerKind};
+	use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey};
 
 	#[derive(Default)]
 	struct Received {
@@ -877,6 +887,44 @@ mod tests {
 		};
 		process(&mut state, button(500., 200., ElementState::Pressed, finger));
 		assert!(state.buttons_let_go(MouseKeys::empty()).is_empty());
+	}
+
+	#[test]
+	fn pressing_and_releasing_alt_updates_the_ui_without_moving_the_pointer() {
+		let mut state = InputState::new();
+		for alt in [true, false, true, false] {
+			let modifiers = if alt { ModifiersState::ALT } else { ModifiersState::empty() };
+			let received = process(&mut state, WindowEvent::ModifiersChanged(modifiers.into()));
+			assert!(received.editor.is_empty());
+			let [event] = &received.ui[..] else { panic!("{:?}", received.ui) };
+			assert!(matches!(event.kind, InputEventKind::ModifiersChanged));
+			assert_eq!(event.modifiers.alt, alt);
+		}
+	}
+
+	#[test]
+	fn only_the_releases_that_winit_makes_up_are_passed_on() {
+		let escape = |state: ElementState, is_synthetic: bool| WindowEvent::KeyboardInput {
+			device_id: None,
+			event: KeyEvent {
+				physical_key: PhysicalKey::Code(KeyCode::Escape),
+				logical_key: Key::Named(NamedKey::Escape),
+				text: None,
+				location: KeyLocation::Standard,
+				state,
+				repeat: false,
+				text_with_all_modifiers: None,
+				key_without_modifiers: Key::Named(NamedKey::Escape),
+			},
+			is_synthetic,
+		};
+		let passed_on = |state, is_synthetic| {
+			let received = process(&mut over_the_canvas(), escape(state, is_synthetic));
+			received.ui.iter().any(|input| matches!(input.kind, InputEventKind::Key { .. }))
+		};
+		assert!(!passed_on(ElementState::Pressed, true));
+		assert!(passed_on(ElementState::Released, true));
+		assert!(passed_on(ElementState::Pressed, false));
 	}
 
 	#[test]
