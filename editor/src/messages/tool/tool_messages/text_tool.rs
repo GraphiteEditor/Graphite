@@ -1075,7 +1075,7 @@ impl Fsm for TextToolFsmState {
 				let constraint_size = has_dragged.then_some((start - end).abs() / viewport_zoom(document));
 				let editing_text = EditingText {
 					text: String::new(),
-					transform: window_aligned_transform(document, start, DVec2::ONE),
+					transform: window_aligned_transform(document, if has_dragged { start.min(end) } else { start }, DVec2::ONE),
 					typesetting: TypesettingConfig {
 						font_size: tool_options.font_size,
 						letter_spacing: tool_options.letter_spacing,
@@ -1352,6 +1352,23 @@ mod test_text_tool {
 		assert_eq!(hovered, layer);
 		assert_eq!(frame.bounding_box(), text_box(&editor, layer));
 		assert!(super::TextToolData::text_at(document, DVec2::new(410., 290.)).is_none());
+	}
+
+	#[tokio::test]
+	async fn text_box_corners_match_the_drag_in_every_direction() {
+		let min = DVec2::new(200., 200.);
+		let max = DVec2::new(400., 300.);
+		for from in [min, max, DVec2::new(min.x, max.y), DVec2::new(max.x, min.y)] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			provide_fonts(&mut editor).await;
+			let to = min + max - from;
+			editor.drag_tool(ToolType::Text, from.x, from.y, to.x, to.y, ModifierKeys::empty()).await;
+			let layer = editor.get_selected_layer().await.unwrap();
+			commit_text(&mut editor, "Text").await;
+			let [a, b] = text_box(&editor, layer);
+			assert!(a.abs_diff_eq(min, 1e-6) && b.abs_diff_eq(max, 1e-6), "dragging from {from} to {to} gave {a} to {b}");
+		}
 	}
 
 	#[tokio::test]
