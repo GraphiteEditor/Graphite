@@ -123,7 +123,7 @@ pub enum PortfolioMessage {
 		container: Option<AnyContainer>,
 		#[serde(skip, default)]
 		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
-		gdd: Option<Box<document_format::GddV1>>,
+		gsd: Option<Box<document_format::GsdV1>>,
 	},
 	TakeoverContainerOpened {
 		document_id: DocumentId,
@@ -140,7 +140,7 @@ pub enum PortfolioMessage {
 		document: Option<Box<DocumentMessageHandler>>,
 		#[serde(skip, default)]
 		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
-		gdd: Option<Box<document_format::GddV1>>,
+		gsd: Option<Box<document_format::GsdV1>>,
 		#[serde(skip, default)]
 		#[derivative(Debug = "ignore", PartialEq = "ignore")]
 		declarations: document_graph_storage::Declarations,
@@ -176,7 +176,7 @@ pub enum PortfolioMessage {
 		document: Option<Box<DocumentMessageHandler>>,
 		#[serde(skip, default)]
 		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
-		gdd: Option<Box<document_format::GddV1>>,
+		gsd: Option<Box<document_format::GsdV1>>,
 		#[serde(skip, default)]
 		#[derivative(Debug = "ignore", PartialEq = "ignore")]
 		declarations: document_graph_storage::Declarations,
@@ -190,7 +190,7 @@ pub enum PortfolioMessage {
 		container: Option<AnyContainer>,
 		#[serde(skip, default)]
 		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
-		gdd: Option<Box<document_format::GddV1>>,
+		gsd: Option<Box<document_format::GsdV1>>,
 		#[serde(skip, default)]
 		#[derivative(Debug = "ignore", PartialEq = "ignore")]
 		declarations: document_graph_storage::Declarations,

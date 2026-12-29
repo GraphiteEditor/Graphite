@@ -9,16 +9,16 @@ use super::utility_types::network_interface::editor_delta::{EditorDelta, Staging
 use super::utility_types::network_interface::storage_metadata::{StorageMetadataView, build_interface_from_storage, collect_network_view_settings};
 use crate::messages::portfolio::history::utility_types::LineChange;
 
-/// Per-document undo/redo state, kept in the `Gdd` working copy.
+/// Per-document undo/redo state, kept in the `Gsd` working copy.
 ///
 /// Not serialized: a clone shares the working-copy container by `Arc`, so it keeps reading the live working copy.
 #[derive(derivative::Derivative)]
 #[derivative(Clone, Debug, Default)]
 pub struct DocumentHistory {
-	/// The `Gdd` working copy: owns the CRDT `Session` and mirrors edits to disk. `None` until the mount
+	/// The `Gsd` working copy: owns the CRDT `Session` and mirrors edits to disk. `None` until the mount
 	/// future built by `load_document` resolves.
 	#[derivative(Debug = "ignore")]
-	storage: Option<document_format::GddV1>,
+	storage: Option<document_format::GsdV1>,
 	/// Decoded proto-node declarations for every registry state the cursor can reach, filled at mount
 	/// and extended on each staging, so a cursor rebuild never touches the byte store.
 	#[derivative(Debug = "ignore")]
@@ -94,15 +94,15 @@ impl DocumentHistory {
 			.any(|hot_op| hot_op.timestamp.peer == session.peer() && !matches!(hot_op.op, document_graph_storage::RegistryDelta::Meta))
 	}
 
-	// ===== Gdd working-copy cursor =====
+	// ===== Gsd working-copy cursor =====
 
-	/// The `Gdd` working copy, `None` until the mount future resolves.
-	pub fn storage(&self) -> Option<&document_format::GddV1> {
+	/// The `Gsd` working copy, `None` until the mount future resolves.
+	pub fn storage(&self) -> Option<&document_format::GsdV1> {
 		self.storage.as_ref()
 	}
 
-	/// Mutable access to the `Gdd` working copy.
-	pub fn storage_mut(&mut self) -> Option<&mut document_format::GddV1> {
+	/// Mutable access to the `Gsd` working copy.
+	pub fn storage_mut(&mut self) -> Option<&mut document_format::GsdV1> {
 		self.storage.as_mut()
 	}
 
@@ -110,8 +110,8 @@ impl DocumentHistory {
 		&self.declarations
 	}
 
-	/// Attach the `Gdd` working copy once the mount future resolves, with the declarations it references.
-	pub fn set_storage(&mut self, storage: document_format::GddV1, declarations: Declarations) {
+	/// Attach the `Gsd` working copy once the mount future resolves, with the declarations it references.
+	pub fn set_storage(&mut self, storage: document_format::GsdV1, declarations: Declarations) {
 		self.needs_whole_document_stage |= storage.registry().node_instances.is_empty();
 		self.storage = Some(storage);
 		self.declarations = declarations;
@@ -317,7 +317,7 @@ impl DocumentHistory {
 		}
 	}
 
-	/// Stage a `CommitTransaction` into the `Gdd` working copy: the first commit writes the whole document,
+	/// Stage a `CommitTransaction` into the `Gsd` working copy: the first commit writes the whole document,
 	/// every later one stages the `deltas` the store recorded. No-op while unmounted. Proto-node declaration
 	/// bytes go into `byte_store` (the app-global resource cache). The staged hot ops are closed into one
 	/// interaction by [`end_storage_interaction`](Self::end_storage_interaction) at undo-step boundaries.
@@ -365,7 +365,7 @@ impl DocumentHistory {
 	///
 	/// Stages without retiring: a tool drag fires several `CommitTransaction`s but is one legacy undo
 	/// step, so the ops accumulate in the hot log and coalesce at the next undo-step boundary.
-	fn stage_whole_document(storage: &mut document_format::GddV1, interface: &NodeNetworkInterface, registry: &ResourceRegistry, byte_store: &dyn ResourceStorage) -> Result<Declarations, String> {
+	fn stage_whole_document(storage: &mut document_format::GsdV1, interface: &NodeNetworkInterface, registry: &ResourceRegistry, byte_store: &dyn ResourceStorage) -> Result<Declarations, String> {
 		let metadata_view = StorageMetadataView::new(interface);
 		storage
 			.stage_runtime_snapshot(interface.document_network(), &metadata_view, registry, byte_store)
@@ -377,7 +377,7 @@ impl DocumentHistory {
 	/// This and the whole-document conversion produce the same registry for the same edit. They differ in
 	/// what they cost and in what they can miss: a conversion sees every change however it was made,
 	/// while this sees only what went through the store, so a write that bypasses it is not persisted.
-	fn stage_recorded(storage: &mut document_format::GddV1, deltas: &[EditorDelta], registry: &ResourceRegistry, byte_store: &dyn ResourceStorage) -> Result<Declarations, StagingError> {
+	fn stage_recorded(storage: &mut document_format::GsdV1, deltas: &[EditorDelta], registry: &ResourceRegistry, byte_store: &dyn ResourceStorage) -> Result<Declarations, StagingError> {
 		let peer = storage.session().peer();
 		let constructed = construct_batch(deltas, storage.registry(), registry, peer)?;
 

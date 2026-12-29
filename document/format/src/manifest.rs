@@ -1,12 +1,15 @@
-//! Bootstrap file for a `.gdd` document. Always JSON regardless of payload codec choice.
+//! Bootstrap file for a `.gsd` document. Always JSON regardless of payload codec choice.
 
 use serde::{Deserialize, Serialize};
 
 use crate::Codec;
 use crate::{DEFAULT_HISTORY_CODEC, DEFAULT_HOT_LOG_CODEC, DEFAULT_REGISTRY_CODEC, DEFAULT_SESSION_CODEC};
 
-/// Magic string carried in [`Manifest::format`] to identify a `.gdd` document.
-pub const FORMAT_MAGIC: &str = "gdd";
+/// Magic string carried in [`Manifest::format`] to identify a `.gsd` document.
+pub const FORMAT_MAGIC: &str = "gsd";
+
+/// Magic string of documents saved under the format's former name.
+pub const FORMER_FORMAT_MAGIC: &str = "gdd";
 
 /// Newest format version this build can open, which older documents migrate to. `cargo run migration snapshot` bumps it when the stored types change.
 pub const SUPPORTED_FORMAT_VERSION: u32 = 5;

@@ -27,7 +27,7 @@ use crate::messages::tool::utility_types::{HintData, ToolType};
 use crate::messages::viewport::ToPhysical;
 use crate::node_graph_executor::{ExportConfig, NodeGraphExecutor};
 use document_container::AnyContainer;
-use document_format::GddV1;
+use document_format::GsdV1;
 use document_graph_storage::Declarations;
 use glam::{DAffine2, DVec2};
 use graph_craft::document::NodeId;
@@ -398,7 +398,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 
 				// Another window or person may hold work that hasn't arrived here, such as text being typed
-				let is_ours_alone = document.storage().is_some_and(|gdd| !gdd.is_shared() && gdd.role().is_none());
+				let is_ours_alone = document.storage().is_some_and(|gsd| !gsd.is_shared() && gsd.role().is_none());
 				if !is_ours_alone {
 					return;
 				}
@@ -690,7 +690,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			PortfolioMessage::StoredDocumentLoaded {
 				document_id,
 				document,
-				gdd,
+				gsd,
 				declarations,
 				saved_state,
 			} => {
@@ -726,7 +726,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 						document.path = info.path;
 						document.set_save_state(info.is_saved && saved_state.is_some_and(|saved_state| saved_state == document.saved_state_hash()));
 						self.load_document(document, document_id, resource_storage.resources_mut(), responses);
-						self.attach_storage(document_id, gdd, declarations, resource_storage, preferences, responses);
+						self.attach_storage(document_id, gsd, declarations, resource_storage, preferences, responses);
 
 						if self.renamed_while_loading.remove(&document_id)
 							&& let Some(document) = self.documents.get_mut(&document_id)
@@ -847,7 +847,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				}
 				let joined = self.documents.contains_key(&document_id);
-				let unsynced = self.documents.get(&document_id).and_then(|document| document.storage()).is_some_and(|gdd| !gdd.is_synced());
+				let unsynced = self.documents.get(&document_id).and_then(|document| document.storage()).is_some_and(|gsd| !gsd.is_synced());
 				if unsynced && let Some(info) = self.document_details(document_id) {
 					self.documents.remove(&document_id);
 					self.loading_documents.insert(document_id, info);
@@ -905,12 +905,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				});
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
-			PortfolioMessage::GuestStorageOpened { document_id, container, gdd } => {
+			PortfolioMessage::GuestStorageOpened { document_id, container, gsd } => {
 				self.joining.remove(&document_id);
 				if !self.written_elsewhere.contains(&document_id) || self.documents.contains_key(&document_id) {
 					return;
 				}
-				let (Some(container), Some(gdd)) = (container, gdd) else {
+				let (Some(container), Some(gsd)) = (container, gsd) else {
 					Self::storage_error("The document open in another window could not be joined. Select its tab again to retry.".to_string(), responses);
 					return;
 				};
@@ -925,7 +925,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				document.set_save_state(info.is_saved);
 				document.container = Some(container);
 				self.load_document(document, document_id, resource_storage.resources_mut(), responses);
-				self.attach_storage(document_id, Some(gdd), Default::default(), resource_storage, preferences, responses);
+				self.attach_storage(document_id, Some(gsd), Default::default(), resource_storage, preferences, responses);
 
 				if self.restore_select == Some(document_id) {
 					self.select_after_load(responses);
@@ -955,8 +955,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					failed(responses);
 					return;
 				}
-				if let Some(gdd) = document.storage_mut() {
-					gdd.rebind_working(stored.clone());
+				if let Some(gsd) = document.storage_mut() {
+					gsd.rebind_working(stored.clone());
 				}
 				document.container = Some(stored);
 				responses.add(SyncMessage::TookOver { document_id });
@@ -967,7 +967,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				document_path,
 				is_stored,
 				document,
-				gdd,
+				gsd,
 				declarations,
 			} => {
 				self.pending_opens = self.pending_opens.saturating_sub(1);
@@ -988,14 +988,14 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if !is_stored {
 					self.keep_document_in_memory(document_id, responses);
 				}
-				self.attach_storage(document_id, gdd, declarations, resource_storage, preferences, responses);
+				self.attach_storage(document_id, gsd, declarations, resource_storage, preferences, responses);
 				responses.add(PortfolioMessage::SelectDocument { document_id });
 			}
 			PortfolioMessage::StorageAttached {
 				document_id,
 				is_stored,
 				container,
-				gdd,
+				gsd,
 				declarations,
 			} => {
 				let Some(document) = self.documents.get_mut(&document_id) else {
@@ -1008,7 +1008,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if !is_stored {
 					self.keep_document_in_memory(document_id, responses);
 				}
-				self.attach_storage(document_id, gdd, declarations, resource_storage, preferences, responses);
+				self.attach_storage(document_id, gsd, declarations, resource_storage, preferences, responses);
 				self.save_if_needed(document_id, responses);
 
 				if let Some(document) = self.documents.get_mut(&document_id) {
@@ -1793,7 +1793,7 @@ impl PortfolioMessageHandler {
 	fn attach_storage(
 		&mut self,
 		document_id: DocumentId,
-		gdd: Option<Box<GddV1>>,
+		gsd: Option<Box<GsdV1>>,
 		declarations: Declarations,
 		resource_storage: &ResourceStorageMessageHandler,
 		preferences: &PreferencesMessageHandler,
@@ -1802,19 +1802,19 @@ impl PortfolioMessageHandler {
 		let local_guest = self.written_elsewhere.contains(&document_id);
 		let Some(document) = self.documents.get_mut(&document_id) else { return };
 		// The person at this device authors the working copy, whoever wrote it last
-		let set_user = |gdd: &mut GddV1| {
+		let set_user = |gsd: &mut GsdV1| {
 			let user = document_graph_storage::UserId(preferences.user_id);
-			if gdd.session().user() != user
-				&& let Err(error) = gdd.set_user(user, document_graph_storage::PeerId(generate_uuid()))
+			if gsd.session().user() != user
+				&& let Err(error) = gsd.set_user(user, document_graph_storage::PeerId(generate_uuid()))
 			{
 				log::error!("Setting the user of {document_id:?} failed: {error}");
 			}
 		};
-		match gdd {
-			Some(mut gdd) => {
-				set_user(&mut gdd);
+		match gsd {
+			Some(mut gsd) => {
+				set_user(&mut gsd);
 				let resources = resource_storage.resources_mut();
-				document.set_storage(*gdd, declarations, resources.storage());
+				document.set_storage(*gsd, declarations, resources.storage());
 				document.require_whole_document_stage();
 				document.commit_storage_snapshot(&resources);
 				document.retire_storage_interaction();
@@ -2038,7 +2038,7 @@ impl PortfolioMessageHandler {
 				name: document.name.clone(),
 				path: document.path.clone(),
 				is_saved: document.is_saved(),
-				session: document.storage().filter(|gdd| gdd.is_shared()).map(|gdd| match gdd.role() {
+				session: document.storage().filter(|gsd| gsd.is_shared()).map(|gsd| match gsd.role() {
 					Some(_) => SessionStatus::Connected,
 					None => SessionStatus::Disconnected,
 				}),

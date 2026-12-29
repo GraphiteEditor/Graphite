@@ -28,9 +28,9 @@ struct App {
 
 #[derive(Subcommand)]
 enum Command {
-	/// Rewrite .gdd files through the migrations of this build, as state-only documents.
+	/// Rewrite .graphite files through the migrations of this build, as state-only documents.
 	Upgrade {
-		/// Documents, or directories whose .gdd files to upgrade.
+		/// Documents, or directories whose .graphite files to upgrade.
 		#[clap(required = true)]
 		paths: Vec<PathBuf>,
 	},

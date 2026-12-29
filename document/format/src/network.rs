@@ -1,4 +1,4 @@
-//! Live collaboration on the [`Gdd`] handle. `share` and `connect` attach a [`Replica`], after which the persist path
+//! Live collaboration on the [`Gsd`] handle. `share` and `connect` attach a [`Replica`], after which the persist path
 //! broadcasts staged hot ops, and retired deltas when hosting. `poll_peers` applies what peers send and persists it
 //! like local edits.
 
@@ -10,9 +10,9 @@ use peer_transport::{BlobRecord, Event, Replica, Role, SyncTarget, TargetError, 
 
 use crate::error::Error;
 use crate::layout::Layout;
-use crate::{Gdd, PendingPersist};
+use crate::{Gsd, PendingPersist};
 
-impl<L: Layout> Gdd<L> {
+impl<L: Layout> Gsd<L> {
 	/// Host this document's room, and remember it is shared so a reopen reconnects.
 	pub fn share(&mut self, transport: impl Transport + 'static, user: UserId) -> Result<(), Error> {
 		self.network = Some(Replica::host(transport, self.session.peer(), user));
@@ -138,7 +138,7 @@ impl<L: Layout> Gdd<L> {
 	}
 }
 
-impl<L: Layout> Gdd<L> {
+impl<L: Layout> Gsd<L> {
 	/// Append deltas already merged in memory, leaving the file for `flush` to rewrite if that fails.
 	fn append_history_or_rewrite(&mut self, revs: &[Rev]) {
 		if let Err(error) = self.append_history_deltas(revs) {
@@ -148,7 +148,7 @@ impl<L: Layout> Gdd<L> {
 	}
 }
 
-impl<L: Layout> SyncTarget for Gdd<L> {
+impl<L: Layout> SyncTarget for Gsd<L> {
 	fn peer(&self) -> PeerId {
 		self.session.peer()
 	}

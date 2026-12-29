@@ -118,7 +118,7 @@ impl NodeMetadataSource for StorageMetadataView<'_> {
 
 impl DocumentSettings<'_> {
 	/// Serialize the per-peer view settings into the `ui::doc::*`-keyed map persisted in `session.json`
-	/// (via `Gdd::set_view_settings`). A field that fails to serialize is skipped, not fatal.
+	/// (via `Gsd::set_view_settings`). A field that fails to serialize is skipped, not fatal.
 	pub fn to_view_map(&self) -> BTreeMap<String, Value> {
 		let entries = [
 			(session::doc::PTZ, to_value(self.document_ptz)),

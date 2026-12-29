@@ -1,17 +1,17 @@
 //! End-to-end storage round-trip tests: drive real edits through the editor, push the document
-//! through a fresh in-memory `Gdd` (stage → retire → persist), reopen from the same container, and
+//! through a fresh in-memory `Gsd` (stage → retire → persist), reopen from the same container, and
 //! assert the reopened document matches. Exercises the full persistence pipeline (conversion,
 //! postcard codecs, hot-op retirement, file layout, replay-on-open).
 
 use crate::messages::resource_storage::ResourcesHandle;
 use document_container::AnyContainer;
 use document_container::backends::memory::MemoryBackend;
-use document_format::{GddV1, GddV1Layout};
+use document_format::{GsdV1, GsdV1Layout};
 use document_graph_storage::{NodeMetadataSource, PeerId, UserId, to_value};
 use graph_craft::application_io::resource::{DataSource, HashMapResourceStorage, ResourceHash, ResourceId};
 use std::sync::Arc;
 
-use super::test_support::{RoundTrip, node_locations, node_paths, round_trip_through_gdd};
+use super::test_support::{RoundTrip, node_locations, node_paths, round_trip_through_gsd};
 use crate::messages::portfolio::document::document_message_handler::DocumentMessageHandler;
 use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
 use crate::messages::portfolio::document::utility_types::network_interface::NodeNetworkInterface;
@@ -57,7 +57,7 @@ async fn round_trip_drawn_shapes() {
 	editor.draw_polygon(50., 60., 250., 360.).await;
 
 	let document = editor.active_document();
-	let round_trip = round_trip_through_gdd(document).await;
+	let round_trip = round_trip_through_gsd(document).await;
 	assert_documents_match(&document.network_interface, &round_trip);
 }
 
@@ -75,7 +75,7 @@ async fn round_trip_after_reorder() {
 	editor.handle_message(DocumentMessage::SelectedLayersRaise).await;
 
 	let document = editor.active_document();
-	let round_trip = round_trip_through_gdd(document).await;
+	let round_trip = round_trip_through_gsd(document).await;
 	assert_documents_match(&document.network_interface, &round_trip);
 }
 
@@ -98,13 +98,13 @@ async fn round_trip_grouped_into_nested_network() {
 	editor.active_document_mut().network_interface.settle_definitions();
 
 	let document = editor.active_document();
-	let round_trip = round_trip_through_gdd(document).await;
+	let round_trip = round_trip_through_gsd(document).await;
 	assert_documents_match(&document.network_interface, &round_trip);
 }
 
-/// Reproduces the first-commit-after-open failure: after reopening a `.gdd` and rebuilding the
+/// Reproduces the first-commit-after-open failure: after reopening a `.gsd` and rebuilding the
 /// runtime, re-converting that runtime with `from_runtime` must reproduce the reopened registry.
-/// This is exactly what `verify_storage_round_trip` does on the first autosave after opening a `.gdd`.
+/// This is exactly what `verify_storage_round_trip` does on the first autosave after opening a `.gsd`.
 /// Uses a grouped document (nested network) because the bug is `from_runtime` assigning `NetworkId`s
 /// by traversal order rather than reproducing the stored ones, which cascades into node-path hashes.
 #[tokio::test]
@@ -123,10 +123,10 @@ async fn recommit_after_open_is_stable() {
 		.await;
 
 	let document = editor.active_document();
-	let round_trip = round_trip_through_gdd(document).await;
+	let round_trip = round_trip_through_gsd(document).await;
 
-	// Re-convert the rebuilt runtime and assert it reproduces the reopened registry. `round_trip_through_gdd`
-	// builds the `Gdd` with `PeerId(1)`, which the reopened registry inherits, so the re-conversion must use
+	// Re-convert the rebuilt runtime and assert it reproduces the reopened registry. `round_trip_through_gsd`
+	// builds the `Gsd` with `PeerId(1)`, which the reopened registry inherits, so the re-conversion must use
 	// that same peer for deterministic node-ID derivation.
 	let rebuilt_network = round_trip.rebuilt.document_network().clone();
 	let view = StorageMetadataView::new(&round_trip.rebuilt);
@@ -139,7 +139,7 @@ async fn recommit_after_open_is_stable() {
 	);
 }
 
-/// Reproduces the live "edit after opening a .gdd fails to commit" bug: build a grouped document,
+/// Reproduces the live "edit after opening a .gsd fails to commit" bug: build a grouped document,
 /// persist + reopen it as the editor does (registry -> runtime), then edit and commit through the
 /// reopened document. The commit must not fail with "Target node does not exist".
 #[tokio::test]
@@ -157,18 +157,18 @@ async fn edit_after_open_commits_cleanly() {
 		})
 		.await;
 
-	// Persist the document into a fresh Gdd and reopen it, then build a runtime document from the
-	// reopened registry: the editor's .gdd-open path.
+	// Persist the document into a fresh Gsd and reopen it, then build a runtime document from the
+	// reopened registry: the editor's .gsd-open path.
 	let byte_store = ResourcesHandle::new(Arc::new(HashMapResourceStorage::new()));
 	let source = editor.active_document();
-	let mut gdd = GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(1), UserId(1), 0xABCD, "test".into(), "test".into()).expect("create_in");
+	let mut gsd = GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(1), UserId(1), 0xABCD, "test".into(), "test".into()).expect("create_in");
 	let source_network = source.network_interface.document_network().clone();
 	let source_view = StorageMetadataView::new(&source.network_interface);
-	gdd.commit_from_runtime(&source_network, &source_view, &source.resources.registry, &byte_store)
+	gsd.commit_from_runtime(&source_network, &source_view, &source.resources.registry, &byte_store)
 		.expect("commit_from_runtime");
 
-	let (working, layout) = gdd.into_storage();
-	let reopened = GddV1::open_in(working, layout).await.expect("open_in");
+	let (working, layout) = gsd.into_storage();
+	let reopened = GsdV1::open_in(working, layout).await.expect("open_in");
 	let declarations = reopened.declarations(&byte_store).await;
 	let (rebuilt_network, node_entries, network_entries) = reopened.registry().to_runtime_with_full_metadata(&declarations, reopened.blobs()).expect("to_runtime");
 	let rebuilt = build_interface_from_storage(rebuilt_network, node_entries, network_entries);
@@ -205,52 +205,52 @@ async fn edit_after_open_commits_cleanly() {
 		.expect("commit after deleting a layer post-open must not fail");
 }
 
-/// Drives the per-interaction undo/redo cursor: commit two interactions into a `Gdd`, then undo back to the
+/// Drives the per-interaction undo/redo cursor: commit two interactions into a `Gsd`, then undo back to the
 /// one-interaction state and redo forward, asserting the registry's node set matches at each cursor
-/// position. Exercises `Gdd::commit_from_runtime` (inline interaction-end mark) + `Session::undo/redo`.
+/// position. Exercises `Gsd::commit_from_runtime` (inline interaction-end mark) + `Session::undo/redo`.
 #[tokio::test]
-async fn gdd_undo_redo_walks_interactions() {
+async fn gsd_undo_redo_walks_interactions() {
 	let byte_store = HashMapResourceStorage::new();
-	let mut gdd = GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(1), UserId(1), 0xABCD, "test".into(), "test".into()).expect("create_in");
+	let mut gsd = GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(1), UserId(1), 0xABCD, "test".into(), "test".into()).expect("create_in");
 
 	// Commit the active document's current runtime state as one interaction.
-	async fn commit_interaction(gdd: &mut GddV1, document: &DocumentMessageHandler, byte_store: &HashMapResourceStorage) {
+	async fn commit_interaction(gsd: &mut GsdV1, document: &DocumentMessageHandler, byte_store: &HashMapResourceStorage) {
 		let network = document.network_interface.document_network().clone();
 		let view = StorageMetadataView::new(&document.network_interface);
-		gdd.commit_from_runtime(&network, &view, &document.resources.registry, byte_store).expect("commit_from_runtime");
+		gsd.commit_from_runtime(&network, &view, &document.resources.registry, byte_store).expect("commit_from_runtime");
 	}
 
 	let mut editor = EditorTestUtils::create();
 	editor.new_document().await;
 
 	editor.draw_rect(0., 0., 100., 100.).await;
-	commit_interaction(&mut gdd, editor.active_document(), &byte_store).await;
-	let nodes_after_one: std::collections::BTreeSet<_> = gdd.registry().node_instances.keys().copied().collect();
+	commit_interaction(&mut gsd, editor.active_document(), &byte_store).await;
+	let nodes_after_one: std::collections::BTreeSet<_> = gsd.registry().node_instances.keys().copied().collect();
 
 	editor.draw_ellipse(50., 50., 150., 150.).await;
-	commit_interaction(&mut gdd, editor.active_document(), &byte_store).await;
-	let nodes_after_two: std::collections::BTreeSet<_> = gdd.registry().node_instances.keys().copied().collect();
+	commit_interaction(&mut gsd, editor.active_document(), &byte_store).await;
+	let nodes_after_two: std::collections::BTreeSet<_> = gsd.registry().node_instances.keys().copied().collect();
 
 	assert!(nodes_after_two.len() > nodes_after_one.len(), "second interaction should add nodes");
-	assert!(gdd.can_undo(), "two committed interactions should be undoable");
-	assert!(!gdd.can_redo());
+	assert!(gsd.can_undo(), "two committed interactions should be undoable");
+	assert!(!gsd.can_redo());
 
 	// Undo the second interaction: registry returns to the one-interaction node set.
-	gdd.undo().expect("undo");
-	let undone: std::collections::BTreeSet<_> = gdd.registry().node_instances.keys().copied().collect();
+	gsd.undo().expect("undo");
+	let undone: std::collections::BTreeSet<_> = gsd.registry().node_instances.keys().copied().collect();
 	assert_eq!(undone, nodes_after_one, "undo should restore the post-first-interaction node set");
-	assert!(gdd.can_redo(), "after undo, redo must be available");
+	assert!(gsd.can_redo(), "after undo, redo must be available");
 
 	// Redo: back to the two-interaction state.
-	gdd.redo().expect("redo");
-	let redone: std::collections::BTreeSet<_> = gdd.registry().node_instances.keys().copied().collect();
+	gsd.redo().expect("redo");
+	let redone: std::collections::BTreeSet<_> = gsd.registry().node_instances.keys().copied().collect();
 	assert_eq!(redone, nodes_after_two, "redo should restore the post-second-interaction node set");
 
 	// A new edit after undo clears the redo stack.
-	gdd.undo().expect("undo");
+	gsd.undo().expect("undo");
 	editor.draw_rect(200., 200., 300., 300.).await;
-	commit_interaction(&mut gdd, editor.active_document(), &byte_store).await;
-	assert!(!gdd.can_redo(), "a new edit after undo must abandon the redo branch");
+	commit_interaction(&mut gsd, editor.active_document(), &byte_store).await;
+	assert!(!gsd.can_redo(), "a new edit after undo must abandon the redo branch");
 }
 
 /// Reopen must restore the cursor *and* a working registry consistent with it. `Session::load` trusts
@@ -262,37 +262,37 @@ async fn gdd_undo_redo_walks_interactions() {
 #[tokio::test]
 async fn reopen_after_undo_restores_consistent_registry() {
 	let byte_store = HashMapResourceStorage::new();
-	let mut gdd = GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(1), UserId(1), 0xABCD, "test".into(), "test".into()).expect("create_in");
+	let mut gsd = GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(1), UserId(1), 0xABCD, "test".into(), "test".into()).expect("create_in");
 
-	async fn commit_interaction(gdd: &mut GddV1, document: &DocumentMessageHandler, byte_store: &HashMapResourceStorage) {
+	async fn commit_interaction(gsd: &mut GsdV1, document: &DocumentMessageHandler, byte_store: &HashMapResourceStorage) {
 		let network = document.network_interface.document_network().clone();
 		let view = StorageMetadataView::new(&document.network_interface);
-		gdd.commit_from_runtime(&network, &view, &document.resources.registry, byte_store).expect("commit_from_runtime");
+		gsd.commit_from_runtime(&network, &view, &document.resources.registry, byte_store).expect("commit_from_runtime");
 	}
 
 	let mut editor = EditorTestUtils::create();
 	editor.new_document().await;
 
 	editor.draw_rect(0., 0., 100., 100.).await;
-	commit_interaction(&mut gdd, editor.active_document(), &byte_store).await;
-	let nodes_one: std::collections::BTreeSet<_> = gdd.registry().node_instances.keys().copied().collect();
+	commit_interaction(&mut gsd, editor.active_document(), &byte_store).await;
+	let nodes_one: std::collections::BTreeSet<_> = gsd.registry().node_instances.keys().copied().collect();
 
 	editor.draw_ellipse(50., 50., 150., 150.).await;
-	commit_interaction(&mut gdd, editor.active_document(), &byte_store).await;
-	let nodes_two: std::collections::BTreeSet<_> = gdd.registry().node_instances.keys().copied().collect();
+	commit_interaction(&mut gsd, editor.active_document(), &byte_store).await;
+	let nodes_two: std::collections::BTreeSet<_> = gsd.registry().node_instances.keys().copied().collect();
 
 	editor.draw_rect(200., 200., 300., 300.).await;
-	commit_interaction(&mut gdd, editor.active_document(), &byte_store).await;
-	let nodes_three: std::collections::BTreeSet<_> = gdd.registry().node_instances.keys().copied().collect();
+	commit_interaction(&mut gsd, editor.active_document(), &byte_store).await;
+	let nodes_three: std::collections::BTreeSet<_> = gsd.registry().node_instances.keys().copied().collect();
 
 	// Undo the third interaction: the in-memory registry is back at the two-interaction state, but the last
 	// retirement wrote the three-interaction registry to disk. The undo must re-snapshot it.
-	gdd.undo().expect("undo");
-	assert_eq!(gdd.registry().node_instances.keys().copied().collect::<std::collections::BTreeSet<_>>(), nodes_two);
+	gsd.undo().expect("undo");
+	assert_eq!(gsd.registry().node_instances.keys().copied().collect::<std::collections::BTreeSet<_>>(), nodes_two);
 
 	// Reopen from the same container: the cursor and the working registry are read back from disk.
-	let (working, layout) = gdd.into_storage();
-	let mut reopened = GddV1::open_in(working, layout).await.expect("open_in");
+	let (working, layout) = gsd.into_storage();
+	let mut reopened = GsdV1::open_in(working, layout).await.expect("open_in");
 
 	assert_eq!(
 		reopened.registry().node_instances.keys().copied().collect::<std::collections::BTreeSet<_>>(),
@@ -322,9 +322,9 @@ async fn reopen_after_undo_restores_consistent_registry() {
 }
 
 /// Drives the *live* shadow path: a real edit through the message pipeline (which fires
-/// `CommitTransaction`, committing one interaction into the `Gdd`), then a real `DocumentMessage::Undo`
+/// `CommitTransaction`, committing one interaction into the `Gsd`), then a real `DocumentMessage::Undo`
 /// (which runs `shadow_storage_undo_redo` + the debug cursor-vs-runtime check). A clean run asserts
-/// the `Gdd` undo cursor reproduces the legacy-restored interface.
+/// the `Gsd` undo cursor reproduces the legacy-restored interface.
 #[tokio::test]
 async fn live_undo_shadows_storage_cursor() {
 	let mut editor = EditorTestUtils::create();
@@ -339,11 +339,11 @@ async fn live_undo_shadows_storage_cursor() {
 	let after_edit = editor.active_document().network_interface.document_network().clone();
 	assert_ne!(&before_edit, &after_edit, "edit should change the network");
 
-	// Real undo: the shadow drives gdd.undo() and (debug) asserts the cursor matches the restored interface.
+	// Real undo: the shadow drives gsd.undo() and (debug) asserts the cursor matches the restored interface.
 	editor.handle_message(DocumentMessage::Undo).await;
 	assert_eq!(editor.active_document().network_interface.document_network(), &before_edit, "undo should restore the pre-edit network");
 
-	// Real redo: the shadow drives gdd.redo() and must reproduce the post-edit network.
+	// Real redo: the shadow drives gsd.redo() and must reproduce the post-edit network.
 	editor.handle_message(DocumentMessage::Redo).await;
 	assert_eq!(editor.active_document().network_interface.document_network(), &after_edit, "redo should restore the post-edit network");
 }
@@ -365,7 +365,7 @@ async fn round_trip_document_settings() {
 	}
 
 	let document = editor.active_document();
-	let round_trip = round_trip_through_gdd(document).await;
+	let round_trip = round_trip_through_gsd(document).await;
 	assert_documents_match(&document.network_interface, &round_trip);
 
 	// The `ui::doc::*` view settings survived the persist/reopen cycle (in session.json, not the registry).
@@ -375,44 +375,44 @@ async fn round_trip_document_settings() {
 	assert_eq!(settings.get(doc::SNAPPING), Some(&to_value(&document.snapping_state).unwrap()), "snapping_state");
 }
 
-/// The exported `.gdd` archive must carry `session.json` so view settings (notably the document PTZ)
+/// The exported `.gsd` archive must carry `session.json` so view settings (notably the document PTZ)
 /// survive a save/open on another machine. `session.json` is working-copy-only otherwise, so without it
 /// the archive opens with empty `view_settings` and the viewport resets to default. Exports to an archive
 /// and reopens via `open_from_archive`, asserting the PTZ round-trips.
 #[tokio::test]
-async fn gdd_archive_round_trips_view_settings() {
+async fn gsd_archive_round_trips_view_settings() {
 	use document_graph_storage::attr::session::doc;
 
 	let byte_store = HashMapResourceStorage::new();
-	let mut gdd = GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(1), UserId(1), 0xABCD, "test".into(), "test".into()).expect("create_in");
+	let mut gsd = GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(1), UserId(1), 0xABCD, "test".into(), "test".into()).expect("create_in");
 
 	// Stage a distinctive PTZ into the working copy's `view_settings`, as `commit_storage_snapshot` does.
 	let mut ptz = crate::messages::portfolio::document::utility_types::misc::PTZ::default();
 	ptz.pan = glam::DVec2::new(-960., -540.);
 	ptz.set_zoom(0.459);
 	let view_settings = std::collections::BTreeMap::from([(doc::PTZ.to_string(), to_value(&ptz).unwrap())]);
-	gdd.set_view_settings(view_settings).expect("set_view_settings");
+	gsd.set_view_settings(view_settings).expect("set_view_settings");
 
 	// Export to an in-memory archive, then reopen it from bytes into a fresh container.
-	let archive = gdd
+	let archive = gsd
 		.export_to_bytes(document_format::ExportFormat::Zip, document_format::ExportOptions::default(), &byte_store, None)
 		.await
 		.expect("export_to_bytes");
 
-	let reopened = GddV1::open_from_archive(&archive, AnyContainer::Memory(MemoryBackend::new()), GddV1Layout)
+	let reopened = GsdV1::open_from_archive(&archive, AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout)
 		.await
 		.expect("open_from_archive");
 
 	assert_eq!(
 		reopened.view_settings().get(doc::PTZ),
 		Some(&to_value(&ptz).unwrap()),
-		"the document PTZ must survive a .gdd archive export/open (session.json travels in the archive)"
+		"the document PTZ must survive a .gsd archive export/open (session.json travels in the archive)"
 	);
 }
 
 /// Per-network node-graph navigation is per-peer view state: it must round-trip through `session.json`
 /// (keyed by stable `NetworkId`), not the registry/history. Sets a distinctive node-graph PTZ on the root
-/// network, persists + reopens through a `Gdd`, and asserts the nav is restored on the rebuilt interface
+/// network, persists + reopens through a `Gsd`, and asserts the nav is restored on the rebuilt interface
 /// while being absent from the stored registry's attributes.
 #[tokio::test]
 async fn per_network_navigation_round_trips_via_session_not_registry() {
@@ -431,25 +431,25 @@ async fn per_network_navigation_round_trips_via_session_not_registry() {
 	ptz.set_zoom(0.75);
 	let expected_pan = editor.active_document().network_interface.node_graph_ptz(&[]).unwrap().pan;
 
-	// Commit the document into a fresh `Gdd`, collecting the per-network view state the editor persists.
-	let mut gdd = GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(1), UserId(1), 0xABCD, "test".into(), "test".into()).expect("create_in");
+	// Commit the document into a fresh `Gsd`, collecting the per-network view state the editor persists.
+	let mut gsd = GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(1), UserId(1), 0xABCD, "test".into(), "test".into()).expect("create_in");
 	let document = editor.active_document();
 	let network = document.network_interface.document_network().clone();
 	let view = StorageMetadataView::new(&document.network_interface);
-	gdd.commit_from_runtime(&network, &view, &document.resources.registry, &byte_store).expect("commit_from_runtime");
+	gsd.commit_from_runtime(&network, &view, &document.resources.registry, &byte_store).expect("commit_from_runtime");
 
-	let network_ids = gdd.network_ids(&network, &view).expect("network_ids");
+	let network_ids = gsd.network_ids(&network, &view).expect("network_ids");
 	let network_view_settings = collect_network_view_settings(&document.network_interface, &network_ids);
 	assert!(!network_view_settings.is_empty(), "the root network's non-default nav should be collected");
-	gdd.set_network_view_settings(network_view_settings).expect("set_network_view_settings");
+	gsd.set_network_view_settings(network_view_settings).expect("set_network_view_settings");
 
 	// The registry must NOT carry the node-graph nav (it's per-peer, not document content).
-	let root_network = gdd.registry().networks.get(&document_graph_storage::ROOT_NETWORK).expect("root network in registry");
+	let root_network = gsd.registry().networks.get(&document_graph_storage::ROOT_NETWORK).expect("root network in registry");
 	assert!(!root_network.attributes.contains_key(network::NAV_PTZ), "node-graph nav must not be stored in the registry attributes");
 
 	// Reopen, rebuild the interface, and apply the persisted per-network view state.
-	let (working, layout) = gdd.into_storage();
-	let reopened = GddV1::open_in(working, layout).await.expect("open_in");
+	let (working, layout) = gsd.into_storage();
+	let reopened = GsdV1::open_in(working, layout).await.expect("open_in");
 	let declarations = reopened.declarations(&byte_store).await;
 	let (rebuilt_network, node_entries, network_entries) = reopened.registry().to_runtime_with_full_metadata(&declarations, reopened.blobs()).expect("to_runtime");
 	let mut rebuilt = build_interface_from_storage(rebuilt_network, node_entries, network_entries.clone());
@@ -549,7 +549,7 @@ async fn image_node_with_no_file_still_evaluates() {
 		.await;
 }
 
-/// Undoing an image paste reverts the interaction's `AddResource` in the `Gdd` cursor while the runtime keeps
+/// Undoing an image paste reverts the interaction's `AddResource` in the `Gsd` cursor while the runtime keeps
 /// the resource alive for legacy redo, so the cursor legitimately holds fewer resources than a fresh
 /// `from_runtime`. Drives the relaxed comparison: every resource the current network references must be in
 /// the cursor, and any extra the runtime carries must be history-only.
@@ -581,9 +581,9 @@ async fn undo_image_paste_resources_subset_of_runtime() {
 	assert!(stored.is_subset(&runtime), "cursor holds a resource the runtime dropped: stored={stored:?} runtime={runtime:?}");
 }
 
-/// Two edits (draw, then paste) on an opened document are two undo steps; undoing twice must step the `Gdd`
+/// Two edits (draw, then paste) on an opened document are two undo steps; undoing twice must step the `Gsd`
 /// cursor back two interactions in lockstep with the legacy path. The loaded base is not itself an undo
-/// step, so the mount-time base must not become an undoable `Gdd` interaction, or the cursor lags the legacy
+/// step, so the mount-time base must not become an undoable `Gsd` interaction, or the cursor lags the legacy
 /// path by one once undo reaches the base. Reproduces the live "open, draw, paste image, undo twice" divergence.
 #[tokio::test]
 async fn undo_twice_steps_cursor_two_interactions() {
@@ -624,13 +624,13 @@ async fn undo_twice_steps_cursor_two_interactions() {
 	);
 	assert_cursor_matches_runtime(editor.active_document(), "after second undo");
 
-	// Back at the loaded base, neither path can undo further: the load is not an undo step. Had the `Gdd`
+	// Back at the loaded base, neither path can undo further: the load is not an undo step. Had the `Gsd`
 	// retired the mount base as its own interaction, the cursor could still undo here, the off-by-one.
 	let storage = editor.active_document().storage().expect("storage mounted");
 	assert!(!storage.can_undo(), "cursor must not undo past the loaded base (the load is not an undo step)");
 }
 
-/// Assert the `Gdd` cursor's stored registry matches a fresh `from_runtime` of the current interface (node
+/// Assert the `Gsd` cursor's stored registry matches a fresh `from_runtime` of the current interface (node
 /// set, network set, per-network export wiring).
 /// The runtime's resource set may be a superset (it keeps undone resources alive for redo), but every
 /// resource the current network references must be present.
@@ -797,12 +797,12 @@ async fn resource_left_unresolved_by_history_is_resolved_again() {
 	assert!(registry.unresolved().next().is_none(), "redoing the step left a resource unresolved, which stops rendering");
 }
 
-/// Mount a fresh in-memory `Gdd` onto the active document so `commit_storage_snapshot` (the real
+/// Mount a fresh in-memory `Gsd` onto the active document so `commit_storage_snapshot` (the real
 /// autosave path) runs against it. Returns the byte store the document's resources resolve through.
 fn mount_in_memory_storage(editor: &mut EditorTestUtils) -> ResourcesHandle {
-	let gdd = GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(1), UserId(1), 0x5EED, "test".into(), "test".into()).expect("create_in");
+	let gsd = GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(1), UserId(1), 0x5EED, "test".into(), "test".into()).expect("create_in");
 	let byte_store = ResourcesHandle::new(Arc::new(HashMapResourceStorage::new()));
-	editor.active_document_mut().set_storage(gdd, Default::default(), byte_store.storage());
+	editor.active_document_mut().set_storage(gsd, Default::default(), byte_store.storage());
 	byte_store
 }
 

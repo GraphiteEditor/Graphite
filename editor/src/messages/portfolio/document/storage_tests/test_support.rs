@@ -1,10 +1,10 @@
 //! Shared helpers for the storage integration tests ([`metadata_tests`](super::metadata_tests) and
 //! [`round_trip_tests`](super::round_trip_tests)): loading demo artwork, walking every addressable
-//! node, and pushing a document through a real `Gdd` save/reopen.
+//! node, and pushing a document through a real `Gsd` save/reopen.
 
 use document_container::AnyContainer;
 use document_container::backends::memory::MemoryBackend;
-use document_format::{GddV1, GddV1Layout};
+use document_format::{GsdV1, GsdV1Layout};
 use document_graph_storage::{PeerId, UserId};
 use graph_craft::application_io::resource::HashMapResourceStorage;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NetworkLocation, NodeId, NodeNetwork};
@@ -112,7 +112,7 @@ pub fn located_node<'a>(interface: &'a NodeNetworkInterface, location: &NetworkL
 	located_network(interface, location)?.nodes.get(&node_id)
 }
 
-/// Result of round-tripping a document through a `Gdd`: the runtime interface rebuilt from the reopened
+/// Result of round-tripping a document through a `Gsd`: the runtime interface rebuilt from the reopened
 /// storage, the reopened registry, and the reopened per-peer view settings (`ui::doc::*`).
 pub struct RoundTrip {
 	pub rebuilt: NodeNetworkInterface,
@@ -120,18 +120,18 @@ pub struct RoundTrip {
 	pub view_settings: std::collections::BTreeMap<String, document_graph_storage::Value>,
 }
 
-/// Push `document`'s current runtime state through a fresh in-memory `Gdd` and reopen it. The commit goes
+/// Push `document`'s current runtime state through a fresh in-memory `Gsd` and reopen it. The commit goes
 /// through `commit_from_runtime` (the real autosave path: stage hot ops -> retire -> persist); the reopen
 /// reads the working copy back from the same container bytes, exercising the whole codec / file / replay
 /// pipeline rather than just the in-memory conversion.
-pub async fn round_trip_through_gdd(document: &DocumentMessageHandler) -> RoundTrip {
+pub async fn round_trip_through_gsd(document: &DocumentMessageHandler) -> RoundTrip {
 	let byte_store = HashMapResourceStorage::new();
 
-	let mut gdd = GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(1), UserId(1), 0xABCD, "test".into(), "test".into()).expect("create_in");
+	let mut gsd = GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(1), UserId(1), 0xABCD, "test".into(), "test".into()).expect("create_in");
 
 	let network = document.network_interface.document_network().clone();
 	let view = StorageMetadataView::new(&document.network_interface);
-	gdd.commit_from_runtime(&network, &view, &document.resources.registry, &byte_store).expect("commit_from_runtime");
+	gsd.commit_from_runtime(&network, &view, &document.resources.registry, &byte_store).expect("commit_from_runtime");
 
 	// Per-peer view settings persist in session.json, separate from the registry commit.
 	let view_settings = DocumentSettings {
@@ -145,10 +145,10 @@ pub async fn round_trip_through_gdd(document: &DocumentMessageHandler) -> RoundT
 		collapsed: &document.collapsed,
 	}
 	.to_view_map();
-	gdd.set_view_settings(view_settings).expect("set_view_settings");
+	gsd.set_view_settings(view_settings).expect("set_view_settings");
 
-	let (working, layout) = gdd.into_storage();
-	let reopened = GddV1::open_in(working, layout).await.expect("open_in");
+	let (working, layout) = gsd.into_storage();
+	let reopened = GsdV1::open_in(working, layout).await.expect("open_in");
 	let declarations = reopened.declarations(&byte_store).await;
 	let registry = reopened.registry().clone();
 	let (rebuilt_network, node_entries, network_entries) = registry.to_runtime_with_full_metadata(&declarations, reopened.blobs()).expect("to_runtime_with_full_metadata");

@@ -3,7 +3,7 @@ use document_container::backends::memory::MemoryBackend;
 use document_container::{AnyContainer, Container, ContainerError};
 
 fn run_round_trip<C: Container>(container: C) {
-	container.write("manifest.json", br#"{"format":"gdd"}"#).unwrap();
+	container.write("manifest.json", br#"{"format":"gsd"}"#).unwrap();
 	container.write("resources/abc123", &[0xDE, 0xAD, 0xBE, 0xEF]).unwrap();
 	container.write("resources/xyz789", b"another resource").unwrap();
 
@@ -12,7 +12,7 @@ fn run_round_trip<C: Container>(container: C) {
 	assert!(!container.exists("does-not-exist"));
 
 	let manifest = container.read("manifest.json").unwrap();
-	assert_eq!(manifest.as_slice(), br#"{"format":"gdd"}"#);
+	assert_eq!(manifest.as_slice(), br#"{"format":"gsd"}"#);
 
 	let blob = container.read("resources/abc123").unwrap();
 	assert_eq!(blob.as_slice(), &[0xDE, 0xAD, 0xBE, 0xEF]);
@@ -137,13 +137,13 @@ fn any_container_dispatches_to_active_variant() {
 	let container = AnyContainer::Memory(MemoryBackend::new());
 
 	futures::executor::block_on(async {
-		container.write("manifest.json", br#"{"format":"gdd"}"#).await.unwrap();
+		container.write("manifest.json", br#"{"format":"gsd"}"#).await.unwrap();
 		container.append("history.jsonl", b"frame-1\n").await.unwrap();
 		container.append("history.jsonl", b"frame-2\n").await.unwrap();
 
 		assert!(container.exists("manifest.json").await);
 		let manifest = container.read("manifest.json").await.unwrap();
-		assert_eq!(manifest.as_slice(), br#"{"format":"gdd"}"#);
+		assert_eq!(manifest.as_slice(), br#"{"format":"gsd"}"#);
 
 		let history = container.read("history.jsonl").await.unwrap();
 		assert_eq!(history.as_slice(), b"frame-1\nframe-2\n");

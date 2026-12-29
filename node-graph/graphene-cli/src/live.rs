@@ -11,11 +11,11 @@ pub async fn host(signaling: &str, document: Option<&Path>) -> Result<(), Box<dy
 	let live = match document {
 		Some(path) => {
 			let archive = std::fs::read(path).map_err(|error| format!("Failed to read document {}: {error}", path.display()))?;
-			let mut gdd = document_loader::open_gdd(&archive).await?;
+			let mut gsd = document_loader::open_gsd(&archive).await?;
 			// The source document may be open elsewhere under the peer the archive holds
-			gdd.set_user(user, peer)?;
-			let token = SessionToken::for_document(gdd.manifest().document_id);
-			LiveDocument::host_document(gdd, signaling, token, user, spawn_driver)?
+			gsd.set_user(user, peer)?;
+			let token = SessionToken::for_document(gsd.manifest().document_id);
+			LiveDocument::host_document(gsd, signaling, token, user, spawn_driver)?
 		}
 		// An empty document takes the peer id as its document id
 		None => LiveDocument::host(signaling, SessionToken::for_document(peer.0), peer, user, spawn_driver).await?,

@@ -1,6 +1,6 @@
 [package]
 name = "document-format"
-description = "Typed handle for the .gdd document format, sitting over document-graph-storage and document-container"
+description = "Typed handle for the .gsd document format, sitting over document-graph-storage and document-container"
 version.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -25,7 +25,7 @@ zip = ["document-container/zip"]
 xz = ["document-container/xz"]
 # Runs the format steps and node migrations the binary links (see migration-core) when a document opens, and persists the result.
 migrations = ["conversion", "dep:migration-core", "dep:migration-runner"]
-# Lets `Gdd` host or join a `peer_transport` session, mirroring hot ops and retired history to peers.
+# Lets `Gsd` host or join a `peer_transport` session, mirroring hot ops and retired history to peers.
 network = ["dep:peer-transport"]
 default = ["conversion", "zip", "xz"]
 

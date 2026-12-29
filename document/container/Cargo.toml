@@ -1,6 +1,6 @@
 [package]
 name = "document-container"
-description = "Container abstraction for the on-disk side of the .gdd document format"
+description = "Container abstraction for the on-disk side of the .gsd document format"
 version.workspace = true
 license.workspace = true
 authors.workspace = true

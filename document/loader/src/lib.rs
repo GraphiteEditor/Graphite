@@ -3,7 +3,7 @@
 use document_container::AnyContainer;
 use document_container::archive::ArchiveFormat;
 use document_container::backends::memory::MemoryBackend;
-use document_format::{GddV1, GddV1Layout};
+use document_format::{GsdV1, GsdV1Layout};
 use document_graph_storage::{NetworkMetadataEntry, NodeMetadataEntry};
 use graph_craft::document::{DocumentNodeImplementation, NodeId, NodeNetwork};
 use std::collections::HashMap;
@@ -24,9 +24,9 @@ pub struct LoadedDocument {
 }
 
 pub enum DocumentOrigin {
-	/// A `.gdd`, with the metadata of the nodes and networks in its registry.
-	Gdd {
-		gdd: Box<GddV1>,
+	/// A `.gsd`, with the metadata of the nodes and networks in its registry.
+	Gsd {
+		gsd: Box<GsdV1>,
 		nodes: Vec<NodeMetadataEntry>,
 		networks: Vec<NetworkMetadataEntry>,
 	},
@@ -35,32 +35,32 @@ pub enum DocumentOrigin {
 }
 
 impl LoadedDocument {
-	pub fn gdd(&self) -> Option<&GddV1> {
+	pub fn gsd(&self) -> Option<&GsdV1> {
 		match &self.origin {
-			DocumentOrigin::Gdd { gdd, .. } => Some(gdd),
+			DocumentOrigin::Gsd { gsd, .. } => Some(gsd),
 			DocumentOrigin::Legacy(_) => None,
 		}
 	}
 }
 
-/// Open a `.gdd` from its archive bytes into memory, running the migrations this crate links.
-pub async fn open_gdd(archive: &[u8]) -> Result<GddV1, Box<dyn Error>> {
+/// Open a `.gsd` from its archive bytes into memory, running the migrations this crate links.
+pub async fn open_gsd(archive: &[u8]) -> Result<GsdV1, Box<dyn Error>> {
 	let container = AnyContainer::Memory(MemoryBackend::new());
 	let host = migration_compiled::CompilerHost::default();
-	let gdd = GddV1::open_from_archive_with(archive, container, GddV1Layout, None, Some(&host))
+	let gsd = GsdV1::open_from_archive_with(archive, container, GsdV1Layout, None, Some(&host))
 		.await
 		.map_err(|error| format!("Failed to open document: {error}"))?;
-	Ok(gdd)
+	Ok(gsd)
 }
 
-/// Open `path` as a `.gdd` if it is named `.gdd` or starts with archive magic bytes, otherwise as a legacy JSON document.
+/// Open `path` as a `.gsd` if it is named `.gsd` or starts with archive magic bytes, otherwise as a legacy JSON document.
 pub async fn open_document(path: &Path) -> Result<LoadedDocument, Box<dyn Error>> {
 	let bytes = std::fs::read(path).map_err(|error| format!("Failed to read document {}: {error}", path.display()))?;
 
-	// A file named `.gdd` stays on the archive path, so a damaged one reports the archive error
-	let named_gdd = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("gdd"));
-	if !named_gdd && ArchiveFormat::detect(&bytes).is_none() {
-		let document_string = String::from_utf8(bytes).map_err(|error| format!("Document {} is neither a .gdd archive nor text: {error}", path.display()))?;
+	// A file named `.gsd` stays on the archive path, so a damaged one reports the archive error
+	let named_gsd = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("gsd"));
+	if !named_gsd && ArchiveFormat::detect(&bytes).is_none() {
+		let document_string = String::from_utf8(bytes).map_err(|error| format!("Document {} is neither a .gsd archive nor text: {error}", path.display()))?;
 		let parse_error = |error| format!("Failed to parse legacy document {}: {error}", path.display());
 		let document: serde_json::Value = serde_json::from_str(&document_string).map_err(parse_error)?;
 		let network = legacy_network(&document).map_err(parse_error)?;
@@ -72,14 +72,14 @@ pub async fn open_document(path: &Path) -> Result<LoadedDocument, Box<dyn Error>
 		});
 	}
 
-	let gdd = open_gdd(&bytes).await?;
-	let declarations = gdd.declarations(&gdd).await;
-	let (network, nodes, networks) = gdd.registry().to_runtime_with_full_metadata(&declarations, gdd.blobs())?;
+	let gsd = open_gsd(&bytes).await?;
+	let declarations = gsd.declarations(&gsd).await;
+	let (network, nodes, networks) = gsd.registry().to_runtime_with_full_metadata(&declarations, gsd.blobs())?;
 	let layers = document_format::layers::layer_paths(&network, &nodes);
 	Ok(LoadedDocument {
 		network,
 		layers,
-		origin: DocumentOrigin::Gdd { gdd: Box::new(gdd), nodes, networks },
+		origin: DocumentOrigin::Gsd { gsd: Box::new(gsd), nodes, networks },
 	})
 }
 

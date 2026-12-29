@@ -6,7 +6,7 @@ use crate::messages::portfolio::document::utility_types::network_interface::Tran
 use crate::messages::portfolio::sync::identity::{anonymous_name, user_color};
 use crate::messages::portfolio::sync::now_ms;
 use crate::messages::prelude::*;
-use document_format::GddV1;
+use document_format::GsdV1;
 use document_graph_storage::attr::{delta as delta_attr, network as network_attr, node as node_attr, session as session_attr};
 use document_graph_storage::{
 	AttributeDelta, Declarations, Delta, HistoryMetadata, HotOp, HotOpId, Implementation, InputMetadataEntry, Node, NodeId, PeerId, Registry, RegistryDelta, Rev, Session, Subject, UserId, Value,
@@ -81,13 +81,13 @@ impl MessageHandler<HistoryMessage, HistoryMessageContext<'_>> for HistoryMessag
 				}
 			}
 			HistoryMessage::GoBack { id } => {
-				let Some((gdd, rev)) = active_storage(&context).zip(parse_rev(&id)) else { return };
+				let Some((gsd, rev)) = active_storage(&context).zip(parse_rev(&id)) else { return };
 				responses.add(DocumentMessage::PreviewHistoryStep { rev: None });
-				match place(gdd.session(), rev) {
+				match place(gsd.session(), rev) {
 					Some(Place::Undone(steps)) => (0..steps).for_each(|_| responses.add(DocumentMessage::Redo)),
 					Some(Place::Line(0)) => {}
 					Some(Place::Line(_)) => responses.add(DocumentMessage::ChangeHistoryLine { rev, change: LineChange::MoveHead }),
-					None if gdd.session().delta(rev).is_some() => responses.add(DocumentMessage::ChangeHistoryLine { rev, change: LineChange::MoveHead }),
+					None if gsd.session().delta(rev).is_some() => responses.add(DocumentMessage::ChangeHistoryLine { rev, change: LineChange::MoveHead }),
 					None => log::warn!("The History panel went back to a step not in history"),
 				}
 			}
@@ -97,26 +97,26 @@ impl MessageHandler<HistoryMessage, HistoryMessageContext<'_>> for HistoryMessag
 				}
 			}
 			HistoryMessage::BringBack { id } => {
-				let Some((gdd, rev)) = active_storage(&context).zip(parse_rev(&id)) else { return };
+				let Some((gsd, rev)) = active_storage(&context).zip(parse_rev(&id)) else { return };
 				responses.add(DocumentMessage::PreviewHistoryStep { rev: None });
-				match place(gdd.session(), rev) {
+				match place(gsd.session(), rev) {
 					Some(Place::Undone(steps)) => (0..steps).for_each(|_| responses.add(DocumentMessage::Redo)),
 					Some(Place::Line(_)) => {}
 					None => responses.add(DocumentMessage::ChangeHistoryLine { rev, change: LineChange::Restore }),
 				}
 			}
 			HistoryMessage::Rename { id, label } => {
-				let Some((gdd, rev)) = active_storage_mut(&mut context).zip(parse_rev(&id)) else { return };
-				if let Err(error) = gdd.record(Subject::Rev(rev), rev_attr::LABEL, serde_json::Value::from(label.trim()), now_ms()) {
+				let Some((gsd, rev)) = active_storage_mut(&mut context).zip(parse_rev(&id)) else { return };
+				if let Err(error) = gsd.record(Subject::Rev(rev), rev_attr::LABEL, serde_json::Value::from(label.trim()), now_ms()) {
 					log::warn!("Naming the step failed: {error}");
 				}
 			}
 			HistoryMessage::Tag { id, tag, on } => {
 				let tag = tag.trim();
-				let Some((gdd, rev)) = active_storage_mut(&mut context).zip(parse_rev(&id)).filter(|_| !tag.is_empty()) else {
+				let Some((gsd, rev)) = active_storage_mut(&mut context).zip(parse_rev(&id)).filter(|_| !tag.is_empty()) else {
 					return;
 				};
-				if let Err(error) = gdd.record(Subject::Rev(rev), &format!("{}{tag}", rev_attr::TAG_PREFIX), serde_json::Value::Bool(on), now_ms()) {
+				if let Err(error) = gsd.record(Subject::Rev(rev), &format!("{}{tag}", rev_attr::TAG_PREFIX), serde_json::Value::Bool(on), now_ms()) {
 					log::warn!("Tagging the step failed: {error}");
 				}
 			}
@@ -129,9 +129,9 @@ impl MessageHandler<HistoryMessage, HistoryMessageContext<'_>> for HistoryMessag
 impl HistoryMessageHandler {
 	fn send(&mut self, context: &HistoryMessageContext, responses: &mut VecDeque<Message>) {
 		let document = context.active_document_id.and_then(|id| context.documents.get(&id));
-		let gdd = document.and_then(|document| document.storage());
-		let head = gdd.and_then(|gdd| gdd.session().head_rev());
-		let followed_tip_gone = self.following.is_some_and(|tip| gdd.is_none_or(|gdd| gdd.session().delta(tip).is_none()));
+		let gsd = document.and_then(|document| document.storage());
+		let head = gsd.and_then(|gsd| gsd.session().head_rev());
+		let followed_tip_gone = self.following.is_some_and(|tip| gsd.is_none_or(|gsd| gsd.session().delta(tip).is_none()));
 		if followed_tip_gone || head != self.seen_head {
 			self.following = None;
 		}
@@ -139,27 +139,27 @@ impl HistoryMessageHandler {
 
 		let previewing = document.and_then(|document| document.previewed_history_step());
 		let limit = self.limit.max(PAGE);
-		let fingerprint = fingerprint(context.active_document_id, gdd, limit, &self.expanded, self.following, previewing);
+		let fingerprint = fingerprint(context.active_document_id, gsd, limit, &self.expanded, self.following, previewing);
 		if self.last_sent == Some(fingerprint) {
 			return;
 		}
 		self.last_sent = Some(fingerprint);
 		let state = document
-			.zip(gdd)
-			.map(|(document, gdd)| HistoryPanelState {
+			.zip(gsd)
+			.map(|(document, gsd)| HistoryPanelState {
 				previewing: previewing.map(|rev| rev.to_string()),
-				..panel_state(gdd, document.declarations(), limit, &self.expanded, self.following)
+				..panel_state(gsd, document.declarations(), limit, &self.expanded, self.following)
 			})
 			.unwrap_or_default();
 		responses.add(FrontendMessage::UpdateHistoryPanel { state });
 	}
 }
 
-fn active_storage<'a>(context: &'a HistoryMessageContext) -> Option<&'a GddV1> {
+fn active_storage<'a>(context: &'a HistoryMessageContext) -> Option<&'a GsdV1> {
 	context.active_document_id.and_then(|id| context.documents.get(&id)).and_then(|document| document.storage())
 }
 
-fn active_storage_mut<'a>(context: &'a mut HistoryMessageContext) -> Option<&'a mut GddV1> {
+fn active_storage_mut<'a>(context: &'a mut HistoryMessageContext) -> Option<&'a mut GsdV1> {
 	context.active_document_id.and_then(|id| context.documents.get_mut(&id)).and_then(|document| document.storage_mut())
 }
 
@@ -191,32 +191,32 @@ pub(crate) fn place(session: &Session, rev: Rev) -> Option<Place> {
 }
 
 /// A hash of the panel's inputs, cheap enough for every frame.
-fn fingerprint(document_id: Option<DocumentId>, gdd: Option<&GddV1>, limit: usize, expanded: &BTreeSet<Rev>, following: Option<Rev>, previewing: Option<Rev>) -> u64 {
+fn fingerprint(document_id: Option<DocumentId>, gsd: Option<&GsdV1>, limit: usize, expanded: &BTreeSet<Rev>, following: Option<Rev>, previewing: Option<Rev>) -> u64 {
 	let mut hasher = std::collections::hash_map::DefaultHasher::new();
 	(document_id, limit, expanded, following, previewing).hash(&mut hasher);
-	if let Some(gdd) = gdd {
-		let session = gdd.session();
+	if let Some(gsd) = gsd {
+		let session = gsd.session();
 		(session.history_len(), session.head_rev(), session.redo_stack(), session.hot_log().len(), session.pending_action()).hash(&mut hasher);
-		for remote in gdd.peers() {
+		for remote in gsd.peers() {
 			(remote.user, &remote.name).hash(&mut hasher);
 		}
-		for fact in gdd.metadata().facts() {
+		for fact in gsd.metadata().facts() {
 			(&fact.subject, &fact.key, &fact.stamp).hash(&mut hasher);
 		}
 	}
 	hasher.finish()
 }
 
-fn panel_state(gdd: &GddV1, declarations: &Declarations, limit: usize, expanded: &BTreeSet<Rev>, following: Option<Rev>) -> HistoryPanelState {
-	let session = gdd.session();
+fn panel_state(gsd: &GsdV1, declarations: &Declarations, limit: usize, expanded: &BTreeSet<Rev>, following: Option<Rev>) -> HistoryPanelState {
+	let session = gsd.session();
 	let names = Names {
-		registry: gdd.registry(),
+		registry: gsd.registry(),
 		declarations,
 	};
 	let people = People {
 		session,
-		metadata: gdd.metadata(),
-		peers: gdd.peers().collect(),
+		metadata: gsd.metadata(),
+		peers: gsd.peers().collect(),
 	};
 
 	let mut children: HashMap<Rev, Vec<Rev>> = HashMap::new();
@@ -246,13 +246,13 @@ fn panel_state(gdd: &GddV1, declarations: &Declarations, limit: usize, expanded:
 		names: &names,
 		expanded,
 		session,
-		metadata: gdd.metadata(),
+		metadata: gsd.metadata(),
 	};
 	let undone_rows = interactions(&undone).into_iter().map(|group| view.row(&group, true));
 	let shown_rows = interactions(&shown).into_iter().map(|group| view.row(&group, false));
 	let rows = undone_rows.chain(shown_rows).collect();
 
-	let collaborating = gdd.peers().next().is_some();
+	let collaborating = gsd.peers().next().is_some();
 	HistoryPanelState {
 		rows,
 		progress: progress_rows(session, &people, &names),
@@ -660,19 +660,19 @@ mod tests {
 	fn every_undone_step_stays_on_the_panel() {
 		use document_container::AnyContainer;
 		use document_container::backends::memory::MemoryBackend;
-		use document_format::GddV1Layout;
+		use document_format::GsdV1Layout;
 		use document_graph_storage::{Network, NetworkId};
 
-		let mut gdd = GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(1), UserId(1), 1, "editor".into(), "stdlib".into()).expect("create");
+		let mut gsd = GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(1), UserId(1), 1, "editor".into(), "stdlib".into()).expect("create");
 		for id in 1..=3 {
 			let network = Network::default();
-			gdd.stage_ops([RegistryDelta::AddNetwork { id: NetworkId(id), network }]).expect("stage");
-			gdd.retire_pending_interaction().expect("retire");
+			gsd.stage_ops([RegistryDelta::AddNetwork { id: NetworkId(id), network }]).expect("stage");
+			gsd.retire_pending_interaction().expect("retire");
 		}
-		gdd.undo().expect("undo");
-		gdd.undo().expect("undo");
+		gsd.undo().expect("undo");
+		gsd.undo().expect("undo");
 
-		assert_eq!(panel_state(&gdd, &Declarations::new(), PAGE, &BTreeSet::new(), None).rows.len(), 3);
+		assert_eq!(panel_state(&gsd, &Declarations::new(), PAGE, &BTreeSet::new(), None).rows.len(), 3);
 	}
 
 	#[test]
@@ -727,9 +727,9 @@ mod tests {
 		editor.drag_tool(ToolType::Rectangle, 0., 0., 100., 100., ModifierKeys::empty()).await;
 		editor.drag_tool(ToolType::Select, 50., 50., 80., 80., ModifierKeys::empty()).await;
 
-		let gdd = editor.active_document_mut().storage_mut().expect("every document has a working copy");
-		gdd.retire_pending_interaction().expect("retire");
-		let actions: Vec<&str> = gdd.session().history().filter_map(|delta| delta.action()).collect();
+		let gsd = editor.active_document_mut().storage_mut().expect("every document has a working copy");
+		gsd.retire_pending_interaction().expect("retire");
+		let actions: Vec<&str> = gsd.session().history().filter_map(|delta| delta.action()).collect();
 		assert_eq!(actions, ["Drew a Rectangle", "Moved a Layer"]);
 	}
 
@@ -743,8 +743,8 @@ mod tests {
 		editor.drag_tool(ToolType::Rectangle, 120., 0., 200., 100., ModifierKeys::empty()).await;
 
 		let document = editor.active_document();
-		let gdd = document.storage().expect("every document has a working copy");
-		let state = panel_state(gdd, document.declarations(), PAGE, &BTreeSet::new(), None);
+		let gsd = document.storage().expect("every document has a working copy");
+		let state = panel_state(gsd, document.declarations(), PAGE, &BTreeSet::new(), None);
 		let labels: Vec<&str> = state.progress.iter().map(|row| row.label.as_str()).collect();
 		assert_eq!(labels, ["Drew a Rectangle", "Drew a Rectangle"], "the open draw and the closed one waiting to retire");
 	}
@@ -762,8 +762,8 @@ mod tests {
 		editor.handle_message(DocumentMessage::EndTransaction).await;
 
 		let document = editor.active_document();
-		let gdd = document.storage().expect("every document has a working copy");
-		let pending = panel_state(gdd, document.declarations(), PAGE, &BTreeSet::new(), None).progress[0].ops;
+		let gsd = document.storage().expect("every document has a working copy");
+		let pending = panel_state(gsd, document.declarations(), PAGE, &BTreeSet::new(), None).progress[0].ops;
 
 		editor.active_document_mut().retire_storage_interaction();
 		assert_eq!(rows(&editor)[0].deltas, pending);
@@ -780,8 +780,8 @@ mod tests {
 		editor.handle_message(DocumentMessage::StartTransaction).await;
 
 		let document = editor.active_document();
-		let gdd = document.storage().expect("every document has a working copy");
-		let state = panel_state(gdd, document.declarations(), PAGE, &BTreeSet::new(), None);
+		let gsd = document.storage().expect("every document has a working copy");
+		let state = panel_state(gsd, document.declarations(), PAGE, &BTreeSet::new(), None);
 		let labels: Vec<&str> = state.progress.iter().map(|row| row.label.as_str()).collect();
 		assert_eq!(labels, ["Deleted a Layer", "Drew a Rectangle"]);
 	}
@@ -809,8 +809,8 @@ mod tests {
 		editor.handle_message(DocumentMessage::StartTransaction).await;
 
 		let document = editor.active_document();
-		let gdd = document.storage().expect("every document has a working copy");
-		let state = panel_state(gdd, document.declarations(), PAGE, &BTreeSet::new(), None);
+		let gsd = document.storage().expect("every document has a working copy");
+		let state = panel_state(gsd, document.declarations(), PAGE, &BTreeSet::new(), None);
 		let labels: Vec<&str> = state.progress.iter().map(|row| row.label.as_str()).collect();
 		assert!(labels.contains(&"Added an Image"), "{labels:?}");
 	}
@@ -831,8 +831,8 @@ mod tests {
 
 	fn rows(editor: &crate::test_utils::EditorTestUtils) -> Vec<HistoryRow> {
 		let document = editor.active_document();
-		let gdd = document.storage().expect("every document has a working copy");
-		panel_state(gdd, document.declarations(), PAGE, &BTreeSet::new(), None).rows
+		let gsd = document.storage().expect("every document has a working copy");
+		panel_state(gsd, document.declarations(), PAGE, &BTreeSet::new(), None).rows
 	}
 
 	#[tokio::test]
@@ -862,8 +862,8 @@ mod tests {
 		}
 		fn panel_rows(editor: &EditorTestUtils, following: Option<Rev>) -> Vec<HistoryRow> {
 			let document = editor.active_document();
-			let gdd = document.storage().expect("every document has a working copy");
-			panel_state(gdd, document.declarations(), PAGE, &BTreeSet::new(), following).rows
+			let gsd = document.storage().expect("every document has a working copy");
+			panel_state(gsd, document.declarations(), PAGE, &BTreeSet::new(), following).rows
 		}
 
 		let mut editor = EditorTestUtils::create();
@@ -917,10 +917,10 @@ mod tests {
 		assert!(violations.is_empty(), "{violations:#?}");
 
 		let document = editor.active_document();
-		let gdd = document.storage().expect("every document has a working copy").clone();
-		let registry = gdd.registry().clone();
-		let (working, layout) = gdd.into_storage();
-		let reopened = document_format::GddV1::open_in(working, layout).await.expect("reopen");
+		let gsd = document.storage().expect("every document has a working copy").clone();
+		let registry = gsd.registry().clone();
+		let (working, layout) = gsd.into_storage();
+		let reopened = document_format::GsdV1::open_in(working, layout).await.expect("reopen");
 		assert_eq!(reopened.registry(), &registry);
 		let (network, nodes, networks) = reopened.registry().to_runtime_with_full_metadata(document.declarations(), reopened.blobs()).expect("convert");
 		let interface = build_interface_from_storage(network, nodes, networks);

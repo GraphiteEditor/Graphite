@@ -12,7 +12,7 @@ use super::utility_types::nodes::{CollapsedLayers, LayerStructureEntry, Selected
 use crate::application::{Environment, GRAPHITE_GIT_COMMIT_HASH, generate_uuid};
 use crate::consts::{
 	ASYMPTOTIC_EFFECT, BLEND_COUNT_PER_LAYER, COLOR_OVERLAY_GRAY, CURVATURE_COMB_DEFAULT_SCALE, CURVATURE_COMB_MAX_SCALE, CURVATURE_COMB_MIN_SCALE, DEFAULT_DOCUMENT_NAME, FILE_EXTENSION,
-	GDD_FILE_EXTENSION, LAYER_INDENT_OFFSET, NODE_CHAIN_WIDTH, SCALE_EFFECT, SCROLLBAR_SPACING,
+	GSD_FILE_EXTENSION, LAYER_INDENT_OFFSET, NODE_CHAIN_WIDTH, SCALE_EFFECT, SCROLLBAR_SPACING,
 };
 use crate::messages::frontend::utility_types::FileFilter;
 use crate::messages::input_mapper::utility_types::macros::action_shortcut;
@@ -186,7 +186,7 @@ pub struct DocumentMessageHandler {
 	/// Path to network that is currently selected. Updated based on the most recently clicked panel.
 	#[serde(skip)]
 	selection_network_path: Vec<NodeId>,
-	/// Undo/redo state over the `Gdd` working copy.
+	/// Undo/redo state over the `Gsd` working copy.
 	#[serde(skip)]
 	history: DocumentHistory,
 	/// A past step shown in place of the current state, which it keeps to return to.
@@ -950,15 +950,15 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 
 				// Closed off on both sides so the change is its own step in the history
 				self.end_storage_interaction();
-				let Some(gdd) = self.storage_mut() else {
+				let Some(gsd) = self.storage_mut() else {
 					log::error!("Storing \"{action}\" failed, since the document's storage isn't open yet");
 					return;
 				};
-				if let Err(error) = gdd.stage_ops(deltas.into_iter().map(|delta| document_graph_storage::RegistryDelta::ChangeDocumentAttribute { delta })) {
+				if let Err(error) = gsd.stage_ops(deltas.into_iter().map(|delta| document_graph_storage::RegistryDelta::ChangeDocumentAttribute { delta })) {
 					log::error!("Storing \"{action}\" failed: {error}");
 					return;
 				}
-				gdd.name_interaction(&action);
+				gsd.name_interaction(&action);
 				self.end_storage_interaction();
 				self.history.clear_redo();
 
@@ -1408,10 +1408,10 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 
 				let include_history = preferences.save_with_history;
 
-				// Saved as a `.gdd` container under the `.graphite` extension
+				// Saved as a `.gsd` container under the `.graphite` extension
 				let name = format!("{}.{FILE_EXTENSION}", self.name.clone());
 
-				// A document opened from a `.gdd` file is saved back under the `.graphite` extension
+				// A document opened from a `.gsd` file is saved back under the `.graphite` extension
 				let path = match message {
 					DocumentMessage::SaveDocumentAs => None,
 					_ => self.path.clone().map(|path| path.with_extension(FILE_EXTENSION)),
@@ -1424,7 +1424,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				let mut document = self.clone();
 
 				self.save_underway = Some(SaveUnderway {
-					registry: self.storage().map(|gdd| gdd.registry().clone()),
+					registry: self.storage().map(|gsd| gsd.registry().clone()),
 					hash: self.current_hash(),
 					name: self.name.clone(),
 					then_close: matches!(message, DocumentMessage::SaveDocumentThenClose),
@@ -1441,7 +1441,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					document.resources.embed_resources(resources_load_handle).await;
 
 					// Legacy .graphite blob with resources embedded inline, so it is self-contained and also
-					// serves as the .gdd recovery fallback.
+					// serves as the .gsd recovery fallback.
 					let legacy_document = document.serialize_document().into_bytes();
 
 					// Export the working copy with the legacy blob embedded, falling back to the bare
@@ -1460,7 +1460,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 							)
 							.await
 							.unwrap_or_else(|error| {
-								log::error!("Save: building .gdd export failed, falling back to legacy .graphite: {error}");
+								log::error!("Save: building .gsd export failed, falling back to legacy .graphite: {error}");
 								is_whole = false;
 								legacy_document
 							}),
@@ -1513,7 +1513,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					&& self.name == save.name
 				{
 					// Update the name to match the file stem
-					let has_document_extension = path.extension().is_some_and(|extension| extension == FILE_EXTENSION || extension == GDD_FILE_EXTENSION);
+					let has_document_extension = path.extension().is_some_and(|extension| extension == FILE_EXTENSION || extension == GSD_FILE_EXTENSION);
 					if has_document_extension && let Some(stem) = path.file_stem() {
 						self.name = stem.to_string_lossy().to_string();
 					}
@@ -2483,10 +2483,10 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 }
 
 impl DocumentMessageHandler {
-	/// Build a document handler from a `.gdd` working copy.
+	/// Build a document handler from a `.gsd` working copy.
 	pub fn from_storage(
 		interface: NodeNetworkInterface,
-		storage: document_format::GddV1,
+		storage: document_format::GsdV1,
 		declarations: Declarations,
 		byte_store: Arc<dyn ResourceStorage>,
 		name: String,
@@ -2723,8 +2723,8 @@ impl DocumentMessageHandler {
 			key: DOCUMENT_NAME_ATTRIBUTE.to_string(),
 			value: Some(document_graph_storage::Value::Str(self.name.clone())),
 		};
-		let Some(gdd) = self.storage_mut() else { return true };
-		if let Err(error) = gdd.stage_ops([document_graph_storage::RegistryDelta::ChangeDocumentAttribute { delta }]) {
+		let Some(gsd) = self.storage_mut() else { return true };
+		if let Err(error) = gsd.stage_ops([document_graph_storage::RegistryDelta::ChangeDocumentAttribute { delta }]) {
 			log::error!("Staging the document name failed: {error}");
 		}
 		true
@@ -2744,8 +2744,8 @@ impl DocumentMessageHandler {
 		&self.selection_network_path
 	}
 
-	/// The `Gdd` working copy, `None` until the mount future resolves.
-	pub fn storage(&self) -> Option<&document_format::GddV1> {
+	/// The `Gsd` working copy, `None` until the mount future resolves.
+	pub fn storage(&self) -> Option<&document_format::GsdV1> {
 		self.history.storage()
 	}
 
@@ -2753,13 +2753,13 @@ impl DocumentMessageHandler {
 		self.history.declarations()
 	}
 
-	/// Mutable access to the `Gdd` working copy.
-	pub fn storage_mut(&mut self) -> Option<&mut document_format::GddV1> {
+	/// Mutable access to the `Gsd` working copy.
+	pub fn storage_mut(&mut self) -> Option<&mut document_format::GsdV1> {
 		self.history.storage_mut()
 	}
 
-	/// Attach the `Gdd` working copy once the mount future resolves, with the declarations it references.
-	pub fn set_storage(&mut self, mut storage: document_format::GddV1, declarations: Declarations, byte_store: Arc<dyn ResourceStorage>) {
+	/// Attach the `Gsd` working copy once the mount future resolves, with the declarations it references.
+	pub fn set_storage(&mut self, mut storage: document_format::GsdV1, declarations: Declarations, byte_store: Arc<dyn ResourceStorage>) {
 		storage.set_byte_store(byte_store);
 		self.history.set_storage(storage, declarations);
 		if let Some(storage) = self.history.storage() {
@@ -2783,7 +2783,7 @@ impl DocumentMessageHandler {
 		self.history.end_storage_interaction();
 	}
 
-	/// Retire the pending staged hot ops into durable Gdd history as one undo unit.
+	/// Retire the pending staged hot ops into durable Gsd history as one undo unit.
 	pub(crate) fn retire_storage_interaction(&mut self) {
 		self.history.retire_storage_interaction();
 	}
@@ -2795,7 +2795,7 @@ impl DocumentMessageHandler {
 		self.network_interface.invalidate_runtime_feed();
 	}
 
-	/// Stages what the store recorded since the last commit into the `Gdd` working copy.
+	/// Stages what the store recorded since the last commit into the `Gsd` working copy.
 	///
 	/// The batch boundary: everything the interface recorded since the last one is this commit's batch.
 	/// Draining happens whether or not a working copy is mounted, so the buffer cannot grow across a
@@ -2933,9 +2933,9 @@ impl DocumentMessageHandler {
 			.map(|metadata| metadata.persistent_metadata.navigation_metadata.node_graph_to_viewport);
 
 		if !changes.rebuilt
-			&& let Some(gdd) = self.history.storage()
+			&& let Some(gsd) = self.history.storage()
 		{
-			match self.network_interface.reconcile_remote(gdd.registry(), self.history.declarations(), gdd.blobs(), &changes.touched) {
+			match self.network_interface.reconcile_remote(gsd.registry(), self.history.declarations(), gsd.blobs(), &changes.touched) {
 				Ok(reconciled) => {
 					self.finish_remote_reconcile(reconciled, changes.touched.resources, open_network_transform, responses);
 					return true;
@@ -2951,7 +2951,7 @@ impl DocumentMessageHandler {
 
 		match self.history.rebuild_interface() {
 			Some(rebuilt) => {
-				self.apply_gdd_cursor_rebuild(rebuilt, open_network_transform, responses);
+				self.apply_gsd_cursor_rebuild(rebuilt, open_network_transform, responses);
 				true
 			}
 			None => {
@@ -2968,8 +2968,8 @@ impl DocumentMessageHandler {
 		}
 		self.network_interface.load_structure();
 
-		if let Some(gdd) = self.history.storage_mut() {
-			gdd.mark_runtime_current();
+		if let Some(gsd) = self.history.storage_mut() {
+			gsd.mark_runtime_current();
 		}
 		if resources_changed {
 			self.refresh_resource_registry();
@@ -3017,16 +3017,16 @@ impl DocumentMessageHandler {
 		self.history.undecoded_declaration_hashes()
 	}
 
-	/// Swap in the interface rebuilt from the `Gdd` cursor. Always overwrites the interface.
-	fn apply_gdd_cursor_rebuild(&mut self, mut rebuilt: NodeNetworkInterface, open_network_transform: Option<DAffine2>, responses: &mut VecDeque<Message>) {
+	/// Swap in the interface rebuilt from the `Gsd` cursor. Always overwrites the interface.
+	fn apply_gsd_cursor_rebuild(&mut self, mut rebuilt: NodeNetworkInterface, open_network_transform: Option<DAffine2>, responses: &mut VecDeque<Message>) {
 		rebuilt.copy_all_transient_view_state(&self.network_interface);
 		std::mem::swap(&mut rebuilt.resolved_types, &mut self.network_interface.resolved_types);
 		rebuilt.load_structure();
 
 		self.network_interface = rebuilt;
 		self.pending_remote = Default::default();
-		if let Some(gdd) = self.history.storage_mut() {
-			gdd.mark_runtime_current();
+		if let Some(gsd) = self.history.storage_mut() {
+			gsd.mark_runtime_current();
 		}
 		self.refresh_resource_registry();
 
@@ -3467,7 +3467,7 @@ impl DocumentMessageHandler {
 			return;
 		}
 
-		let place = self.storage().and_then(|gdd| place(gdd.session(), rev));
+		let place = self.storage().and_then(|gsd| place(gsd.session(), rev));
 		match place {
 			Some(Place::Undone(steps)) => (0..steps).for_each(|_| self.redo_with_history(document_id, responses)),
 			Some(Place::Line(0)) => {}
@@ -3515,8 +3515,8 @@ impl DocumentMessageHandler {
 	/// Reconciles the interface with storage. The tab takes the stored name only if it changed from `name_before`.
 	fn follow_storage_changes(&mut self, name_before: Option<String>, responses: &mut VecDeque<Message>) {
 		self.node_graph_handler.graph_ui.stop_animations(responses);
-		if let Some(gdd) = self.history.storage_mut() {
-			let changes = gdd.take_remote_changes();
+		if let Some(gsd) = self.history.storage_mut() {
+			let changes = gsd.take_remote_changes();
 			self.pending_remote.extend(changes);
 		}
 		self.apply_remote_changes(responses);
@@ -3528,7 +3528,7 @@ impl DocumentMessageHandler {
 	}
 
 	pub(crate) fn is_in_session(&self) -> bool {
-		self.storage().is_some_and(|gdd| gdd.role().is_some())
+		self.storage().is_some_and(|gsd| gsd.role().is_some())
 	}
 
 	pub fn can_undo(&self) -> bool {
@@ -3583,7 +3583,7 @@ impl DocumentMessageHandler {
 		self.commit_storage_snapshot(byte_store);
 		self.name == save.name
 			&& match (self.storage(), &save.registry) {
-				(Some(gdd), Some(registry)) => gdd.registry() == registry,
+				(Some(gsd), Some(registry)) => gsd.registry() == registry,
 				_ => self.current_hash() == save.hash,
 			}
 	}
