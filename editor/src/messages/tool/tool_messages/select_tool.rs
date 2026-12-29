@@ -2091,7 +2091,7 @@ impl Fsm for SelectToolFsmState {
 					// Check that only one layer is selected
 					if selected_layers.next().is_none() && document.metadata().is_text_layer(layer) {
 						responses.add_front(ToolMessage::ActivateTool { tool_type: ToolType::Text });
-						responses.add(TextToolMessage::EditSelected);
+						responses.add(TextToolMessage::EditSelected { double_clicked: false });
 					}
 				}
 
@@ -2462,7 +2462,7 @@ fn edit_layer_shallowest_manipulation(document: &DocumentMessageHandler, layer: 
 fn edit_layer_deepest_manipulation(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface, responses: &mut VecDeque<Message>) {
 	if network_interface.document_metadata().is_text_layer(layer) {
 		responses.add_front(ToolMessage::ActivateTool { tool_type: ToolType::Text });
-		responses.add(TextToolMessage::EditSelected);
+		responses.add(TextToolMessage::EditSelected { double_clicked: true });
 	}
 }
 

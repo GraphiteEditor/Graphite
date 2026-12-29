@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct Dispatcher {
-	environment: Environment,
+	pub(crate) environment: Environment,
 	message_queues: Vec<VecDeque<Message>>,
 	pub responses: Vec<FrontendMessage>,
 	pub frontend_update_messages: Vec<Message>,
@@ -110,6 +110,7 @@ const DEBUG_MESSAGE_BLOCK_LIST: &[MessageDiscriminant] = &[
 	MessageDiscriminant::Animation(AnimationMessageDiscriminant::IncrementFrameCounter),
 	MessageDiscriminant::Portfolio(PortfolioMessageDiscriminant::AutoSaveAllDocuments),
 	MessageDiscriminant::Tool(ToolMessageDiscriminant::SnappingTick),
+	MessageDiscriminant::Tool(ToolMessageDiscriminant::Text(TextToolMessageDiscriminant::BlinkCaret)),
 ];
 // TODO: Find a way to combine these with the list above. We use strings for now since these are the standard variant names used by multiple messages. But having these also type-checked would be best.
 const DEBUG_MESSAGE_ENDING_BLOCK_LIST: &[&str] = &["PointerMove", "PointerOutsideViewport", "Overlays", "Draw", "CurrentTime", "Time"];
@@ -362,6 +363,7 @@ impl Dispatcher {
 
 					let context = ToolMessageContext {
 						resource_storage: &self.message_handlers.resource_storage_message_handler,
+						environment: self.environment,
 						document_id,
 						document,
 						input: &self.message_handlers.input_preprocessor_message_handler,

@@ -2,7 +2,7 @@ import { get } from "svelte/store";
 import type { DialogStore } from "/src/stores/dialog";
 import { toggleFullscreen } from "/src/stores/fullscreen";
 import type { PortfolioStore } from "/src/stores/portfolio";
-import { makeKeyboardModifiersBitfield, textInputCleanup, getLocalizedScanCode } from "/src/utility-functions/keyboard-entry";
+import { makeKeyboardModifiersBitfield, getLocalizedScanCode } from "/src/utility-functions/keyboard-entry";
 import { operatingSystem } from "/src/utility-functions/platform";
 import type { EditorWrapper } from "/wrapper/pkg/graphite_wasm_wrapper";
 
@@ -18,11 +18,15 @@ const DOUBLE_CLICK_ALLOWED_TRAVEL = 4;
 let viewportPointerInteractionOngoing = false;
 // The latest press of any mouse button, since a press of another button ends a run of clicks
 let latestMousePress: { button: number; x: number; y: number } | undefined = undefined;
-let textToolInteractiveInputElement: HTMLDivElement | undefined = undefined;
+// The hidden field that takes what's typed into text being edited on the canvas
+let canvasTextField: HTMLTextAreaElement | undefined = undefined;
+let settleCanvasTextField: (() => void) | undefined = undefined;
+let latestPointerPosition = { x: 0, y: 0 };
 let inPointerLock = false;
 let lastShakeTime = -Infinity;
 const shakeSamples: { x: number; y: number; time: number }[] = [];
 const openFloatingMenus = new Set<string>();
+const INPUT_METHOD_KEY_CODE = 229;
 
 // Keyboard events
 
@@ -43,7 +47,7 @@ export async function shouldRedirectKeyboardEventToBackend(e: KeyboardEvent, dia
 	if (import.meta.env.MODE !== "native" && key === "KeyV" && accelKey) return false;
 
 	// Don't redirect user input from text entry into HTML elements, except the keys that end the Text tool's editing in the backend
-	const endsTextToolEditing = e.target === textToolInteractiveInputElement && (key === "Escape" || (accelKey && ["Enter", "NumpadEnter"].includes(key)));
+	const endsTextToolEditing = e.target === canvasTextField && !isForInputMethod(e) && (key === "Escape" || (accelKey && ["Enter", "NumpadEnter"].includes(key)));
 	if (targetIsTextField(e.target || undefined) && !endsTextToolEditing) return false;
 
 	// Don't redirect if a MenuList is open
@@ -69,6 +73,11 @@ export async function shouldRedirectKeyboardEventToBackend(e: KeyboardEvent, dia
 
 	// Redirect to the backend
 	return true;
+}
+
+/// Whether an input method takes the key. Safari ends a composition ahead of the key that ended it, which only this key code then tells apart.
+export function isForInputMethod(e: KeyboardEvent): boolean {
+	return e.isComposing || e.keyCode === INPUT_METHOD_KEY_CODE;
 }
 
 // On desktop, viewport pointer events reach the editor natively, timed on another clock, so key events are left untimed
@@ -122,6 +131,8 @@ export function isObserveOnly(e: MouseEvent): boolean {
 
 // While any pointer button is already down, additional button down events are not reported, but they are sent as `pointermove` events and these are handled in the backend
 export function onPointerMove(e: PointerEvent, editor: EditorWrapper) {
+	if (e.isPrimary) latestPointerPosition = { x: e.clientX, y: e.clientY };
+
 	if (!e.buttons) viewportPointerInteractionOngoing = false;
 
 	if (isObserveOnly(e)) return;
@@ -146,8 +157,18 @@ export function onPointerMove(e: PointerEvent, editor: EditorWrapper) {
 
 /// Heard before anything pressed gets to act on the press, or to keep it from being heard.
 export function onPointerDownCapture(e: PointerEvent, editor: EditorWrapper) {
+	if (e.isPrimary) latestPointerPosition = { x: e.clientX, y: e.clientY };
+	settleCanvasTextField?.();
+
 	const onCanvas = e.target instanceof Element && e.target.closest("[data-viewport], [data-viewport-container], [data-node-graph]") && !e.target.closest("[data-floating-menu-content]");
-	if (!onCanvas && !isObserveOnly(e)) editor.leaveCanvas();
+	if (onCanvas || isObserveOnly(e)) return;
+
+	editor.leaveCanvas();
+
+	// The editor decides what a press on the canvas does to the text being edited there, but one anywhere else is done with it. A ruler's press is handled later since it does only that.
+	const onRuler = e.button === BUTTON_LEFT && e.target instanceof Element && e.target.closest("[data-ruler]");
+	const keepsCanvasText = onRuler || (e.target instanceof Element && e.target.closest("[data-context-menu], [data-dialog]"));
+	if (canvasTextField && !keepsCanvasText) editor.finishCanvasText();
 }
 
 export function onPointerDown(e: PointerEvent, editor: EditorWrapper, dialogStore: DialogStore) {
@@ -161,7 +182,6 @@ export function onPointerDown(e: PointerEvent, editor: EditorWrapper, dialogStor
 	const isTargetingCanvas = !inFloatingMenu && e.target instanceof Element && (e.target.closest("[data-viewport], [data-viewport-container], [data-node-graph]") || ruler);
 	const inDialog = e.target instanceof Element && e.target.closest("[data-dialog] [data-floating-menu-content]");
 	const inContextMenu = e.target instanceof Element && e.target.closest("[data-context-menu]");
-	const inTextInput = e.target === textToolInteractiveInputElement;
 
 	if (get(dialogStore).visible && !inDialog) {
 		editor.onDialogDismiss();
@@ -169,13 +189,11 @@ export function onPointerDown(e: PointerEvent, editor: EditorWrapper, dialogStor
 		e.stopPropagation();
 	}
 
-	if (!inTextInput && !inContextMenu) {
-		if (textToolInteractiveInputElement) {
-			const isLeftOrRightClick = e.button === BUTTON_RIGHT || e.button === BUTTON_LEFT;
-			editor.onChangeText(textInputCleanup(textToolInteractiveInputElement.innerText), isLeftOrRightClick);
-		} else {
-			viewportPointerInteractionOngoing = isTargetingCanvas instanceof Element;
-		}
+	if (!inContextMenu) {
+		// A press on a ruler during text editing only finishes the text
+		const finishesCanvasText = canvasTextField && ruler;
+		if (finishesCanvasText) editor.finishCanvasText();
+		viewportPointerInteractionOngoing = isTargetingCanvas instanceof Element && !finishesCanvasText;
 	}
 
 	if (viewportPointerInteractionOngoing && isTargetingCanvas instanceof Element) {
@@ -201,6 +219,14 @@ export function abandonPressInCanvas(e: PointerEvent, editor: EditorWrapper) {
 	editor.onMouseHeld(e.clientX, e.clientY, 0, makeKeyboardModifiersBitfield(e), ...pointerAttributes(e));
 }
 
+/// Has a drag made while editing text end where it last was when the browser takes over the gesture, which it doesn't give the position of.
+export function onPointerCancel(e: PointerEvent, editor: EditorWrapper) {
+	if (!canvasTextField || !viewportPointerInteractionOngoing || !e.isPrimary) return;
+
+	viewportPointerInteractionOngoing = false;
+	editor.onMouseUp(latestPointerPosition.x, latestPointerPosition.y, 0, makeKeyboardModifiersBitfield(e), ...pointerAttributes(e));
+}
+
 export function onPointerUp(e: PointerEvent, editor: EditorWrapper) {
 	// Don't let the browser navigate back or forward when using the buttons on some mice
 	// TODO: This works in Chrome but not in Firefox
@@ -210,7 +236,7 @@ export function onPointerUp(e: PointerEvent, editor: EditorWrapper) {
 
 	if (!e.buttons) viewportPointerInteractionOngoing = false;
 
-	if (isObserveOnly(e) || textToolInteractiveInputElement) return;
+	if (isObserveOnly(e)) return;
 
 	const modifiers = makeKeyboardModifiersBitfield(e);
 	editor.onMouseUp(e.clientX, e.clientY, e.buttons, modifiers, ...pointerAttributes(e));
@@ -219,7 +245,7 @@ export function onPointerUp(e: PointerEvent, editor: EditorWrapper) {
 // Mouse events
 
 export function onPotentialDoubleClick(e: MouseEvent, editor: EditorWrapper) {
-	if (isObserveOnly(e) || textToolInteractiveInputElement || inPointerLock) return;
+	if (isObserveOnly(e) || canvasTextField || inPointerLock) return;
 
 	// Allow only events within the viewport or node graph boundaries, but not in a text field laid over them
 	const isTargetingCanvas = e.target instanceof Element && e.target.closest("[data-viewport], [data-viewport-container], [data-node-graph]");
@@ -250,6 +276,12 @@ export function onMouseDown(e: MouseEvent) {
 
 	// Block middle mouse button auto-scroll mode (the circular gizmo that appears and allows quick scrolling by moving the cursor above or below it)
 	if (e.button === BUTTON_MIDDLE) e.preventDefault();
+
+	// Text being edited on the canvas keeps the focus when it's pressed, or takes it back
+	if (canvasTextField && e.target instanceof Element && e.target.closest("[data-viewport], [data-viewport-container]")) {
+		e.preventDefault();
+		canvasTextField.focus({ preventScroll: true });
+	}
 }
 
 // Browsers on Linux paste the selected text where the middle button is released, which Chromium only skips for a prevented `mouseup` and Firefox for a prevented `auxclick`
@@ -259,7 +291,7 @@ export function preventMiddleClickPaste(e: MouseEvent) {
 }
 
 export function onContextMenu(e: MouseEvent) {
-	if (!targetIsTextField(e.target || undefined) && e.target !== textToolInteractiveInputElement) {
+	if (!targetIsTextField(e.target || undefined)) {
 		e.preventDefault();
 	}
 }
@@ -293,16 +325,10 @@ export function onWheelScroll(e: WheelEvent, editor: EditorWrapper) {
 	}
 }
 
-// Receives a custom event dispatched when the user begins interactively editing with the text tool.
-// We keep a copy of the text input element to check against when it's active for text entry.
-export function onModifyInputField(e: CustomEvent, editor: EditorWrapper) {
-	textToolInteractiveInputElement = e.detail;
-	updateDirectInput(editor);
-}
-
-export function cleanupInputField(editor: EditorWrapper) {
-	textToolInteractiveInputElement = undefined;
-	updateDirectInput(editor);
+// Keeps the hidden field of the text being edited on the canvas, if any, since that changes where some input goes
+export function setCanvasTextField(field: HTMLTextAreaElement | undefined, settle?: () => void) {
+	canvasTextField = field;
+	settleCanvasTextField = settle;
 }
 
 // Window events
@@ -477,6 +503,9 @@ export function tabBetweenTextFields(e: KeyboardEvent): boolean {
 }
 
 function potentiallyClearTextSelection(e: PointerEvent) {
+	// The editor sets what's selected in the hidden field
+	if (canvasTextField) return;
+
 	const target = e.target instanceof Element ? e.target : undefined;
 	if (target && (targetIsTextField(target) || window.getComputedStyle(target).userSelect !== "none")) return;
 
@@ -507,8 +536,7 @@ function potentiallyClearTextSelection(e: PointerEvent) {
 export function updateDirectInput(editor: EditorWrapper) {
 	if (import.meta.env.MODE !== "native") return;
 
-	const uiCapturesViewport = openFloatingMenus.size > 0 || textToolInteractiveInputElement !== undefined;
-	editor.appWindowDirectInput(!uiCapturesViewport);
+	editor.appWindowDirectInput(openFloatingMenus.size === 0);
 }
 
 export function onFloatingMenuOpenChange(menuId: string, open: boolean, editor: EditorWrapper) {

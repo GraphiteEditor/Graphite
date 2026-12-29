@@ -1,5 +1,5 @@
 use super::style::DocumentStyle;
-use super::text_outlines::{glyph_outlines, rasterize_outlines};
+use super::text_outlines::rasterize_outlines;
 use crate::components::editor::{self, Cx, TextToolInput};
 use crate::components::widgets::inputs::field_input;
 use crate::managers::clicks;
@@ -11,11 +11,13 @@ use egui::text_edit::TextEditState;
 use egui::{
 	Color32, CursorIcon, Event, EventFilter, Frame, Id, Key, Mesh, Modifiers, Pos2, Rect, Sense, Shape, Stroke, TextBuffer, TextEdit, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, pos2, vec2,
 };
-use graph_craft::application_io::resource::ResourceHash;
-use graphene_std::text::{FALLBACK_FONT_RESOURCE, TextContext, TypesettingConfig};
+use glam::DVec2;
+use graphene_std::color::SRGBA8;
+use graphite_editor::messages::input_mapper::utility_types::keyboard::ModifierKeys;
+use graphite_editor::messages::tool::common_functionality::text_editing::{CaretKey, LaidOutText, SelectionDrag};
 use graphite_wasm_wrapper::EditorCommand;
-use kurbo::{Affine, BezPath, Point};
-use parley::{Affinity, AlignmentOptions, BoundingBox, Cursor, Layout, Selection};
+use kurbo::{Affine, Point};
+use parley::{BoundingBox, Selection};
 use std::sync::Arc;
 
 #[derive(Clone, Default)]
@@ -27,13 +29,6 @@ struct TextInputState {
 	drag: Option<SelectionDrag>,
 	caret_shown_at: f64,
 	drawn: Option<DrawnText>,
-}
-
-#[derive(Clone, Copy)]
-enum SelectionDrag {
-	CharactersOrWords,
-	// Parley extends a hard-line selection by wrapped lines. Keep both ends of the original paragraph to allow reversing direction.
-	Paragraph { start: Cursor, end: Cursor },
 }
 
 #[derive(Clone, Copy, Default)]
@@ -50,67 +45,6 @@ struct DrawnText {
 	viewport: kurbo::Rect,
 	color: Color32,
 	image: Option<(Rect, TextureHandle)>,
-}
-
-/// Text laid out as it is in the artwork, so it stays in place when its editing starts and ends.
-struct LaidOutText {
-	text: String,
-	font: ResourceHash,
-	typesetting: TypesettingConfig,
-	layout: Layout<()>,
-	outlines: Vec<BezPath>,
-}
-
-impl LaidOutText {
-	fn new(text: &str, textbox: &EditableTextbox) -> Self {
-		let typesetting = textbox.typesetting;
-		let mut layout = TextContext::with_thread_local(|context| {
-			let layout = context.layout_text(text, &textbox.font, typesetting);
-			layout.or_else(|| context.layout_text(text, &FALLBACK_FONT_RESOURCE, typesetting)).unwrap_or_default()
-		});
-		let outlines = glyph_outlines(&layout, text, typesetting);
-
-		// The artwork aligns the last line of each paragraph as it draws it, so the caret and the selection need that in the layout
-		if let Some(last_line_alignment) = typesetting.align.last_line_correction() {
-			let options = AlignmentOptions {
-				last_line_alignment: Some(last_line_alignment),
-				..Default::default()
-			};
-			layout.align(typesetting.align.into(), options);
-		}
-
-		Self {
-			text: text.to_string(),
-			font: textbox.font.hash(),
-			typesetting,
-			layout,
-			outlines,
-		}
-	}
-
-	fn is_of(&self, text: &str, textbox: &EditableTextbox) -> bool {
-		self.text == text && self.font == textbox.font.hash() && self.typesetting == textbox.typesetting
-	}
-
-	fn size(&self) -> Vec2 {
-		// The height of a layout leaves out an empty last line
-		let lines_bottom = self.layout.lines().last().map_or(0., |line| line.metrics().block_max_coord);
-		let width = self.typesetting.max_width.map_or(self.layout.full_width(), |width| width as f32);
-		let height = self.typesetting.max_height.map_or(self.layout.height().max(lines_bottom), |height| height as f32);
-		vec2(width, height)
-	}
-
-	/// Whether a line is within the maximum height, past which lines aren't drawn.
-	fn shows_line(&self, index: usize) -> bool {
-		let Some(max_height) = self.typesetting.max_height else { return true };
-		self.layout.get(index).is_none_or(|line| f64::from(line.metrics().baseline) <= max_height)
-	}
-
-	fn shows_caret(&self, caret: &BoundingBox) -> bool {
-		let middle = ((caret.y0 + caret.y1) / 2.) as f32;
-		let line = self.layout.lines().position(|line| middle < line.metrics().block_max_coord);
-		line.is_none_or(|index| self.shows_line(index))
-	}
 }
 
 pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &DocumentStyle) {
@@ -141,7 +75,8 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 	let viewport = ui.max_rect();
 	let to_screen = Affine::translate((f64::from(viewport.min.x), f64::from(viewport.min.y))) * Affine::new(textbox.transform);
 	let drawable = to_screen.is_finite() && to_screen.determinant().is_normal();
-	let color = Color32::from_hex(&textbox.color).unwrap_or(Color32::BLACK);
+	let SRGBA8 { red, green, blue, alpha } = textbox.color;
+	let color = Color32::from_rgba_unmultiplied(red, green, blue, alpha);
 
 	let selection_before = state.selection;
 	let mut laid_out = lay_out(&mut state, textbox);
@@ -180,7 +115,7 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 				state.selection = synced_selection(ui, edit_id, &laid_out, state.selection);
 			}
 			KeyboardStep::Move(key, modifiers) => {
-				state.selection = moved_selection(&laid_out.layout, state.selection, key, modifiers);
+				state.selection = laid_out.moved_selection(state.selection, key, modifiers, is_mac);
 				store_selection(ui, edit_id, &laid_out.text, &state.selection);
 			}
 		}
@@ -188,6 +123,7 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 	ui.input_mut(|input| input.events = events);
 
 	let size = laid_out.size();
+	let size = vec2(size.x as f32, size.y as f32);
 	let input = TextToolInput {
 		from_screen: to_screen.inverse(),
 		size,
@@ -257,12 +193,12 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 
 fn lay_out(state: &mut TextInputState, textbox: &EditableTextbox) -> Arc<LaidOutText> {
 	if let Some(laid_out) = &state.laid_out
-		&& laid_out.is_of(&state.text, textbox)
+		&& laid_out.is_of(&state.text, &textbox.font, textbox.typesetting)
 	{
 		return laid_out.clone();
 	}
 
-	let laid_out = Arc::new(LaidOutText::new(&state.text, textbox));
+	let laid_out = Arc::new(LaidOutText::new(&state.text, &textbox.font, textbox.typesetting));
 	state.laid_out = Some(laid_out.clone());
 	laid_out
 }
@@ -305,23 +241,12 @@ fn character_range(text: &str, selection: &Selection) -> CCursorRange {
 
 /// The selection as egui's widget has it, which keeps what more is known of it if it hasn't changed there.
 fn synced_selection(ui: &Ui, edit_id: Id, laid_out: &LaidOutText, selection: Selection) -> Selection {
-	let LaidOutText { text, layout, .. } = laid_out;
-	let selection = selection.refresh(layout);
 	let Some(range) = TextEdit::load_state(ui.ctx(), edit_id).and_then(|state| state.cursor.char_range()) else {
-		return selection;
+		return selection.refresh(&laid_out.layout);
 	};
 
-	let [anchor, focus] = [range.secondary, range.primary].map(|cursor| byte_index(text, cursor.index.0));
-	if (selection.anchor().index(), selection.focus().index()) == (anchor, focus) {
-		return selection;
-	}
-
-	// The caret stays beside what was typed at the end of a line, unless that began a new line
-	let cursor = |index: usize| {
-		let affinity = if text[..index].ends_with('\n') { Affinity::Downstream } else { Affinity::Upstream };
-		Cursor::from_byte_index(layout, index, affinity)
-	};
-	Selection::new(cursor(anchor), cursor(focus))
+	let [anchor, focus] = [range.secondary, range.primary].map(|cursor| byte_index(&laid_out.text, cursor.index.0));
+	laid_out.selection_between(selection, anchor, focus)
 }
 
 fn store_selection(ui: &Ui, edit_id: Id, text: &str, selection: &Selection) {
@@ -334,7 +259,7 @@ fn store_selection(ui: &Ui, edit_id: Id, text: &str, selection: &Selection) {
 enum KeyboardStep {
 	/// Events for egui's widget to edit the text by.
 	Edit(Vec<Event>),
-	Move(Key, Modifiers),
+	Move(CaretKey, ModifierKeys),
 }
 
 /// Splits the events of a frame into steps, in order. The first is always an edit, even an empty one, so egui's widget is shown in every frame.
@@ -361,45 +286,30 @@ fn keyboard_steps(events: &[Event], is_mac: bool) -> Vec<KeyboardStep> {
 }
 
 /// The movement that a key makes, where macOS has its own for letters pressed with Control.
-fn caret_movement(key: Key, modifiers: Modifiers, is_mac: bool) -> Option<(Key, Modifiers)> {
-	match key {
-		Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End => Some((key, modifiers)),
-		_ if !is_mac || !modifiers.ctrl || modifiers.shift => None,
-		Key::B => Some((Key::ArrowLeft, Modifiers::NONE)),
-		Key::F => Some((Key::ArrowRight, Modifiers::NONE)),
-		Key::P => Some((Key::ArrowUp, Modifiers::NONE)),
-		Key::N => Some((Key::ArrowDown, Modifiers::NONE)),
-		Key::A => Some((Key::Home, Modifiers::NONE)),
-		Key::E => Some((Key::End, Modifiers::NONE)),
-		_ => None,
-	}
-}
-
-fn moved_selection(layout: &Layout<()>, selection: Selection, key: Key, modifiers: Modifiers) -> Selection {
-	let extend = modifiers.shift;
-	let by_word = modifiers.alt || modifiers.ctrl;
-	let move_to = |index: usize| {
-		let cursor = Cursor::from_byte_index(layout, index, Affinity::Downstream);
-		if extend { selection.extend(cursor) } else { cursor.into() }
+fn caret_movement(key: Key, modifiers: Modifiers, is_mac: bool) -> Option<(CaretKey, ModifierKeys)> {
+	let caret_key = match key {
+		Key::ArrowLeft => CaretKey::Left,
+		Key::ArrowRight => CaretKey::Right,
+		Key::ArrowUp => CaretKey::Up,
+		Key::ArrowDown => CaretKey::Down,
+		Key::Home => CaretKey::Home,
+		Key::End => CaretKey::End,
+		_ if !is_mac || !modifiers.ctrl || modifiers.shift => return None,
+		Key::B => return Some((CaretKey::Left, ModifierKeys::empty())),
+		Key::F => return Some((CaretKey::Right, ModifierKeys::empty())),
+		Key::P => return Some((CaretKey::Up, ModifierKeys::empty())),
+		Key::N => return Some((CaretKey::Down, ModifierKeys::empty())),
+		Key::A => return Some((CaretKey::Home, ModifierKeys::empty())),
+		Key::E => return Some((CaretKey::End, ModifierKeys::empty())),
+		_ => return None,
 	};
 
-	match key {
-		Key::ArrowLeft if by_word => selection.previous_visual_word(layout, extend),
-		Key::ArrowLeft if modifiers.mac_cmd => selection.line_start(layout, extend),
-		Key::ArrowLeft => selection.previous_visual(layout, extend),
-		Key::ArrowRight if by_word => selection.next_visual_word(layout, extend),
-		Key::ArrowRight if modifiers.mac_cmd => selection.line_end(layout, extend),
-		Key::ArrowRight => selection.next_visual(layout, extend),
-		Key::ArrowUp if modifiers.command => move_to(0),
-		Key::ArrowUp => selection.previous_line(layout, extend),
-		Key::ArrowDown if modifiers.command => move_to(usize::MAX),
-		Key::ArrowDown => selection.next_line(layout, extend),
-		Key::Home if modifiers.ctrl => move_to(0),
-		Key::Home => selection.line_start(layout, extend),
-		Key::End if modifiers.ctrl => move_to(usize::MAX),
-		Key::End => selection.line_end(layout, extend),
-		_ => selection,
-	}
+	let mut modifier_keys = ModifierKeys::empty();
+	modifier_keys.set(ModifierKeys::SHIFT, modifiers.shift);
+	modifier_keys.set(ModifierKeys::ALT, modifiers.alt);
+	modifier_keys.set(ModifierKeys::CONTROL, modifiers.ctrl);
+	modifier_keys.set(ModifierKeys::META_OR_COMMAND, modifiers.mac_cmd);
+	Some((caret_key, modifier_keys))
 }
 
 fn transform_point(transform: Affine, point: Point) -> Pos2 {
@@ -425,7 +335,10 @@ fn select_with_pointer(ui: &Ui, id: Id, input: &TextToolInput, bounds: Rect, lai
 		};
 		(button(true), button(false), input.pointer.interact_pos(), input.pointer.any_down(), input.modifiers.shift)
 	});
-	let layout = &laid_out.layout;
+	let point_within = |position: Pos2| {
+		let Pos2 { x, y } = input.position_within(position);
+		DVec2::new(x.into(), y.into())
+	};
 
 	// The tool handled the first click. A second press belongs to the word, even in the opening pass.
 	let pending = if opening { ui.data_mut(|data| data.remove_temp::<PendingPress>(id)) } else { None };
@@ -442,21 +355,9 @@ fn select_with_pointer(ui: &Ui, id: Id, input: &TextToolInput, bounds: Rect, lai
 	}
 	let pressed_text = press.filter(|_| state.drag.is_some());
 	if let Some(press) = pressed_text {
-		let Pos2 { x, y } = input.position_within(press);
-
-		state.selection = match count {
-			_ if shift => state.selection.shift_click_extension(layout, x, y),
-			1 => Selection::from_point(layout, x, y),
-			2 => Selection::word_from_point(layout, x, y),
-			_ => {
-				let paragraph = Selection::hard_line_from_point(layout, x, y);
-				state.drag = Some(SelectionDrag::Paragraph {
-					start: paragraph.anchor(),
-					end: paragraph.focus(),
-				});
-				paragraph
-			}
-		};
+		let (selection, drag) = laid_out.pressed_selection(state.selection, point_within(press), count, shift);
+		state.selection = selection;
+		state.drag = Some(drag);
 	}
 	// The hidden TextEdit can surrender focus to the same press that opened it.
 	if opening || pressed_text.is_some() {
@@ -467,18 +368,7 @@ fn select_with_pointer(ui: &Ui, id: Id, input: &TextToolInput, bounds: Rect, lai
 	let dragged_to = if is_down { pointer } else { release };
 	let dragged_to = dragged_to.filter(|position| Some(*position) != press).zip(state.drag);
 	if let Some((position, drag)) = dragged_to {
-		let Pos2 { x, y } = input.position_within(position);
-		state.selection = match drag {
-			SelectionDrag::CharactersOrWords => state.selection.extend_to_point(layout, x, y),
-			SelectionDrag::Paragraph { start, end } => {
-				let target = Selection::hard_line_from_point(layout, x, y);
-				if target.anchor().index() < start.index() {
-					Selection::new(end.refresh(layout), target.anchor())
-				} else {
-					Selection::new(start.refresh(layout), target.focus())
-				}
-			}
-		};
+		state.selection = laid_out.dragged_selection(state.selection, drag, point_within(position));
 	}
 
 	if pressed_text.is_some() || dragged_to.is_some() {
@@ -589,7 +479,7 @@ mod tests {
 	use egui::class::Classes;
 	use egui::widget_style::WidgetState;
 	use egui::{Context, PointerButton};
-	use graphene_std::text::TextAlign;
+	use graphene_std::text::{FALLBACK_FONT_RESOURCE, TypesettingConfig};
 	use graphite_editor::messages::prelude::Message;
 
 	const VIEWPORT: Rect = Rect::from_min_max(pos2(40., 30.), pos2(840., 630.));
@@ -600,22 +490,11 @@ mod tests {
 			selection_start: None,
 			font: FALLBACK_FONT_RESOURCE.clone(),
 			typesetting: TypesettingConfig { font_size: 20., ..Default::default() },
-			color: "#000000".into(),
+			color: SRGBA8::new(0, 0, 0, 255),
 			transform,
 			generation: 1,
 			commit_requested: false,
 		}
-	}
-
-	fn laid_out(text: &str, max_width: f64, align: TextAlign) -> LaidOutText {
-		let mut textbox = textbox(text, [1., 0., 0., 1., 0., 0.]);
-		textbox.typesetting.max_width = Some(max_width);
-		textbox.typesetting.align = align;
-		LaidOutText::new(text, &textbox)
-	}
-
-	fn caret_x(laid_out: &LaidOutText, index: usize) -> f64 {
-		Cursor::from_byte_index(&laid_out.layout, index, Affinity::Upstream).geometry(&laid_out.layout, 0.).x0
 	}
 
 	fn key(key: Key) -> Event {
@@ -696,30 +575,6 @@ mod tests {
 				screen_bounds(input.from_screen.inverse(), input.size).size().max_elem()
 			})
 		}
-	}
-
-	#[test]
-	fn the_caret_follows_the_alignment_of_the_last_line() {
-		let text = "Lake Hut";
-		let end = |align| caret_x(&laid_out(text, 300., align), text.len());
-
-		let left = end(TextAlign::JustifyLeft);
-		assert!(left < 200.);
-		for align in [TextAlign::AlignRight, TextAlign::JustifyRight, TextAlign::JustifyAll] {
-			assert!((end(align) - 300.).abs() < 0.1, "{align:?}");
-		}
-		for align in [TextAlign::AlignCenter, TextAlign::JustifyCenter] {
-			assert!((end(align) - (300. + left) / 2.).abs() < 0.1, "{align:?}");
-		}
-	}
-
-	#[test]
-	fn the_space_a_line_breaks_at_doesnt_move_an_aligned_line() {
-		let text = "Lake Hut";
-		let width = caret_x(&laid_out(text, 300., TextAlign::AlignLeft), "Lake".len()) + 1.;
-		let wrapped = laid_out(text, width, TextAlign::AlignRight);
-		assert_eq!(wrapped.layout.len(), 2);
-		assert!((caret_x(&wrapped, "Lake".len()) - width).abs() < 0.1);
 	}
 
 	#[test]
@@ -815,7 +670,7 @@ mod tests {
 		let text = "Lake Hut\nLake Hut\nLake Hut";
 		let mut textbox = textbox(text, [1., 0., 0., 1., 100., 100.]);
 		textbox.typesetting.max_width = Some(55.);
-		let laid_out = LaidOutText::new(text, &textbox);
+		let laid_out = LaidOutText::new(text, &textbox.font, textbox.typesetting);
 		assert_eq!(laid_out.layout.len(), 6, "each paragraph wraps onto two lines");
 		let line = |index| {
 			let line = laid_out.layout.get(index).unwrap();

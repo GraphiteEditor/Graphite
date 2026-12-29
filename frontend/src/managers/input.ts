@@ -9,12 +9,12 @@ import {
 	onKeyDown,
 	onPointerMove,
 	onPointerDown,
+	onPointerCancel,
 	onPointerDownCapture,
 	onPointerUp,
 	onMouseDown,
 	onPotentialDoubleClick,
 	onWheelScroll,
-	onModifyInputField,
 	onContextMenu,
 	onDragOver,
 	onDrop,
@@ -25,7 +25,7 @@ import {
 } from "/src/utility-functions/input";
 import type { EditorWrapper } from "/wrapper/pkg/graphite_wasm_wrapper";
 
-type EventName = keyof HTMLElementEventMap | keyof WindowEventHandlersEventMap | "modifyinputfield" | "pointerlockchange" | "pointerlockerror";
+type EventName = keyof HTMLElementEventMap | keyof WindowEventHandlersEventMap | "pointerlockchange" | "pointerlockerror";
 type EventListenerTarget = {
 	addEventListener: typeof window.addEventListener;
 	removeEventListener: typeof window.removeEventListener;
@@ -42,13 +42,13 @@ const listeners: Listener[] = [
 	{ target: window, eventName: "pointermove", action: (e: PointerEvent) => editorWrapper && onPointerMove(e, editorWrapper) },
 	{ target: window, eventName: "pointerdown", action: (e: PointerEvent) => editorWrapper && onPointerDownCapture(e, editorWrapper), options: { capture: true } },
 	{ target: window, eventName: "pointerdown", action: (e: PointerEvent) => editorWrapper && dialogStore && onPointerDown(e, editorWrapper, dialogStore) },
+	{ target: window, eventName: "pointercancel", action: (e: PointerEvent) => editorWrapper && onPointerCancel(e, editorWrapper) },
 	{ target: window, eventName: "pointerup", action: (e: PointerEvent) => editorWrapper && onPointerUp(e, editorWrapper) },
 	{ target: window, eventName: "mousedown", action: (e: MouseEvent) => onMouseDown(e) },
 	{ target: window, eventName: "mouseup", action: (e: MouseEvent) => editorWrapper && onPotentialDoubleClick(e, editorWrapper) },
 	{ target: window, eventName: "mouseup", action: (e: MouseEvent) => preventMiddleClickPaste(e), options: { capture: true } },
 	{ target: window, eventName: "auxclick", action: (e: MouseEvent) => preventMiddleClickPaste(e), options: { capture: true } },
 	{ target: window, eventName: "wheel", action: (e: WheelEvent) => editorWrapper && onWheelScroll(e, editorWrapper), options: { passive: false } },
-	{ target: window, eventName: "modifyinputfield", action: (e: CustomEvent) => editorWrapper && onModifyInputField(e, editorWrapper) },
 	{ target: window, eventName: "dragover", action: (e: DragEvent) => onDragOver(e) },
 	{ target: window, eventName: "drop", action: (e: DragEvent) => onDrop(e) },
 	{ target: window.document, eventName: "contextmenu", action: (e: MouseEvent) => onContextMenu(e) },

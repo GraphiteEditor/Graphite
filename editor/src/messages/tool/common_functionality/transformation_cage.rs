@@ -541,7 +541,7 @@ impl BoundingBoxManager {
 		}
 	}
 
-	pub fn render_quad(&self, overlay_context: &mut OverlayContext) {
+	fn render_quad(&self, overlay_context: &mut OverlayContext) {
 		let quad = self.transform * Quad::from_box(self.bounds);
 
 		// Draw the bounding box rectangle

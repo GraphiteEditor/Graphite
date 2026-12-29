@@ -1476,7 +1476,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				}
 
-				// The text is drawn by the frontend while it's edited
+				// While it's edited, the text is drawn by the Text tool on the web and by the interface in the desktop app
 				let edited_text_node = tools.tool_state.tool_data.active_tool().uncommitted_text().and_then(|(text_node, _)| text_node);
 				self.executor.hide_text(edited_text_node.filter(|_| self.active_document_id == Some(document_id)));
 

@@ -578,6 +578,33 @@ mod editor_commands {
 		TextToolMessage::TextChange { new_text, is_left_or_right_click }.into()
 	}
 
+	/// The hidden field that takes what's typed into the text being edited on the canvas has changed, with positions counted in UTF-16 code units.
+	fn edit_canvas_text(text: String, anchor: u32, focus: u32, composition: Option<Vec<u32>>) -> Message {
+		let composition = composition.and_then(|composition| <[u32; 2]>::try_from(composition).ok());
+		TextToolMessage::EditText {
+			text,
+			selection: [anchor, focus],
+			composition,
+		}
+		.into()
+	}
+
+	/// A key that moves the caret was pressed while editing text on the canvas, where lines wrap as they do in the artwork
+	fn move_canvas_text_caret(key: Ts<CaretKey>, modifiers: u8) -> Message {
+		let modifiers = ModifierKeys::from_bits(modifiers).expect("Invalid modifier keys");
+		TextToolMessage::MoveCaret { key, modifiers }.into()
+	}
+
+	/// The hidden field gained or lost the focus while editing text on the canvas
+	fn focus_canvas_text(focused: bool) -> Message {
+		TextToolMessage::FocusText { focused }.into()
+	}
+
+	/// The text being edited on the canvas is done
+	fn finish_canvas_text() -> Message {
+		TextToolMessage::FinishEditing.into()
+	}
+
 	/// Dialog got dismissed
 	fn on_dialog_dismiss() -> Message {
 		DialogMessage::Dismiss.into()
@@ -944,6 +971,7 @@ macro_rules! editor_proxy_types {
 }
 
 editor_proxy_types! {
+	CaretKey = editor::messages::tool::common_functionality::text_editing::CaretKey;
 	ContextMenuArea = editor::messages::context_menu::ContextMenuArea;
 	IngestAction = editor::messages::portfolio::ingest::utility_types::IngestAction;
 	LayoutTarget = editor::messages::layout::utility_types::layout_widget::LayoutTarget;
