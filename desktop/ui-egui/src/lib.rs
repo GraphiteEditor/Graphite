@@ -1,4 +1,4 @@
-use graphite_desktop_ui_types::{Cursor, InputEvent};
+use graphite_desktop_ui_types::{Cursor, InputEvent, WindowArea};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -160,6 +160,8 @@ pub enum UiEvent {
 	},
 	/// Where the drag over the window would be dropped, or none to refuse it there.
 	DropTarget(Option<DropTarget>),
+	/// The parts of the viewport that take presses and scrolls instead of the canvas under them.
+	KeptAreas(Vec<WindowArea>),
 	Message(Box<Message>),
 	Failure(String),
 	Crashed,

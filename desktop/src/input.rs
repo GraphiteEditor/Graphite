@@ -5,7 +5,7 @@ use winit::dpi::PhysicalPosition;
 use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, ScrollSource, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
 use winit::keyboard::ModifiersState;
 
-use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED};
+use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED, WindowArea};
 use crate::wrapper::messages::{EditorPointerState, InputMessage, ModifierKeys, MouseKeys, ScrollDelta};
 
 mod momentum;
@@ -29,6 +29,7 @@ pub(crate) struct InputState {
 	start: Instant,
 	viewport_info: Option<ViewportInfo>,
 	direct_input: bool,
+	kept_areas: Vec<WindowArea>,
 	modifiers: ModifiersState,
 	pointer_position: PhysicalPosition<f64>,
 	pointer_state: PointerState,
@@ -48,6 +49,7 @@ impl InputState {
 			start: Instant::now(),
 			viewport_info: None,
 			direct_input: false,
+			kept_areas: Vec::new(),
 			modifiers: ModifiersState::default(),
 			pointer_position: PhysicalPosition::default(),
 			pointer_state: PointerState::Hover { route: Route::Ui },
@@ -66,6 +68,11 @@ impl InputState {
 
 	pub(crate) fn set_direct_input(&mut self, enabled: bool) {
 		self.direct_input = enabled;
+	}
+
+	/// Sets the parts of the viewport that the UI takes the input of.
+	pub(crate) fn set_kept_areas(&mut self, areas: Vec<WindowArea>) {
+		self.kept_areas = areas;
 	}
 
 	pub(crate) fn lock_pointer(&mut self) {
@@ -184,6 +191,22 @@ impl InputState {
 					_ => MouseKeys::NONE,
 				};
 
+				let count = mouse_button.map_or(1, |button| self.click_tracker.input(*position, button, *state));
+				let input = InputEvent::pointer().position(*position);
+				let input = match state {
+					ElementState::Pressed => input.pressed(button.clone(), count),
+					ElementState::Released => input.released(button.clone(), count),
+				}
+				.modifiers(self.modifiers);
+
+				// These step through the selection history from anywhere, unless a dialog, menu, or the Text tool's box is open, even during a stroke
+				let steps_through_history = matches!(mouse_button, Some(MouseButton::Back | MouseButton::Forward));
+				let kept_by_ui = if state.is_pressed() { !self.direct_input } else { !self.pointer_keys().contains(keys) };
+				if steps_through_history && kept_by_ui {
+					ui_callback(input.build());
+					return;
+				}
+
 				let (pointer, route) = match self.pointer_state {
 					PointerState::Hover { route } => match (state.is_pressed(), keys.is_empty()) {
 						(true, false) => {
@@ -214,16 +237,7 @@ impl InputState {
 				};
 				self.pointer_state = pointer;
 
-				let count = mouse_button.map_or(1, |button| self.click_tracker.input(*position, button, *state));
-
-				let back_or_forward = matches!(mouse_button, Some(MouseButton::Back | MouseButton::Forward));
-				let pointer = InputEvent::pointer().position(*position);
-				let input = match state {
-					ElementState::Pressed => pointer.pressed(button.clone(), count),
-					ElementState::Released => pointer.released(button.clone(), count),
-				}
-				.modifiers(self.modifiers);
-				if self.pointer_locked() || keys.is_empty() || !(back_or_forward || route == Route::Editor) {
+				if self.pointer_locked() || keys.is_empty() || !(steps_through_history || route == Route::Editor) {
 					ui_callback(input.build());
 					return;
 				}
@@ -276,6 +290,7 @@ impl InputState {
 
 				let scroll_delta = ScrollDelta::new(-x, -y, 0.);
 
+				ui_callback(InputEvent::pointer().scrolled_canvas().modifiers(self.modifiers).build());
 				editor_callback(InputMessage::WheelScroll {
 					editor_mouse_state: EditorPointerState { scroll_delta, ..self.pointer_state() },
 					modifier_keys: self.modifier_keys(),
@@ -308,6 +323,7 @@ impl InputState {
 					scroll_delta,
 					..self.pointer_state()
 				};
+				ui_callback(InputEvent::pointer().scrolled_canvas().modifiers(self.modifiers).build());
 				editor_callback(InputMessage::WheelScroll {
 					editor_mouse_state,
 					modifier_keys: self.modifier_keys() | ModifierKeys::CONTROL,
@@ -376,7 +392,8 @@ impl InputState {
 	}
 
 	fn ui_captures(&self, position: PhysicalPosition<f64>) -> bool {
-		!self.direct_input || !self.viewport_info.as_ref().is_some_and(|info| info.contains(position))
+		let in_viewport = self.viewport_info.as_ref().is_some_and(|info| info.contains(position));
+		!self.direct_input || !in_viewport || self.kept_areas.iter().any(|area| area.contains(position))
 	}
 
 	fn route(&self, position: PhysicalPosition<f64>) -> Route {
@@ -584,5 +601,122 @@ impl ShakeTracker {
 		}
 
 		false
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use graphite_desktop_ui_types::{InputEventKind, PointerAction};
+	use winit::dpi::PhysicalSize;
+
+	#[derive(Default)]
+	struct Received {
+		editor: Vec<InputMessage>,
+		ui: Vec<InputEvent>,
+	}
+
+	/// An input state with a viewport over all but the top 100 pixels of the window.
+	fn over_the_canvas() -> InputState {
+		let mut state = InputState::new();
+		state.set_viewport_info(0., 100., 1000., 900., 1.);
+		state.set_direct_input(true);
+		state
+	}
+
+	fn process(state: &mut InputState, event: WindowEvent) -> Received {
+		let mut received = Received::default();
+		state.process(&event, |message| received.editor.push(message), |input| received.ui.push(input));
+		received
+	}
+
+	fn button(x: f64, y: f64, state: ElementState, button: ButtonSource) -> WindowEvent {
+		WindowEvent::PointerButton {
+			device_id: None,
+			state,
+			position: PhysicalPosition::new(x, y),
+			primary: true,
+			button,
+			is_macos_activation_click: false,
+		}
+	}
+
+	#[test]
+	fn the_back_button_reaches_the_editor_from_anywhere_unless_a_dialog_is_open() {
+		let back = || button(500., 50., ElementState::Pressed, ButtonSource::Mouse(MouseButton::Back));
+		assert_eq!(process(&mut over_the_canvas(), back()).editor.len(), 1);
+
+		let mut behind_a_dialog = over_the_canvas();
+		behind_a_dialog.set_direct_input(false);
+		let received = process(&mut behind_a_dialog, back());
+		assert!(received.editor.is_empty(), "{:?}", received.editor);
+		assert_eq!(received.ui.len(), 1);
+
+		let mut opened_during_a_stroke = over_the_canvas();
+		process(&mut opened_during_a_stroke, button(500., 200., ElementState::Pressed, ButtonSource::Mouse(MouseButton::Middle)));
+		opened_during_a_stroke.set_direct_input(false);
+		for state in [ElementState::Pressed, ElementState::Released] {
+			let received = process(&mut opened_during_a_stroke, button(500., 200., state, ButtonSource::Mouse(MouseButton::Back)));
+			assert!(received.editor.is_empty(), "{:?}", received.editor);
+		}
+		assert_eq!(opened_during_a_stroke.pointer_keys(), MouseKeys::MIDDLE);
+	}
+
+	#[test]
+	fn the_ui_only_learns_that_the_canvas_was_scrolled() {
+		let mut state = over_the_canvas();
+		let moved = WindowEvent::PointerMoved {
+			device_id: None,
+			position: PhysicalPosition::new(500., 200.),
+			primary: true,
+			source: PointerSource::Mouse,
+		};
+		process(&mut state, moved);
+		let scrolled = WindowEvent::MouseWheel {
+			device_id: None,
+			delta: MouseScrollDelta::LineDelta(0., 1.),
+			phase: TouchPhase::Moved,
+			source: ScrollSource::Wheel,
+		};
+		let received = process(&mut state, scrolled);
+		assert!(matches!(received.editor[..], [InputMessage::WheelScroll { .. }]));
+		let action = |input: &InputEvent| match input.kind {
+			InputEventKind::Pointer { action, .. } => Some(action),
+			_ => None,
+		};
+		assert!(
+			matches!(received.ui.iter().map(action).collect::<Vec<_>>()[..], [Some(PointerAction::ScrollCanvas)]),
+			"{:?}",
+			received.ui
+		);
+	}
+
+	#[test]
+	fn a_press_or_scroll_on_an_area_the_ui_keeps_does_not_reach_the_editor() {
+		let mut state = over_the_canvas();
+		state.set_kept_areas(vec![WindowArea {
+			position: PhysicalPosition::new(400., 110.),
+			size: PhysicalSize::new(200., 30.),
+		}]);
+
+		let left = ButtonSource::Mouse(MouseButton::Left);
+		let pressed = process(&mut state, button(500., 120., ElementState::Pressed, left.clone()));
+		let released = process(&mut state, button(500., 120., ElementState::Released, left.clone()));
+		let scrolled = process(
+			&mut state,
+			WindowEvent::MouseWheel {
+				device_id: None,
+				delta: MouseScrollDelta::LineDelta(0., 1.),
+				phase: TouchPhase::Moved,
+				source: ScrollSource::Wheel,
+			},
+		);
+		for received in [pressed, released, scrolled] {
+			assert!(received.editor.is_empty(), "{:?}", received.editor);
+			assert_eq!(received.ui.len(), 1);
+		}
+
+		let beside = process(&mut state, button(500., 200., ElementState::Pressed, left));
+		assert!(matches!(beside.editor[..], [InputMessage::PointerDown { .. }]));
 	}
 }

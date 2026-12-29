@@ -36,6 +36,7 @@ impl UiBackend for Ui {
 				egui::DropTarget::Ingest(action) => TransferTarget::Ingest(action),
 				egui::DropTarget::Widget { layout_target, widget_id } => TransferTarget::Widget { layout_target, widget_id },
 			})),
+			egui::UiEvent::KeptAreas(areas) => UiEvent::KeptAreas(areas),
 			egui::UiEvent::Message(message) => UiEvent::Message(DesktopWrapperMessage::FromUi(message)),
 			egui::UiEvent::Failure(error) => {
 				tracing::error!("UI failure: {error}");

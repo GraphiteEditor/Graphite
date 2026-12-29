@@ -10,11 +10,12 @@ use crate::renderer::Renderer;
 use crate::{UiCommand, UiEvent, theme};
 use egui::{Context, Rect, pos2, vec2};
 use egui_system_font_provider::SystemFontProvider;
-use graphite_desktop_ui_types::{InputEvent, InputEventKind, PointerAction};
+use graphite_desktop_ui_types::{InputEvent, InputEventKind, PointerAction, WindowArea};
 use graphite_wasm_wrapper::EditorCommand;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 
 const AUTO_SAVE_INTERVAL: Duration = Duration::from_secs(graphite_editor::consts::AUTO_SAVE_TIMEOUT_SECONDS);
 
@@ -89,6 +90,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 	let mut latest_cursor = None;
 	let mut waiting_press = None;
 	let mut latest_drop_target = None;
+	let mut latest_kept_areas = None;
 
 	if events.send(UiEvent::Ready).is_err() {
 		return;
@@ -241,6 +243,16 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 				}
 			}
 
+			let kept_areas = editor::frame(&ctx, |frame| {
+				frame.kept_presses.iter().chain(&frame.kept_wheel).map(|&area| window_area(area, scale)).collect::<Vec<_>>()
+			});
+			if latest_kept_areas.as_ref() != Some(&kept_areas) {
+				latest_kept_areas = Some(kept_areas.clone());
+				if events.send(UiEvent::KeptAreas(kept_areas)).is_err() {
+					return;
+				}
+			}
+
 			editor::frame(&ctx, |frame| input_manager.update_direct_input(frame, &mut editor.commands));
 			crate::managers::clipboard::answer_selection_read(&mut editor, &output.platform_output.commands);
 
@@ -281,6 +293,14 @@ fn is_press(command: &Command) -> bool {
 			..
 		}
 	)
+}
+
+fn window_area(area: Rect, scale: f32) -> WindowArea {
+	let area = area * scale;
+	WindowArea {
+		position: PhysicalPosition::new(area.min.x, area.min.y).cast(),
+		size: PhysicalSize::new(area.width(), area.height()).cast(),
+	}
 }
 
 fn take_events(events: &mut Vec<egui::Event>, tab_moves_focus: bool, tab_moves_through_menu: bool) -> Vec<egui::Event> {

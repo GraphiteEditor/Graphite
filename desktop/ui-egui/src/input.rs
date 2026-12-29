@@ -51,6 +51,8 @@ pub(crate) enum Translated {
 		buttons: MouseKeys,
 		modifiers: ModifierKeys,
 	},
+	/// A scroll or pinch over the canvas that the editor was told of directly.
+	CanvasScrolled,
 	Key {
 		name: Option<String>,
 		down: bool,
@@ -154,6 +156,7 @@ impl InputTranslator {
 							modifiers: keys,
 						})
 					}
+					PointerAction::ScrollCanvas => Some(Translated::CanvasScrolled),
 					PointerAction::Zoom(delta) => {
 						if !delta.is_normal() {
 							return None;

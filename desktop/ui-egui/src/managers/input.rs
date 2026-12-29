@@ -121,6 +121,7 @@ impl InputManager {
 					frame.other_button_press = Some(position);
 				}
 				if frame.kept_presses.iter().any(|kept| kept.contains(position)) {
+					self.latest_press = None;
 					return;
 				}
 				let in_floating_menu = frame.in_floating_menu(position);
@@ -220,7 +221,7 @@ impl InputManager {
 					});
 				}
 			}
-			Translated::PointerLeft => {}
+			Translated::PointerLeft | Translated::CanvasScrolled => {}
 			Translated::Scrolled {
 				position,
 				x,
@@ -386,6 +387,11 @@ fn pastes_text(name: &str, modifiers: ModifierKeys, frame: &FrameState) -> bool 
 }
 
 fn should_redirect_keyboard_event(name: &str, modifiers: ModifierKeys, stores: &Stores, frame: &FrameState) -> bool {
+	// Full screen can be toggled whatever is in use
+	if name == "F11" {
+		return true;
+	}
+
 	let accel = modifiers.contains(ACCEL);
 
 	// The clipboard is only reachable through the editor, so a dialog's text is copied and pasted by way of it
@@ -394,7 +400,8 @@ fn should_redirect_keyboard_event(name: &str, modifiers: ModifierKeys, stores: &
 		return (accel && !other_modifiers && matches!(name, "KeyX" | "KeyC")) || pastes_text(name, modifiers, frame);
 	}
 
-	if accel && matches!(name, "KeyX" | "KeyC" | "KeyV") {
+	// With a menu or popover open, there's only text to cut or copy
+	if accel && (name == "KeyV" || (frame.text_field_focused && matches!(name, "KeyX" | "KeyC"))) {
 		return true;
 	}
 
@@ -555,6 +562,56 @@ mod tests {
 		for (position, part) in [(pos2(8., 8.), RulerPart::Corner), (pos2(100., 8.), RulerPart::Top), (pos2(8., 100.), RulerPart::Left)] {
 			assert_eq!(press(position, MouseButton::Left), [EditorCommand::PressRuler { part }.into(), mouse_down(position)]);
 		}
+	}
+
+	#[test]
+	fn a_double_click_on_an_area_that_keeps_its_presses_does_not_reach_the_editor() {
+		let mut frame = frame_with_rulers();
+		frame.kept_presses = vec![Rect::from_min_size(pos2(300., 25.), vec2(200., 30.))];
+		let mut pointer = Pointer::on(frame);
+		assert!(pointer.press(400., 40.).is_empty());
+
+		let released = pointer.send(Translated::PointerReleased {
+			position: pos2(400., 40.),
+			button: MouseButton::Left,
+			buttons: MouseKeys::empty(),
+			count: 2,
+			modifiers: ModifierKeys::empty(),
+			observe_only: false,
+		});
+		assert_eq!(released.len(), 1, "only the release: {released:?}");
+	}
+
+	#[test]
+	fn full_screen_can_be_toggled_from_a_dialog_menu_or_text_field() {
+		let mut stores = Stores::default();
+		stores.dialog.visible = true;
+		let frame = FrameState {
+			open_floating_menus: 1,
+			text_field_focused: true,
+			..Default::default()
+		};
+		assert!(should_redirect_keyboard_event("F11", ModifierKeys::empty(), &stores, &frame));
+		assert!(!should_redirect_keyboard_event("F10", ModifierKeys::empty(), &stores, &frame));
+	}
+
+	#[test]
+	fn cutting_and_copying_with_a_menu_open_only_reach_the_editor_from_a_text_field() {
+		let accel = if cfg!(target_os = "macos") { ModifierKeys::META_OR_COMMAND } else { ModifierKeys::CONTROL };
+		let redirected = |name: &str, open_floating_menus: usize, text_field_focused: bool| {
+			let frame = FrameState {
+				open_floating_menus,
+				text_field_focused,
+				..Default::default()
+			};
+			should_redirect_keyboard_event(name, accel, &Stores::default(), &frame)
+		};
+		for name in ["KeyX", "KeyC"] {
+			assert!(redirected(name, 0, false), "{name} with nothing open");
+			assert!(!redirected(name, 1, false), "{name} with a menu open");
+			assert!(redirected(name, 1, true), "{name} in a popover's text field");
+		}
+		assert!(redirected("KeyV", 1, false));
 	}
 
 	#[test]

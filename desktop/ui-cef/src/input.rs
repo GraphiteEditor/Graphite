@@ -75,6 +75,7 @@ pub(crate) fn process(state: &mut InputState, browser: &Browser, event: &InputEv
 					let flags = event_flags(&event.modifiers, &state.buttons) | PRECISION_SCROLLING_DELTA;
 					host.send_mouse_wheel_event(Some(&mouse_event(position, flags)), (x * TOUCHPAD_SCROLL_SPEED) as i32, (y * TOUCHPAD_SCROLL_SPEED) as i32);
 				}
+				PointerAction::ScrollCanvas => {}
 				PointerAction::Zoom(delta) => {
 					if !delta.is_normal() {
 						return;
