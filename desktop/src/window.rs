@@ -1,16 +1,25 @@
 use crate::consts::APP_NAME;
 use crate::event::AppEventScheduler;
 use crate::ui::Cursor;
-use crate::wrapper::messages::MenuItem;
+use crate::wrapper::messages::{MenuItem, MouseKeys};
 use crate::wrapper::{WgpuInstance, WgpuSurface};
 use rfd::AsyncFileDialog;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use winit::cursor::{CustomCursor, CustomCursorSource};
+use winit::dpi::PhysicalPosition;
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::monitor::{Fullscreen, MonitorHandle};
 use winit::window::{Window as WinitWindow, WindowAttributes};
+
+/// Somewhere the pointer was between two of its events.
+pub(crate) struct PassedPosition {
+	pub(crate) position: PhysicalPosition<f64>,
+	/// How long before the latter event the pointer was there.
+	pub(crate) age: Duration,
+}
 
 pub(crate) trait NativeWindow {
 	fn init() {}
@@ -31,6 +40,14 @@ pub(crate) trait NativeWindow {
 	fn restore_placement(&self, _window: &dyn WinitWindow, _placement: &WindowPlacement) {}
 	/// How the window is placed, where the system keeps track of that itself.
 	fn placement(&self) -> Option<WindowPlacement> {
+		None
+	}
+	/// The positions the mouse passed since the event before this one, if the system merged the moves there into it. Has to be told of every event as it arrives.
+	fn passed_positions(&self, _event: &WindowEvent, _button_held: bool) -> Vec<PassedPosition> {
+		Vec::new()
+	}
+	/// The mouse buttons held during the latest move of the mouse, where the system doesn't always report their release.
+	fn held_mouse_buttons(&self) -> Option<MouseKeys> {
 		None
 	}
 	fn update_menu(&self, _entries: Vec<MenuItem>) {}
@@ -278,12 +295,20 @@ impl Window {
 		self.native_handle.touchpad_events()
 	}
 
+	pub(crate) fn passed_positions(&self, event: &WindowEvent, button_held: bool) -> Vec<PassedPosition> {
+		self.native_handle.passed_positions(event, button_held)
+	}
+
 	/// A file dialog that stays in front of the window and blocks it, except on macOS, where that would attach the dialog to the window as a sheet.
 	/// The dialog only has raw handles to the window, so it comes with a share of the window that keeps them valid.
 	pub(crate) fn file_dialog(&self) -> (AsyncFileDialog, Arc<dyn WinitWindow>) {
 		let dialog = AsyncFileDialog::new();
 		let dialog = if cfg!(target_os = "macos") { dialog } else { dialog.set_parent(&*self.winit_window) };
 		(dialog, self.winit_window.clone())
+	}
+
+	pub(crate) fn held_mouse_buttons(&self) -> Option<MouseKeys> {
+		self.native_handle.held_mouse_buttons()
 	}
 
 	pub(crate) fn update_menu(&self, entries: Vec<MenuItem>) {

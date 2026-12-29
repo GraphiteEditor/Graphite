@@ -6,12 +6,21 @@ use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, Po
 use winit::keyboard::ModifiersState;
 
 use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, Pen, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED, WindowArea};
+use crate::window::PassedPosition;
 use crate::wrapper::messages::{EditorPointerState, InputMessage, ModifierKeys, MouseKeys, ScrollDelta};
 
 mod momentum;
 mod press_hold;
 use momentum::Momentum;
 pub(crate) use press_hold::PressHold;
+
+const MOUSE_BUTTONS: [(MouseButton, MouseKeys); 5] = [
+	(MouseButton::Left, MouseKeys::LEFT),
+	(MouseButton::Right, MouseKeys::RIGHT),
+	(MouseButton::Middle, MouseKeys::MIDDLE),
+	(MouseButton::Back, MouseKeys::BACK),
+	(MouseButton::Forward, MouseKeys::FORWARD),
+];
 
 // Marks input event as observe-only, meaning it should not result in any input messages being send by the frontend.
 // And should instead be ignored by frontend input processing and only be used to update the UI state (hover, cursor).
@@ -33,10 +42,14 @@ pub(crate) struct InputState {
 	modifiers: ModifiersState,
 	pointer_position: PhysicalPosition<f64>,
 	pointer_state: PointerState,
+	/// The buttons held that a mouse pressed, rather than a pen or finger.
+	mouse_keys: MouseKeys,
 	/// Whether a pen's eraser end is touching.
 	pen_erases: bool,
 	/// Whether a pen has reported any pressure, so it's known to be able to.
 	pen_has_pressure: bool,
+	/// When the editor was last told of the pointer, on the clock of the pointer states sent to it.
+	latest_pointer_time: Option<f64>,
 	click_tracker: ClickTracker,
 	shake_tracker: ShakeTracker,
 	pinch_tracker: PinchTracker,
@@ -57,8 +70,10 @@ impl InputState {
 			modifiers: ModifiersState::default(),
 			pointer_position: PhysicalPosition::default(),
 			pointer_state: PointerState::Hover { route: Route::Ui },
+			mouse_keys: MouseKeys::empty(),
 			pen_erases: false,
 			pen_has_pressure: false,
+			latest_pointer_time: None,
 			click_tracker: ClickTracker::default(),
 			shake_tracker: ShakeTracker::default(),
 			pinch_tracker: PinchTracker::default(),
@@ -117,6 +132,7 @@ impl InputState {
 	pub(crate) fn finish_window_drag(&mut self, position: PhysicalPosition<f64>, button: &ButtonSource, mut ui_callback: impl FnMut(InputEvent)) {
 		self.pointer_position = position;
 		self.pointer_state = PointerState::Hover { route: Route::Ui };
+		self.mouse_keys = MouseKeys::empty();
 		self.click_tracker = ClickTracker::default();
 
 		// Releasing far from the press, where there's nothing to hover, rules out a click
@@ -134,7 +150,18 @@ impl InputState {
 		self.modifiers
 	}
 
-	pub(crate) fn process(&mut self, event: &WindowEvent, mut editor_callback: impl FnMut(InputMessage), mut ui_callback: impl FnMut(InputEvent)) {
+	/// The buttons that a mouse pressed but that aren't held anymore, given those that are.
+	pub(crate) fn buttons_let_go(&self, held: MouseKeys) -> Vec<MouseButton> {
+		let let_go = self.mouse_keys - held;
+		MOUSE_BUTTONS.iter().filter(|(_, keys)| let_go.contains(*keys)).map(|(button, _)| *button).collect()
+	}
+
+	/// Whether a pointer button that was pressed on the canvas is held.
+	pub(crate) fn dragging_on_canvas(&self) -> bool {
+		matches!(self.pointer_state, PointerState::Stroke { route: Route::Editor, .. })
+	}
+
+	pub(crate) fn process(&mut self, event: &WindowEvent, passed_positions: &[PassedPosition], mut editor_callback: impl FnMut(InputMessage), mut ui_callback: impl FnMut(InputEvent)) {
 		self.track_momentum(event);
 
 		match event {
@@ -159,8 +186,9 @@ impl InputState {
 						editor_callback(InputMessage::PointerMove {
 							editor_mouse_state,
 							modifier_keys,
-							earlier: Vec::new(),
+							earlier: self.earlier_states(editor_mouse_state, passed_positions),
 						});
+						self.latest_pointer_time = editor_mouse_state.time;
 					}
 				}
 			}
@@ -195,14 +223,10 @@ impl InputState {
 					_ => None,
 				};
 				let mouse_button = if is_eraser(button) { None } else { button.clone().mouse_button() };
-				let keys = match mouse_button {
-					Some(MouseButton::Left) => MouseKeys::LEFT,
-					Some(MouseButton::Right) => MouseKeys::RIGHT,
-					Some(MouseButton::Middle) => MouseKeys::MIDDLE,
-					Some(MouseButton::Back) => MouseKeys::BACK,
-					Some(MouseButton::Forward) => MouseKeys::FORWARD,
-					_ => MouseKeys::NONE,
-				};
+				let keys = MOUSE_BUTTONS.iter().find(|(button, _)| Some(*button) == mouse_button).map_or(MouseKeys::NONE, |(_, keys)| *keys);
+				if matches!(button, ButtonSource::Mouse(_)) {
+					self.mouse_keys.set(keys, state.is_pressed());
+				}
 
 				let count = mouse_button.map_or(1, |button| self.click_tracker.input(*position, button, *state));
 				let input = InputEvent::pointer().position(*position);
@@ -259,6 +283,7 @@ impl InputState {
 				ui_callback(input.observe_only().build());
 
 				let editor_mouse_state = self.pointer_state(pen);
+				self.latest_pointer_time = editor_mouse_state.time;
 				let modifier_keys = self.modifier_keys();
 				match state {
 					ElementState::Pressed => editor_callback(InputMessage::PointerDown { editor_mouse_state, modifier_keys }),
@@ -333,7 +358,7 @@ impl InputState {
 				// TODO: This is a temporary solution to handle pinch gestures, we should handle pinch gestures editor-side instead.
 				let scroll_delta = ScrollDelta::new(0., -delta * PINCH_ZOOM_SPEED, 0.);
 				let editor_mouse_state = EditorPointerState {
-					editor_position: (position.x / self.scale(), position.y / self.scale()).into(),
+					editor_position: self.editor_position(position),
 					scroll_delta,
 					..self.pointer_state(None)
 				};
@@ -460,7 +485,7 @@ impl InputState {
 		} = pen.unwrap_or_default();
 
 		EditorPointerState {
-			editor_position: (self.pointer_position.x / self.scale(), self.pointer_position.y / self.scale()).into(),
+			editor_position: self.editor_position(self.pointer_position),
 			mouse_keys: self.pointer_keys(),
 			time: Some(self.start.elapsed().as_secs_f64() * 1000.),
 			pressure,
@@ -470,6 +495,20 @@ impl InputState {
 			eraser,
 			..Default::default()
 		}
+	}
+
+	fn editor_position(&self, position: PhysicalPosition<f64>) -> DVec2 {
+		DVec2::new(position.x, position.y) / self.scale()
+	}
+
+	/// The states the pointer passed through on the way to its present one, timed to follow the latest that was sent.
+	fn earlier_states(&self, present: EditorPointerState, passed_positions: &[PassedPosition]) -> Vec<EditorPointerState> {
+		let state = |passed: &PassedPosition| EditorPointerState {
+			editor_position: self.editor_position(passed.position),
+			time: present.time.map(|time| (time - passed.age.as_secs_f64() * 1000.).max(self.latest_pointer_time.unwrap_or_default())),
+			..present
+		};
+		passed_positions.iter().map(state).collect()
 	}
 
 	fn modifier_keys(&self) -> ModifierKeys {
@@ -684,7 +723,7 @@ mod tests {
 
 	fn process(state: &mut InputState, event: WindowEvent) -> Received {
 		let mut received = Received::default();
-		state.process(&event, |message| received.editor.push(message), |input| received.ui.push(input));
+		state.process(&event, &[], |message| received.editor.push(message), |input| received.ui.push(input));
 		received
 	}
 
@@ -697,6 +736,37 @@ mod tests {
 			button,
 			is_macos_activation_click: false,
 		}
+	}
+
+	#[test]
+	fn positions_passed_during_a_drag_reach_the_editor_ahead_of_the_present_one() {
+		let mut state = over_the_canvas();
+		state.set_viewport_info(0., 100., 1000., 900., 2.);
+		let left = ButtonSource::Mouse(MouseButton::Left);
+		let pressed = process(&mut state, button(500., 200., ElementState::Pressed, left));
+		let [InputMessage::PointerDown { editor_mouse_state: press, .. }] = pressed.editor[..] else {
+			panic!("{:?}", pressed.editor)
+		};
+
+		let passed = |x: f64, age: u64| PassedPosition {
+			position: PhysicalPosition::new(x, 200.),
+			age: Duration::from_millis(age),
+		};
+		let moved = WindowEvent::PointerMoved {
+			device_id: None,
+			position: PhysicalPosition::new(560., 200.),
+			primary: true,
+			source: PointerSource::Mouse,
+		};
+		let mut messages = Vec::new();
+		state.process(&moved, &[passed(520., 60_000), passed(540., 0)], |message| messages.push(message), |_| {});
+
+		let [InputMessage::PointerMove { editor_mouse_state, earlier, .. }] = &messages[..] else {
+			panic!("{messages:?}")
+		};
+		let earlier: Vec<_> = earlier.iter().map(|state| (state.editor_position.x, state.mouse_keys, state.time)).collect();
+		let held = MouseKeys::LEFT;
+		assert_eq!(earlier, [(260., held, press.time), (270., held, editor_mouse_state.time)], "none is from before the press");
 	}
 
 	#[test]
@@ -771,6 +841,24 @@ mod tests {
 			assert!(erases(&received));
 		}
 		assert!(!state.pen_erases);
+	}
+
+	#[test]
+	fn only_buttons_that_a_mouse_pressed_are_found_to_be_let_go() {
+		let mut state = over_the_canvas();
+		process(&mut state, button(500., 200., ElementState::Pressed, ButtonSource::Mouse(MouseButton::Left)));
+		process(&mut state, button(500., 200., ElementState::Pressed, ButtonSource::Mouse(MouseButton::Right)));
+		assert_eq!(state.buttons_let_go(MouseKeys::LEFT), [MouseButton::Right]);
+		process(&mut state, button(500., 200., ElementState::Released, ButtonSource::Mouse(MouseButton::Right)));
+		assert_eq!(state.buttons_let_go(MouseKeys::empty()), [MouseButton::Left]);
+
+		let mut state = over_the_canvas();
+		let finger = ButtonSource::Touch {
+			finger_id: FingerId::from_raw(1),
+			force: None,
+		};
+		process(&mut state, button(500., 200., ElementState::Pressed, finger));
+		assert!(state.buttons_let_go(MouseKeys::empty()).is_empty());
 	}
 
 	#[test]

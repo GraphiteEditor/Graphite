@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use winit::application::ApplicationHandler;
 use winit::data_transfer::{DataTransferId, TypeHint};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, PointerSource, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DndAction, EventLoop};
 use winit::window::WindowId;
 
@@ -269,8 +269,12 @@ impl App {
 
 	fn process_input(&mut self, event: &WindowEvent) {
 		let ui_told_of_press = Cell::new(false);
+		let button_held = self.input_state.dragging_on_canvas();
+		let passed_positions = self.window.as_ref().map(|window| window.passed_positions(event, button_held)).unwrap_or_default();
+
 		self.input_state.process(
 			event,
+			&passed_positions,
 			|message| {
 				if let Some(message) = self.press_hold.pass(message, ui_told_of_press.get()) {
 					self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(DesktopWrapperMessage::Input(message)));
@@ -741,7 +745,29 @@ impl ApplicationHandler for App {
 		}
 	}
 
-	fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
+	fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+		// A button let go while another window has the mouse, like after Alt+Tab, counts as released once the mouse is back
+		if let WindowEvent::PointerMoved {
+			position,
+			source: PointerSource::Mouse,
+			..
+		} = &event
+			&& self.window_drag_position.is_none()
+			&& let Some(held) = self.window.as_ref().and_then(Window::held_mouse_buttons)
+		{
+			for button in self.input_state.buttons_let_go(held) {
+				let released = WindowEvent::PointerButton {
+					device_id: None,
+					state: ElementState::Released,
+					position: *position,
+					primary: true,
+					button: button.into(),
+					is_macos_activation_click: false,
+				};
+				self.window_event(event_loop, window_id, released);
+			}
+		}
+
 		// Handle pointer lock release
 		if let WindowEvent::PointerButton {
 			state: ElementState::Released,
