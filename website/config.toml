@@ -1,5 +1,5 @@
 title = "Graphite"
-description = "2D raster & vector editor that melds traditional layers & tools with a modern node-based procedural workflow."
+description = "Graphite is an open source vector graphics editor and procedural design engine. Create and animate with a nondestructive editing workflow that combines layer-based compositing with node-based generative design."
 base_url = "https://graphite.art"
 feed_filenames = ["rss.xml"]
 

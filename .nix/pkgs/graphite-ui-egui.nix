@@ -126,17 +126,18 @@ deps.crane.lib.buildPackage (
       mkdir -p $out/bin
       cp target/${if dev then "debug" else "release"}/graphite $out/bin/graphite
 
-      mkdir -p $out/share/applications
-      cp $src/desktop/assets/*.desktop $out/share/applications/
+      app_id=art.graphite.Graphite
+      icons="$out/share/icons/hicolor"
+      install -Dm644 "$src/desktop/assets/$app_id.desktop" "$out/share/applications/$app_id.desktop"
+      install -Dm644 "${branding}/app-icons/graphite-linux.svg" "$icons/scalable/apps/$app_id.svg"
+      install -Dm644 "${branding}/file-icons/graphite-document.svg" "$icons/scalable/mimetypes/$app_id.document.svg"
 
-      mkdir -p $out/share/icons/hicolor/scalable/apps
-      cp ${branding}/app-icons/graphite.svg $out/share/icons/hicolor/scalable/apps/art.graphite.Graphite.svg
-      mkdir -p $out/share/icons/hicolor/512x512/apps
-      cp ${branding}/app-icons/graphite-512.png $out/share/icons/hicolor/512x512/apps/art.graphite.Graphite.png
-      mkdir -p $out/share/icons/hicolor/256x256/apps
-      cp ${branding}/app-icons/graphite-256.png $out/share/icons/hicolor/256x256/apps/art.graphite.Graphite.png
-      mkdir -p $out/share/icons/hicolor/128x128/apps
-      cp ${branding}/app-icons/graphite-128.png $out/share/icons/hicolor/128x128/apps/art.graphite.Graphite.png
+      for size in 16 22 24 32 48 64 96 128 256 512; do
+        install -Dm644 "${branding}/app-icons/graphite-$size.png" "$icons/''${size}x$size/apps/$app_id.png"
+      done
+      for size in 16 24 32 48 64 96 128 192 256 512; do
+        install -Dm644 "${branding}/file-icons/graphite-document-$size.png" "$icons/''${size}x$size/mimetypes/$app_id.document.png"
+      done
     '';
 
     postFixup = ''

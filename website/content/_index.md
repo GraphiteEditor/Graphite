@@ -6,7 +6,9 @@ template = "section.html"
 css = ["/page/index.css", "/component/carousel.css", "/component/feature-icons.css", "/component/feature-box.css", "/component/youtube-embed.css"]
 js = ["/js/component/carousel.js", "/js/component/youtube-embed.js", "/js/component/video-autoplay.js"]
 linked_js = []
-meta_description = "Open source free software. A vector graphics creativity suite with a clean, intuitive interface. Opens instantly (no signup) and runs locally in a browser. Exports SVG, PNG, JPG."
+meta_description = "Freely create and animate vector graphics with an open source, privacy-friendly editor that runs locally in your browser. No signup. Export SVG, PNG, JPG, PDF."
+social_title = "Graphite — An open foundation for a new generation of designers"
+social_description = "Familiar tools built around a modern graphics engine and community values. Draw with layers, explore with nodes, and revisit every creative decision."
 +++
 
 <!-- replacements::text_balancer() -->
