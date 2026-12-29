@@ -9,6 +9,8 @@
 
 	const CARET_KEYS: Record<string, CaretKey> = { ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down", Home: "Home", End: "End" };
 	const SHIFT_MODIFIER = 1;
+	const CARET_DUE_MILLISECONDS = 50;
+	const isChromium = window.navigator.userAgent.includes("Chrome/");
 	// The movements that macOS has for letters pressed with Control
 	const MAC_CONTROL_CARET_KEYS: Record<string, CaretKey> = { b: "Left", f: "Right", p: "Up", n: "Down", a: "Home", e: "End" };
 
@@ -34,6 +36,8 @@
 	// The text being composed with an input method and where it begins
 	let compositionStart = 0;
 	let compositionText: string | undefined = undefined;
+	// Where the caret is about to be put
+	let caretDue: number | undefined = undefined;
 
 	// Dialogs take the focus when they open
 	$: if (!$dialog.visible) field?.focus({ preventScroll: true });
@@ -50,7 +54,7 @@
 
 	// Moves the field to where its caret, or the start of what's being composed in it, is at that of the text on the canvas
 	async function placeField() {
-		if (field && measuredChanges !== changes) {
+		if (field && measuredChanges !== changes && caretDue === undefined) {
 			const measuring = changes;
 			const { value, selectionStart, selectionEnd, selectionDirection } = field;
 			const caret = selectionDirection === "backward" ? selectionStart : selectionEnd;
@@ -98,6 +102,7 @@
 	// Has the editor act on a press with what's in the field now, since browsers tell of a changed selection late
 	function settleField() {
 		if (!field || !shown) return;
+		placeCaretDue();
 
 		// Input methods would go on composing at the old place after the caret moves, but losing the focus finishes it
 		if (compositionText !== undefined) {
@@ -108,11 +113,28 @@
 	}
 
 	function onSelectionChange() {
-		if (field && window.document.activeElement === field) sendField();
+		if (field && window.document.activeElement === field && caretDue === undefined) sendField();
+	}
+
+	// Windows misses that the selection in Chromium changed if it became a caret at its own end, and would open input methods where the selected text was.
+	// The caret is put at the start of that text for a moment to have it notice.
+	function collapseToEnd(caret: number) {
+		if (!field) return;
+		field.setSelectionRange(field.selectionStart, field.selectionStart);
+		caretDue = caret;
+		setTimeout(placeCaretDue, CARET_DUE_MILLISECONDS);
+	}
+
+	function placeCaretDue() {
+		if (caretDue === undefined) return;
+		field?.setSelectionRange(caretDue, caretDue);
+		caretDue = undefined;
+		changes += 1;
 	}
 
 	// The lines wrap as they do in the artwork, which only the editor knows
 	function onKeyDown(e: KeyboardEvent) {
+		placeCaretDue();
 		if (isForInputMethod(e)) return;
 
 		// Deleting to the start of the line is left to the browser once the line's part before the caret is selected
@@ -155,6 +177,7 @@
 
 	function hide() {
 		shown = false;
+		caretDue = undefined;
 		compositionText = undefined;
 		setCanvasTextField(undefined);
 	}
@@ -176,8 +199,16 @@
 		subscriptions.subscribeFrontendMessage("UpdateCanvasTextFieldSelection", async (data) => {
 			// The field is still being added if it's only just been shown
 			if (!field) await tick();
-			field?.setSelectionRange(Math.min(data.anchor, data.focus), Math.max(data.anchor, data.focus), data.focus < data.anchor ? "backward" : "forward");
+			if (!field) return;
 			changes += 1;
+
+			const [start, end] = [Math.min(data.anchor, data.focus), Math.max(data.anchor, data.focus)];
+			if (caretDue !== undefined && start === caretDue && end === caretDue) return;
+			caretDue = undefined;
+
+			const becomesCaretAtEnd = start === end && field.selectionStart < field.selectionEnd && field.selectionEnd === end;
+			if (becomesCaretAtEnd && isChromium) collapseToEnd(end);
+			else field.setSelectionRange(start, end, data.focus < data.anchor ? "backward" : "forward");
 		});
 		subscriptions.subscribeFrontendMessage("UpdateCanvasTextFieldPosition", (data) => {
 			if (data.height !== height) changes += 1;
@@ -212,6 +243,7 @@
 			autocapitalize="off"
 			aria-label="Text"
 			bind:this={field}
+			on:beforeinput={placeCaretDue}
 			on:input={sendField}
 			on:keydown={onKeyDown}
 			on:compositionstart={onCompositionStart}
