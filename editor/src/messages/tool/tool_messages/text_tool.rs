@@ -412,6 +412,12 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Text
 					context.snap_session.end_gesture();
 					responses.add(OverlaysMessage::Draw);
 				}
+
+				// What the pointer woke on its way to the text is of no more use while it is edited
+				if self.fsm_state == TextToolFsmState::Editing && previous_state != TextToolFsmState::Editing {
+					context.snap_session.sleep_all();
+					responses.add(OverlaysMessage::Draw);
+				}
 				return;
 			}
 		};
@@ -1136,7 +1142,7 @@ impl Fsm for TextToolFsmState {
 						layers: tool_data.layer_dragging.iter().map(|layer| layer.id).collect(),
 						..Default::default()
 					};
-					snap_session.begin_gesture(SnapView::new(document, *document_id, input), moving);
+					snap_session.begin_gesture(SnapView::new(document, *document_id, input).with_text_boxes(), moving);
 
 					return TextToolFsmState::ResizingBounds;
 				} else if let Some((clicked_layer, _)) = TextToolData::text_at(document, input.mouse.position) {
@@ -1150,7 +1156,7 @@ impl Fsm for TextToolFsmState {
 					parent: document.new_layer_parent(true),
 					artboard: false,
 				};
-				tool_data.resize.start(snap_session, SnapView::new(document, *document_id, input), drawn);
+				tool_data.resize.start(snap_session, SnapView::new(document, *document_id, input).with_text_boxes(), drawn);
 				tool_data.cached_resize_bounds = [tool_data.resize.viewport_drag_start(document); 2];
 
 				TextToolFsmState::Placing
@@ -1178,7 +1184,7 @@ impl Fsm for TextToolFsmState {
 					snap_session.forget();
 				} else {
 					let pointer = document.metadata().document_to_viewport.inverse().transform_point2(input.mouse.position);
-					snap_session.snap_point(SnapView::new(document, *document_id, input), pointer, PointOptions::default());
+					snap_session.snap_point(SnapView::new(document, *document_id, input).with_text_boxes(), pointer, PointOptions::default());
 				}
 
 				responses.add(OverlaysMessage::Draw);
@@ -1187,7 +1193,7 @@ impl Fsm for TextToolFsmState {
 				TextToolFsmState::Ready
 			}
 			(TextToolFsmState::Placing, TextToolMessage::PointerMove { center, lock_ratio }) => {
-				let view = SnapView::new(document, *document_id, input);
+				let view = SnapView::new(document, *document_id, input).with_text_boxes();
 				tool_data.cached_resize_bounds = tool_data.resize.calculate_points_ignore_layer(snap_session, view, center, lock_ratio, false);
 
 				responses.add(OverlaysMessage::Draw);
@@ -1240,7 +1246,7 @@ impl Fsm for TextToolFsmState {
 
 					let snap = Some(SizeSnapData {
 						session: snap_session,
-						view: SnapView::new(document, *document_id, input),
+						view: SnapView::new(document, *document_id, input).with_text_boxes(),
 					});
 
 					let (position, size) = movement.new_size(input.mouse.position, bounds.original_bound_transform, center_position, constrain, snap);
@@ -1340,7 +1346,9 @@ impl Fsm for TextToolFsmState {
 				}
 
 				// Otherwise create some new text. The window-aligned transform is in viewport space, so it carries the zoom.
-				let constraint_size = has_dragged.then_some((start - end).abs() / viewport_zoom(document));
+				// A side that snapping has collapsed doesn't limit the text, which would be hidden
+				let dragged_size = (start - end).abs();
+				let constraint = |side: f64| (has_dragged && side >= 1.).then_some((side / viewport_zoom(document)).max(1.));
 				let editing_text = EditingText {
 					text: String::new(),
 					transform: window_aligned_transform(document, if has_dragged { start.min(end) } else { start }, DVec2::ONE),
@@ -1348,8 +1356,9 @@ impl Fsm for TextToolFsmState {
 						font_size: tool_options.font_size,
 						letter_spacing: tool_options.letter_spacing,
 						letter_tilt: tool_options.letter_tilt,
-						max_width: constraint_size.map(|size| size.x),
-						max_height: constraint_size.map(|size| size.y),
+						max_width: constraint(dragged_size.x),
+						// Nor does a box that's too flat for a line
+						max_height: constraint(dragged_size.y).filter(|&height| height >= tool_options.font_size),
 						align: tool_options.align,
 						..TypesettingConfig::default()
 					},
@@ -1493,6 +1502,7 @@ mod test_text_tool {
 	use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 	use crate::messages::portfolio::fonts::FALLBACK_FONT_RESOURCE;
 	use crate::messages::portfolio::fonts::utility_types::FontCatalogFamily;
+	use crate::messages::tool::common_functionality::graph_modification_utils;
 	use crate::test_utils::test_prelude::*;
 	use glam::DAffine2;
 	use graph_craft::application_io::resource::{DataSource, ResourceHash, ResourceId};
@@ -2074,18 +2084,12 @@ mod test_text_tool {
 		assert_eq!(field(&editor), ("Cabin", false));
 	}
 
-	#[tokio::test]
-	async fn a_text_box_stretched_by_its_right_edge_to_near_the_edge_of_a_rectangle_lands_on_it() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		provide_fonts(&mut editor).await;
-		editor.draw_rect(500., 250., 560., 400.).await;
-
-		// A text box a hundred wide and fifty tall, with its top left corner at (300, 300)
+	/// Adds a text box by its top left corner and size, whose text fills little of it.
+	async fn add_text_box(editor: &mut EditorTestUtils, corner: DVec2, size: DVec2) -> LayerNodeIdentifier {
 		let layer = LayerNodeIdentifier::new_unchecked(NodeId::new());
 		let typesetting = TypesettingConfig {
-			max_width: Some(100.),
-			max_height: Some(50.),
+			max_width: Some(size.x),
+			max_height: Some(size.y),
 			..Default::default()
 		};
 		editor
@@ -2101,11 +2105,100 @@ mod test_text_tool {
 		editor
 			.handle_message(GraphOperationMessage::TransformSet {
 				layer,
-				transform: DAffine2::from_translation(DVec2::new(300., 300.)),
+				transform: DAffine2::from_translation(corner),
 				transform_in: TransformIn::Viewport,
 				skip_rerender: false,
 			})
 			.await;
+		layer
+	}
+
+	/// Drags out a new text box, types into it, and finishes.
+	async fn drag_text_box(editor: &mut EditorTestUtils, press: DVec2, pointer: DVec2) {
+		editor.move_mouse(press.x, press.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(press.x, press.y, ModifierKeys::empty()).await;
+		editor.move_mouse(pointer.x, pointer.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::empty()).await;
+		editor
+			.handle_message(TextToolMessage::TextChange {
+				new_text: "Hut".into(),
+				is_left_or_right_click: false,
+			})
+			.await;
+		editor.press(Key::Escape, ModifierKeys::empty()).await;
+	}
+
+	#[tokio::test]
+	async fn a_text_box_stretched_beside_another_lines_up_with_its_box_rather_than_its_letters() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		add_text_box(&mut editor, DVec2::new(300., 100.), DVec2::new(200., 150.)).await;
+		let layer = add_text_box(&mut editor, DVec2::new(300., 300.), DVec2::new(100., 50.)).await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+
+		editor.select_tool(ToolType::Text).await;
+		editor.handle_message(TextToolMessage::Overlays { context: OverlayContext::default() }).await;
+		let (edge, pointer) = (DVec2::new(400., 325.), DVec2::new(497., 330.));
+		editor.move_mouse(edge.x, edge.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(edge.x, edge.y, ModifierKeys::empty()).await;
+		editor.move_mouse(pointer.x, pointer.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::empty()).await;
+
+		let [_, max] = text_box(&editor, layer);
+		assert!(max.abs_diff_eq(DVec2::new(500., 350.), 1e-6), "the text box ends at {max}");
+	}
+
+	#[tokio::test]
+	async fn a_text_box_dragged_out_beside_another_starts_on_its_corner_and_ends_in_line_with_it() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		add_text_box(&mut editor, DVec2::new(300., 100.), DVec2::new(200., 150.)).await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: Vec::new() }).await;
+
+		// From just past its bottom left corner to just short of its right edge
+		editor.select_tool(ToolType::Text).await;
+		drag_text_box(&mut editor, DVec2::new(297., 253.), DVec2::new(497., 400.)).await;
+
+		let layer = editor.get_selected_layer().await.expect("the new text should be selected");
+		let [min, max] = text_box(&editor, layer);
+		assert!(min.abs_diff_eq(DVec2::new(300., 250.), 1e-6), "the text box starts at {min}");
+		assert!((max.x - 500.).abs() < 1e-6, "the text box ends at {max}");
+	}
+
+	#[tokio::test]
+	async fn a_text_box_that_snapping_flattens_is_not_limited_in_height() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		add_text_box(&mut editor, DVec2::new(300., 100.), DVec2::new(200., 150.)).await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: Vec::new() }).await;
+
+		// Along its bottom edge, from one corner to the other
+		editor.select_tool(ToolType::Text).await;
+		drag_text_box(&mut editor, DVec2::new(297., 253.), DVec2::new(497., 254.)).await;
+		let layer = editor.get_selected_layer().await.expect("the new text should be selected");
+		let (_, _, typesetting) = graph_modification_utils::get_text(layer, &editor.active_document().network_interface).expect("the layer should have text");
+		assert!(typesetting.max_width.is_some_and(|width| (width - 200.).abs() < 1e-6), "{typesetting:?}");
+		assert_eq!(typesetting.max_height, None);
+
+		// Too flat for a line without snapping
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: Vec::new() }).await;
+		drag_text_box(&mut editor, DVec2::new(640., 500.), DVec2::new(777., 508.)).await;
+		let layer = editor.get_selected_layer().await.expect("the new text should be selected");
+		let (_, _, typesetting) = graph_modification_utils::get_text(layer, &editor.active_document().network_interface).expect("the layer should have text");
+		assert!(typesetting.max_width.is_some() && typesetting.max_height.is_none(), "{typesetting:?}");
+	}
+
+	#[tokio::test]
+	async fn a_text_box_stretched_by_its_right_edge_to_near_the_edge_of_a_rectangle_lands_on_it() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		editor.draw_rect(500., 250., 560., 400.).await;
+
+		let layer = add_text_box(&mut editor, DVec2::new(300., 300.), DVec2::new(100., 50.)).await;
 		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
 		let [min, max] = text_box(&editor, layer);
 		assert!(
@@ -2136,31 +2229,7 @@ mod test_text_tool {
 		provide_fonts(&mut editor).await;
 		editor.draw_rect(405., 325., 465., 400.).await;
 
-		// A text box a hundred wide and fifty tall, with its top left corner at (300, 300)
-		let layer = LayerNodeIdentifier::new_unchecked(NodeId::new());
-		let typesetting = TypesettingConfig {
-			max_width: Some(100.),
-			max_height: Some(50.),
-			..Default::default()
-		};
-		editor
-			.handle_message(GraphOperationMessage::NewTextLayer {
-				id: layer.to_node(),
-				text: "Text".into(),
-				font: Font::default(),
-				typesetting,
-				parent: LayerNodeIdentifier::ROOT_PARENT,
-				insert_index: 0,
-			})
-			.await;
-		editor
-			.handle_message(GraphOperationMessage::TransformSet {
-				layer,
-				transform: DAffine2::from_translation(DVec2::new(300., 300.)),
-				transform_in: TransformIn::Viewport,
-				skip_rerender: false,
-			})
-			.await;
+		let layer = add_text_box(&mut editor, DVec2::new(300., 300.), DVec2::new(100., 50.)).await;
 		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
 
 		// Its right edge is pressed a pixel short of the rectangle's top left corner, nearer that than the edge itself, and moved onto the corner
