@@ -372,7 +372,7 @@ mod test_fill {
 		editor.handle_message(DocumentMessage::SelectAllLayers).await;
 		editor
 			.handle_message(DocumentMessage::GroupSelectedLayers {
-				group_folder_type: GroupFolderType::BooleanOperation(BooleanOperation::Union),
+				group_folder_type: GroupFolderType::BooleanOperation(BooleanOperation::Unite),
 			})
 			.await;
 		editor.handle_message(DocumentMessage::DeselectAllLayers).await;

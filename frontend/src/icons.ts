@@ -796,12 +796,14 @@ import AlignTop from "/../branding/assets/16x16-ui-general/align-top.svg";
 import AlignVerticalCenter from "/../branding/assets/16x16-ui-general/align-vertical-center.svg";
 import Artboard from "/../branding/assets/16x16-ui-general/artboard.svg";
 import Blur from "/../branding/assets/16x16-ui-general/blur.svg";
-import BooleanDifference from "/../branding/assets/16x16-ui-general/boolean-difference.svg";
 import BooleanDivide from "/../branding/assets/16x16-ui-general/boolean-divide.svg";
+import BooleanExclude from "/../branding/assets/16x16-ui-general/boolean-exclude.svg";
 import BooleanIntersect from "/../branding/assets/16x16-ui-general/boolean-intersect.svg";
+import BooleanMerge from "/../branding/assets/16x16-ui-general/boolean-merge.svg";
+import BooleanOutline from "/../branding/assets/16x16-ui-general/boolean-outline.svg";
 import BooleanSubtractBack from "/../branding/assets/16x16-ui-general/boolean-subtract-back.svg";
 import BooleanSubtractFront from "/../branding/assets/16x16-ui-general/boolean-subtract-front.svg";
-import BooleanUnion from "/../branding/assets/16x16-ui-general/boolean-union.svg";
+import BooleanUnite from "/../branding/assets/16x16-ui-general/boolean-unite.svg";
 import Brush from "/../branding/assets/16x16-ui-general/brush.svg";
 import Bug from "/../branding/assets/16x16-ui-general/bug.svg";
 import CheckboxChecked from "/../branding/assets/16x16-ui-general/checkbox-checked.svg";
@@ -932,12 +934,14 @@ const ICON_16X16_UI_GENERAL = {
 	AlignVerticalCenter: { svg: AlignVerticalCenter, size: 16 },
 	Artboard: { svg: Artboard, size: 16 },
 	Blur: { svg: Blur, size: 16 },
-	BooleanDifference: { svg: BooleanDifference, size: 16 },
 	BooleanDivide: { svg: BooleanDivide, size: 16 },
+	BooleanExclude: { svg: BooleanExclude, size: 16 },
 	BooleanIntersect: { svg: BooleanIntersect, size: 16 },
+	BooleanMerge: { svg: BooleanMerge, size: 16 },
+	BooleanOutline: { svg: BooleanOutline, size: 16 },
 	BooleanSubtractBack: { svg: BooleanSubtractBack, size: 16 },
 	BooleanSubtractFront: { svg: BooleanSubtractFront, size: 16 },
-	BooleanUnion: { svg: BooleanUnion, size: 16 },
+	BooleanUnite: { svg: BooleanUnite, size: 16 },
 	Brush: { svg: Brush, size: 16 },
 	Bug: { svg: Bug, size: 16 },
 	CheckboxChecked: { svg: CheckboxChecked, size: 16 },

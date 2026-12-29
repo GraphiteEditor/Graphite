@@ -4,6 +4,32 @@ use crate::quantize_segment;
 use smallvec::{SmallVec, smallvec};
 use vector_types::kurbo::{Affine, BezPath, CubicBez, Line, ParamCurve, ParamCurveNearest, PathEl, PathSeg, Point, QuadBez, Rect, Shape};
 
+/// A union-find forest over the integers below its size.
+pub(crate) struct DisjointSets {
+	parent: Vec<usize>,
+}
+
+impl DisjointSets {
+	pub(crate) fn new(size: usize) -> Self {
+		Self { parent: (0..size).collect() }
+	}
+
+	pub(crate) fn find(&mut self, mut element: usize) -> usize {
+		while self.parent[element] != element {
+			self.parent[element] = self.parent[self.parent[element]];
+			element = self.parent[element];
+		}
+		element
+	}
+
+	pub(crate) fn union(&mut self, a: usize, b: usize) {
+		let (a, b) = (self.find(a), self.find(b));
+		if a != b {
+			self.parent[a] = b;
+		}
+	}
+}
+
 /// The signed area of a path, measured about its first point so that far from the origin, rounding can't swamp a small one.
 fn local_area(path: &BezPath) -> f64 {
 	let Some(origin) = path.elements().first().and_then(|element| element.end_point()) else {

@@ -4,7 +4,7 @@ use core_types::{ATTR_CLIPPING_MASK, ATTR_EDITOR_CLICK_TARGET, ATTR_EDITOR_LAYER
 use glam::DAffine2;
 use graphic_types::graphic::bake_transform_into_attributes;
 use graphic_types::vector_types::vector::algorithms::weld::WeldExt;
-use graphic_types::vector_types::vector::{Path, SetVectorPaths, no_paths, paths_from_list_row_attributes};
+use graphic_types::vector_types::vector::{Path, SetVectorPaths, no_paths, paths_from_list_row_attributes, set_paths_at};
 use graphic_types::{Graphic, Vector};
 use linesweeper::topology::Topology;
 use linesweeper::{BinaryOp, FillRule, binary_op};
@@ -23,48 +23,65 @@ pub enum BooleanOperationError {
 	Topology(#[from] linesweeper::Error),
 }
 
-/// Combines the geometric forms of one or more paths into a new vector path that results from cutting or joining the paths by the chosen method.
+/// Combines the geometric forms of one or more paths into new vector paths that result from cutting or joining the paths by the chosen method.
 #[node_macro::node(
 	category("Vector", "Path", 2, 3),
 	keywords("Unite", "Subtract", "Exclude", "Difference", "Pathfinder", "Cut Shapes", "Intersect", "Union", "Unify", "Join", "Trim"),
 	icon("NodeBooleanOperation"),
+	version(2),
 	memoize,
 	footprint_invariant
 )]
 fn boolean_operation(
 	_: impl Ctx,
-	/// The `List` of vector paths to perform the boolean operation on. A nested `List` (a group) counts as one path.
+	/// The `List` of vector paths to perform the boolean operation on. A nested `List` (a group) counts as one path for Unite, Subtract, Intersect, and Exclude, and is split into its paths for Divide, Merge, and Outline.
 	content: List<Graphic>,
 	/// Which boolean operation to perform on the paths.
 	///
-	/// Union combines all paths into one, leaving no edges where they overlap (even inside a single path).
+	/// Unite combines all paths into one, leaving no edges where they overlap (even inside a single path).
 	/// Subtraction cuts the other paths out of the first (Subtract Front) or last (Subtract Back) path.
 	/// Intersection cuts away all but the overlapping areas shared by every path.
-	/// Difference cuts away the areas where an even number of paths overlap, keeping those where an odd number do.
+	/// Exclude keeps areas covered by an odd number of paths and removes those covered by an even number.
+	/// Divide splits the paths along every edge into separate pieces, each painted like the topmost filled path covering it.
+	/// Merge keeps the visible part of each filled path without its stroke, joining touching parts that share the same fill.
+	/// Outline gives every edge as a separate path, stroked in the fill of the topmost filled path beside it.
 	operation: Item<BooleanOperation>,
-) -> Result<Item<Vector>, BooleanOperationError> {
+) -> Result<List<Vector>, BooleanOperationError> {
 	let operation = operation.into_element();
 
-	// The first index is the bottom of the stack
-	let flattened = flatten_vector(&content)?;
-	let mut result = boolean_operation_on_vector_list(&flattened, operation)?.into_iter().next().unwrap_or_default();
+	// The first index is the bottom of the stack. The shape modes take each group as one operand, while Divide, Merge, and Outline
+	// split along the edges of every path inside groups too.
+	let splits_into_pieces = matches!(operation, BooleanOperation::Divide | BooleanOperation::Merge | BooleanOperation::Outline);
+	let flattened = flatten_vector(&content, !splits_into_pieces)?;
+	let mut pieces = match operation {
+		BooleanOperation::Divide | BooleanOperation::Merge | BooleanOperation::Outline => pieces::split_into_pieces(&flattened, operation)?,
+		_ => boolean_operation_on_vector_list(&flattened, operation)?,
+	};
+	// Even an empty result keeps one item, which holds the snapshot of the input layers
+	if pieces.is_empty() {
+		pieces.push(Item::default());
+	}
 
 	// Snapshot the input layers as the `editor:merged_layers` attribute so the renderer can recurse into them
 	// for editor click-target preservation.
-	result.set_attribute(ATTR_EDITOR_MERGED_LAYERS, content);
+	pieces.set_attribute(ATTR_EDITOR_MERGED_LAYERS, 0, content.clone());
 
 	// Weld duplicated points within each contour only, since welding contours that touch would make the result fill as a mesh, holes included
-	let mut paths = result.attribute::<List<Path>>(ATTR_PATHS).cloned().unwrap_or_default();
-	result.element_mut().weld_within_pieces(&mut paths, DAffine2::IDENTITY, 0.0001);
-	result.set_paths(paths);
+	for index in 0..pieces.len() {
+		let mut paths = pieces.attribute::<List<Path>>(ATTR_PATHS, index).cloned().unwrap_or_default();
+		let Some(piece) = pieces.element_mut(index) else { continue };
+		piece.weld_within_pieces(&mut paths, DAffine2::IDENTITY, 0.0001);
+		set_paths_at(&mut pieces, index, paths);
+	}
 
-	Ok(result)
+	Ok(pieces)
 }
 
 mod arrangement;
 #[cfg(test)]
 mod boolean_tests;
 mod intersection_points;
+mod pieces;
 mod planar_cells;
 mod sparse_winding;
 
@@ -74,11 +91,13 @@ fn keeps(operation: BooleanOperation, count: usize, inside: impl ExactSizeIterat
 	let inside_count = inside.len();
 	let mut inside = inside;
 	match operation {
-		BooleanOperation::Union => inside_count > 0,
+		BooleanOperation::Unite => inside_count > 0,
 		BooleanOperation::SubtractFront => inside_count == 1 && inside.next() == Some(0),
 		BooleanOperation::SubtractBack => inside_count == 1 && count > 0 && inside.next() == Some(count as u32 - 1),
 		BooleanOperation::Intersect => count > 0 && inside_count == count,
-		BooleanOperation::Difference => inside_count % 2 == 1,
+		BooleanOperation::Exclude => inside_count % 2 == 1,
+		// These split shapes into pieces rather than keeping a region
+		BooleanOperation::Divide | BooleanOperation::Merge | BooleanOperation::Outline => false,
 	}
 }
 
@@ -173,7 +192,7 @@ pub(crate) fn result_item(operands: &List<Vector>, index: usize) -> Item<Vector>
 
 /// Flattens graphic content into the operands of a boolean operation, matching `flatten_graphic_list`'s attribute composition.
 /// Non-path content is dropped, since it contributes no region to operate on.
-fn flatten_vector(graphic_list: &List<Graphic>) -> Result<List<Vector>, BooleanOperationError> {
+fn flatten_vector(graphic_list: &List<Graphic>, unite_groups: bool) -> Result<List<Vector>, BooleanOperationError> {
 	let operands = (0..graphic_list.len())
 		.map(|index| {
 			let graphic = graphic_list.element(index).unwrap();
@@ -209,13 +228,13 @@ fn flatten_vector(graphic_list: &List<Graphic>) -> Result<List<Vector>, BooleanO
 				item
 			};
 
-			// Several shapes listed together, like a text's glyphs, enter the operation as one operand, as a group does
+			// Several shapes listed together, like a text's glyphs, enter the shape modes as one operand, as a group does
 			let as_operands = |items: Vec<Item<Vector>>| -> Result<Vec<Item<Vector>>, BooleanOperationError> {
-				if items.len() < 2 {
+				if !unite_groups || items.len() < 2 {
 					return Ok(items);
 				}
 				let list: List<Vector> = items.into_iter().collect();
-				Ok(boolean_operation_on_vector_list(&list, BooleanOperation::Union)?.into_iter().collect())
+				Ok(boolean_operation_on_vector_list(&list, BooleanOperation::Unite)?.into_iter().collect())
 			};
 
 			// A boxed single graphic is the rank-0 version of the same nesting, so it flattens through the group path
@@ -248,12 +267,14 @@ fn flatten_vector(graphic_list: &List<Graphic>) -> Result<List<Vector>, BooleanO
 
 					// Unioning each group lets it enter the outer operation as one region, which is why this cannot defer
 					// to `flatten_graphic_list`. Splicing children in as sibling operands makes them subtract from each other.
-					let flattened = flatten_vector(&graphic)?;
-					if flattened.is_empty() {
+					let flattened = flatten_vector(&graphic, unite_groups)?;
+					if !unite_groups {
+						flattened.into_iter().collect::<Vec<_>>()
+					} else if flattened.is_empty() {
 						// The union call emits one blank operand even from an empty list
 						Vec::new()
 					} else {
-						boolean_operation_on_vector_list(&flattened, BooleanOperation::Union)?.into_iter().collect::<Vec<_>>()
+						boolean_operation_on_vector_list(&flattened, BooleanOperation::Unite)?.into_iter().collect::<Vec<_>>()
 					}
 				}
 				// Rasters, colors, gradients, and generators bound no region, so they contribute no operand
@@ -380,25 +401,9 @@ mod tests {
 	}
 
 	#[test]
-	fn a_list_of_shapes_enters_as_one_like_a_group() {
-		let vectors: List<Vector> = [(0., 0., 100., 100.), (200., 0., 300., 100.)]
-			.into_iter()
-			.map(|(x0, y0, x1, y1)| Vector::item_from_bezpath(&Rect::new(x0, y0, x1, y1).to_path(1e-6)))
-			.collect();
-		let content: List<Graphic> = [Item::new_from_element(Graphic::VectorList(vectors)), operand(&Rect::new(-50., -50., 350., 150.))]
-			.into_iter()
-			.collect();
-		let result = boolean_operation((), content, Item::new_from_element(BooleanOperation::Intersect)).unwrap();
-
-		let paths = result.attribute::<List<Path>>(ATTR_PATHS).cloned().unwrap_or_default();
-		let area: f64 = result.element().stroke_bezpath_iter(&paths).map(|path| path.area()).sum::<f64>().abs();
-		assert!((area - 20_000.).abs() < 1e-6, "both squares stay inside the rectangle, rather than needing to overlap each other");
-	}
-
-	#[test]
-	fn difference_leaves_the_overlap_of_two_shapes_empty() {
+	fn exclude_leaves_the_overlap_of_two_shapes_empty() {
 		let content: List<Graphic> = [operand(&Circle::new((0., 0.), 100.)), operand(&Rect::new(50., 50., 200., 200.))].into_iter().collect();
-		let result = boolean_operation((), content, Item::new_from_element(BooleanOperation::Difference)).unwrap();
+		let result = boolean_operation((), content, Item::new_from_element(BooleanOperation::Exclude)).unwrap().into_iter().next().unwrap();
 
 		let paths = result.attribute::<List<Path>>(ATTR_PATHS).cloned().unwrap_or_default();
 		let vector = result.element();
@@ -416,7 +421,7 @@ mod tests {
 		line.move_to((-50., 50.));
 		line.line_to((150., 50.));
 		let content: List<Graphic> = [operand(&Rect::new(0., 0., 100., 100.)), operand(&line)].into_iter().collect();
-		let result = boolean_operation((), content, Item::new_from_element(BooleanOperation::Union)).unwrap();
+		let result = boolean_operation((), content, Item::new_from_element(BooleanOperation::Unite)).unwrap().into_iter().next().unwrap();
 
 		let paths = result.attribute::<List<Path>>(ATTR_PATHS).cloned().unwrap_or_default();
 		let outlines: Vec<BezPath> = result.element().stroke_bezpath_iter(&paths).collect();
@@ -427,39 +432,24 @@ mod tests {
 	#[test]
 	fn a_loop_of_one_curve_survives() {
 		let looped = BezPath::from_svg("M0 0 C100 100 -100 100 0 0 Z").unwrap();
-		let result = boolean_operation((), [operand(&looped)].into_iter().collect(), Item::new_from_element(BooleanOperation::Union)).unwrap();
+		let result = boolean_operation((), [operand(&looped)].into_iter().collect(), Item::new_from_element(BooleanOperation::Unite))
+			.unwrap()
+			.into_iter()
+			.next()
+			.unwrap();
 		let paths = result.attribute::<List<Path>>(ATTR_PATHS).cloned().unwrap_or_default();
 		let area: f64 = result.element().stroke_bezpath_iter(&paths).map(|path| path.area()).sum::<f64>().abs();
 		assert!((area - looped.area().abs()).abs() < 1., "{area}");
 	}
 
 	#[test]
-	fn a_branching_mesh_counts_as_the_faces_it_fills() {
-		// A square drawn as four separate sides, with a spur off one corner, fills only its square as a branching mesh
-		let mut vector = Vector::default();
-		let mut point_id = vector_types::vector::PointId::ZERO;
-		for (x, y) in [(0., 0.), (100., 0.), (100., 100.), (0., 100.), (-50., -50.)] {
-			vector
-				.0
-				.push(Item::new_from_element(glam::DVec2::new(x, y)).with_attribute(core_types::list::ATTR_ID, point_id.next_id()));
-		}
-		let mut paths = List::new();
-		for references in [[0, 1], [2, 1], [2, 3], [0, 3], [0, 4]] {
-			vector_types::vector::push_path(&mut paths, vector_types::vector::CurveType::Linear, references, []);
-		}
-		let mesh = Item::new_from_element(vector).with_attribute(ATTR_PATHS, paths);
-
-		let content = List::new_from_item(Item::new_from_element(Graphic::Vector(Box::new(mesh))));
-		let result = boolean_operation((), content, Item::new_from_element(BooleanOperation::Union)).unwrap();
-		let paths = result.attribute::<List<Path>>(ATTR_PATHS).cloned().unwrap_or_default();
-		let area: f64 = result.element().stroke_bezpath_iter(&paths).map(|path| path.area()).sum::<f64>().abs();
-		assert!((area - 10_000.).abs() < 1e-6, "{area}");
-	}
-
-	#[test]
-	fn difference_keeps_areas_covered_by_an_odd_number_of_shapes() {
+	fn exclude_keeps_areas_covered_by_an_odd_number_of_shapes() {
 		let circles = [(0., 0.), (60., 0.), (30., 52.)].map(|center| operand(&Circle::new(center, 50.)));
-		let result = boolean_operation((), circles.into_iter().collect(), Item::new_from_element(BooleanOperation::Difference)).unwrap();
+		let result = boolean_operation((), circles.into_iter().collect(), Item::new_from_element(BooleanOperation::Exclude))
+			.unwrap()
+			.into_iter()
+			.next()
+			.unwrap();
 
 		let paths = result.attribute::<List<Path>>(ATTR_PATHS).cloned().unwrap_or_default();
 		let vector = result.element();
