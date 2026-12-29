@@ -33,7 +33,7 @@ pub enum BooleanOperationError {
 )]
 fn boolean_operation(
 	_: impl Ctx,
-	/// The `List` of vector paths to perform the boolean operation on. Nested `List`s are automatically flattened.
+	/// The `List` of vector paths to perform the boolean operation on. A nested `List` (a group) counts as one path.
 	content: List<Graphic>,
 	/// Which boolean operation to perform on the paths.
 	///
@@ -207,6 +207,15 @@ fn flatten_vector(graphic_list: &List<Graphic>) -> Result<List<Vector>, BooleanO
 				item
 			};
 
+			// Several shapes listed together, like a text's glyphs, enter the operation as one operand, as a group does
+			let as_operands = |items: Vec<Item<Vector>>| -> Result<Vec<Item<Vector>>, BooleanOperationError> {
+				if items.len() < 2 {
+					return Ok(items);
+				}
+				let list: List<Vector> = items.into_iter().collect();
+				Ok(boolean_operation_on_vector_list(&list, BooleanOperation::Union)?.into_iter().collect())
+			};
+
 			// A boxed single graphic is the rank-0 version of the same nesting, so it flattens through the group path
 			let graphic = match graphic.clone() {
 				Graphic::Graphic(item) => Graphic::GraphicList(List::new_from_item(*item)),
@@ -215,9 +224,9 @@ fn flatten_vector(graphic_list: &List<Graphic>) -> Result<List<Vector>, BooleanO
 
 			Ok(match graphic {
 				Graphic::Vector(item) => vec![compose_parent(*item)],
-				Graphic::VectorList(vector) => vector.into_iter().map(compose_parent).collect::<Vec<_>>(),
-				Graphic::Text(item) => text_nodes::shape_text_list(&List::new_from_item(item), false)?.into_iter().map(compose_parent).collect::<Vec<_>>(),
-				Graphic::TextList(text) => text_nodes::shape_text_list(&text, false)?.into_iter().map(compose_parent).collect::<Vec<_>>(),
+				Graphic::VectorList(vector) => as_operands(vector.into_iter().map(compose_parent).collect())?,
+				Graphic::Text(item) => as_operands(text_nodes::shape_text_list(&List::new_from_item(item), false)?.into_iter().map(compose_parent).collect())?,
+				Graphic::TextList(text) => as_operands(text_nodes::shape_text_list(&text, false)?.into_iter().map(compose_parent).collect())?,
 				Graphic::GraphicList(mut graphic) => {
 					if parent_has_transform {
 						for transform in graphic.iter_attribute_values_mut_or_default::<DAffine2>(ATTR_TRANSFORM) {
@@ -353,6 +362,22 @@ mod tests {
 
 	fn operand(shape: &impl Shape) -> Item<Graphic> {
 		Item::new_from_element(Graphic::Vector(Box::new(Vector::item_from_bezpath(&shape.to_path(0.01)))))
+	}
+
+	#[test]
+	fn a_list_of_shapes_enters_as_one_like_a_group() {
+		let vectors: List<Vector> = [(0., 0., 100., 100.), (200., 0., 300., 100.)]
+			.into_iter()
+			.map(|(x0, y0, x1, y1)| Vector::item_from_bezpath(&Rect::new(x0, y0, x1, y1).to_path(1e-6)))
+			.collect();
+		let content: List<Graphic> = [Item::new_from_element(Graphic::VectorList(vectors)), operand(&Rect::new(-50., -50., 350., 150.))]
+			.into_iter()
+			.collect();
+		let result = boolean_operation((), content, Item::new_from_element(BooleanOperation::Intersect)).unwrap();
+
+		let paths = result.attribute::<List<Path>>(ATTR_PATHS).cloned().unwrap_or_default();
+		let area: f64 = result.element().stroke_bezpath_iter(&paths).map(|path| path.area()).sum::<f64>().abs();
+		assert!((area - 20_000.).abs() < 1e-6, "both squares stay inside the rectangle, rather than needing to overlap each other");
 	}
 
 	#[test]
