@@ -88,6 +88,7 @@ impl InputTranslator {
 		}
 
 		match kind {
+			InputEventKind::ModifiersChanged => None,
 			InputEventKind::Pointer { position, action, pen } => {
 				self.pen = pen;
 				let position = position.map(|position| pos2(position.x as f32 / scale, position.y as f32 / scale));
@@ -412,7 +413,7 @@ fn egui_key(key: &Key) -> Option<EguiKey> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use winit::keyboard::{KeyCode, KeyLocation};
+	use winit::keyboard::{KeyCode, KeyLocation, ModifiersState};
 
 	fn shift(translator: &mut InputTranslator, code: KeyCode, action: KeyAction, reported: bool) -> ModifierKeys {
 		let kind = InputEventKind::Key {
@@ -430,6 +431,25 @@ mod tests {
 		match translator.translate(InputEvent { kind, modifiers }, 1.) {
 			Some(Translated::Key { modifiers, .. }) => modifiers,
 			_ => panic!("a key event is translated to one"),
+		}
+	}
+
+	#[test]
+	fn egui_gets_each_modifier_change_once_in_either_event_order() {
+		for key_first in [true, false] {
+			let mut translator = InputTranslator::default();
+			for action in [KeyAction::Press, KeyAction::Release] {
+				let down = action == KeyAction::Press;
+				let modifiers = if down { ModifiersState::SHIFT } else { ModifiersState::empty() };
+				if key_first {
+					shift(&mut translator, KeyCode::ShiftLeft, action, !down);
+				}
+				assert!(translator.translate(InputEvent::modifiers_changed(modifiers), 1.).is_none());
+				if !key_first {
+					shift(&mut translator, KeyCode::ShiftLeft, action, down);
+				}
+			}
+			assert_eq!(translator.events, [Event::ModifiersChanged(EguiModifiers::SHIFT), Event::ModifiersChanged(EguiModifiers::NONE)]);
 		}
 	}
 

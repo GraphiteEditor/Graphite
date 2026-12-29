@@ -373,6 +373,8 @@ impl InputState {
 			}
 			WindowEvent::ModifiersChanged(modifiers) => {
 				self.modifiers = modifiers.state();
+				// On macOS the key event comes first, so it still carries the previous modifiers
+				ui_callback(InputEvent::modifiers_changed(self.modifiers));
 			}
 			WindowEvent::Ime(ime) => ui_callback(InputEvent::ime(ime).modifiers(self.modifiers).build()),
 			WindowEvent::Focused(focused) => ui_callback(InputEvent::window_focused(*focused).modifiers(self.modifiers).build()),
@@ -885,6 +887,19 @@ mod tests {
 		};
 		process(&mut state, button(500., 200., ElementState::Pressed, finger));
 		assert!(state.buttons_let_go(MouseKeys::empty()).is_empty());
+	}
+
+	#[test]
+	fn pressing_and_releasing_alt_updates_the_ui_without_moving_the_pointer() {
+		let mut state = InputState::new();
+		for alt in [true, false, true, false] {
+			let modifiers = if alt { ModifiersState::ALT } else { ModifiersState::empty() };
+			let received = process(&mut state, WindowEvent::ModifiersChanged(modifiers.into()));
+			assert!(received.editor.is_empty());
+			let [event] = &received.ui[..] else { panic!("{:?}", received.ui) };
+			assert!(matches!(event.kind, InputEventKind::ModifiersChanged));
+			assert_eq!(event.modifiers.alt, alt);
+		}
 	}
 
 	#[test]

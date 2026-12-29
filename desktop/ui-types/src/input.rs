@@ -46,6 +46,10 @@ impl InputEvent {
 		InputEventBuilder::new(InputEventKind::WindowFocused(focused))
 	}
 
+	pub fn modifiers_changed(modifiers: ModifiersState) -> Self {
+		InputEventBuilder::new(InputEventKind::ModifiersChanged).modifiers(modifiers).build()
+	}
+
 	/// Something from another application being dragged over the window.
 	pub fn drag(position: PhysicalPosition<f64>, has_files: bool) -> InputEventBuilder {
 		InputEventBuilder::new(InputEventKind::Drag(DragAction::Over { position, has_files }))
@@ -260,6 +264,7 @@ pub enum InputEventKind {
 	},
 	Ime(Ime),
 	WindowFocused(bool),
+	ModifiersChanged,
 	Drag(DragAction),
 }
 
