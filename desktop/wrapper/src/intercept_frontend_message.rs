@@ -149,6 +149,9 @@ pub(super) fn intercept_frontend_message(dispatcher: &mut DesktopWrapperMessageD
 		FrontendMessage::WindowRestart => {
 			dispatcher.respond(DesktopFrontendMessage::Restart);
 		}
+		FrontendMessage::WindowAllowUpdateInHomeFolder => {
+			dispatcher.respond(DesktopFrontendMessage::AllowUpdateInHomeFolder);
+		}
 		FrontendMessage::TriggerDisplayThirdPartyLicensesDialog => {
 			dispatcher.respond(DesktopFrontendMessage::LoadThirdPartyLicenses);
 		}

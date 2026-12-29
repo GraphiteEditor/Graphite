@@ -83,6 +83,9 @@ pub(super) fn handle_desktop_wrapper_message(dispatcher: &mut DesktopWrapperMess
 			let message = AppWindowMessage::PointerLockMove { x, y };
 			dispatcher.queue_editor_message(message);
 		}
+		DesktopWrapperMessage::OfferUpdate { version, install } => {
+			dispatcher.queue_editor_message(AppWindowMessage::OfferUpdate { version, install });
+		}
 		DesktopWrapperMessage::LoadThirdPartyLicenses { text } => {
 			let message = DialogMessage::RequestLicensesThirdPartyDialogWithLicenseText { license_text: text };
 			dispatcher.queue_editor_message(message);

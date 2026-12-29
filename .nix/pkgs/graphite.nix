@@ -93,8 +93,11 @@ deps.crane.lib.buildPackage (
     ];
 
     env = {
-      GRAPHITE_GIT_COMMIT_HASH = self.rev or "unknown";
+      # Setting a release's version leaves the tree dirty
+      GRAPHITE_GIT_COMMIT_HASH = self.rev or (lib.removeSuffix "-dirty" (self.dirtyRev or "unknown"));
       GRAPHITE_GIT_COMMIT_DATE = self.lastModified or "unknown";
+      # A build of an exact commit says when there's a newer release, unlike one with a developer's own changes
+      GRAPHITE_DISTRIBUTION = lib.optionalString (self ? rev) "dev";
     };
 
     postPatch = ''
@@ -110,7 +113,7 @@ deps.crane.lib.buildPackage (
       export HOME="$TMPDIR"
     ''
     + (
-      if self ? rev then
+      if self ? lastModified then
         ''
           export GRAPHITE_GIT_COMMIT_DATE="$(date -u -d "@$GRAPHITE_GIT_COMMIT_DATE" +"%Y-%m-%dT%H:%M:%SZ")"
         ''

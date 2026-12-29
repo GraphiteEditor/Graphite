@@ -1,6 +1,7 @@
 fn main() {
 	#[cfg(target_os = "windows")]
 	{
+		// This already fills in the file and product versions from the version of this crate
 		let mut res = winres::WindowsResource::new();
 
 		const APP_ICON: &str = "../../../branding/app-icons/graphite.ico";
@@ -17,26 +18,22 @@ fn main() {
 
 		res.set_language(0x0409); // English (US)
 
-		// TODO: Replace with actual version
-		res.set_version_info(winres::VersionInfo::FILEVERSION, {
-			const MAJOR: u64 = 0;
-			const MINOR: u64 = 0;
-			const PATCH: u64 = 0;
-			const RELEASE: u64 = 0;
-			(MAJOR << 48) | (MINOR << 32) | (PATCH << 16) | RELEASE
-		});
-		res.set("FileVersion", "0.0.0.0");
-		res.set("ProductVersion", "0.0.0.0");
-
 		res.set("OriginalFilename", "Graphite.exe");
 
 		res.set("FileDescription", "Graphite");
 		res.set("ProductName", "Graphite");
 
-		// TODO: Pull this year from the Git commit date
-		res.set("LegalCopyright", "Copyright © 2026 Graphite Labs, LLC");
-		res.set("CompanyName", "Graphite Labs, LLC");
+		res.set("LegalCopyright", &format!("Copyright © {}Graphite Labs", commit_year().map(|year| year + " ").unwrap_or_default()));
+		res.set("CompanyName", "Graphite Labs");
 
 		res.compile().expect("Failed to compile Windows resources");
 	}
+}
+
+/// The year of the commit being built, or none outside of a Git repository.
+#[cfg(target_os = "windows")]
+fn commit_year() -> Option<String> {
+	let output = std::process::Command::new("git").args(["log", "-1", "--format=%cd", "--date=format:%Y"]).output().ok()?;
+	let year = String::from_utf8(output.stdout).ok()?.trim().to_string();
+	(!year.is_empty()).then_some(year)
 }

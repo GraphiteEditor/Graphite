@@ -42,6 +42,9 @@ pub enum PortfolioMessage {
 	},
 	AutoSaveActiveDocument,
 	AutoSaveAllDocuments,
+	AutoSaveAllDocumentsThenRestart,
+	/// Restarts the desktop app, unless a document's autosave failed and restarting would lose its changes.
+	RestartIfAutoSaved,
 	AutoSaveDocument {
 		document_id: DocumentId,
 	},

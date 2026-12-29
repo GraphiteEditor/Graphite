@@ -1,4 +1,5 @@
 use graphite_desktop_ui_types::{InputEventKind, PointerAction};
+use graphite_desktop_update::Installation;
 use rand::RngExt;
 use rfd::AsyncFileDialog;
 use std::cell::Cell;
@@ -64,11 +65,13 @@ pub(crate) struct App {
 	ui: Ui,
 	ui_initialized: bool,
 	ui_frame_received: bool,
+	interface_shown: bool,
 	ui_startup_buffer: Vec<Vec<FrontendMessage>>,
 	preferences: preferences::DesktopPreferences,
 	launch_documents: Option<Vec<PathBuf>>,
 	exiting: bool,
 	exit_reason: ExitReason,
+	update_in_home_folder: bool,
 }
 
 impl App {
@@ -172,6 +175,7 @@ impl App {
 			desktop_wrapper,
 			ui,
 			ui_frame_received: false,
+			interface_shown: false,
 			runtime_command_sender,
 			frame_clock,
 			frame_pacer: FramePacer::default(),
@@ -182,6 +186,7 @@ impl App {
 			launch_documents: Some(launch_documents),
 			exiting: false,
 			exit_reason: ExitReason::Shutdown,
+			update_in_home_folder: false,
 		}
 	}
 
@@ -551,7 +556,12 @@ impl App {
 				}
 			}
 			DesktopFrontendMessage::Restart => {
-				self.exit(Some(ExitReason::Restart));
+				self.exit(Some(ExitReason::Restart {
+					update_in_home_folder: self.update_in_home_folder,
+				}));
+			}
+			DesktopFrontendMessage::AllowUpdateInHomeFolder => {
+				self.update_in_home_folder = true;
 			}
 			DesktopFrontendMessage::LoadThirdPartyLicenses => {
 				let compressed = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/third-party-licenses.txt.xz"));
@@ -882,6 +892,14 @@ impl ApplicationHandler for App {
 						Err(other) => tracing::error!("Render error: {:?}", other),
 					}
 					self.frame_pacer.drawn();
+
+					if render_state.interface_presented() && !std::mem::replace(&mut self.interface_shown, true) {
+						Installation::launch_succeeded();
+
+						// Now that this copy is known to work
+						#[cfg(target_os = "linux")]
+						crate::desktop_entry::register();
+					}
 				}
 			}
 			WindowEvent::DragEntered { id, position } => {
@@ -980,7 +998,7 @@ enum RuntimeCommand {
 
 pub(crate) enum ExitReason {
 	Shutdown,
-	Restart,
+	Restart { update_in_home_folder: bool },
 }
 
 fn print_graphics_info(event_loop: &dyn ActiveEventLoop, window: &Window, render_state: &RenderState, context: &WgpuContext) {

@@ -86,6 +86,8 @@ define_layout_target!(
 	StatusBarHints,
 	/// The render status and version information shown in the status bar at the bottom right of the window.
 	StatusBarInfo,
+	/// The button for an available update, at the right of the title bar in the desktop app.
+	TitleBarUpdate,
 	/// The left side of the control bar directly above the canvas.
 	ToolOptions,
 	/// The vertical buttons for all of the tools on the left of the canvas.

@@ -27,7 +27,8 @@ const WINTER_LOGOTYPE_MARGIN_TOP: i8 = -16;
 const LOGOTYPE_MARGIN_BOTTOM: i8 = 40;
 const ACTIONS_MARGIN_BOTTOM: i8 = 8;
 const TABLE_SPACING: f32 = 8.;
-const MESSAGE: &str = "You are testing Release Candidate 6 of the 1.0 desktop release. Please regularly check Discord for the next testing build and report issues you encounter.";
+/// Shown at the bottom of the panel, if set.
+const MESSAGE: Option<&str> = None; // Some("Message of the day");
 
 const LOGOTYPE: &str = "logotype";
 const TABLE: &str = "table";
@@ -120,13 +121,13 @@ fn column<'a>(style: &WelcomeStyle, tables: &[Vec2]) -> ContainerAtom<'a> {
 	container
 }
 
-fn message<'a>(style: &WelcomeStyle, wrapped: bool) -> ContainerAtom<'a> {
+fn message_container<'a>(style: &WelcomeStyle, message: &str, wrapped: bool) -> ContainerAtom<'a> {
 	let layout = &style.layout;
 	let frame = Frame::new().outer_margin(layout.frame.outer_margin).inner_margin(layout.frame.inner_margin + style.message_margin);
 	let align2 = if wrapped { Align2::LEFT_BOTTOM } else { Align2::CENTER_BOTTOM };
 	let mut container = ContainerAtom::new(()).gap(layout.gap).frame(frame).align2(align2).wrap_mode(TextWrapMode::Wrap);
 	container.push_right(
-		text_label::line_atom(MESSAGE, layout.text_style.font_id.clone(), layout.text_style.color)
+		text_label::line_atom(message, layout.text_style.font_id.clone(), layout.text_style.color)
 			.atom_shrink(true)
 			.atom_align(Align2::LEFT_TOP),
 	);
@@ -189,8 +190,11 @@ fn show_on(ui: &mut Ui, cx: &mut Cx, id: Id, today: impl FnOnce() -> NaiveDate) 
 		},
 	);
 
-	let wraps = message(&style, false).measure(ui, body.size()).iter_texts().any(|galley| galley.rows.len() > 1);
-	message(&style, wraps).measure(ui, body.size()).paint_at(ui, body);
+	if let Some(message) = MESSAGE {
+		let wraps = message_container(&style, message, false).measure(ui, body.size()).iter_texts().any(|galley| galley.rows.len() > 1);
+		message_container(&style, message, wraps).measure(ui, body.size()).paint_at(ui, body);
+	}
+
 	keep_state(ui, id, snowfall);
 }
 

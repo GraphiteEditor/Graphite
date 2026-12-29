@@ -36,6 +36,9 @@ pub enum DialogMessage {
 		localized_commit_date: String,
 		localized_commit_year: String,
 	},
+	RequestAutosaveNotWorkingDialog {
+		description: String,
+	},
 	RequestDemoArtworkDialog,
 	RequestExportDialog,
 	RequestLicensesDialogWithLocalizedCommitDate {
@@ -49,6 +52,7 @@ pub enum DialogMessage {
 	RequestConfirmRestartDialog {
 		preferences_requiring_restart: Vec<String>,
 	},
+	RequestInstallUpdateInHomeFolderDialog,
 	RequestUpdateAvailableDialog {
 		joining: bool,
 	},

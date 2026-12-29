@@ -4,6 +4,7 @@ members = [
 	"desktop/wrapper",
 	"desktop/ui-types",
 	"desktop/ui-egui",
+	"desktop/update",
 	"desktop/bundle",
 	"desktop/platform/linux",
 	"desktop/platform/mac",
