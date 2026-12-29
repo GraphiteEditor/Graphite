@@ -121,6 +121,7 @@ impl<P: PointerPosition> PointerInputEventBuilder<P> {
 		InputEventBuilder::new(InputEventKind::Pointer {
 			position: self.position.position(),
 			action,
+			pen: None,
 		})
 	}
 }
@@ -138,6 +139,14 @@ impl InputEventBuilder {
 			kind,
 			modifiers: Modifiers::default(),
 		}
+	}
+
+	/// Sets how the pen that made a pointer event is held.
+	pub fn pen(mut self, state: Option<Pen>) -> Self {
+		if let InputEventKind::Pointer { pen, .. } = &mut self.kind {
+			*pen = state;
+		}
+		self
 	}
 
 	pub fn shift(mut self, on: bool) -> Self {
@@ -218,6 +227,7 @@ pub enum InputEventKind {
 	Pointer {
 		position: Option<PhysicalPosition<f64>>,
 		action: PointerAction,
+		pen: Option<Pen>,
 	},
 	Key {
 		key: Key,
@@ -228,6 +238,16 @@ pub enum InputEventKind {
 		action: KeyAction,
 	},
 	Drag(DragAction),
+}
+
+/// How a tablet's pen is held, as far as the tablet can tell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Pen {
+	pub pressure: Option<f64>,
+	pub tilt: Option<(f64, f64)>,
+	pub twist: Option<f64>,
+	pub tangential_pressure: Option<f64>,
+	pub eraser: bool,
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]

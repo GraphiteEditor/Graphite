@@ -3,7 +3,7 @@ use crate::input::{Translated, mouse_key};
 use crate::stores::Stores;
 use crate::utility_functions::drag_out::{DRAG_DISTANCE, DragOutButton};
 use egui::{Event, Pos2, Vec2, vec2};
-use graphite_desktop_ui_types::{MULTICLICK_ALLOWED_TRAVEL, MouseButton};
+use graphite_desktop_ui_types::{MULTICLICK_ALLOWED_TRAVEL, MouseButton, Pen};
 use graphite_editor::messages::frontend::FrontendMessage;
 use graphite_editor::messages::input_mapper::utility_types::keyboard::ModifierKeys;
 use graphite_editor::messages::input_mapper::utility_types::pointer::MouseKeys;
@@ -40,6 +40,8 @@ pub(crate) struct InputManager {
 	shake: ShakeDetector,
 	drag_out_press: Option<DragOutPress>,
 	following_drag_out: bool,
+	/// The pen that made the pointer event being handled, if it was one.
+	pub(crate) pen: Option<Pen>,
 }
 
 struct DragOutPress {
@@ -51,6 +53,13 @@ struct DragOutPress {
 impl InputManager {
 	pub(crate) fn handle(&mut self, event: Translated, time: f64, stores: &Stores, frame: &mut FrameState, commands: &mut Vec<Message>) {
 		self.follow_drag_out(&event, frame, commands);
+		let Pen {
+			pressure,
+			tilt,
+			twist,
+			tangential_pressure,
+			eraser,
+		} = self.pen.unwrap_or_default();
 		let mut send = |command: EditorCommand| commands.push(command.into());
 
 		match event {
@@ -86,12 +95,12 @@ impl InputManager {
 					mouse_keys: buttons.bits(),
 					modifiers: modifiers.bits(),
 					time: None,
-					pressure: None,
-					tilt_x: None,
-					tilt_y: None,
-					twist: None,
-					tangential: None,
-					eraser: false,
+					pressure,
+					tilt_x: tilt.map(|(x, _)| x),
+					tilt_y: tilt.map(|(_, y)| y),
+					twist,
+					tangential: tangential_pressure,
+					eraser,
 					earlier_samples: Vec::new(),
 				});
 			}
@@ -166,12 +175,12 @@ impl InputManager {
 						mouse_keys: buttons.bits(),
 						modifiers: modifiers.bits(),
 						time: None,
-						pressure: None,
-						tilt_x: None,
-						tilt_y: None,
-						twist: None,
-						tangential: None,
-						eraser: false,
+						pressure,
+						tilt_x: tilt.map(|(x, _)| x),
+						tilt_y: tilt.map(|(_, y)| y),
+						twist,
+						tangential: tangential_pressure,
+						eraser,
 					});
 				}
 			}
@@ -196,12 +205,12 @@ impl InputManager {
 					mouse_keys: buttons.bits(),
 					modifiers: modifiers.bits(),
 					time: None,
-					pressure: None,
-					tilt_x: None,
-					tilt_y: None,
-					twist: None,
-					tangential: None,
-					eraser: false,
+					pressure,
+					tilt_x: tilt.map(|(x, _)| x),
+					tilt_y: tilt.map(|(_, y)| y),
+					twist,
+					tangential: tangential_pressure,
+					eraser,
 				});
 
 				if count == 0 || count % 2 == 1 {
@@ -314,7 +323,7 @@ impl InputManager {
 			if std::mem::take(&mut self.following_drag_out) && !all_released {
 				self.viewport_pointer_interaction_ongoing = false;
 				commands.push(EditorCommand::LeaveCanvas {}.into());
-				commands.push(mouse_held(position, MouseKeys::empty(), modifiers));
+				commands.push(mouse_held(position, MouseKeys::empty(), modifiers, self.pen));
 			}
 			return;
 		}
@@ -335,7 +344,7 @@ impl InputManager {
 		};
 		self.viewport_pointer_interaction_ongoing = true;
 		self.following_drag_out = true;
-		commands.push(mouse_held(pressed, MouseKeys::LEFT, modifiers));
+		commands.push(mouse_held(pressed, MouseKeys::LEFT, modifiers, self.pen));
 		commands.push(button.start.into());
 		frame.dragged_out = Some(button.id);
 	}
@@ -364,19 +373,27 @@ pub(crate) fn capture_press(event: &Translated, frame: &FrameState, commands: &m
 	}
 }
 
-fn mouse_held(position: Pos2, buttons: MouseKeys, modifiers: ModifierKeys) -> Message {
+fn mouse_held(position: Pos2, buttons: MouseKeys, modifiers: ModifierKeys, pen: Option<Pen>) -> Message {
+	let Pen {
+		pressure,
+		tilt,
+		twist,
+		tangential_pressure,
+		eraser,
+	} = pen.unwrap_or_default();
+
 	EditorCommand::OnMouseHeld {
 		x: f64::from(position.x),
 		y: f64::from(position.y),
 		mouse_keys: buttons.bits(),
 		modifiers: modifiers.bits(),
 		time: None,
-		pressure: None,
-		tilt_x: None,
-		tilt_y: None,
-		twist: None,
-		tangential: None,
-		eraser: false,
+		pressure,
+		tilt_x: tilt.map(|(x, _)| x),
+		tilt_y: tilt.map(|(_, y)| y),
+		twist,
+		tangential: tangential_pressure,
+		eraser,
 	}
 	.into()
 }
@@ -612,6 +629,32 @@ mod tests {
 			assert!(redirected(name, 1, true), "{name} in a popover's text field");
 		}
 		assert!(redirected("KeyV", 1, false));
+	}
+
+	#[test]
+	fn a_pen_press_that_comes_through_the_ui_keeps_how_the_pen_is_held() {
+		let mut pointer = Pointer::on(frame_with_rulers());
+		pointer.manager.pen = Some(Pen {
+			pressure: Some(0.25),
+			tilt: Some((10., -20.)),
+			twist: Some(90.),
+			tangential_pressure: None,
+			eraser: true,
+		});
+		let expected = EditorCommand::OnMouseDown {
+			x: 100.,
+			y: 100.,
+			mouse_keys: MouseKeys::LEFT.bits(),
+			modifiers: ModifierKeys::empty().bits(),
+			time: None,
+			pressure: Some(0.25),
+			tilt_x: Some(10.),
+			tilt_y: Some(-20.),
+			twist: Some(90.),
+			tangential: None,
+			eraser: true,
+		};
+		assert_eq!(pointer.press(100., 100.), [expected.into()]);
 	}
 
 	#[test]

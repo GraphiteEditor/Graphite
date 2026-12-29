@@ -2,10 +2,10 @@ use glam::DVec2;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use winit::dpi::PhysicalPosition;
-use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, ScrollSource, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
+use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, PointerSource, ScrollSource, TabletToolButton, TabletToolData, TabletToolKind, TouchPhase, WindowEvent};
 use winit::keyboard::ModifiersState;
 
-use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED, WindowArea};
+use crate::ui::{InputEvent, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, Pen, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, TOUCHPAD_SCROLL_SPEED, WindowArea};
 use crate::wrapper::messages::{EditorPointerState, InputMessage, ModifierKeys, MouseKeys, ScrollDelta};
 
 mod momentum;
@@ -33,6 +33,10 @@ pub(crate) struct InputState {
 	modifiers: ModifiersState,
 	pointer_position: PhysicalPosition<f64>,
 	pointer_state: PointerState,
+	/// Whether a pen's eraser end is touching.
+	pen_erases: bool,
+	/// Whether a pen has reported any pressure, so it's known to be able to.
+	pen_has_pressure: bool,
 	click_tracker: ClickTracker,
 	shake_tracker: ShakeTracker,
 	pinch_tracker: PinchTracker,
@@ -53,6 +57,8 @@ impl InputState {
 			modifiers: ModifiersState::default(),
 			pointer_position: PhysicalPosition::default(),
 			pointer_state: PointerState::Hover { route: Route::Ui },
+			pen_erases: false,
+			pen_has_pressure: false,
 			click_tracker: ClickTracker::default(),
 			shake_tracker: ShakeTracker::default(),
 			pinch_tracker: PinchTracker::default(),
@@ -135,28 +141,17 @@ impl InputState {
 			WindowEvent::PointerMoved { position, source, .. } => {
 				self.pointer_position = *position;
 
-				let route = match self.pointer_state {
-					PointerState::Hover { .. } => {
-						let next = self.route(*position);
-						self.pointer_state = PointerState::Hover { route: next };
-						next
-					}
-					PointerState::Stroke { route, .. } => route,
-					PointerState::Locked { keys, route: resume, .. } => match keys.is_empty() {
-						true => Route::Ui,
-						false => resume,
-					},
+				let pen = match source {
+					PointerSource::TabletTool { kind, data } => Some(self.pen_state(kind, data)),
+					_ => None,
 				};
-				match route {
-					Route::Ui => ui_callback(InputEvent::pointer().position(*position).moved().modifiers(self.modifiers).build()),
+				match self.route_of_move(*position) {
+					Route::Ui => ui_callback(InputEvent::pointer().position(*position).moved().pen(pen).modifiers(self.modifiers).build()),
 					Route::Editor => {
 						if !self.pointer_locked() {
 							ui_callback(InputEvent::pointer().position(*position).moved().modifiers(self.modifiers).observe_only().build());
 						}
-						let editor_mouse_state = match source {
-							PointerSource::TabletTool { kind, data } => self.tablet_pointer_state(kind, data),
-							_ => self.pointer_state(),
-						};
+						let editor_mouse_state = self.pointer_state(pen);
 						let modifier_keys = self.modifier_keys();
 						if self.shake_tracker.detect(*position, self.start.elapsed()) {
 							editor_callback(InputMessage::PointerShake { editor_mouse_state, modifier_keys });
@@ -171,7 +166,13 @@ impl InputState {
 			}
 			WindowEvent::PointerEntered { position, .. } => {
 				self.pointer_position = *position;
-				ui_callback(InputEvent::pointer().position(*position).entered().modifiers(self.modifiers).build())
+
+				// Pens and fingers enter as they press, which the editor is told of directly, so what the UI makes of the entering would arrive after the press
+				let entered = InputEvent::pointer().position(*position).entered().modifiers(self.modifiers);
+				match self.route_of_move(*position) {
+					Route::Ui => ui_callback(entered.build()),
+					Route::Editor => ui_callback(entered.observe_only().build()),
+				}
 			}
 			WindowEvent::PointerLeft { position: Some(position), .. } => {
 				self.pointer_position = *position;
@@ -181,7 +182,19 @@ impl InputState {
 			WindowEvent::PointerButton { state, button, position, .. } => {
 				self.pointer_position = *position;
 
-				let mouse_button = button.clone().mouse_button();
+				let pen = match button {
+					ButtonSource::TabletTool { kind, data, .. } => {
+						// The release still counts as the end that touched
+						if state.is_pressed() {
+							self.pen_erases = is_eraser(button);
+						}
+						let pen = self.pen_state(kind, data);
+						self.pen_erases &= state.is_pressed();
+						Some(pen)
+					}
+					_ => None,
+				};
+				let mouse_button = if is_eraser(button) { None } else { button.clone().mouse_button() };
 				let keys = match mouse_button {
 					Some(MouseButton::Left) => MouseKeys::LEFT,
 					Some(MouseButton::Right) => MouseKeys::RIGHT,
@@ -197,6 +210,7 @@ impl InputState {
 					ElementState::Pressed => input.pressed(button.clone(), count),
 					ElementState::Released => input.released(button.clone(), count),
 				}
+				.pen(pen)
 				.modifiers(self.modifiers);
 
 				// These step through the selection history from anywhere, unless a dialog, menu, or the Text tool's box is open, even during a stroke
@@ -244,10 +258,7 @@ impl InputState {
 				// The UI observes the back and forward buttons wherever they're pressed, since that closes its menus
 				ui_callback(input.observe_only().build());
 
-				let editor_mouse_state = match button {
-					ButtonSource::TabletTool { kind, data, .. } => self.tablet_pointer_state(kind, data),
-					_ => self.pointer_state(),
-				};
+				let editor_mouse_state = self.pointer_state(pen);
 				let modifier_keys = self.modifier_keys();
 				match state {
 					ElementState::Pressed => editor_callback(InputMessage::PointerDown { editor_mouse_state, modifier_keys }),
@@ -292,7 +303,10 @@ impl InputState {
 
 				ui_callback(InputEvent::pointer().scrolled_canvas().modifiers(self.modifiers).build());
 				editor_callback(InputMessage::WheelScroll {
-					editor_mouse_state: EditorPointerState { scroll_delta, ..self.pointer_state() },
+					editor_mouse_state: EditorPointerState {
+						scroll_delta,
+						..self.pointer_state(None)
+					},
 					modifier_keys: self.modifier_keys(),
 				});
 			}
@@ -321,7 +335,7 @@ impl InputState {
 				let editor_mouse_state = EditorPointerState {
 					editor_position: (position.x / self.scale(), position.y / self.scale()).into(),
 					scroll_delta,
-					..self.pointer_state()
+					..self.pointer_state(None)
 				};
 				ui_callback(InputEvent::pointer().scrolled_canvas().modifiers(self.modifiers).build());
 				editor_callback(InputMessage::WheelScroll {
@@ -400,6 +414,35 @@ impl InputState {
 		if self.ui_captures(position) { Route::Ui } else { Route::Editor }
 	}
 
+	/// Where a move to this position goes, which hovering then goes on with.
+	fn route_of_move(&mut self, position: PhysicalPosition<f64>) -> Route {
+		match self.pointer_state {
+			PointerState::Hover { .. } => {
+				let route = self.route(position);
+				self.pointer_state = PointerState::Hover { route };
+				route
+			}
+			PointerState::Stroke { route, .. } => route,
+			PointerState::Locked { keys, route: resume, .. } => match keys.is_empty() {
+				true => Route::Ui,
+				false => resume,
+			},
+		}
+	}
+
+	fn pen_state(&mut self, kind: &TabletToolKind, data: &TabletToolData) -> Pen {
+		self.pen_has_pressure |= data.force.is_some();
+
+		Pen {
+			// On Windows, winit reports a pressure of zero as there being none, like it does for a pen that can't sense any
+			pressure: data.force.map(|force| force.normalized(None)).or(self.pen_has_pressure.then_some(0.)),
+			tilt: data.clone().tilt().map(|tilt| (f64::from(tilt.x), f64::from(tilt.y))),
+			twist: data.twist.map(f64::from),
+			tangential_pressure: data.tangential_force.map(f64::from),
+			eraser: self.pen_erases || matches!(kind, TabletToolKind::Eraser),
+		}
+	}
+
 	fn pointer_keys(&self) -> MouseKeys {
 		match self.pointer_state {
 			PointerState::Hover { .. } => MouseKeys::empty(),
@@ -407,23 +450,25 @@ impl InputState {
 		}
 	}
 
-	fn pointer_state(&self) -> EditorPointerState {
+	fn pointer_state(&self, pen: Option<Pen>) -> EditorPointerState {
+		let Pen {
+			pressure,
+			tilt,
+			twist,
+			tangential_pressure,
+			eraser,
+		} = pen.unwrap_or_default();
+
 		EditorPointerState {
 			editor_position: (self.pointer_position.x / self.scale(), self.pointer_position.y / self.scale()).into(),
 			mouse_keys: self.pointer_keys(),
 			time: Some(self.start.elapsed().as_secs_f64() * 1000.),
+			pressure,
+			tilt: tilt.map(Into::into),
+			twist,
+			wheel: tangential_pressure,
+			eraser,
 			..Default::default()
-		}
-	}
-
-	fn tablet_pointer_state(&self, kind: &TabletToolKind, data: &TabletToolData) -> EditorPointerState {
-		EditorPointerState {
-			pressure: data.force.map(|force| force.normalized(None)),
-			tilt: data.clone().tilt().map(|tilt| (f64::from(tilt.x), f64::from(tilt.y)).into()),
-			twist: data.twist.map(f64::from),
-			wheel: data.tangential_force.map(f64::from),
-			eraser: matches!(kind, TabletToolKind::Eraser),
-			..self.pointer_state()
 		}
 	}
 
@@ -435,6 +480,18 @@ impl InputState {
 		keys.set(ModifierKeys::META_OR_COMMAND, self.modifiers.meta_key());
 		keys
 	}
+}
+
+/// Whether this is the eraser end of a pen, which winit numbers like the mouse's Forward button on Windows.
+fn is_eraser(button: &ButtonSource) -> bool {
+	let numbered_as_eraser = matches!(
+		button,
+		ButtonSource::TabletTool {
+			button: TabletToolButton::Other(4),
+			..
+		}
+	);
+	cfg!(target_os = "windows") && numbered_as_eraser
 }
 
 #[derive(Clone, Copy)]
@@ -609,6 +666,7 @@ mod tests {
 	use super::*;
 	use graphite_desktop_ui_types::{InputEventKind, PointerAction};
 	use winit::dpi::PhysicalSize;
+	use winit::event::{FingerId, Force, PointerKind};
 
 	#[derive(Default)]
 	struct Received {
@@ -639,6 +697,80 @@ mod tests {
 			button,
 			is_macos_activation_click: false,
 		}
+	}
+
+	#[test]
+	fn a_pen_stroke_sent_through_the_ui_keeps_how_the_pen_is_held() {
+		let mut state = over_the_canvas();
+		state.set_direct_input(false);
+
+		let data = TabletToolData {
+			force: Some(Force::Normalized(0.25)),
+			twist: Some(90),
+			..Default::default()
+		};
+		let pen_tip = ButtonSource::TabletTool {
+			kind: TabletToolKind::Pen,
+			button: TabletToolButton::Contact,
+			data,
+		};
+		let received = process(&mut state, button(500., 200., ElementState::Pressed, pen_tip));
+		let [
+			InputEvent {
+				kind: InputEventKind::Pointer { pen, .. },
+				..
+			},
+		] = received.ui[..]
+		else {
+			panic!("{:?}", received.ui)
+		};
+		assert_eq!(pen.and_then(|pen| pen.pressure.zip(pen.twist)), Some((0.25, 90.)));
+	}
+
+	#[test]
+	fn a_pen_known_to_sense_pressure_is_barely_touching_while_it_reports_none() {
+		let pen_tip = ButtonSource::TabletTool {
+			kind: TabletToolKind::Pen,
+			button: TabletToolButton::Contact,
+			data: TabletToolData::default(),
+		};
+		let pressure = |pen_has_pressure| {
+			let mut state = over_the_canvas();
+			state.pen_has_pressure = pen_has_pressure;
+			let received = process(&mut state, button(500., 200., ElementState::Pressed, pen_tip.clone()));
+			let [InputMessage::PointerDown { editor_mouse_state, .. }] = received.editor[..] else {
+				panic!("{:?}", received.editor)
+			};
+			editor_mouse_state.pressure
+		};
+		assert_eq!(pressure(true), Some(0.));
+		assert_eq!(pressure(false), None, "a pen that can't sense it");
+	}
+
+	#[test]
+	#[cfg(target_os = "windows")]
+	fn the_eraser_end_of_a_pen_presses_no_button_in_the_editor() {
+		let eraser = ButtonSource::TabletTool {
+			kind: TabletToolKind::Pen,
+			button: TabletToolButton::Other(4),
+			data: TabletToolData::default(),
+		};
+		let erases = |received: &Received| match received.ui[..] {
+			[
+				InputEvent {
+					kind: InputEventKind::Pointer { pen: Some(pen), .. },
+					..
+				},
+			] => pen.eraser,
+			_ => panic!("{:?}", received.ui),
+		};
+		let mut state = over_the_canvas();
+		for change in [ElementState::Pressed, ElementState::Released] {
+			let received = process(&mut state, button(500., 200., change, eraser.clone()));
+			assert!(received.editor.is_empty(), "{:?}", received.editor);
+			assert!(erases(&received));
+		}
+		assert!(!state.pen_erases);
 	}
 
 	#[test]
@@ -689,6 +821,19 @@ mod tests {
 			"{:?}",
 			received.ui
 		);
+	}
+
+	#[test]
+	fn a_finger_touching_the_canvas_enters_it_without_the_ui_moving_the_editors_pointer() {
+		let entered = |x: f64, y: f64| WindowEvent::PointerEntered {
+			device_id: None,
+			position: PhysicalPosition::new(x, y),
+			primary: true,
+			kind: PointerKind::Touch(FingerId::from_raw(1)),
+		};
+		let observe_only = |received: Received| received.ui.iter().map(|input| input.modifiers.num_lock).collect::<Vec<_>>();
+		assert_eq!(observe_only(process(&mut over_the_canvas(), entered(500., 200.))), [true]);
+		assert_eq!(observe_only(process(&mut over_the_canvas(), entered(500., 50.))), [false], "above the canvas");
 	}
 
 	#[test]
