@@ -173,7 +173,7 @@ impl DocumentMetadata {
 	}
 
 	/// What the Transform node in the layer's chain is set to, or the identity if it has none.
-	fn transform_node_value(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> DAffine2 {
+	pub fn transform_node_value(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> DAffine2 {
 		let identifier = DefinitionIdentifier::ProtoNode(graphene_std::transform_nodes::transform::IDENTIFIER);
 		let transform_node = ModifyInputsContext::locate_node_in_layer_chain(&identifier, layer, network_interface).and_then(|id| network_interface.document_node(&id, &[]));
 		transform_node.map(|node| transform_utils::get_current_transform(node.inputs.as_slice())).unwrap_or_default()

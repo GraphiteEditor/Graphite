@@ -248,6 +248,8 @@ pub struct RenderedLayers {
 	/// The output of each Path node, computed by applying its modification to the input the render recorded.
 	path_vectors: HashMap<NodeId, VectorGeometry>,
 	layer_vectors: HashMap<NodeId, Arc<Item<Vector>>>,
+	/// The box of each text layer, as a transform of the unit square into the layer's space.
+	text_frames: HashMap<NodeId, DAffine2>,
 }
 
 /// Identifies where a layer's editable vector and its transform come from, matching `compute_modified_vector` and `transform_to_viewport_if_feeds`.
@@ -288,6 +290,7 @@ impl RenderedLayers {
 			targets,
 			path_vectors,
 			layer_vectors: metadata.vector_data.clone(),
+			text_frames: metadata.text_frames.clone(),
 		}
 	}
 
@@ -311,6 +314,12 @@ impl RenderedLayers {
 			Some(rendered) if layer_to_viewport.matrix2.determinant() != 0. => rendered * layer_to_viewport.inverse(),
 			_ => DAffine2::IDENTITY,
 		}
+	}
+
+	/// The layer's transform to the viewport and the box of its text in the layer's space, if the render has them.
+	pub fn text_box(&self, layer: LayerNodeIdentifier) -> Option<(DAffine2, Quad)> {
+		let frame = *self.text_frames.get(&layer.to_node())?;
+		Some((self.transform_to_viewport(layer, true)?, frame * Quad::from_box([DVec2::ZERO, DVec2::ONE])))
 	}
 
 	/// The layer's editable vector and its transform to the viewport, if the render has them.

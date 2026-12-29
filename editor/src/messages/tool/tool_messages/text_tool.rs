@@ -7,7 +7,7 @@ use crate::messages::input_mapper::utility_types::keyboard::ModifierKeys;
 use crate::messages::input_mapper::utility_types::pointer::MouseKeys;
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
-use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
+use crate::messages::portfolio::document::utility_types::document_metadata::{DocumentMetadata, LayerNodeIdentifier};
 use crate::messages::portfolio::document::utility_types::network_interface::InputConnector;
 use crate::messages::portfolio::fonts::utility_types::{FontCatalog, FontCatalogStyle};
 use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
@@ -546,7 +546,7 @@ pub struct EditingText {
 #[derive(Clone, Debug, Copy)]
 struct ResizingLayer {
 	id: LayerNodeIdentifier,
-	/// The transform of the text layer in document space at the start of the transformation.
+	/// The value of the layer's Transform node at the start of the transformation.
 	original_transform: DAffine2,
 }
 
@@ -981,23 +981,33 @@ impl Fsm for TextToolFsmState {
 				}
 
 				if overlay_context.visibility_settings.transform_cage() {
-					if let Some(bounds) = bounds {
+					if let Some((layer, bounds)) = layer.zip(bounds) {
 						let bounding_box_manager = tool_data.bounding_box_manager.get_or_insert(BoundingBoxManager::default());
 						bounding_box_manager.bounds = [bounds.0[0], bounds.0[2]];
 						bounding_box_manager.transform = layer_transform;
 
-						let transformed_quad = layer_transform * bounds;
-						outline_text_box(&mut overlay_context, transformed_quad);
-
-						// Draw the bottom of the box in red if text is clipped
-						if let Some((text, font_id, typesetting)) = graph_modification_utils::get_text(layer.unwrap(), &document.network_interface) {
+						let is_clipped = graph_modification_utils::get_text(layer, &document.network_interface).is_some_and(|(text, font_id, typesetting)| {
 							let font_resource = fonts.get_resource_or_queue_load(font_id.and_then(|id| document.resources.registry.hash(&id)), resource_storage, responses);
-							if lines_clipping(text.as_str(), &font_resource, typesetting) {
-								overlay_context.dashed_polygon_side(&transformed_quad.0, 2, COLOR_OVERLAY_RED, 3., TEXT_BOX_DASH, TEXT_BOX_DASH_GAP);
-							}
-						}
+							lines_clipping(text.as_str(), &font_resource, typesetting)
+						});
 
-						bounding_box_manager.render_overlays(&mut overlay_context, false);
+						let cage = bounding_box_manager.clone();
+						// Resizing changes the layer's position and the size of its text together, so both are taken from the render that's shown
+						overlay_context.with_rendered_layers(move |context, rendered| {
+							let (transform, bounds) = rendered.text_box(layer).unwrap_or((layer_transform, bounds));
+							let text_box = transform * bounds;
+							outline_text_box(context, text_box);
+							// The bottom of the box is red if text is clipped
+							if is_clipped {
+								context.dashed_polygon_side(&text_box.0, 2, COLOR_OVERLAY_RED, 3., TEXT_BOX_DASH, TEXT_BOX_DASH_GAP);
+							}
+							let mut cage = BoundingBoxManager {
+								bounds: [bounds.0[0], bounds.0[2]],
+								transform,
+								..cage.clone()
+							};
+							cage.render_overlays(context, false);
+						});
 					}
 				} else {
 					tool_data.bounding_box_manager.take();
@@ -1129,7 +1139,7 @@ impl Fsm for TextToolFsmState {
 
 					// Set the original transform
 					if let Some(id) = selected {
-						let original_transform = document.metadata().transform_to_document(id);
+						let original_transform = DocumentMetadata::transform_node_value(id, &document.network_interface);
 						tool_data.layer_dragging = Some(ResizingLayer { id, original_transform });
 					}
 
@@ -1264,6 +1274,8 @@ impl Fsm for TextToolFsmState {
 					// Find the translation necessary from the original position in viewport space
 					let translation_viewport = bounds.original_bound_transform.transform_vector2(translation_bounds_space);
 
+					let parent_to_viewport = document.metadata().downstream_transform_to_viewport(dragging_layer.id);
+
 					// TODO: Don't set both max_width and max_height to true at the same time, only do one based on which edge is being dragged (or both if a corner is being dragged)
 					responses.add(NodeGraphMessage::SetInput {
 						input_connector: InputConnector::node(node_id, graphene_std::text::text::HasMaxWidthInput),
@@ -1283,8 +1295,9 @@ impl Fsm for TextToolFsmState {
 					});
 					responses.add(GraphOperationMessage::TransformSet {
 						layer: dragging_layer.id,
-						transform: DAffine2::from_translation(translation_viewport) * document.metadata().document_to_viewport * dragging_layer.original_transform,
-						transform_in: TransformIn::Viewport,
+						// Relative to the start since renders may not have caught up with the last change
+						transform: parent_to_viewport.inverse() * DAffine2::from_translation(translation_viewport) * parent_to_viewport * dragging_layer.original_transform,
+						transform_in: TransformIn::Local,
 						skip_rerender: false,
 					});
 					responses.add(NodeGraphMessage::RunDocumentGraph);
@@ -2165,6 +2178,39 @@ mod test_text_tool {
 		let [min, max] = text_box(&editor, layer);
 		assert!(min.abs_diff_eq(DVec2::new(300., 250.), 1e-6), "the text box starts at {min}");
 		assert!((max.x - 500.).abs() < 1e-6, "the text box ends at {max}");
+	}
+
+	#[tokio::test]
+	async fn a_text_box_stretched_by_its_top_left_corner_faster_than_it_renders_keeps_its_other_corner() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		let layer = add_text_box(&mut editor, DVec2::new(300., 300.), DVec2::new(100., 50.)).await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+
+		editor.select_tool(ToolType::Text).await;
+		editor.handle_message(TextToolMessage::Overlays { context: OverlayContext::default() }).await;
+		editor.move_mouse(300., 300., ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(300., 300., ModifierKeys::empty()).await;
+		for offset in [10., 20., 30.] {
+			let editor_mouse_state = EditorPointerState {
+				editor_position: DVec2::splat(300. - offset),
+				mouse_keys: MouseKeys::LEFT,
+				..Default::default()
+			};
+			editor.dispatch(InputPreprocessorMessage::PointerMove {
+				editor_mouse_state,
+				modifier_keys: ModifierKeys::empty(),
+				earlier: Vec::new(),
+			});
+		}
+		editor.eval_graph_until_finished().await.expect("the graph should run");
+
+		let [min, max] = text_box(&editor, layer);
+		assert!(
+			min.abs_diff_eq(DVec2::splat(270.), 1e-6) && max.abs_diff_eq(DVec2::new(400., 350.), 1e-6),
+			"the text box spans {min} to {max}"
+		);
 	}
 
 	#[tokio::test]
