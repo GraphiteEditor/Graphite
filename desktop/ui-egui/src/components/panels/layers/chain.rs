@@ -53,10 +53,6 @@ pub(super) fn chain_fits(style: &LayerChainStyle, slot_count: usize, with_arrow:
 	width >= chain_full_width(style, slot_count.min(1), with_arrow)
 }
 
-pub(super) fn nonempty(text: &Option<String>) -> bool {
-	text.as_deref().is_some_and(|text| !text.is_empty())
-}
-
 pub(super) fn chain_ellipsis<'a>(style: &LayerChainStyle, slots: &[ChainSlot<'a>], width: f32) -> Option<ChainEllipsis<'a>> {
 	let fitting_count = ((width - style.arrow_width - style.icon_width) / style.slot.x).floor().max(0.) as usize;
 	if fitting_count >= slots.len() {
@@ -70,7 +66,7 @@ pub(super) fn chain_ellipsis<'a>(style: &LayerChainStyle, slots: &[ChainSlot<'a>
 
 	let pinned = slots.iter().position(|slot| match slot {
 		ChainSlot::Insertion { .. } => true,
-		ChainSlot::Node { node, .. } => nonempty(&node.tool_target_description) || node.edit_in_progress,
+		ChainSlot::Node { node, .. } => node.tool_target || node.edit_in_progress,
 	});
 	if let Some(pinned) = pinned.filter(|pinned| (start..start + hidden_count).contains(pinned))
 		&& let Some(best) = [Some(pinned + 1), pinned.checked_sub(hidden_count)]
@@ -116,7 +112,8 @@ mod tests {
 			selected: false,
 			reorderable: true,
 			visible: true,
-			tool_target_description: tool_target.then(|| "Edits it".to_string()),
+			description: String::new(),
+			tool_target,
 			edit_in_progress: false,
 		}
 	}

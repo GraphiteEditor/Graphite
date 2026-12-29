@@ -1,5 +1,5 @@
 use super::LayersState;
-use super::chain::{ChainSlot, nonempty};
+use super::chain::ChainSlot;
 use super::chain_drag::{ChainMarker, RowEdge};
 use super::layout::{ChainRowLayout, ListFrame, RowLayout};
 use super::listing::{LayerListingInfo, scrollbar_id};
@@ -224,7 +224,7 @@ fn paint_chain(ui: &Ui, style: &LayerRowStyle, row: &RowLayout, hover: Target) {
 				let classes = Classes::default()
 					.with_class_if(SELECTED, node.selected)
 					.with_class_if(HIDDEN, !node.visible)
-					.with_class_if(TOOL_TARGET, nonempty(&node.tool_target_description))
+					.with_class_if(TOOL_TARGET, node.tool_target)
 					.with_class_if(EDIT_IN_PROGRESS, node.edit_in_progress);
 				let button = theme::style::<LayersButtonStyle>(ui, &classes, hover_state(hover == item_target));
 				if let Some(color) = button.fill {
@@ -243,7 +243,7 @@ fn paint_chain(ui: &Ui, style: &LayerRowStyle, row: &RowLayout, hover: Target) {
 				let Some(ellipsis) = &row.ellipsis else { continue };
 				let classes = Classes::default()
 					.with_class_if(SELECTED, ellipsis.nodes.iter().any(|node| node.selected))
-					.with_class_if(TOOL_TARGET, ellipsis.nodes.iter().any(|node| nonempty(&node.tool_target_description)))
+					.with_class_if(TOOL_TARGET, ellipsis.nodes.iter().any(|node| node.tool_target))
 					.with_class_if(EDIT_IN_PROGRESS, ellipsis.nodes.iter().any(|node| node.edit_in_progress));
 				let button = theme::style::<LayersButtonStyle>(ui, &classes, WidgetState::Inactive);
 				if let Some(color) = button.fill {
@@ -269,7 +269,7 @@ fn paint_chain(ui: &Ui, style: &LayerRowStyle, row: &RowLayout, hover: Target) {
 	let classes = Classes::default()
 		.with_class(LAYER_TYPE_ICON)
 		.with_class_if(HIDDEN, !entry.visible)
-		.with_class_if(TOOL_TARGET, nonempty(&entry.tool_target_description))
+		.with_class_if(TOOL_TARGET, entry.tool_target)
 		.with_class_if(EDIT_IN_PROGRESS, entry.edit_in_progress);
 	let icon = theme::style::<LayersButtonStyle>(ui, &classes, WidgetState::Inactive);
 	icon_label::paint(ui, &entry.icon_name, row.layer_icon, icon.tint, !entry.visible);
@@ -312,7 +312,7 @@ fn show_chain_row(ui: &mut Ui, cx: &mut Cx, state: &mut LayersState, row: &RowLa
 
 	let classes = Classes::default()
 		.with_class(CHAIN_NODE_ICON)
-		.with_class_if(TOOL_TARGET, nonempty(&node.tool_target_description))
+		.with_class_if(TOOL_TARGET, node.tool_target)
 		.with_class_if(EDIT_IN_PROGRESS, node.edit_in_progress);
 	let icon = theme::style::<LayersButtonStyle>(ui, &classes, WidgetState::Inactive);
 	icon_label::paint(ui, &node.icon, chain_row.icon, icon.tint, false);

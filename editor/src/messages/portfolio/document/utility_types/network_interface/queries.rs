@@ -771,6 +771,14 @@ impl NodeNetworkInterface {
 			.unwrap_or("NodeIconFallback")
 	}
 
+	/// The description of the node's definition, which is empty when it has none or can't be found, as for a subgraph.
+	pub fn node_description(&self, node_id: &NodeId, network_path: &[NodeId]) -> &'static str {
+		self.reference(node_id, network_path)
+			.and_then(|reference| resolve_document_node_type(&reference))
+			.map(|definition| definition.description.trim())
+			.unwrap_or_default()
+	}
+
 	pub fn implementation(&self, node_id: &NodeId, network_path: &[NodeId]) -> Option<&DocumentNodeImplementation> {
 		self.query(network_path, "implementation", |view| view.implementation(node_id))
 	}

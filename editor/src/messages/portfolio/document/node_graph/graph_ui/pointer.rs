@@ -1,5 +1,4 @@
 use super::*;
-use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_document_node_type;
 use crate::messages::portfolio::document::utility_types::network_interface::LayerClickTargetTypes;
 use crate::messages::prelude::FrontendMessage;
 use graph_ui::metrics::{CARD_ROW_PADDING, GRID_SIZE};
@@ -241,8 +240,7 @@ fn tooltip_text(target: TooltipTarget, network_interface: &NodeNetworkInterface,
 		TooltipTarget::Node(node) => {
 			let (name, implementation_name) = (network_interface.display_name(&node, network_path), network_interface.implementation_name(&node, network_path));
 			let label = if name == implementation_name { name } else { format!("{implementation_name} ({name})") };
-			let definition = network_interface.reference(&node, network_path).and_then(|reference| resolve_document_node_type(&reference));
-			(label, definition.map(|definition| definition.description.trim().to_string()).unwrap_or_default())
+			(label, network_interface.node_description(&node, network_path).to_string())
 		}
 	}
 }

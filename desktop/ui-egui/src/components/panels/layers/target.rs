@@ -325,7 +325,8 @@ mod tests {
 			selected: false,
 			reorderable: true,
 			visible: true,
-			tool_target_description: None,
+			description: String::new(),
+			tool_target: false,
 			edit_in_progress: false,
 		}
 	}
@@ -337,7 +338,8 @@ mod tests {
 			icon_name: String::new(),
 			chain_nodes,
 			chain_expanded: false,
-			tool_target_description: None,
+			description: String::new(),
+			tool_target: false,
 			edit_in_progress: false,
 			tool_target_insertion,
 			alias: String::new(),
