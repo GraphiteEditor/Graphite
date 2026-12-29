@@ -70,11 +70,6 @@ impl SelectedEdges {
 		}
 	}
 
-	/// Calculate the pivot for the operation (the opposite point to the edge dragged)
-	pub fn calculate_pivot(&self) -> DVec2 {
-		self.pivot_from_bounds(self.bounds[0], self.bounds[1])
-	}
-
 	fn pivot_from_bounds(&self, min: DVec2, max: DVec2) -> DVec2 {
 		let x = if self.left {
 			max.x
@@ -373,7 +368,6 @@ pub struct BoundingBoxManager {
 	pub original_bound_transform: DAffine2,
 	pub selected_edges: Option<SelectedEdges>,
 	pub original_transforms: OriginalTransforms,
-	pub opposite_pivot: DVec2,
 	pub center_of_transformation: DVec2,
 	/// What a turn of the cage under way snaps by.
 	pub turning: Option<Turning>,

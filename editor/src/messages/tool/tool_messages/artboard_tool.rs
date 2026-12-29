@@ -235,7 +235,6 @@ impl ArtboardToolData {
 		let edges = bounding_box.check_selected_edges(cursor)?;
 		let (top, bottom, left, right) = edges;
 		let selected_edges = SelectedEdges::new(top, bottom, left, right, bounding_box.bounds);
-		bounding_box.opposite_pivot = selected_edges.calculate_pivot();
 		bounding_box.selected_edges = Some(selected_edges);
 
 		Some(edges)

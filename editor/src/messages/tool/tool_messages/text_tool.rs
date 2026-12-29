@@ -11,9 +11,7 @@ use crate::messages::portfolio::document::utility_types::document_metadata::{Doc
 use crate::messages::portfolio::document::utility_types::network_interface::InputConnector;
 use crate::messages::portfolio::fonts::utility_types::{FontCatalog, FontCatalogStyle};
 use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
-use crate::messages::tool::common_functionality::color_selector::{
-	ToolColorOptions, apply_fill_only_color_pick, apply_fill_only_enabled, refresh_slot_working_color, selection_changed_since_last_sync, solid, sync_fill_only,
-};
+use crate::messages::tool::common_functionality::color_selector::{ToolColorOptions, apply_fill_only_color_pick, refresh_slot_working_color, selection_changed_since_last_sync, solid, sync_fill_only};
 use crate::messages::tool::common_functionality::graph_modification_utils;
 use crate::messages::tool::common_functionality::resize::{Resize, viewport_zoom, window_aligned_transform};
 use crate::messages::tool::common_functionality::snap_session::{Drawn, Moving, PointOptions, SnapView, snapping_hints};
@@ -40,8 +38,6 @@ pub struct TextTool {
 pub struct TextOptions {
 	font: Font,
 	font_size: f64,
-	letter_spacing: f64,
-	letter_tilt: f64,
 	fill: ToolColorOptions,
 	align: TextAlign,
 	/// Set of layers we last synced from, used to detect real selection changes vs. internal node toggles.
@@ -53,8 +49,6 @@ impl Default for TextOptions {
 		Self {
 			font: Font::new(graphene_std::consts::DEFAULT_FONT_FAMILY.into(), graphene_std::consts::DEFAULT_FONT_STYLE.into()),
 			font_size: 24.,
-			letter_spacing: 0.,
-			letter_tilt: 0.,
 			fill: ToolColorOptions::new_enabled(),
 			align: TextAlign::default(),
 			last_synced_selection: Vec::new(),
@@ -95,7 +89,6 @@ pub enum TextToolMessage {
 	FocusText {
 		focused: bool,
 	},
-	Interact,
 	MoveCaret {
 		key: CaretKey,
 		modifiers: ModifierKeys,
@@ -128,7 +121,6 @@ pub enum TextToolMessage {
 #[derive(PartialEq, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum TextOptionsUpdate {
 	FillColor(FillChoice),
-	FillEnabled(bool),
 	Font { font: Font },
 	FontSize(f64),
 	Align(TextAlign),
@@ -461,9 +453,6 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Text
 				// Text fill is bound to the primary working color (no swap concept).
 				apply_fill_only_color_pick(&mut self.options.fill, fill_choice, true, context.document, responses);
 			}
-			TextOptionsUpdate::FillEnabled(enabled) => {
-				apply_fill_only_enabled(&mut self.options.fill, enabled, context.global_tool_data.primary_color, context.document, responses);
-			}
 			TextOptionsUpdate::WorkingColorsChanged => {
 				refresh_slot_working_color(&mut self.options.fill, context.global_tool_data.primary_color, context.document);
 			}
@@ -641,7 +630,7 @@ impl TextToolData {
 	/// Closes the text's editor and puts what was typed into the document as one undo step, or none if nothing changed.
 	fn finish_editing(&mut self, document: &DocumentMessageHandler, document_id: DocumentId, responses: &mut VecDeque<Message>) -> TextToolFsmState {
 		let has_target = self.has_target(document, document_id);
-		self.remove_textbox(responses);
+		responses.add(FrontendMessage::DisplayRemoveEditableTextbox);
 		if self.editor.take().is_some() {
 			responses.add(BroadcastMessage::UnsubscribeEvent {
 				on: EventMessage::AnimationFrame,
@@ -742,16 +731,6 @@ impl TextToolData {
 				max_height: editing_text.typesetting.max_height,
 				align: editing_text.typesetting.align,
 			});
-		}
-	}
-
-	fn remove_textbox(&self, responses: &mut VecDeque<Message>) {
-		// Check if DisplayRemoveEditableTextbox is already in the responses queue
-		let has_remove_textbox = responses.iter().any(|msg| matches!(msg, Message::Frontend(FrontendMessage::DisplayRemoveEditableTextbox)));
-		responses.add(FrontendMessage::DisplayRemoveEditableTextbox);
-
-		if has_remove_textbox {
-			responses.add(NodeGraphMessage::SelectedNodesSet { nodes: Vec::new() });
 		}
 	}
 
@@ -972,43 +951,42 @@ impl Fsm for TextToolFsmState {
 					});
 				}
 
-				let bounds = layer.map(|layer| text_bounding_box(layer, document, fonts, resource_storage, responses));
 				let layer_transform = layer.map(|layer| document.metadata().transform_to_viewport(layer)).unwrap_or(DAffine2::IDENTITY);
-
-				if layer.is_none() || bounds.is_none() || layer_transform.matrix2.determinant() == 0. {
+				let Some((layer, bounds)) = layer
+					.zip(layer.and_then(|layer| text_bounding_box(layer, document)))
+					.filter(|_| layer_transform.matrix2.determinant() != 0.)
+				else {
 					tool_data.bounding_box_manager.take();
 					return self;
-				}
+				};
 
 				if overlay_context.visibility_settings.transform_cage() {
-					if let Some((layer, bounds)) = layer.zip(bounds) {
-						let bounding_box_manager = tool_data.bounding_box_manager.get_or_insert(BoundingBoxManager::default());
-						bounding_box_manager.bounds = [bounds.0[0], bounds.0[2]];
-						bounding_box_manager.transform = layer_transform;
+					let bounding_box_manager = tool_data.bounding_box_manager.get_or_insert(BoundingBoxManager::default());
+					bounding_box_manager.bounds = [bounds.0[0], bounds.0[2]];
+					bounding_box_manager.transform = layer_transform;
 
-						let is_clipped = graph_modification_utils::get_text(layer, &document.network_interface).is_some_and(|(text, font_id, typesetting)| {
-							let font_resource = fonts.get_resource_or_queue_load(font_id.and_then(|id| document.resources.registry.hash(&id)), resource_storage, responses);
-							lines_clipping(text.as_str(), &font_resource, typesetting)
-						});
+					let is_clipped = graph_modification_utils::get_text(layer, &document.network_interface).is_some_and(|(text, font_id, typesetting)| {
+						let font_resource = fonts.get_resource_or_queue_load(font_id.and_then(|id| document.resources.registry.hash(&id)), resource_storage, responses);
+						lines_clipping(text.as_str(), &font_resource, typesetting)
+					});
 
-						let cage = bounding_box_manager.clone();
-						// Resizing changes the layer's position and the size of its text together, so both are taken from the render that's shown
-						overlay_context.with_rendered_layers(move |context, rendered| {
-							let (transform, bounds) = rendered.text_box(layer).unwrap_or((layer_transform, bounds));
-							let text_box = transform * bounds;
-							outline_text_box(context, text_box);
-							// The bottom of the box is red if text is clipped
-							if is_clipped {
-								context.dashed_polygon_side(&text_box.0, 2, COLOR_OVERLAY_RED, 3., TEXT_BOX_DASH, TEXT_BOX_DASH_GAP);
-							}
-							let mut cage = BoundingBoxManager {
-								bounds: [bounds.0[0], bounds.0[2]],
-								transform,
-								..cage.clone()
-							};
-							cage.render_overlays(context, false);
-						});
-					}
+					let cage = bounding_box_manager.clone();
+					// Resizing changes the layer's position and the size of its text together, so both are taken from the render that's shown
+					overlay_context.with_rendered_layers(move |context, rendered| {
+						let (transform, bounds) = rendered.text_box(layer).unwrap_or((layer_transform, bounds));
+						let text_box = transform * bounds;
+						outline_text_box(context, text_box);
+						// The bottom of the box is red if text is clipped
+						if is_clipped {
+							context.dashed_polygon_side(&text_box.0, 2, COLOR_OVERLAY_RED, 3., TEXT_BOX_DASH, TEXT_BOX_DASH_GAP);
+						}
+						let mut cage = BoundingBoxManager {
+							bounds: [bounds.0[0], bounds.0[2]],
+							transform,
+							..cage.clone()
+						};
+						cage.render_overlays(context, false);
+					});
 				} else {
 					tool_data.bounding_box_manager.take();
 				}
@@ -1120,11 +1098,7 @@ impl Fsm for TextToolFsmState {
 				let dragging_bounds = tool_data.bounding_box_manager.as_mut().and_then(|bounding_box| {
 					let edges = bounding_box.check_selected_edges(input.mouse.position);
 
-					bounding_box.selected_edges = edges.map(|(top, bottom, left, right)| {
-						let selected_edges = SelectedEdges::new(top, bottom, left, right, bounding_box.bounds);
-						bounding_box.opposite_pivot = selected_edges.calculate_pivot();
-						selected_edges
-					});
+					bounding_box.selected_edges = edges.map(|(top, bottom, left, right)| SelectedEdges::new(top, bottom, left, right, bounding_box.bounds));
 
 					edges
 				});
@@ -1343,10 +1317,6 @@ impl Fsm for TextToolFsmState {
 				let response = if drag_too_small { DocumentMessage::AbortTransaction } else { DocumentMessage::EndTransaction };
 				responses.add(response);
 
-				if let Some(bounds) = &mut tool_data.bounding_box_manager {
-					bounds.original_transforms.clear();
-				}
-
 				TextToolFsmState::Ready
 			}
 			(TextToolFsmState::Placing, TextToolMessage::DragStop) => {
@@ -1367,8 +1337,6 @@ impl Fsm for TextToolFsmState {
 					transform: window_aligned_transform(document, if has_dragged { start.min(end) } else { start }, DVec2::ONE),
 					typesetting: TypesettingConfig {
 						font_size: tool_options.font_size,
-						letter_spacing: tool_options.letter_spacing,
-						letter_tilt: tool_options.letter_tilt,
 						max_width: constraint(dragged_size.x),
 						// Nor does a box that's too flat for a line
 						max_height: constraint(dragged_size.y).filter(|&height| height >= tool_options.font_size),
@@ -1451,13 +1419,9 @@ impl Fsm for TextToolFsmState {
 			(state, TextToolMessage::Abort) => {
 				if state == TextToolFsmState::ResizingBounds {
 					responses.add(DocumentMessage::AbortTransaction);
-					if let Some(bounds) = &mut tool_data.bounding_box_manager {
-						bounds.original_transforms.clear();
-					}
 				} else {
 					input.mouse.finish_transaction(tool_data.resize.viewport_drag_start(document), responses);
 				}
-				tool_data.resize.cleanup();
 				responses.add(OverlaysMessage::Draw);
 
 				TextToolFsmState::Ready
