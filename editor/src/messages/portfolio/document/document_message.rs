@@ -316,6 +316,9 @@ pub enum DocumentMessage {
 		tree_path: Vec<NodeId>,
 		recursive: bool,
 	},
+	SetLayersCollapsed {
+		layers: Vec<LayerNodeIdentifier>,
+	},
 	ToggleNodeInspectorSectionExpanded {
 		node_id: NodeId,
 		recursive: bool,

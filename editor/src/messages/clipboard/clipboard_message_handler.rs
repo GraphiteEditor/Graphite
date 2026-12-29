@@ -353,16 +353,8 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 			ClipboardMessage::PasteLayers { entries } => {
 				if let Some(document) = portfolio.active_document() {
 					let parent = document.new_layer_parent(false);
-
-					// Top-down node ID path of the destination parent, used to derive each pasted layer's collapse path
-					let mut parent_tree_path = parent
-						.ancestors(document.metadata())
-						.filter(|ancestor| *ancestor != LayerNodeIdentifier::ROOT_PARENT)
-						.map(|ancestor| ancestor.to_node())
-						.collect::<Vec<_>>();
-					parent_tree_path.reverse();
-
 					let mut layers = Vec::new();
+					let mut collapsed_layers = Vec::new();
 					let mut restored_states = Vec::new();
 
 					let mut added_nodes = false;
@@ -403,9 +395,7 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 							);
 						}
 						if entry.collapsed {
-							let mut tree_path = parent_tree_path.clone();
-							tree_path.push(root_id);
-							restored_states.push(DocumentMessage::ToggleLayerExpansion { tree_path, recursive: false }.into());
+							collapsed_layers.push(LayerNodeIdentifier::new_unchecked(root_id));
 						}
 
 						layers.push(LayerNodeIdentifier::new_unchecked(root_id));
@@ -417,6 +407,10 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 						parent,
 						insert_index: 0,
 					});
+					// After the move, so each collapse path is built from the layer's final parent
+					if !collapsed_layers.is_empty() {
+						responses.add(DocumentMessage::SetLayersCollapsed { layers: collapsed_layers });
+					}
 					for restored_state in restored_states {
 						responses.add(restored_state);
 					}
@@ -859,6 +853,81 @@ mod test {
 		assert!(
 			others.iter().all(|layer| layer.parent(metadata).is_some_and(|parent| is_artboard(&editor, &parent))),
 			"other layers should be in an artboard"
+		);
+	}
+
+	/// Pasting a collapsed group into a selected artboard keeps it collapsed under its new parent.
+	#[cfg_attr(miri, ignore)]
+	#[tokio::test]
+	async fn pasting_a_collapsed_group_into_a_selected_artboard_keeps_it_collapsed() {
+		use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.drag_tool(ToolType::Artboard, 0., 0., 400., 400., ModifierKeys::empty()).await;
+		editor.draw_rect(10., 10., 50., 50.).await;
+		editor.draw_rect(60., 60., 90., 90.).await;
+
+		let artboard = editor
+			.active_document()
+			.metadata()
+			.all_layers()
+			.find(|layer| editor.active_document().network_interface.is_artboard(&layer.to_node(), &[]))
+			.expect("the artboard layer");
+		let rectangles = editor
+			.active_document()
+			.metadata()
+			.all_layers()
+			.filter(|layer| *layer != artboard)
+			.map(|layer| layer.to_node())
+			.collect::<Vec<_>>();
+		assert_eq!(rectangles.len(), 2, "both rectangles should be inside the artboard");
+
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: rectangles }).await;
+		editor
+			.handle_message(DocumentMessage::GroupSelectedLayers {
+				group_folder_type: GroupFolderType::Layer,
+			})
+			.await;
+		let group = editor.get_selected_layer().await.expect("the new group is selected");
+		assert_eq!(group.parent(editor.active_document().metadata()), Some(artboard));
+
+		let tree_path = |layer: LayerNodeIdentifier, editor: &EditorTestUtils| {
+			let mut path = layer
+				.ancestors(editor.active_document().metadata())
+				.filter(|ancestor| *ancestor != LayerNodeIdentifier::ROOT_PARENT)
+				.map(|ancestor| ancestor.to_node())
+				.collect::<Vec<_>>();
+			path.reverse();
+			path
+		};
+
+		let group_tree_path = tree_path(group, &editor);
+		editor
+			.handle_message(DocumentMessage::ToggleLayerExpansion {
+				tree_path: group_tree_path.clone(),
+				recursive: false,
+			})
+			.await;
+		assert!(editor.active_document().collapsed.0.contains(&group_tree_path));
+
+		let clipboard = copy_layers_to_clipboard(&mut editor).await;
+		let layers_before_paste = editor.active_document().metadata().all_layers().collect::<Vec<_>>();
+
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![artboard.to_node()] }).await;
+		editor.paste_from_clipboard(clipboard).await;
+
+		let metadata = editor.active_document().metadata();
+		let pasted_group = metadata
+			.all_layers()
+			.find(|layer| !layers_before_paste.contains(layer) && layer.parent(metadata) == Some(artboard))
+			.expect("the pasted group should be inside the artboard");
+		let pasted_tree_path = tree_path(pasted_group, &editor);
+		assert_eq!(pasted_tree_path, vec![artboard.to_node(), pasted_group.to_node()]);
+		assert!(editor.active_document().collapsed.0.contains(&pasted_tree_path), "the pasted group should be collapsed");
+		assert!(
+			!editor.active_document().collapsed.0.contains(&vec![pasted_group.to_node()]),
+			"no collapse path should be left at the wrong parent"
 		);
 	}
 

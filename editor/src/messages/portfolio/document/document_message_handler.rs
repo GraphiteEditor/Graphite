@@ -1990,6 +1990,21 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 
 				responses.add(NodeGraphMessage::SendGraph);
 			}
+			DocumentMessage::SetLayersCollapsed { layers } => {
+				for layer in layers {
+					let mut tree_path = layer
+						.ancestors(self.metadata())
+						.filter(|ancestor| *ancestor != LayerNodeIdentifier::ROOT_PARENT)
+						.map(|ancestor| ancestor.to_node())
+						.collect::<Vec<_>>();
+					tree_path.reverse();
+					if !self.collapsed.0.contains(&tree_path) {
+						self.collapsed.0.push(tree_path);
+					}
+				}
+
+				responses.add(NodeGraphMessage::SendGraph);
+			}
 			DocumentMessage::ToggleNodeInspectorSectionExpanded { node_id, recursive } => {
 				let expand = self.inspector_collapsed_sections.contains(&node_id);
 
