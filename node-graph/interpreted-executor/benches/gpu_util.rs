@@ -8,6 +8,7 @@ use graph_craft::document::NodeNetwork;
 use graph_craft::graphene_compiler::Compiler;
 use graphene_std::application_io::{ExportFormat, RenderConfig};
 use graphene_std::runtime::{AsyncRuntime, Spawn, Task};
+use graphene_std::variable_types::ResolvedVariables;
 use gungraun::{Callgrind, EntryPoint, LibraryBenchmarkConfig};
 use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle};
 use interpreted_executor::util::wrap_network_with_render_node_in_scope;
@@ -60,7 +61,7 @@ impl GpuDocument {
 
 	/// Wraps and compiles the document graph into the executor, as the runtime does after an edit.
 	pub fn compile(&mut self, document: NodeNetwork) {
-		let mut network = wrap_network_with_render_node_in_scope(document, self.editor_api.clone(), self.runtime.handle());
+		let mut network = wrap_network_with_render_node_in_scope(document, self.editor_api.clone(), self.runtime.handle(), ResolvedVariables::default());
 		self.preprocessor.preprocess(&mut network, &|_| None).expect("Failed to preprocess the document");
 		let proto_network = Compiler {}.compile_single(network).expect("Failed to compile the document").network;
 		self.output = self.executor.insert(proto_network).expect("Failed to update the executor");

@@ -20,7 +20,9 @@ workspace = true
 dyn-any = { workspace = true }
 core-types = { workspace = true }
 graph-craft = { workspace = true }
+variable-nodes = { workspace = true }
 glam = { workspace = true }
 tracing = { workspace = true }
 graphene-hash = { workspace = true, features = ["derive"] }
 serde = { workspace = true }
+rustc-hash = { workspace = true }

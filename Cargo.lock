@@ -2788,6 +2788,7 @@ dependencies = [
  "tokio",
  "tsify",
  "url",
+ "variable-nodes",
  "vector-nodes",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2980,6 +2981,7 @@ dependencies = [
  "preprocessor",
  "rustc-hash 2.1.3",
  "thiserror 2.0.21",
+ "variable-nodes",
 ]
 
 [[package]]
@@ -3074,6 +3076,7 @@ dependencies = [
  "tokio",
  "transform-nodes",
  "url",
+ "variable-types",
  "vector-nodes",
  "vector-types",
  "vectorize-nodes",
@@ -4764,6 +4767,7 @@ dependencies = [
  "migration-runner",
  "preprocessor",
  "serde",
+ "variable-types",
 ]
 
 [[package]]
@@ -8715,6 +8719,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
+name = "variable-nodes"
+version = "0.0.0"
+dependencies = [
+ "core-types",
+ "dyn-any",
+ "graphene-hash",
+ "node-macro",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "variable-types"
 version = "0.0.0"
 dependencies = [
@@ -8723,8 +8739,10 @@ dependencies = [
  "glam",
  "graph-craft",
  "graphene-hash",
+ "rustc-hash 2.1.3",
  "serde",
  "tracing",
+ "variable-nodes",
 ]
 
 [[package]]

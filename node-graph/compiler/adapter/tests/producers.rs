@@ -50,6 +50,7 @@ fn inject_host_values(store: &mut Store) {
 		("editor-api", TaggedValue::EditorApi(Arc::new(PlatformEditorApi::default()))),
 		("runtime", TaggedValue::Runtime(AsyncRuntime::new(Arc::new(NoSpawner)).handle())),
 		("resources", TaggedValue::ResourceTable(resources)),
+		("variables", TaggedValue::ResolvedVariables(Default::default())),
 	];
 	for (key, value) in host_values {
 		store

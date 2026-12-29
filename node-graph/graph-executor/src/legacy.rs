@@ -73,8 +73,8 @@ impl GraphExecutor for LegacyGraphExecutor {
 
 		let document = network.clone();
 		let mut network = match state.wrapping {
-			Wrapping::Render => wrap_network_with_render_node_in_scope(network, host.editor_api.clone(), host.runtime.clone()),
-			Wrapping::Raw => wrap_network_in_scope(network, host.editor_api.clone(), host.runtime.clone()),
+			Wrapping::Render => wrap_network_with_render_node_in_scope(network, host.editor_api.clone(), host.runtime.clone(), host.variables.clone()),
+			Wrapping::Raw => wrap_network_in_scope(network, host.editor_api.clone(), host.runtime.clone(), host.variables.clone()),
 		};
 		self.preprocessor
 			.preprocess(&mut network, &|resource_id| host.resources.hash(resource_id))

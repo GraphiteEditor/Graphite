@@ -75,6 +75,7 @@ pub struct NodeRuntime {
 	task_executor: Option<Arc<NodeTaskExecutor>>,
 	editor_api: Arc<PlatformEditorApi>,
 	resources: ResourceRegistry,
+	variables: ResolvedVariables,
 
 	node_graph_errors: GraphErrors,
 	node_graph_warnings: GraphErrors,
@@ -117,6 +118,7 @@ pub enum GraphRuntimeRequest {
 		network: NodeNetwork,
 		overlay: DocumentOverlay,
 		resources: ResourceRegistry,
+		variables: ResolvedVariables,
 	},
 	ThumbnailsInView {
 		layers: HashSet<NodeId>,
@@ -154,6 +156,7 @@ pub struct GraphUpdate {
 	pub(super) source: GraphSource,
 	pub(super) overlay: DocumentOverlay,
 	pub(super) resources: ResourceRegistry,
+	pub(super) variables: ResolvedVariables,
 	pub(super) thumbnails: Vec<(NodeId, Vec<NodeId>)>,
 	/// The connectors whose values are sent back after each evaluation, replacing those observed before.
 	pub(super) observations: HashMap<ObservationKey, Observation>,
@@ -240,6 +243,7 @@ impl NodeRuntime {
 			}
 			.into(),
 			resources: ResourceRegistry::default(),
+			variables: ResolvedVariables::default(),
 
 			node_graph_errors: Vec::new(),
 			node_graph_warnings: Vec::new(),
@@ -301,9 +305,10 @@ impl NodeRuntime {
 					network,
 					overlay,
 					resources,
+					variables,
 				} => {
 					let export = self.executor.register_graph(Wrapping::Render);
-					let host = self.host_values(ResourceTable::from(&resources));
+					let host = self.host_values(ResourceTable::from(&resources), variables);
 					let compiled = compile_catching_panics(|| self.executor.compile_document(&export, network, &overlay, &host));
 					if let Err(CompileError::Message(message)) = &compiled {
 						log::error!("Failed to compile the export: {message}");
@@ -352,6 +357,7 @@ impl NodeRuntime {
 			overlay,
 			resources,
 			thumbnails,
+			variables,
 			..
 		}) = graph_update
 		else {
@@ -359,6 +365,7 @@ impl NodeRuntime {
 		};
 
 		self.resources = resources;
+		self.variables = variables;
 
 		self.node_graph_errors.clear();
 		self.node_graph_warnings.clear();
@@ -499,7 +506,7 @@ impl NodeRuntime {
 		let graph_ui_network = graph_ui::network(&scene, &config, &thumbnails);
 		let hash = graph_ui_network.current_hash();
 		if self.graph_ui_network_hash != Some(hash) {
-			let host = self.host_values(ResourceTable::default());
+			let host = self.host_values(ResourceTable::default(), ResolvedVariables::default());
 			self.graph_ui_network_hash = Some(hash);
 			if let Err(error) = compile_catching_panics(|| self.executor.compile(&self.graph_ui, graph_ui_network, &host)) {
 				log::error!("Failed to compile the node graph: {error}");
@@ -755,16 +762,17 @@ impl NodeRuntime {
 			.collect()
 	}
 
-	fn host_values(&self, resources: ResourceTable) -> HostValues {
+	fn host_values(&self, resources: ResourceTable, variables: ResolvedVariables) -> HostValues {
 		HostValues {
 			editor_api: self.editor_api.clone(),
 			runtime: self.async_runtime().handle(),
 			resources,
+			variables,
 		}
 	}
 
 	fn update_network(&mut self, source: GraphSource, overlay: &DocumentOverlay) -> Result<(), String> {
-		let host = self.host_values(ResourceTable::from(&self.resources));
+		let host = self.host_values(ResourceTable::from(&self.resources), self.variables.clone());
 		let compiled = match source {
 			GraphSource::Network(network) => compile_catching_panics(|| self.executor.compile_document(&self.viewport, network, overlay, &host)),
 			GraphSource::Deltas(deltas) => {

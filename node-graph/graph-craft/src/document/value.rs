@@ -526,6 +526,9 @@ tagged_value! {
 	ImageData(PixelGrid<Color>),
 	Resource(ResourceId),
 	Variable(VariableId),
+	/// Resolved variables injected during compilation (should not be serialized in the document network)
+	#[serde(skip)]
+	ResolvedVariables(variable_nodes::ResolvedVariables),
 	AnimationCurve(AnimationCurve),
 	// Legacy
 	#[serde(alias = "OptionalDAffine2")]

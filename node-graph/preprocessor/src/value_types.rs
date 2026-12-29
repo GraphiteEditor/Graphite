@@ -1,18 +1,14 @@
 //! The compiler's answer to what type a wire carries, for document migrations.
 
 use crate::Preprocessor;
-use graph_craft::application_io::PlatformEditorApi;
+use graph_craft::Type;
 use graph_craft::application_io::resource::ResourceId;
-use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeId, NodeInput, NodeNetwork};
 use graph_craft::graphene_compiler::Compiler;
 use graph_craft::proto::TypingContext;
-use graph_craft::{Type, item};
-use graphene_std::RuntimeHandle;
 use graphene_std::platform_application_io::ResourceHash;
 use interpreted_executor::node_registry::NODE_REGISTRY;
 use std::collections::HashSet;
-use std::sync::Arc;
 
 impl Preprocessor {
 	/// The value type slot `slot` of `node` carries in `inlined`, a network with no definitions left, by compiling only what feeds that slot.
@@ -64,35 +60,12 @@ impl Preprocessor {
 		if !wires_resolve(&pruned) {
 			return None;
 		}
-
-		// The scopes the runtime injects, given only as types since nothing is evaluated
-		let scope_stand_in = |value_type: Type| DocumentNode {
-			implementation: DocumentNodeImplementation::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER),
-			inputs: vec![NodeInput::value(TaggedValue::TypeDefault(value_type), false)],
-			..Default::default()
-		};
 		let content = DocumentNode {
 			implementation: DocumentNodeImplementation::Network(pruned),
 			..Default::default()
 		};
-		let mut scoped = NodeNetwork {
-			exports: vec![NodeInput::node(NodeId(0), 0)],
-			nodes: [
-				(NodeId(0), content),
-				(NodeId(1), scope_stand_in(item!(Arc<PlatformEditorApi>))),
-				(NodeId(2), scope_stand_in(item!(RuntimeHandle))),
-			]
-			.into_iter()
-			.collect(),
-			scope_injections: [
-				("editor-api".to_string(), (NodeId(1), item!(Arc<PlatformEditorApi>))),
-				("runtime".to_string(), (NodeId(2), item!(RuntimeHandle))),
-			]
-			.into_iter()
-			.collect(),
-			definitions: Default::default(),
-			generated: true,
-		};
+
+		let mut scoped = super::mock_scopes(vec![NodeInput::node(NodeId(0), 0)], [(NodeId(0), content)]);
 
 		self.preprocess(&mut scoped, resource_hash).ok()?;
 

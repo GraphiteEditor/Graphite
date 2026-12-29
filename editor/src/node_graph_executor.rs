@@ -31,6 +31,7 @@ use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
+use variable_types::ResolvedVariables;
 
 #[cfg(test)]
 mod recompile_tests;
@@ -288,7 +289,15 @@ impl NodeGraphExecutor {
 		self.sender.send(GraphRuntimeRequest::Cancel(node_path)).expect("Failed to send the cancellation");
 	}
 
-	fn queue_export(&mut self, network: NodeNetwork, overlay: DocumentOverlay, resources: ResourceRegistry, render_config: RenderConfig, target: ExportTarget) -> Result<(), String> {
+	fn queue_export(
+		&mut self,
+		network: NodeNetwork,
+		overlay: DocumentOverlay,
+		resources: ResourceRegistry,
+		variables: ResolvedVariables,
+		render_config: RenderConfig,
+		target: ExportTarget,
+	) -> Result<(), String> {
 		let id = self.current_export_id;
 		self.current_export_id += 1;
 		let request = GraphRuntimeRequest::Export {
@@ -297,6 +306,7 @@ impl NodeGraphExecutor {
 			network,
 			overlay,
 			resources,
+			variables,
 		};
 		self.sender.send(request).map_err(|e| e.to_string())?;
 		self.exports.insert(id, target);
@@ -365,8 +375,9 @@ impl NodeGraphExecutor {
 		let interface = &document.network_interface;
 		let nested_previews: Vec<_> = interface.previewed_nodes().into_iter().filter(|(network_path, _)| !network_path.is_empty()).collect();
 		let overlay = document_overlay(&nested_previews, &interface.layer_paths());
+		let variables = interface.variables().raw_values();
 
-		match self.queue_export(network, overlay, document.resources.registry.clone(), render_config, ExportTarget::Clipboard(id)) {
+		match self.queue_export(network, overlay, document.resources.registry.clone(), variables, render_config, ExportTarget::Clipboard(id)) {
 			Ok(()) => Message::NoOp,
 			Err(_) => no_svg,
 		}
@@ -433,12 +444,14 @@ impl NodeGraphExecutor {
 			});
 
 			let resources = document.resources.registry.clone();
+			let variables = document.network_interface.variables().raw_values();
 
 			self.sender
 				.send(GraphRuntimeRequest::GraphUpdate(GraphUpdate {
 					source,
 					overlay,
 					resources,
+					variables,
 					thumbnails,
 					observations: self.observations(&document.network_interface),
 				}))
@@ -557,8 +570,10 @@ impl NodeGraphExecutor {
 		};
 		let network = interface.document_network().clone();
 		let overlay = document_overlay(&interface.previewed_nodes(), &interface.layer_paths());
+		let resources = document.resources.registry.clone();
+		let variables = document.network_interface.variables().raw_values();
 		let target = ExportTarget::Measurement(document_id, Box::new(document.clone()), export_config);
-		self.queue_export(network, overlay, document.resources.registry.clone(), render_config, target)
+		self.queue_export(network, overlay, resources, variables, render_config, target)
 	}
 
 	/// Gives up on the exports of a closed document that are still being measured, each of which holds a copy of it.
@@ -620,10 +635,12 @@ impl NodeGraphExecutor {
 
 		let interface = &document.network_interface;
 		let overlay = document_overlay(&interface.previewed_nodes(), &interface.layer_paths());
+		let resources = document.resources.registry.clone();
+		let variables = interface.variables().raw_values();
 
 		let folder = document.path.as_ref().and_then(|path| path.parent()).map(|parent| parent.to_path_buf());
 
-		self.queue_export(network, overlay, document.resources.registry.clone(), render_config, ExportTarget::File(export_config, folder))
+		self.queue_export(network, overlay, resources, variables, render_config, ExportTarget::File(export_config, folder))
 	}
 
 	pub(crate) fn last_rendered_document(&self) -> Option<DocumentId> {
@@ -849,7 +866,12 @@ impl NodeGraphExecutor {
 						self.work_in_progress = None;
 
 						// The graph only shows errors tied to nodes, so the console gets the others
-						if node_graph_errors.is_empty() {
+						#[cfg(not(test))]
+						let error_to_console = node_graph_errors.is_empty();
+						// For tests it is useful to put all errors in the stderr stream
+						#[cfg(test)]
+						let error_to_console = true;
+						if error_to_console {
 							log::error!("The node graph failed to compile:\n{e}");
 						} else {
 							log::trace!("{e}");
@@ -1019,6 +1041,7 @@ impl NodeGraphExecutor {
 			connector: ObservedConnector::Output,
 			overrides: ContextOverrides::default(),
 		};
+		let variables = document.network_interface.variables().raw_values();
 		if self
 			.sender
 			.send(GraphRuntimeRequest::GraphUpdate(GraphUpdate {
@@ -1026,6 +1049,7 @@ impl NodeGraphExecutor {
 				overlay,
 				resources,
 				thumbnails,
+				variables,
 				observations: HashMap::from([(ObservationKey::FillMeasurement, fill_measurement)]),
 			}))
 			.is_err()
@@ -1537,12 +1561,14 @@ mod test {
 			let overlay = with_hidden_text(document_overlay(&[], &layers), self.hidden_text);
 
 			let resources = document.resources.registry.clone();
+			let variables = document.network_interface.variables().raw_values();
 
 			self.sender
 				.send(GraphRuntimeRequest::GraphUpdate(GraphUpdate {
 					source: GraphSource::Network(network),
 					overlay,
 					resources,
+					variables,
 					thumbnails,
 					observations: self.observations(&document.network_interface),
 				}))

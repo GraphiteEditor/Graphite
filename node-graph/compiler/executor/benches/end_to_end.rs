@@ -19,6 +19,7 @@ use preprocessor::Preprocessor;
 use std::hint::black_box;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use variable_nodes::ResolvedVariables;
 
 struct NoSpawner;
 
@@ -137,6 +138,7 @@ fn graph_runtime(runtime: &RuntimeHandle) -> GraphRuntime {
 		editor_api: Arc::default(),
 		runtime: runtime.clone(),
 		resources: ResourceTable::default(),
+		variables: ResolvedVariables::default(),
 	};
 	GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject")
 }
@@ -149,7 +151,7 @@ fn compiled_document(graph: &mut GraphRuntime, document: &NodeNetwork) -> Docume
 }
 
 fn legacy_update(executor: &mut DynamicExecutor, document: &NodeNetwork, runtime: &RuntimeHandle, preprocessor: &Preprocessor) -> Result<DocumentNodeId, String> {
-	let mut network = wrap_network_with_render_node_in_scope(document.clone(), Arc::default(), runtime.clone());
+	let mut network = wrap_network_with_render_node_in_scope(document.clone(), Arc::default(), runtime.clone(), ResolvedVariables::default());
 	preprocessor.preprocess(&mut network, &|_| None).map_err(|error| error.to_string())?;
 	let proto_network = Compiler {}.compile_single(network).map_err(|error| error.to_string())?.network;
 	executor.insert(proto_network).map(|output| output.node()).map_err(|errors| format!("{errors:?}"))
