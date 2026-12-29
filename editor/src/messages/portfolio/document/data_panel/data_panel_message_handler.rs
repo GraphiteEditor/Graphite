@@ -28,8 +28,8 @@ use graphene_std::transfer_curve::TransferCurve;
 use graphene_std::transform::Footprint;
 use graphene_std::transform::{ReferencePoint, ScaleType};
 use graphene_std::vector::misc::{
-	ArcType, BooleanOperation, BoxCorners, CentroidType, ExtrudeJoiningAlgorithm, GridTopology, GridType, InterpolationDistribution, PointSpacingType, RowsOrColumns, SpiralType, UnweldMethod,
-	WeldMethod,
+	ArcType, BooleanOperation, BoxCorners, CentroidType, ExtrudeJoiningAlgorithm, GridTopology, GridType, InterpolationDistribution, PlanarCellsMode, PointSpacingType, RowsOrColumns, SpiralType,
+	UnweldMethod, WeldMethod,
 };
 use graphene_std::vector::style::{
 	DashPattern, FillChoice, GradientForm, GradientHueDirection, GradientInterpolation, GradientModel, GradientRamp, GradientSettings, GradientSpace, GradientSpread, StrokeAlign, StrokeCap,
@@ -457,6 +457,7 @@ macro_rules! inspectable_types {
 			List<ReferencePoint>,
 			List<CentroidType>,
 			List<BooleanOperation>,
+			List<PlanarCellsMode>,
 			List<NoiseType>,
 			List<FractalType>,
 			List<CellularDistanceFunction>,
@@ -520,6 +521,7 @@ macro_rules! inspectable_types {
 			Item<ReferencePoint>,
 			Item<CentroidType>,
 			Item<BooleanOperation>,
+			Item<PlanarCellsMode>,
 			Item<NoiseType>,
 			Item<FractalType>,
 			Item<CellularDistanceFunction>,
@@ -1337,6 +1339,7 @@ impl_table_item_layout_for_choice_enum!(
 	ScaleType,
 	CentroidType,
 	BooleanOperation,
+	PlanarCellsMode,
 	NoiseType,
 	FractalType,
 	CellularDistanceFunction,
@@ -1531,6 +1534,7 @@ macro_rules! known_item_types {
 			ReferencePoint,
 			CentroidType,
 			BooleanOperation,
+			PlanarCellsMode,
 			NoiseType,
 			FractalType,
 			CellularDistanceFunction,

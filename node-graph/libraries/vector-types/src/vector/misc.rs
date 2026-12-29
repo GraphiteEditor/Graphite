@@ -27,6 +27,19 @@ pub enum BooleanOperation {
 	Difference,
 }
 
+/// What the **Planar Cells** node makes of the edges its paths divide the plane with.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, DynAny, node_macro::ChoiceType)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[widget(Radio)]
+pub enum PlanarCellsMode {
+	/// A closed path around each cell the edges enclose, holes included, so neighboring cells share their edges.
+	#[default]
+	Cells,
+	/// One vector holding every edge once, joined where edges meet, including edges that dangle from the rest.
+	Mesh,
+}
+
 /// Represents different geometric interpretations of calculating the centroid (center of mass).
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, DynAny, node_macro::ChoiceType)]
@@ -702,6 +715,7 @@ pub enum InterpolationDistribution {
 
 graphene_hash::impl_via_hash!(
 	BooleanOperation,
+	PlanarCellsMode,
 	CentroidType,
 	RowsOrColumns,
 	GridType,

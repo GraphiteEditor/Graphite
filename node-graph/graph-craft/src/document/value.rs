@@ -595,6 +595,7 @@ tagged_value! {
 	ReferencePoint(vector::ReferencePoint),
 	CentroidType(vector::misc::CentroidType),
 	BooleanOperation(vector::misc::BooleanOperation),
+	PlanarCellsMode(vector::misc::PlanarCellsMode),
 	TextAlign(text_nodes::TextAlign),
 	TextDenomination(text_nodes::TextDenomination),
 	ScaleType(core_types::transform::ScaleType),
