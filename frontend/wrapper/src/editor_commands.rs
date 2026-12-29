@@ -573,11 +573,6 @@ mod editor_commands {
 		InputPreprocessorMessage::KeyUp { key, key_repeat, modifier_keys, time }.into()
 	}
 
-	/// A text box was committed
-	fn on_change_text(new_text: String, is_left_or_right_click: bool) -> Message {
-		TextToolMessage::TextChange { new_text, is_left_or_right_click }.into()
-	}
-
 	/// The hidden field that takes what's typed into the text being edited on the canvas has changed, with positions counted in UTF-16 code units.
 	fn edit_canvas_text(text: String, anchor: u32, focus: u32, composition: Option<Vec<u32>>) -> Message {
 		let composition = composition.and_then(|composition| <[u32; 2]>::try_from(composition).ok());
@@ -608,11 +603,6 @@ mod editor_commands {
 	/// Dialog got dismissed
 	fn on_dialog_dismiss() -> Message {
 		DialogMessage::Dismiss.into()
-	}
-
-	/// A text box was changed
-	fn update_bounds(new_text: String) -> Message {
-		TextToolMessage::UpdateBounds { new_text }.into()
 	}
 
 	/// Update primary color from sRGB bytes (the wire format at the JS boundary).

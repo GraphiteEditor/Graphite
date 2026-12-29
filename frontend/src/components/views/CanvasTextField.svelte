@@ -216,7 +216,7 @@
 			height = data.height;
 			placeField();
 		});
-		subscriptions.subscribeFrontendMessage("DisplayRemoveEditableTextbox", hide);
+		subscriptions.subscribeFrontendMessage("DisplayRemoveCanvasTextField", hide);
 	});
 
 	onDestroy(() => {
@@ -226,7 +226,7 @@
 		subscriptions.unsubscribeFrontendMessage("DisplayCanvasTextField");
 		subscriptions.unsubscribeFrontendMessage("UpdateCanvasTextFieldSelection");
 		subscriptions.unsubscribeFrontendMessage("UpdateCanvasTextFieldPosition");
-		subscriptions.unsubscribeFrontendMessage("DisplayRemoveEditableTextbox");
+		subscriptions.unsubscribeFrontendMessage("DisplayRemoveCanvasTextField");
 	});
 </script>
 

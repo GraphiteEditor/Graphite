@@ -240,7 +240,7 @@ impl InputState {
 				.pen(pen)
 				.modifiers(self.modifiers);
 
-				// These step through the selection history from anywhere, unless a dialog, menu, or the Text tool's box is open, even during a stroke
+				// These step through the selection history from anywhere, unless a dialog or menu is open, even during a stroke
 				let steps_through_history = matches!(mouse_button, Some(MouseButton::Back | MouseButton::Forward));
 				let kept_by_ui = if state.is_pressed() { !self.direct_input } else { !self.pointer_keys().contains(keys) };
 				if steps_through_history && kept_by_ui {

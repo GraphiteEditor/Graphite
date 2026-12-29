@@ -8,7 +8,7 @@ use crate::messages::portfolio::fonts::FALLBACK_FONT_RESOURCE;
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::graph_modification_utils::get_text;
 use crate::test_utils::test_prelude::{LayerNodeIdentifier, ModifierKeys, ToolType};
-use crate::test_utils::{EditorTestUtils, QueuedSpawner, SteppedLocks, SteppedStore};
+use crate::test_utils::{EditorTestUtils, QueuedSpawner, SteppedLocks, SteppedStore, typed_text};
 use document_container::store::{DocumentStore, MemoryStore};
 use graph_craft::application_io::resource::ResourceHash;
 use graphene_std::text::Font;
@@ -277,16 +277,14 @@ async fn editing_text_in_two_windows() -> (Vec<Window>, DocumentId, LayerNodeIde
 	assert_eq!(text_of(&windows[0], document_id, layer), Some("Before"));
 
 	windows[1].editor.dispatch(TextToolMessage::EditSelected { double_clicked: false });
-	windows[1].editor.dispatch(TextToolMessage::UpdateBounds { new_text: "After".into() });
+	windows[1].editor.dispatch(typed_text("After"));
 	settle(&mut windows);
 	(windows, document_id, layer)
 }
 
 fn finish_typing(window: &mut Window, text: &str) {
-	window.editor.dispatch(TextToolMessage::TextChange {
-		new_text: text.into(),
-		is_left_or_right_click: false,
-	});
+	window.editor.dispatch(typed_text(text));
+	window.editor.dispatch(TextToolMessage::FinishEditing);
 }
 
 fn text_of(window: &Window, document_id: DocumentId, layer: LayerNodeIdentifier) -> Option<&str> {
@@ -329,7 +327,7 @@ async fn new_text_in_a_document_closed_from_another_window_stays_out_of_the_next
 	windows[0].editor.dispatch(PortfolioMessage::SelectDocument { document_id: closed });
 	settle(&mut windows);
 	windows[0].editor.drag_tool(ToolType::Text, 200., 200., 400., 300., ModifierKeys::empty()).await;
-	windows[0].editor.dispatch(TextToolMessage::UpdateBounds { new_text: "Lake".into() });
+	windows[0].editor.dispatch(typed_text("Lake"));
 
 	windows[1].editor.dispatch(PortfolioMessage::CloseDocument { document_id: closed });
 	settle(&mut windows);

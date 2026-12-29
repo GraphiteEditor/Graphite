@@ -15,7 +15,6 @@ use crate::messages::portfolio::utility_types::WorkspacePanelLayout;
 use crate::messages::prelude::*;
 use graph_craft::document::NodeId;
 use graphene_std::color::SRGBA8;
-use graphene_std::text::TextAlign;
 use graphene_std::vector::style::FillChoice;
 use std::path::PathBuf;
 
@@ -34,37 +33,7 @@ pub enum FrontendMessage {
 		#[serde(rename = "panicInfo")]
 		panic_info: String,
 	},
-	DisplayEditableTextbox {
-		text: String,
-		/// The press in viewport coordinates when dragging into the text, otherwise select all.
-		#[serde(rename = "selectionStart")]
-		selection_start: Option<[f64; 2]>,
-		#[serde(rename = "lineHeightRatio")]
-		line_height_ratio: f64,
-		#[serde(rename = "fontSize")]
-		font_size: f64,
-		#[serde(rename = "letterSpacing")]
-		letter_spacing: f64,
-		#[serde(rename = "letterTilt")]
-		letter_tilt: f64,
-		color: SRGBA8,
-		#[serde(rename = "fontData")]
-		font_data: serde_bytes::ByteBuf,
-		transform: [f64; 6],
-		#[serde(rename = "maxWidth")]
-		max_width: Option<f64>,
-		#[serde(rename = "maxHeight")]
-		max_height: Option<f64>,
-		align: TextAlign,
-	},
-	DisplayEditableTextboxUpdateFontData {
-		#[serde(rename = "fontData")]
-		font_data: serde_bytes::ByteBuf,
-	},
-	DisplayEditableTextboxTransform {
-		transform: [f64; 6],
-	},
-	DisplayRemoveEditableTextbox,
+	DisplayRemoveCanvasTextField,
 	/// Begins editing text that's drawn on the canvas by the editor, with a hidden field in the frontend that takes what's typed.
 	DisplayCanvasTextField {
 		text: String,
@@ -139,7 +108,6 @@ pub enum FrontendMessage {
 		#[cfg_attr(feature = "wasm", tsify(type = "unknown"))]
 		preferences: PreferencesMessageHandler,
 	},
-	TriggerTextCommit,
 	TriggerVisitLink {
 		url: String,
 	},

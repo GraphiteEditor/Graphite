@@ -165,7 +165,7 @@ impl ToolMessageHandler {
 							fonts,
 						};
 
-						// The frontend's reply to TriggerTextCommit would come after the next tool has taken over.
+						// Text being typed is kept rather than discarded
 						if tool.uncommitted_text().is_some() {
 							tool.process_message(ToolMessage::Text(TextToolMessage::FinishEditing), responses, &mut data);
 						} else if let Some(tool_abort_message) = tool.event_to_message_map().tool_abort {

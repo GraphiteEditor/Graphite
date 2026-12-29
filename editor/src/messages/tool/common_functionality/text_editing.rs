@@ -17,7 +17,7 @@ const CARET_BLINK_MILLISECONDS: u64 = 500;
 
 /// Text laid out as it is in the artwork, so it stays in place when its editing starts and ends.
 #[derive(Clone)]
-pub struct LaidOutText {
+struct LaidOutText {
 	pub text: String,
 	font: ResourceHash,
 	typesetting: TypesettingConfig,
@@ -207,7 +207,7 @@ pub enum CaretKey {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum SelectionDrag {
+enum SelectionDrag {
 	CharactersOrWords,
 	// Parley extends a hard-line selection by wrapped lines. Keep both ends of the original paragraph to allow reversing direction.
 	Paragraph { start: Cursor, end: Cursor },
@@ -295,6 +295,7 @@ impl TextEditor {
 	pub fn press(&mut self, point: DVec2, count: u32, extend: bool, time: u64) {
 		let (selection, drag) = self.laid_out.pressed_selection(self.selection, point, count, extend);
 		self.selection = selection;
+		self.composition = None;
 		self.drag = Some((drag, point));
 		self.caret_placed_at = time;
 	}

@@ -9,7 +9,19 @@ use graphite_wasm_wrapper::EditorCommand;
 pub(crate) fn handle_message(message: FrontendMessage, ctx: &Context, editor: &mut Editor, events: &mut Vec<Event>) -> Option<FrontendMessage> {
 	match message {
 		FrontendMessage::TriggerSelectionRead { cut } => {
-			let (selection, focused) = editor::frame(ctx, |frame| (frame.text_field_selection.clone(), frame.text_field_focused));
+			let (selection, focused, on_canvas, waits) = editor::frame(ctx, |frame| {
+				(frame.text_field_selection.clone(), frame.text_field_focused, frame.edits_canvas_text, frame.canvas_text_waits)
+			});
+			// Keys that the text on the canvas is yet to get to may still change its selection
+			if focused && on_canvas {
+				events.push(if cut { Event::Cut } else { Event::Copy });
+				editor.selection_read = Some(SelectionRead {
+					cut,
+					or_layers: false,
+					fallback: selection.filter(|_| !waits),
+				});
+				return None;
+			}
 			let Some(content) = selection else {
 				if focused {
 					return None;
@@ -55,23 +67,26 @@ pub(crate) fn handle_other_shortcuts(event: &Translated, frame: &FrameState, eve
 	if cfg!(target_os = "macos") || !frame.text_field_focused {
 		return;
 	}
-	let Some(content) = frame.text_field_selection.clone() else { return };
+	let fallback = frame.text_field_selection.clone().filter(|_| !frame.canvas_text_waits);
+	if fallback.is_none() && !frame.edits_canvas_text {
+		return;
+	}
 
 	// The keys just before this one may still change the selection, so the text comes from egui once it has handled them
 	events.push(if cut { Event::Cut } else { Event::Copy });
-	*selection_read = Some(SelectionRead {
-		cut,
-		or_layers: false,
-		fallback: Some(content),
-	});
+	*selection_read = Some(SelectionRead { cut, or_layers: false, fallback });
 }
 
-pub(crate) fn answer_selection_read(editor: &mut Editor, commands: &[OutputCommand]) {
-	let Some(SelectionRead { cut, or_layers, fallback }) = editor.selection_read.take() else { return };
+pub(crate) fn answer_selection_read(ctx: &Context, editor: &mut Editor, commands: &[OutputCommand]) {
 	let content = commands.iter().find_map(|command| match command {
 		OutputCommand::CopyText(text) => Some(text.clone()),
 		_ => None,
 	});
+	// The text being edited on the canvas may be yet to get to it
+	if content.is_none() && editor::frame(ctx, |frame| frame.canvas_text_waits) {
+		return;
+	}
+	let Some(SelectionRead { cut, or_layers, fallback }) = editor.selection_read.take() else { return };
 	let content = content.or(fallback);
 	if content.is_none() && !or_layers {
 		return;
@@ -119,6 +134,32 @@ mod tests {
 		assert_eq!(copied(None, false, false), read(None), "the layers are copied without a dialog");
 	}
 
+	#[test]
+	fn copying_waits_for_the_keys_before_it_that_move_the_caret() {
+		let ctx = Context::default();
+		let wait = |waits: bool| {
+			editor::frame(&ctx, |frame| {
+				frame.text_field_selection = Some("Lake".into());
+				frame.text_field_focused = true;
+				frame.edits_canvas_text = true;
+				frame.canvas_text_waits = waits;
+			})
+		};
+		let mut editor = Editor::default();
+		let mut events = Vec::new();
+
+		wait(true);
+		handle_message(FrontendMessage::TriggerSelectionRead { cut: true }, &ctx, &mut editor, &mut events);
+		assert_eq!(events, [Event::Cut]);
+		answer_selection_read(&ctx, &mut editor, &[]);
+		assert!(editor.commands.is_empty());
+
+		wait(false);
+		answer_selection_read(&ctx, &mut editor, &[OutputCommand::CopyText("L".into())]);
+		let read = EditorCommand::ReadSelection { content: Some("L".into()), cut: true };
+		assert_eq!(editor.commands, [read.into()]);
+	}
+
 	#[cfg(not(target_os = "macos"))]
 	#[test]
 	fn delete_and_insert_cut_and_copy_only_the_selected_text_of_a_text_field() {
@@ -155,7 +196,7 @@ mod tests {
 			}),
 			..Default::default()
 		};
-		answer_selection_read(&mut editor, &[OutputCommand::CopyText("Lakes".into())]);
+		answer_selection_read(&Context::default(), &mut editor, &[OutputCommand::CopyText("Lakes".into())]);
 		assert_eq!(
 			editor.commands,
 			[EditorCommand::ReadSelection {

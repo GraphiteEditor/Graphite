@@ -153,17 +153,14 @@ impl InputManager {
 					send(EditorCommand::OnDialogDismiss {});
 				}
 
-				let in_text_input = frame.targets_canvas(position) && frame.text_tool_input.as_ref().is_some_and(|input| input.contains(position));
-				if !in_text_input {
-					if let Some(input) = &frame.text_tool_input {
-						send(EditorCommand::OnChangeText {
-							new_text: input.text.clone(),
-							is_left_or_right_click: matches!(button, MouseButton::Left | MouseButton::Right),
-						});
-					} else {
-						self.viewport_pointer_interaction_ongoing = targeting_canvas;
-					}
+				// The editor decides what a press on the canvas does to the text being edited there, but one anywhere else is done with it.
+				// A press on a ruler does only that.
+				let in_context_menu = frame.context_menus.iter().any(|menu| menu.contains(position));
+				let finishes_canvas_text = frame.edits_canvas_text && !frame.targets_canvas(position) && !stores.dialog.visible && !in_context_menu;
+				if finishes_canvas_text {
+					send(EditorCommand::FinishCanvasText {});
 				}
+				self.viewport_pointer_interaction_ongoing = targeting_canvas && !finishes_canvas_text;
 
 				if self.viewport_pointer_interaction_ongoing && targeting_canvas {
 					if let Some(part) = ruler {
@@ -192,13 +189,10 @@ impl InputManager {
 				modifiers,
 				observe_only,
 			} => {
-				// Dragging across text opens its editor before the release, which still belongs to the press on the canvas
-				let ends_canvas_press = self.viewport_pointer_interaction_ongoing;
 				if buttons.is_empty() {
 					self.viewport_pointer_interaction_ongoing = false;
 				}
-				let editing_text = frame.text_tool_input.is_some();
-				if observe_only || (editing_text && !ends_canvas_press) {
+				if observe_only {
 					return;
 				}
 				let (x, y) = (f64::from(position.x), f64::from(position.y));
@@ -216,7 +210,7 @@ impl InputManager {
 					eraser,
 				});
 
-				if editing_text || count == 0 || count % 2 == 1 {
+				if frame.edits_canvas_text || count == 0 || count % 2 == 1 {
 					return;
 				}
 				let Some((pressed, press_position)) = self.latest_press else { return };
@@ -353,7 +347,7 @@ impl InputManager {
 	}
 
 	pub(crate) fn update_direct_input(&mut self, frame: &FrameState, commands: &mut Vec<Message>) {
-		let enabled = frame.open_floating_menus == 0 && frame.text_tool_input.is_none() && !frame.viewport_covered;
+		let enabled = frame.open_floating_menus == 0 && !frame.viewport_covered;
 		if self.direct_input != Some(enabled) {
 			self.direct_input = Some(enabled);
 			commands.push(EditorCommand::AppWindowDirectInput { enabled }.into());
@@ -425,8 +419,7 @@ fn should_redirect_keyboard_event(name: &str, modifiers: ModifierKeys, stores: &
 		return true;
 	}
 
-	let ends_text_tool_editing = frame.text_tool_input.is_some() && (name == "Escape" || (accel && matches!(name, "Enter" | "NumpadEnter")));
-	if frame.text_field_focused && !ends_text_tool_editing {
+	if frame.text_field_focused {
 		return false;
 	}
 
@@ -501,7 +494,6 @@ impl ShakeDetector {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::components::editor::TextToolInput;
 	use crate::stores::panel_drag::PanelBounds;
 	use egui::{Id, Rect, pos2};
 	use graphite_editor::messages::input_mapper::utility_types::pointer::MouseKeys;
@@ -604,27 +596,21 @@ mod tests {
 	}
 
 	#[test]
-	fn the_editor_hears_the_release_of_a_canvas_press_that_opened_the_text_editor() {
-		let release = || Translated::PointerReleased {
-			position: pos2(450., 400.),
+	fn presses_on_the_canvas_reach_the_text_being_edited_and_others_finish_it() {
+		let mut pointer = Pointer::on(frame_with_rulers());
+		pointer.frame.edits_canvas_text = true;
+		assert_eq!(pointer.press(400., 400.), [mouse_down(pos2(400., 400.))]);
+		let release = Translated::PointerReleased {
+			position: pos2(400., 400.),
 			button: MouseButton::Left,
 			buttons: MouseKeys::empty(),
 			count: 2,
 			modifiers: ModifierKeys::empty(),
 			observe_only: false,
 		};
-		let mut pointer = Pointer::on(frame_with_rulers());
-		assert!(!pointer.press(400., 400.).is_empty());
+		assert_eq!(pointer.send(release).len(), 1, "only the release, without a double-click");
 
-		pointer.frame.text_tool_input = Some(TextToolInput {
-			from_screen: kurbo::Affine::IDENTITY,
-			size: vec2(800., 600.),
-			text: "Lake".into(),
-		});
-		assert_eq!(pointer.send(release()).len(), 1, "only the release, without a double-click");
-
-		assert!(pointer.press(400., 400.).is_empty(), "a press on the text is only for the text editor");
-		assert!(pointer.send(release()).is_empty());
+		assert_eq!(pointer.press(100., 8.), [EditorCommand::FinishCanvasText {}.into()], "on a ruler");
 	}
 
 	#[test]
