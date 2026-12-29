@@ -96,19 +96,22 @@ impl InputState {
 		self.kept_areas = areas;
 	}
 
-	pub(crate) fn lock_pointer(&mut self) {
-		self.pointer_state = match self.pointer_state {
-			PointerState::Hover { route } => PointerState::Locked {
-				route,
-				keys: MouseKeys::empty(),
-				position: self.pointer_position,
-			},
-			PointerState::Stroke { route, keys } | PointerState::Locked { route, keys, .. } => PointerState::Locked {
-				route,
-				keys,
-				position: self.pointer_position,
-			},
+	/// Locks the pointer in place until the left button is released. It isn't if the button was already let go by the time the UI's request for it arrives.
+	#[must_use]
+	pub(crate) fn lock_pointer(&mut self) -> bool {
+		let (PointerState::Stroke { route, keys } | PointerState::Locked { route, keys, .. }) = self.pointer_state else {
+			return false;
 		};
+		if !keys.contains(MouseKeys::LEFT) {
+			return false;
+		}
+
+		self.pointer_state = PointerState::Locked {
+			route,
+			keys,
+			position: self.pointer_position,
+		};
+		true
 	}
 
 	pub(crate) fn unlock_pointer(&mut self) -> Option<PhysicalPosition<f64>> {
@@ -371,6 +374,7 @@ impl InputState {
 			WindowEvent::ModifiersChanged(modifiers) => {
 				self.modifiers = modifiers.state();
 			}
+			WindowEvent::Focused(focused) => ui_callback(InputEvent::window_focused(*focused).modifiers(self.modifiers).build()),
 			WindowEvent::KeyboardInput { event, .. } => ui_callback(InputEvent::key(event).modifiers(self.modifiers).build()),
 			_ => {}
 		}
@@ -841,6 +845,20 @@ mod tests {
 			assert!(erases(&received));
 		}
 		assert!(!state.pen_erases);
+	}
+
+	#[test]
+	fn the_pointer_is_only_locked_while_the_left_button_is_held() {
+		let mut state = over_the_canvas();
+		assert!(!state.lock_pointer());
+
+		let left = ButtonSource::Mouse(MouseButton::Left);
+		process(&mut state, button(500., 50., ElementState::Pressed, left.clone()));
+		assert!(state.lock_pointer() && state.pointer_locked());
+
+		state.unlock_pointer();
+		process(&mut state, button(500., 50., ElementState::Released, left));
+		assert!(!state.lock_pointer() && !state.pointer_locked());
 	}
 
 	#[test]

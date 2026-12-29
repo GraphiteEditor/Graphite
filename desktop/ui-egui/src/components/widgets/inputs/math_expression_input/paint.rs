@@ -82,7 +82,7 @@ impl Instance<'_> {
 	}
 
 	pub(super) fn paint_caret(&mut self, ui: &mut Ui, cursor_range: Option<CCursorRange>) {
-		if !self.state.focused || self.props.disabled {
+		if !self.state.focused || self.props.disabled || !ui.input(|input| input.focused) {
 			return;
 		}
 		let Some(range) = cursor_range.filter(|range| range.is_empty()) else { return };

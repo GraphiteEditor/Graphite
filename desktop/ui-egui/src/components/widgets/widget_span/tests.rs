@@ -682,6 +682,40 @@ fn clearing_the_search_returns_the_highlight_to_the_held_value() {
 }
 
 #[test]
+fn text_being_typed_is_committed_once_the_window_loses_focus() {
+	let mut harness = row(vec![TextInput::new("").tooltip_label("Text").widget_instance()]);
+	harness.get_by_role(Role::TextInput).click();
+	harness.run();
+	harness.event(Event::Text("Typed".into()));
+	harness.run();
+	assert!(harness.state().commands.is_empty(), "{:?}", harness.state().commands);
+
+	harness.event(Event::WindowFocused(false));
+	harness.run();
+	harness.event(Event::WindowFocused(true));
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!("Typed"), true);
+	assert_eq!(harness.state().commands, [expected]);
+	assert!(!editor::frame(&harness.ctx, |frame| frame.text_field_focused));
+}
+
+#[test]
+fn a_math_field_commits_its_text_once_the_window_loses_focus_and_keeps_its_own_focus() {
+	let mut harness = row(vec![MathExpressionInput::new("").tooltip_label("Expression").widget_instance()]);
+	harness.get_by_role(Role::MultilineTextInput).click();
+	harness.run();
+	harness.event(Event::Text("7".into()));
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!("7"), true);
+	assert!(!harness.state().commands.contains(&expected));
+
+	harness.event(Event::WindowFocused(false));
+	harness.run();
+	assert!(harness.state().commands.contains(&expected), "{:?}", harness.state().commands);
+	assert!(editor::frame(&harness.ctx, |frame| frame.text_field_focused));
+}
+
+#[test]
 fn picking_a_result_leaves_no_text_field_focused() {
 	let mut harness = row(vec![edit_menu()]);
 	open_menu(&mut harness);

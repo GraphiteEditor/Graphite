@@ -192,7 +192,7 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 			painter.image(texture.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
 		}
 
-		if has_focus && state.selection.is_collapsed() {
+		if has_focus && ui.input(|input| input.focused) && state.selection.is_collapsed() {
 			let caret = state.selection.focus().geometry(&laid_out.layout, 0.);
 			let ends = [caret.y0, caret.y1].map(|y| transform_point(to_screen, Point::new(caret.x0, y)));
 			let in_view = viewport.intersects(Rect::from_two_pos(ends[0], ends[1]).expand(style.text_caret_width));

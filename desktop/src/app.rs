@@ -14,6 +14,7 @@ use winit::data_transfer::{DataTransferId, TypeHint};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, PointerSource, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DndAction, EventLoop};
+use winit::keyboard::{Key, NamedKey};
 use winit::window::WindowId;
 
 use crate::data_transfer::{self, TransferReads, TransferTarget};
@@ -471,8 +472,9 @@ impl App {
 				self.app_event_scheduler.schedule(AppEvent::ClipboardWrite(content));
 			}
 			DesktopFrontendMessage::PointerLock => {
-				self.input_state.lock_pointer();
-				if let Some(window) = &self.window {
+				if self.input_state.lock_pointer()
+					&& let Some(window) = &self.window
+				{
 					window.start_pointer_lock();
 				}
 			}
@@ -769,14 +771,21 @@ impl ApplicationHandler for App {
 		}
 
 		// Handle pointer lock release
-		if let WindowEvent::PointerButton {
-			state: ElementState::Released,
-			button,
-			..
-		} = &event
-			&& button.clone().mouse_button() == Some(MouseButton::Left)
-			&& let Some(pointer_lock_position) = self.input_state.unlock_pointer()
-		{
+		let ends_pointer_lock = match &event {
+			WindowEvent::PointerButton {
+				state: ElementState::Released,
+				button,
+				..
+			} => button.clone().mouse_button() == Some(MouseButton::Left),
+			// These cancel what's being dragged
+			WindowEvent::PointerButton {
+				state: ElementState::Pressed, button, ..
+			} => button.clone().mouse_button() == Some(MouseButton::Right),
+			WindowEvent::KeyboardInput { event, .. } => event.state.is_pressed() && event.logical_key == Key::Named(NamedKey::Escape),
+			WindowEvent::Focused(focused) => !focused,
+			_ => false,
+		};
+		if ends_pointer_lock && let Some(pointer_lock_position) = self.input_state.unlock_pointer() {
 			if let Some(window) = &self.window {
 				window.end_pointer_lock();
 			}

@@ -4,6 +4,7 @@ use crate::components::layout::scrollbar::{self, Look};
 use crate::components::widgets::node_section::NodeSectionStyle;
 use crate::components::widgets::widget_layout::{self, SpanStyle};
 use crate::components::window::panel::BODY_PADDING_BOTTOM;
+use crate::input::window_lost_focus;
 use crate::managers::drag_toggle::{DragToggle, Member};
 use crate::theme::{self, *};
 use crate::utility_functions::auto_scroll::AutoScroller;
@@ -254,7 +255,7 @@ fn visibility_toggle_ended(cx: &mut Cx, engaged: bool) {
 }
 
 fn process_events(ui: &Ui, cx: &mut Cx, state: &mut State, container: Rect) {
-	let (latest_pointer, release, primary_down, secondary_pressed, escape, focused) = ui.input(|input| {
+	let (latest_pointer, release, primary_down, secondary_pressed, escape, lost_focus) = ui.input(|input| {
 		let release = input.events.iter().enumerate().find_map(|(index, event)| match event {
 			Event::PointerButton {
 				pos,
@@ -273,11 +274,11 @@ fn process_events(ui: &Ui, cx: &mut Cx, state: &mut State, container: Rect) {
 			input.pointer.primary_down(),
 			input.pointer.secondary_pressed(),
 			escape,
-			input.focused,
+			window_lost_focus(input),
 		)
 	});
 
-	if state.drag_state.is_some_and(|drag| drag.active) && (!focused || escape || secondary_pressed) {
+	if lost_focus || (state.drag_state.is_some_and(|drag| drag.active) && (escape || secondary_pressed)) {
 		abort_drag(state);
 	}
 

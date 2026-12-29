@@ -274,6 +274,7 @@ mod tests {
 	use graphite_editor::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 	use graphite_editor::messages::portfolio::document::utility_types::nodes::{LayerPanelEntry, LayerStructureEntry};
 	use graphite_editor::messages::portfolio::ingest::utility_types::IngestAction;
+	use graphite_editor::messages::prelude::Message;
 
 	const PANEL_BODY: Rect = Rect::from_min_max(pos2(0., 0.), pos2(300., 400.));
 
@@ -357,6 +358,29 @@ mod tests {
 		}
 	}
 
+	fn drag_layer(panel: &mut Panel, events: Vec<egui::Event>) -> (bool, Vec<Message>) {
+		let mut commands = Vec::new();
+		let input = egui::RawInput { events, ..Default::default() };
+		let mut output = panel.ctx.run_ui(input, |ui| {
+			let mut cx = Cx {
+				stores: &mut panel.stores,
+				commands: &mut commands,
+			};
+			show(&mut ui.new_child(UiBuilder::new().max_rect(PANEL_BODY)), &mut cx, Id::unique("layers"));
+		});
+		output.textures_delta.clear();
+		(editor::frame(&panel.ctx, |frame| frame.abortable_drag), commands)
+	}
+
+	fn primary(position: Pos2, pressed: bool) -> egui::Event {
+		egui::Event::PointerButton {
+			pos: position,
+			button: egui::PointerButton::Primary,
+			pressed,
+			modifiers: egui::Modifiers::NONE,
+		}
+	}
+
 	fn into_folder(insert_index: u32) -> Option<DropTarget> {
 		let parent = LayerNodeIdentifier::new_unchecked(NodeId(1));
 		Some(DropTarget::Ingest(IngestAction::DropOnLayers { parent, insert_index }))
@@ -407,34 +431,41 @@ mod tests {
 	}
 
 	#[test]
+	fn a_layer_drag_is_aborted_once_the_window_loses_focus() {
+		let mut panel = Panel::new();
+		panel.drag(None);
+
+		let (from, to) = (pos2(100., 65.), pos2(100., 300.));
+		let events = vec![egui::Event::PointerMoved(from), primary(from, true), egui::Event::PointerMoved(to)];
+		assert!(drag_layer(&mut panel, events).0);
+		assert!(!drag_layer(&mut panel, vec![egui::Event::WindowFocused(false)]).0);
+
+		let (_, commands) = drag_layer(
+			&mut panel,
+			vec![egui::Event::WindowFocused(true), egui::Event::PointerMoved(from), egui::Event::PointerMoved(to), primary(to, false)],
+		);
+		let moved = EditorCommand::MoveLayerInTree {
+			insert_parent_id: None,
+			insert_index: Some(1),
+		};
+		assert!(!commands.contains(&moved.into()), "{commands:?}");
+		assert!(!commands.contains(&EditorCommand::DeselectAllLayers {}.into()), "{commands:?}");
+	}
+
+	#[test]
 	fn files_dragged_over_the_list_leave_the_panels_own_drag_alone() {
 		let mut panel = Panel::new();
 		panel.drag(None);
 
-		let press = |position, pressed| egui::Event::PointerButton {
-			pos: position,
-			button: egui::PointerButton::Primary,
-			pressed,
-			modifiers: egui::Modifiers::NONE,
-		};
 		let from = pos2(100., 65.);
-		let mut commands = Vec::new();
-		let events = vec![egui::Event::PointerMoved(from), press(from, true), egui::Event::PointerMoved(pos2(100., 42.))];
+		let events = vec![egui::Event::PointerMoved(from), primary(from, true), egui::Event::PointerMoved(pos2(100., 42.))];
 		editor::frame(&panel.ctx, |frame| {
 			frame.incoming_drag = Some(IncomingDrag {
 				position: pos2(100., 300.),
 				has_files: true,
 			})
 		});
-		let input = egui::RawInput { events, ..Default::default() };
-		let mut output = panel.ctx.run_ui(input, |ui| {
-			let mut cx = Cx {
-				stores: &mut panel.stores,
-				commands: &mut commands,
-			};
-			show(&mut ui.new_child(UiBuilder::new().max_rect(PANEL_BODY)), &mut cx, Id::unique("layers"));
-		});
-		output.textures_delta.clear();
-		assert!(editor::frame(&panel.ctx, |frame| frame.abortable_drag && frame.claimed_drop.is_none()));
+		assert!(drag_layer(&mut panel, events).0);
+		assert!(editor::frame(&panel.ctx, |frame| frame.claimed_drop.is_none()));
 	}
 }

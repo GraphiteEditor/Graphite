@@ -1,6 +1,7 @@
 use super::state::DragPress;
 use super::{Instance, NumberInputEvent, consume_escape};
 use crate::components::widgets::inputs::field_input::FieldInputOutput;
+use crate::input::window_lost_focus;
 use crate::utility_functions::decimal::{DigitPart, compare_decimal, parse_decimal, round_decimal, step_digit};
 use egui::{CursorIcon, Event, Response, Ui, Vec2};
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::NumberInputMode;
@@ -177,7 +178,7 @@ impl Instance<'_> {
 
 		if self.state.drag_press == DragPress::Dragging {
 			// Checked ahead of the movements, since exact mode can't take back a number its owner hasn't been told of yet
-			if consume_escape(ui) || secondary_down {
+			if consume_escape(ui) || secondary_down || ui.input(window_lost_focus) {
 				self.abort_drag();
 				return;
 			}
