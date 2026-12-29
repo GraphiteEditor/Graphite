@@ -2,6 +2,7 @@ use super::style::DocumentStyle;
 use super::text_outlines::{glyph_outlines, rasterize_outlines};
 use crate::components::editor::{self, Cx, TextToolInput};
 use crate::components::widgets::inputs::field_input;
+use crate::managers::clicks;
 use crate::stores::document::EditableTextbox;
 use crate::theme::FONT;
 use egui::os::OperatingSystem;
@@ -24,13 +25,12 @@ struct TextInputState {
 	laid_out: Option<Arc<LaidOutText>>,
 	selection: Selection,
 	selecting: bool,
-	last_press: Option<Press>,
 	caret_shown_at: f64,
 	drawn: Option<DrawnText>,
 }
 
-#[derive(Clone, Copy)]
-struct Press {
+#[derive(Clone, Copy, Default)]
+struct PendingPress {
 	time: f64,
 	position: Pos2,
 	count: u32,
@@ -110,6 +110,8 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 	let id = id.with("text-tool-input");
 	let edit_id = id.with("edit");
 	let Some(textbox) = &cx.stores.document.editable_textbox else {
+		// The second press may reach the canvas before the tool's reply to the first click.
+		remember_repeated_press(ui, id);
 		editor::frame(ui.ctx(), |frame| frame.text_tool_input = None);
 		ui.data_mut(|data| {
 			data.remove::<TextInputState>(id);
@@ -122,7 +124,6 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 	let opening = state.generation != Some(textbox.generation);
 	if opening {
 		state.selecting = false;
-		state.last_press = None;
 		state.text = textbox.text.clone();
 		ui.memory_mut(|memory| memory.request_focus(edit_id));
 		if textbox.selection_start.is_none() {
@@ -419,8 +420,11 @@ fn select_with_pointer(ui: &Ui, id: Id, input: &TextToolInput, bounds: Rect, lai
 	});
 	let layout = &laid_out.layout;
 
-	// The opening press was handled by the tool, even if egui sees it in this pass too.
-	let press = press.filter(|_| !opening);
+	// The tool handled the first click. A second press belongs to the word, even in the opening pass.
+	let pending = if opening { ui.data_mut(|data| data.remove_temp::<PendingPress>(id)) } else { None };
+	let pending = pending.filter(|press| ui.input(|input| input.time) - press.time <= graphite_desktop_ui_types::MULTICLICK_TIMEOUT.as_secs_f64());
+	let count = if press.is_some() { clicks::count(ui.ctx()) } else { pending.map_or(1, |press| press.count) };
+	let press = press.or_else(|| pending.map(|press| press.position)).filter(|_| !opening || (!state.selecting && count > 1));
 	let release = if opening && state.selecting {
 		release.or_else(|| editor::frame(ui.ctx(), |frame| frame.first_press.last_primary_release))
 	} else {
@@ -431,7 +435,6 @@ fn select_with_pointer(ui: &Ui, id: Id, input: &TextToolInput, bounds: Rect, lai
 	}
 	let pressed_text = press.filter(|_| state.selecting);
 	if let Some(press) = pressed_text {
-		let count = count_press(ui, state, press);
 		let Pos2 { x, y } = input.position_within(press);
 
 		state.selection = match count {
@@ -466,15 +469,34 @@ fn select_with_pointer(ui: &Ui, id: Id, input: &TextToolInput, bounds: Rect, lai
 	pressed_text.is_some()
 }
 
-/// How many presses in a row this one makes, which egui only tells on release.
-fn count_press(ui: &Ui, state: &mut TextInputState, position: Pos2) -> u32 {
-	let time = ui.input(|input| input.time);
-	let (delay, distance) = ui.ctx().options(|options| (options.input_options.max_double_click_delay, options.input_options.max_click_dist));
-
-	let repeated = state.last_press.filter(|last| time - last.time < delay && last.position.distance(position) < distance);
-	let count = repeated.map_or(1, |last| last.count + 1);
-	state.last_press = Some(Press { time, position, count });
-	count
+fn remember_repeated_press(ui: &Ui, id: Id) {
+	let action = ui.input(|input| {
+		input.events.iter().rev().find_map(|event| match event {
+			Event::PointerButton {
+				pos,
+				button: egui::PointerButton::Primary,
+				pressed: true,
+				..
+			} => Some(Some(*pos)),
+			Event::PointerButton { pressed: true, .. } | Event::Key { pressed: true, .. } | Event::WindowFocused(false) => Some(None),
+			_ => None,
+		})
+	});
+	let Some(position) = action else { return };
+	let count = clicks::count(ui.ctx());
+	if let Some(position) = position
+		&& count > 1
+		&& editor::last_frame(ui.ctx(), |last| last.targets_canvas(position))
+	{
+		let press = PendingPress {
+			position,
+			count,
+			time: ui.input(|input| input.time),
+		};
+		ui.data_mut(|data| data.insert_temp(id, press));
+	} else {
+		ui.data_mut(|data| data.remove::<PendingPress>(id));
+	}
 }
 
 fn transformed_boxes(boxes: impl Iterator<Item = BoundingBox>, transform: Affine, color: Color32) -> Mesh {
@@ -765,6 +787,7 @@ mod tests {
 	#[test]
 	fn pressing_a_word_twice_selects_it() {
 		let mut editing = Editing::new(textbox("Lake Hut", [4., 0., 0., 4., 100., 100.]));
+		clicks::add_counts(&editing.ctx, [1, 1, 2, 2]);
 		let start = VIEWPORT.min + vec2(105., 148.);
 		editing.pass(vec![Event::PointerMoved(start)]);
 		editing.pass(vec![button(start, true)]);
@@ -772,6 +795,51 @@ mod tests {
 		assert_eq!(editing.selection(), Some((0, 0)));
 		editing.pass(vec![button(start, true)]);
 		assert_eq!(editing.selection(), Some((4, 0)));
+		editing.pass(vec![button(start, false)]);
+		assert_eq!(editing.selection(), Some((4, 0)));
+	}
+
+	#[test]
+	fn double_click_into_editing_selects_the_word_even_if_the_textbox_opens_late() {
+		for open_at in 0..=3 {
+			let mut editing = Editing::new(textbox("Lake Hut", [4., 0., 0., 4., 100., 100.]));
+			let mut waiting = editing.stores.document.editable_textbox.take();
+			let pos = VIEWPORT.min + vec2(300., 148.);
+			editing.pass(vec![Event::PointerMoved(pos)]);
+			clicks::add_counts(&editing.ctx, [1, 1, 2, 2]);
+			editing.pass(vec![button(pos, true)]);
+			editing.pass(vec![button(pos, false)]);
+
+			// The textbox can appear before the second press, on that press, on release, or one frame later.
+			for (step, events) in [vec![], vec![button(pos, true)], vec![button(pos, false)], vec![]].into_iter().enumerate() {
+				if step == open_at {
+					editing.stores.document.editable_textbox = waiting.take();
+				}
+				editing.pass(events);
+				if step == 0 && open_at == 0 {
+					assert_eq!(editing.selection(), Some((8, 0)), "a single click selects all immediately");
+				}
+			}
+			assert_eq!(editing.selection(), Some((8, 5)), "textbox opened on step {open_at}");
+			editing.pass(vec![Event::Text("Boat".into())]);
+			assert!(editing.commands.contains(&EditorCommand::UpdateBounds { new_text: "Lake Boat".into() }.into()));
+		}
+	}
+
+	#[test]
+	fn a_separate_click_after_opening_places_the_caret() {
+		let mut editing = Editing::new(textbox("Lake Hut", [4., 0., 0., 4., 100., 100.]));
+		let textbox = editing.stores.document.editable_textbox.take();
+		let pos = VIEWPORT.min + vec2(105., 148.);
+		clicks::add_counts(&editing.ctx, [1, 1, 1, 1]);
+		editing.pass(vec![button(pos, true)]);
+		editing.pass(vec![button(pos, false)]);
+		editing.stores.document.editable_textbox = textbox;
+		editing.pass(vec![]);
+		assert_eq!(editing.selection(), Some((8, 0)));
+		editing.pass(vec![button(pos, true)]);
+		editing.pass(vec![button(pos, false)]);
+		assert_eq!(editing.selection(), Some((0, 0)));
 	}
 
 	#[test]
