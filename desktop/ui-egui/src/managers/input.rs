@@ -192,10 +192,13 @@ impl InputManager {
 				modifiers,
 				observe_only,
 			} => {
+				// Dragging across text opens its editor before the release, which still belongs to the press on the canvas
+				let ends_canvas_press = self.viewport_pointer_interaction_ongoing;
 				if buttons.is_empty() {
 					self.viewport_pointer_interaction_ongoing = false;
 				}
-				if observe_only || frame.text_tool_input.is_some() {
+				let editing_text = frame.text_tool_input.is_some();
+				if observe_only || (editing_text && !ends_canvas_press) {
 					return;
 				}
 				let (x, y) = (f64::from(position.x), f64::from(position.y));
@@ -213,7 +216,7 @@ impl InputManager {
 					eraser,
 				});
 
-				if count == 0 || count % 2 == 1 {
+				if editing_text || count == 0 || count % 2 == 1 {
 					return;
 				}
 				let Some((pressed, press_position)) = self.latest_press else { return };
@@ -498,6 +501,7 @@ impl ShakeDetector {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::components::editor::TextToolInput;
 	use crate::stores::panel_drag::PanelBounds;
 	use egui::{Id, Rect, pos2};
 	use graphite_editor::messages::input_mapper::utility_types::pointer::MouseKeys;
@@ -597,6 +601,30 @@ mod tests {
 			observe_only: false,
 		});
 		assert_eq!(released.len(), 1, "only the release: {released:?}");
+	}
+
+	#[test]
+	fn the_editor_hears_the_release_of_a_canvas_press_that_opened_the_text_editor() {
+		let release = || Translated::PointerReleased {
+			position: pos2(450., 400.),
+			button: MouseButton::Left,
+			buttons: MouseKeys::empty(),
+			count: 2,
+			modifiers: ModifierKeys::empty(),
+			observe_only: false,
+		};
+		let mut pointer = Pointer::on(frame_with_rulers());
+		assert!(!pointer.press(400., 400.).is_empty());
+
+		pointer.frame.text_tool_input = Some(TextToolInput {
+			from_screen: kurbo::Affine::IDENTITY,
+			size: vec2(800., 600.),
+			text: "Lake".into(),
+		});
+		assert_eq!(pointer.send(release()).len(), 1, "only the release, without a double-click");
+
+		assert!(pointer.press(400., 400.).is_empty(), "a press on the text is only for the text editor");
+		assert!(pointer.send(release()).is_empty());
 	}
 
 	#[test]
