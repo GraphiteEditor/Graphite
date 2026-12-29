@@ -1252,6 +1252,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if self.active_document_id != Some(document_id)
 					&& let Some(document) = self.active_document_mut()
 				{
+					// Finish the Text tool's open undo step while its layer still belongs to the active document.
+					if tools.tool_state.tool_data.active_tool().uncommitted_text().is_some() {
+						responses.add(TextToolMessage::FinishEditing);
+						responses.add(PortfolioMessage::SelectDocument { document_id });
+						return;
+					}
 					document.node_graph_handler.graph_ui.stop_animations(responses);
 					document.node_graph_handler.cancel_placing_node(responses);
 					let wire_ended = document.end_node_graph_wire_in_progress(responses);

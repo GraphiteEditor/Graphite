@@ -159,7 +159,10 @@ impl ToolMessageHandler {
 							fonts,
 						};
 
-						if let Some(tool_abort_message) = tool.event_to_message_map().tool_abort {
+						// The frontend's reply to TriggerTextCommit would come after the next tool has taken over.
+						if tool.uncommitted_text().is_some() {
+							tool.process_message(ToolMessage::Text(TextToolMessage::FinishEditing), responses, &mut data);
+						} else if let Some(tool_abort_message) = tool.event_to_message_map().tool_abort {
 							tool.process_message(tool_abort_message, responses, &mut data);
 						}
 
