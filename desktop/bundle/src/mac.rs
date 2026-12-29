@@ -7,7 +7,8 @@ use crate::common::*;
 
 const APP_ID: &str = "art.graphite.Graphite";
 
-const ICONS_FILE_NAME: &str = "graphite.icns";
+const APP_ICON: &str = "graphite.icns";
+const DOCUMENT_ICON: &str = "graphite-document.icns";
 
 const EXEC_PATH: &str = "Contents/MacOS";
 #[cfg(feature = "cef")]
@@ -50,8 +51,10 @@ fn bundle(out_dir: &Path, app_bin: &Path) -> PathBuf {
 	let resource_dir = app_dir.join(RESOURCES_PATH);
 	fs::create_dir_all(&resource_dir).expect("failed to create app resource dir");
 
-	let icon_file = workspace_path().join("branding/app-icons").join(ICONS_FILE_NAME);
-	fs::copy(icon_file, resource_dir.join(ICONS_FILE_NAME)).expect("failed to copy icon file");
+	let branding = workspace_path().join("branding");
+	for (folder, icon) in [("app-icons", APP_ICON), ("file-icons", DOCUMENT_ICON)] {
+		fs::copy(branding.join(folder).join(icon), resource_dir.join(icon)).expect("failed to copy icon file");
+	}
 
 	app_dir
 }
@@ -84,7 +87,7 @@ fn create_info_plist(dir: &Path, id: &str, exec_name: &str, is_helper: bool) -> 
 		cf_bundle_identifier: id.to_string(),
 		cf_bundle_display_name: exec_name.to_string(),
 		cf_bundle_executable: exec_name.to_string(),
-		cf_bundle_icon_file: if is_helper { None } else { Some(ICONS_FILE_NAME.to_string()) },
+		cf_bundle_icon_file: (!is_helper).then(|| APP_ICON.to_string()),
 		cf_bundle_info_dictionary_version: "6.0".to_string(),
 		cf_bundle_package_type: "APPL".to_string(),
 		cf_bundle_signature: "????".to_string(),
@@ -111,7 +114,7 @@ fn document_types() -> Vec<DocumentType> {
 			cf_bundle_type_name: "Graphite Document".to_string(),
 			cf_bundle_type_role: "Editor".to_string(),
 			cf_bundle_type_extensions: Some(vec![GRAPHITE_FILE_EXTENSION.to_string()]),
-			cf_bundle_type_icon_file: Some(ICONS_FILE_NAME.to_string()),
+			cf_bundle_type_icon_file: Some(DOCUMENT_ICON.to_string()),
 			ls_handler_rank: Some("Owner".to_string()),
 			ls_item_content_types: vec![GRAPHITE_DOCUMENT_TYPE.to_string()],
 		},
@@ -138,6 +141,7 @@ fn exported_type_declarations() -> Vec<ExportedTypeDeclaration> {
 	vec![ExportedTypeDeclaration {
 		ut_type_identifier: GRAPHITE_DOCUMENT_TYPE.to_string(),
 		ut_type_description: "Graphite Document".to_string(),
+		ut_type_icon_file: DOCUMENT_ICON.to_string(),
 		ut_type_conforms_to: vec!["public.json".to_string()],
 		ut_type_tag_specification: TypeTagSpecification {
 			public_filename_extension: vec![GRAPHITE_FILE_EXTENSION.to_string()],
@@ -215,6 +219,8 @@ struct ExportedTypeDeclaration {
 	ut_type_identifier: String,
 	#[serde(rename = "UTTypeDescription")]
 	ut_type_description: String,
+	#[serde(rename = "UTTypeIconFile")]
+	ut_type_icon_file: String,
 	#[serde(rename = "UTTypeConformsTo")]
 	ut_type_conforms_to: Vec<String>,
 	#[serde(rename = "UTTypeTagSpecification")]

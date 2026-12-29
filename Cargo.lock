@@ -3146,6 +3146,7 @@ dependencies = [
  "graphite-desktop-ui-types",
  "graphite-desktop-wrapper",
  "graphite-wasm-wrapper",
+ "image",
  "interprocess",
  "lzma-rust2",
  "muda",
