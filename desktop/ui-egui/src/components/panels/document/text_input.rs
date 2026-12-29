@@ -24,9 +24,16 @@ struct TextInputState {
 	text: String,
 	laid_out: Option<Arc<LaidOutText>>,
 	selection: Selection,
-	selecting: bool,
+	drag: Option<SelectionDrag>,
 	caret_shown_at: f64,
 	drawn: Option<DrawnText>,
+}
+
+#[derive(Clone, Copy)]
+enum SelectionDrag {
+	CharactersOrWords,
+	// Parley extends a hard-line selection by wrapped lines. Keep both ends of the original paragraph to allow reversing direction.
+	Paragraph { start: Cursor, end: Cursor },
 }
 
 #[derive(Clone, Copy, Default)]
@@ -123,7 +130,7 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 	let mut state: TextInputState = ui.data(|data| data.get_temp(id)).unwrap_or_default();
 	let opening = state.generation != Some(textbox.generation);
 	if opening {
-		state.selecting = false;
+		state.drag = None;
 		state.text = textbox.text.clone();
 		ui.memory_mut(|memory| memory.request_focus(edit_id));
 		if textbox.selection_start.is_none() {
@@ -144,7 +151,7 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 	{
 		let start = Affine::new(textbox.transform).inverse() * Point::new(x, y);
 		state.selection = Selection::from_point(&laid_out.layout, start.x as f32, start.y as f32);
-		state.selecting = true;
+		state.drag = Some(SelectionDrag::CharactersOrWords);
 		store_selection(ui, edit_id, &laid_out.text, &state.selection);
 	} else {
 		state.selection = synced_selection(ui, edit_id, &laid_out, state.selection);
@@ -424,16 +431,16 @@ fn select_with_pointer(ui: &Ui, id: Id, input: &TextToolInput, bounds: Rect, lai
 	let pending = if opening { ui.data_mut(|data| data.remove_temp::<PendingPress>(id)) } else { None };
 	let pending = pending.filter(|press| ui.input(|input| input.time) - press.time <= graphite_desktop_ui_types::MULTICLICK_TIMEOUT.as_secs_f64());
 	let count = if press.is_some() { clicks::count(ui.ctx()) } else { pending.map_or(1, |press| press.count) };
-	let press = press.or_else(|| pending.map(|press| press.position)).filter(|_| !opening || (!state.selecting && count > 1));
-	let release = if opening && state.selecting {
+	let press = press.or_else(|| pending.map(|press| press.position)).filter(|_| !opening || (state.drag.is_none() && count > 1));
+	let release = if opening && state.drag.is_some() {
 		release.or_else(|| editor::frame(ui.ctx(), |frame| frame.first_press.last_primary_release))
 	} else {
 		release
 	};
 	if let Some(press) = press {
-		state.selecting = input.contains(press) && editor::last_frame(ui.ctx(), |last| last.targets_canvas(press));
+		state.drag = (input.contains(press) && editor::last_frame(ui.ctx(), |last| last.targets_canvas(press))).then_some(SelectionDrag::CharactersOrWords);
 	}
-	let pressed_text = press.filter(|_| state.selecting);
+	let pressed_text = press.filter(|_| state.drag.is_some());
 	if let Some(press) = pressed_text {
 		let Pos2 { x, y } = input.position_within(press);
 
@@ -441,7 +448,14 @@ fn select_with_pointer(ui: &Ui, id: Id, input: &TextToolInput, bounds: Rect, lai
 			_ if shift => state.selection.shift_click_extension(layout, x, y),
 			1 => Selection::from_point(layout, x, y),
 			2 => Selection::word_from_point(layout, x, y),
-			_ => Selection::hard_line_from_point(layout, x, y),
+			_ => {
+				let paragraph = Selection::hard_line_from_point(layout, x, y);
+				state.drag = Some(SelectionDrag::Paragraph {
+					start: paragraph.anchor(),
+					end: paragraph.focus(),
+				});
+				paragraph
+			}
 		};
 	}
 	// The hidden TextEdit can surrender focus to the same press that opened it.
@@ -451,19 +465,31 @@ fn select_with_pointer(ui: &Ui, id: Id, input: &TextToolInput, bounds: Rect, lai
 
 	// The drag may have moved on and ended since the last frame
 	let dragged_to = if is_down { pointer } else { release };
-	let dragged_to = dragged_to.filter(|position| state.selecting && Some(*position) != press);
-	if let Some(position) = dragged_to {
+	let dragged_to = dragged_to.filter(|position| Some(*position) != press).zip(state.drag);
+	if let Some((position, drag)) = dragged_to {
 		let Pos2 { x, y } = input.position_within(position);
-		state.selection = state.selection.extend_to_point(layout, x, y);
+		state.selection = match drag {
+			SelectionDrag::CharactersOrWords => state.selection.extend_to_point(layout, x, y),
+			SelectionDrag::Paragraph { start, end } => {
+				let target = Selection::hard_line_from_point(layout, x, y);
+				if target.anchor().index() < start.index() {
+					Selection::new(end.refresh(layout), target.anchor())
+				} else {
+					Selection::new(start.refresh(layout), target.focus())
+				}
+			}
+		};
 	}
 
 	if pressed_text.is_some() || dragged_to.is_some() {
 		store_selection(ui, edit_id, &laid_out.text, &state.selection);
 	}
-	state.selecting &= is_down;
+	if !is_down {
+		state.drag = None;
+	}
 
 	// The bounds of a rotated box cover more than the box
-	if state.selecting || (response.hovered() && pointer.is_some_and(|position| input.contains(position))) {
+	if state.drag.is_some() || (response.hovered() && pointer.is_some_and(|position| input.contains(position))) {
 		ui.ctx().set_cursor_icon(CursorIcon::Text);
 	}
 	pressed_text.is_some()
@@ -782,6 +808,35 @@ mod tests {
 		let start = VIEWPORT.min + vec2(452., 101.);
 		editing.drag(start, start + vec2(0., editing.width() - 2.));
 		assert_eq!(editing.selection(), Some((4, 0)), "turned clockwise");
+	}
+
+	#[test]
+	fn triple_click_drag_selects_whole_wrapped_paragraphs_in_both_directions() {
+		let text = "Lake Hut\nLake Hut\nLake Hut";
+		let mut textbox = textbox(text, [1., 0., 0., 1., 100., 100.]);
+		textbox.typesetting.max_width = Some(55.);
+		let laid_out = LaidOutText::new(text, &textbox);
+		assert_eq!(laid_out.layout.len(), 6, "each paragraph wraps onto two lines");
+		let line = |index| {
+			let line = laid_out.layout.get(index).unwrap();
+			let metrics = line.metrics();
+			VIEWPORT.min + vec2(110., 100. + (metrics.block_min_coord + metrics.block_max_coord) / 2.)
+		};
+		let mut editing = Editing::new(textbox);
+		clicks::add_counts(&editing.ctx, [3, 3]);
+		editing.pass(vec![button(line(3), true)]);
+		assert_eq!(editing.selection(), Some((17, 9)), "the middle paragraph");
+
+		editing.pass(vec![Event::PointerMoved(line(4))]);
+		assert_eq!(editing.selection(), Some((26, 9)), "just inside the last paragraph");
+		editing.pass(vec![Event::PointerMoved(line(1))]);
+		assert_eq!(editing.selection(), Some((0, 17)), "just inside the first paragraph");
+		editing.pass(vec![Event::PointerMoved(line(2))]);
+		assert_eq!(editing.selection(), Some((17, 9)), "back in the starting paragraph");
+		editing.pass(vec![button(line(4), false)]);
+		assert_eq!(editing.selection(), Some((26, 9)), "the release also extends by paragraph");
+		editing.pass(vec![Event::Text("Boat".into())]);
+		assert!(editing.commands.contains(&EditorCommand::UpdateBounds { new_text: "Lake Hut\nBoat".into() }.into()));
 	}
 
 	#[test]
