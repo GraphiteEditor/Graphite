@@ -636,12 +636,22 @@ impl TextToolData {
 		responses.add(NodeGraphMessage::RunDocumentGraph);
 	}
 
-	fn check_click(document: &DocumentMessageHandler, input: &InputPreprocessorMessageHandler, fonts: &FontsMessageHandler, responses: &mut VecDeque<Message>) -> Option<LayerNodeIdentifier> {
-		let mouse = DVec2::new(input.mouse.position.x, input.mouse.position.y);
-		document.metadata().all_layers().filter(|&layer| document.metadata().is_text_layer(layer)).find(|&layer| {
-			let transformed_quad = document.metadata().transform_to_viewport(layer) * text_bounding_box(layer, document, fonts, responses);
-			transformed_quad.contains(mouse)
-		})
+	/// The same transformed frame governs the hover outline, snapping and which layer a press edits.
+	fn text_at(document: &DocumentMessageHandler, position: DVec2) -> Option<(LayerNodeIdentifier, Quad)> {
+		let metadata = document.metadata();
+		let network = &document.network_interface;
+		let hit = |layer, frame: DAffine2| {
+			let quad = metadata.transform_to_viewport(layer) * frame * Quad::from_box([DVec2::ZERO, DVec2::ONE]);
+			(quad.contains(position) && network.is_layer_visible(layer) && !network.selected_nodes().layer_locked(layer, network)).then_some((layer, quad))
+		};
+
+		// Only walk the layer tree to decide the stacking order of overlapping text frames.
+		let mut hits = metadata.text_frames.iter().filter_map(|(&layer, &frame)| hit(layer, frame));
+		let first = hits.next()?;
+		if hits.next().is_none() {
+			return Some(first);
+		}
+		metadata.all_layers().find_map(|layer| hit(layer, *metadata.text_frames.get(&layer)?))
 	}
 }
 
@@ -724,6 +734,17 @@ impl Fsm for TextToolFsmState {
 					overlay_context.quad(quad, None, Some(fill_color));
 				}
 
+				let hovered = if self == Self::Ready && overlay_context.visibility_settings.hover_outline() {
+					TextToolData::text_at(document, input.mouse.position)
+				} else {
+					None
+				};
+				if let Some((layer, frame)) = hovered {
+					overlay_context.follow_layer(layer, document.metadata().transform_to_viewport(layer), move |context, movement| {
+						context.dashed_quad(movement * frame, None, None, Some(7.), Some(5.), None);
+					});
+				}
+
 				// TODO: implement bounding box for multiple layers
 				let selected = document.network_interface.selected_nodes();
 				let mut all_layers = selected.selected_visible_and_unlocked_layers(&document.network_interface);
@@ -732,6 +753,7 @@ impl Fsm for TextToolFsmState {
 				let layer_transform = layer.map(|layer| document.metadata().transform_to_viewport(layer)).unwrap_or(DAffine2::IDENTITY);
 
 				if layer.is_none() || bounds.is_none() || layer_transform.matrix2.determinant() == 0. {
+					tool_data.bounding_box_manager.take();
 					return self;
 				}
 
@@ -741,7 +763,9 @@ impl Fsm for TextToolFsmState {
 						bounding_box_manager.bounds = [bounds.0[0], bounds.0[2]];
 						bounding_box_manager.transform = layer_transform;
 
-						bounding_box_manager.render_quad(&mut overlay_context);
+						if hovered.map(|(layer, _)| layer) != layer {
+							bounding_box_manager.render_quad(&mut overlay_context);
+						}
 						// Draw red overlay if text is clipped
 						let transformed_quad = layer_transform * bounds;
 						if let Some((text, font, typesetting)) = graph_modification_utils::get_text(layer.unwrap(), &document.network_interface, fonts, &document.resources) {
@@ -813,7 +837,7 @@ impl Fsm for TextToolFsmState {
 					snap_session.begin_gesture(SnapView::new(document, *document_id, input), moving);
 
 					return TextToolFsmState::ResizingBounds;
-				} else if let Some(clicked_layer) = TextToolData::check_click(document, input, fonts, responses) {
+				} else if let Some((clicked_layer, _)) = TextToolData::text_at(document, input.mouse.position) {
 					snap_session.forget();
 					if select_text {
 						tool_data.layer = clicked_layer;
@@ -864,12 +888,7 @@ impl Fsm for TextToolFsmState {
 					.bounding_box_manager
 					.as_ref()
 					.is_some_and(|bounds| bounds.check_selected_edges(input.mouse.position).is_some());
-				let metadata = document.metadata();
-				let over_text = metadata
-					.text_frames
-					.iter()
-					.any(|(&layer, &frame)| (metadata.transform_to_viewport(layer) * frame * Quad::from_box([DVec2::ZERO, DVec2::ONE])).contains(input.mouse.position));
-				if over_cage || over_text {
+				if over_cage || TextToolData::text_at(document, input.mouse.position).is_some() {
 					snap_session.forget();
 				} else {
 					let pointer = document.metadata().document_to_viewport.inverse().transform_point2(input.mouse.position);
@@ -1047,7 +1066,7 @@ impl Fsm for TextToolFsmState {
 				let has_dragged = (start - end).length_squared() > DRAG_THRESHOLD * DRAG_THRESHOLD;
 
 				// Check if the user has clicked (no dragging) on some existing text
-				if !has_dragged && let Some(clicked_text_layer_path) = TextToolData::check_click(document, input, fonts, responses) {
+				if !has_dragged && let Some((clicked_text_layer_path, _)) = TextToolData::text_at(document, input.mouse.position) {
 					tool_data.start_editing_layer(clicked_text_layer_path, None, document, fonts, responses);
 					return TextToolFsmState::Editing;
 				}
@@ -1316,6 +1335,23 @@ mod test_text_tool {
 		assert_eq!(text(&editor, layer), "After");
 		editor.handle_message(DocumentMessage::Undo).await;
 		assert_eq!(text(&editor, layer), "Before");
+	}
+
+	#[tokio::test]
+	async fn text_frame_hover_includes_the_empty_part_of_an_unselected_box() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		editor.drag_tool(ToolType::Text, 200., 200., 400., 300., ModifierKeys::empty()).await;
+		let layer = editor.get_selected_layer().await.unwrap();
+		commit_text(&mut editor, "A").await;
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+
+		let document = editor.active_document();
+		let (hovered, frame) = super::TextToolData::text_at(document, DVec2::new(390., 290.)).unwrap();
+		assert_eq!(hovered, layer);
+		assert_eq!(frame.bounding_box(), text_box(&editor, layer));
+		assert!(super::TextToolData::text_at(document, DVec2::new(410., 290.)).is_none());
 	}
 
 	#[tokio::test]
