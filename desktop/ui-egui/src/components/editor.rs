@@ -11,33 +11,14 @@ use crate::stores::panel_drag::PanelBounds;
 use crate::stores::tooltip::TooltipContent;
 use crate::utility_functions::drag_out::DragOutButton;
 use crate::utility_functions::first_press::FirstPress;
-use egui::{Context, Event, Id, Plugin, PointerButton, Pos2, Rect, SurrenderFocusOn, Ui, Vec2, pos2};
+use egui::{Context, Event, Id, Plugin, PointerButton, Pos2, Rect, SurrenderFocusOn, Ui};
 use graphite_editor::messages::layout::utility_types::layout_widget::Layout;
 use graphite_editor::messages::layout::utility_types::widgets::input_widgets::CheckboxId;
 use graphite_editor::messages::portfolio::document::rulers::RulerPart;
 use graphite_editor::messages::prelude::Message;
 use graphite_wasm_wrapper::EditorCommand;
-use kurbo::{Affine, Point};
 use std::any::TypeId;
 use std::collections::HashMap;
-
-/// The Text tool's editing box, which has the text's transform and so isn't necessarily an upright rectangle.
-pub(crate) struct TextToolInput {
-	pub from_screen: Affine,
-	pub size: Vec2,
-	pub text: String,
-}
-
-impl TextToolInput {
-	pub(crate) fn position_within(&self, position: Pos2) -> Pos2 {
-		let point = self.from_screen * Point::new(f64::from(position.x), f64::from(position.y));
-		pos2(point.x as f32, point.y as f32)
-	}
-
-	pub(crate) fn contains(&self, position: Pos2) -> bool {
-		Rect::from_min_size(Pos2::ZERO, self.size).contains(self.position_within(position))
-	}
-}
 
 #[derive(Default)]
 pub(crate) struct FrameState {
@@ -66,7 +47,10 @@ pub(crate) struct FrameState {
 	pub text_field_focused: bool,
 	/// Whether F2 opens a text field to rename a layer, which gets the keys pressed after it.
 	pub renames_on_f2: bool,
-	pub text_tool_input: Option<TextToolInput>,
+	/// Whether text on the canvas is being edited.
+	pub edits_canvas_text: bool,
+	/// Whether something typed into it is yet to be sent, as it waits for where the editor moves the caret.
+	pub canvas_text_waits: bool,
 	/// How many presses the interface has been given so far.
 	pub presses: usize,
 	pub spawners: Vec<Spawner>,
@@ -343,7 +327,7 @@ fn choose_presses_that_take_focus(ui: &Ui, graph_open: bool) {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use egui::{Modifiers, vec2};
+	use egui::{Modifiers, pos2, vec2};
 
 	#[test]
 	fn a_middle_press_takes_the_focus_only_on_the_artwork() {

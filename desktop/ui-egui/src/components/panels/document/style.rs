@@ -1,5 +1,4 @@
 use super::{ORIGIN_MOVED, RULERS};
-use crate::components::widgets::inputs::field_input;
 use crate::components::widgets::inputs::ruler_input;
 use crate::components::widgets::inputs::scrollbar_input;
 use crate::components::widgets::widget_layout::{SpanClass, SpanStyle};
@@ -35,8 +34,6 @@ pub(crate) struct DocumentStyle {
 	pub ruler_border: Stroke,
 	pub right_scrollbar_margin_top: f32,
 	pub canvas: Color32,
-	pub text_selection: Color32,
-	pub text_caret_width: f32,
 }
 
 impl WidgetStyle for DocumentStyle {}
@@ -92,7 +89,5 @@ pub(crate) fn style(args: &StyleArgs<'_>) -> DocumentStyle {
 		ruler_border: Stroke::new(RULER_BORDER, COLOR_5_DULLGRAY),
 		right_scrollbar_margin_top: if rulers { -scrollbar_input::THICKNESS } else { 0. },
 		canvas: COLOR_2_MILDBLACK,
-		text_selection: with_alpha(COLOR_OVERLAY_BLUE, 0.4),
-		text_caret_width: field_input::CARET_WIDTH,
 	}
 }

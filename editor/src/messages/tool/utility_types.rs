@@ -280,6 +280,12 @@ pub trait ToolEditTarget {
 	fn uncommitted_text(&self) -> Option<(Option<NodeId>, &str)> {
 		None
 	}
+
+	/// The font of the text being edited on the canvas.
+	#[cfg(test)]
+	fn edited_font(&self) -> Option<graph_craft::application_io::resource::ResourceHash> {
+		None
+	}
 }
 
 pub struct ToolData {

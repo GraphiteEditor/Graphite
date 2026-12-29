@@ -17,7 +17,7 @@ const CARET_BLINK_MILLISECONDS: u64 = 500;
 
 /// Text laid out as it is in the artwork, so it stays in place when its editing starts and ends.
 #[derive(Clone)]
-pub struct LaidOutText {
+struct LaidOutText {
 	pub text: String,
 	font: ResourceHash,
 	typesetting: TypesettingConfig,
@@ -207,7 +207,7 @@ pub enum CaretKey {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum SelectionDrag {
+enum SelectionDrag {
 	CharactersOrWords,
 	// Parley extends a hard-line selection by wrapped lines. Keep both ends of the original paragraph to allow reversing direction.
 	Paragraph { start: Cursor, end: Cursor },
@@ -295,6 +295,7 @@ impl TextEditor {
 	pub fn press(&mut self, point: DVec2, count: u32, extend: bool, time: u64) {
 		let (selection, drag) = self.laid_out.pressed_selection(self.selection, point, count, extend);
 		self.selection = selection;
+		self.composition = None;
 		self.drag = Some((drag, point));
 		self.caret_placed_at = time;
 	}
@@ -358,7 +359,7 @@ impl TextEditor {
 				selected.extend(Rect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1).path_elements(0.));
 			}
 		}
-		if !self.selection.is_collapsed() {
+		if !self.selection.is_collapsed() && self.composition.is_none() {
 			context.fill_path_unsnapped(&selected, transform, COLOR_OVERLAY_BLUE_40);
 		}
 
@@ -366,10 +367,13 @@ impl TextEditor {
 		context.fill_path_unsnapped(&glyphs, transform, color);
 
 		if let Some(composition) = &self.composition {
+			// The part being converted is selected
 			let composed = self.laid_out.selection_between(Selection::default(), composition.start, composition.end);
-			for underline in self.laid_out.underlines(&composed) {
-				let [start, end] = underline.map(|point| transform.transform_point2(point));
-				context.line(start, end, Some(color), None);
+			for (underlined, thickness) in [(&composed, 1.), (&self.selection, 2.)] {
+				for underline in self.laid_out.underlines(underlined) {
+					let [start, end] = underline.map(|point| transform.transform_point2(point));
+					context.line(start, end, Some(color), Some(thickness));
+				}
 			}
 		}
 

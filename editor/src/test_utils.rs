@@ -907,6 +907,17 @@ impl Future for YieldOnce {
 	}
 }
 
+/// What the hidden field of the text being edited on the canvas sends once it holds this text, with the caret at its end.
+#[cfg(test)]
+pub fn typed_text(text: &str) -> TextToolMessage {
+	let end = text.encode_utf16().count() as u32;
+	TextToolMessage::EditText {
+		text: text.into(),
+		selection: [end, end],
+		composition: None,
+	}
+}
+
 impl Spawn for QueuedSpawner {
 	fn spawn(&self, task: Task) {
 		let woken = Arc::new(WakeFlag(AtomicBool::new(true)));
@@ -927,7 +938,7 @@ pub mod test_prelude {
 	pub use crate::messages::tool::common_functionality::graph_modification_utils::{NodeGraphLayer, is_layer_fed_by_node_of_name};
 	pub use crate::messages::tool::utility_types::ToolType;
 	pub use crate::node_graph_executor::NodeRuntime;
-	pub use crate::test_utils::{EditorTestUtils, TestGraphError};
+	pub use crate::test_utils::{EditorTestUtils, TestGraphError, typed_text};
 	pub use core::f64;
 	pub use glam::{DVec2, IVec2};
 	pub use graph_craft::document::DocumentNode;

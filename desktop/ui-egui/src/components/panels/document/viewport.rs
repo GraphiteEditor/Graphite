@@ -24,8 +24,8 @@ pub(super) fn ruler_cursor_position(ui: &Ui, id: Id, viewport: Rect, graph_open:
 		cursor = position
 			.filter(|position| {
 				editor::last_frame(ui.ctx(), |last| match pressed_at {
-					// A press on the canvas captures the pointer wherever it goes, unless text is being edited there
-					Some(pressed_at) if last.text_tool_input.is_none() && last.targets_canvas(pressed_at) => true,
+					// A press on the canvas captures the pointer wherever it goes
+					Some(pressed_at) if last.targets_canvas(pressed_at) => true,
 					Some(pressed_at) if last.ruler_at(pressed_at).is_some() => false,
 					_ => last.targets_canvas(*position),
 				})

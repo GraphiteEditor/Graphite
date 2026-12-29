@@ -410,11 +410,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				}
 
-				// The frontend sends the text being typed only after this, so the document stays open to receive it
-				if self.active_document_id == Some(document_id) && tools.tool_state.tool_data.active_tool().uncommitted_text().is_some() {
-					return;
-				}
-
 				responses.add(PortfolioMessage::CloseDocument { document_id });
 			}
 			PortfolioMessage::CloseDocumentWithConfirmation { document_id } => {
@@ -1476,7 +1471,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				}
 
-				// While it's edited, the text is drawn by the Text tool on the web and by the interface in the desktop app
+				// While it's edited, the text is drawn by the Text tool
 				let edited_text_node = tools.tool_state.tool_data.active_tool().uncommitted_text().and_then(|(text_node, _)| text_node);
 				self.executor.hide_text(edited_text_node.filter(|_| self.active_document_id == Some(document_id)));
 

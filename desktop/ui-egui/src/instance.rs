@@ -267,7 +267,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 			}
 
 			editor::frame(&ctx, |frame| input_manager.update_direct_input(frame, &mut editor.commands));
-			crate::managers::clipboard::answer_selection_read(&mut editor, &output.platform_output.commands);
+			crate::managers::clipboard::answer_selection_read(&ctx, &mut editor, &output.platform_output.commands);
 
 			let texture = renderer.render(&ctx, output, size);
 			if frame_begun && events.send(UiEvent::Frame(texture)).is_err() {

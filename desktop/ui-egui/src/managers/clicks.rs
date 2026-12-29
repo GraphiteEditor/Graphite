@@ -19,8 +19,6 @@ pub(crate) struct ClickRules {
 	may_drag: bool,
 	/// The host's click count for each press and release yet to reach the interface, which egui's events have no place for.
 	counts: VecDeque<u32>,
-	/// The host counts presses across widget changes, including when clicking text opens its editor.
-	current_count: u32,
 }
 
 impl ClickRules {
@@ -74,8 +72,7 @@ impl Plugin for ClickRules {
 				ctx.input_mut(|input| input.pointer = PointerState::default());
 			}
 
-			self.current_count = self.counts.pop_front().unwrap_or(1);
-			let repeats = self.current_count > 1;
+			let repeats = self.counts.pop_front().is_some_and(|count| count > 1);
 			let max_double_click_delay = if repeats { LONGEST_BETWEEN_CLICKS } else { 0. };
 			ctx.options_mut(|options| options.input_options.max_double_click_delay = max_double_click_delay);
 		}
@@ -111,11 +108,6 @@ impl Plugin for ClickRules {
 
 fn is_button(event: &Event) -> bool {
 	matches!(event, Event::PointerButton { .. })
-}
-
-/// Click count for the pointer button event in this pass. The host already checks time, travel and button.
-pub(crate) fn count(ctx: &Context) -> u32 {
-	ctx.plugin_opt::<ClickRules>().map_or(1, |rules| rules.lock().current_count.max(1))
 }
 
 /// Adds the host's click counts of the presses and releases about to be given to egui.

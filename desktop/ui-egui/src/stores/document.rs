@@ -1,7 +1,5 @@
 use crate::utility_functions::widgets::patch_layout;
-use graph_craft::application_io::resource::Resource;
 use graphene_std::color::SRGBA8;
-use graphene_std::text::TypesettingConfig;
 use graphite_editor::messages::frontend::FrontendMessage;
 use graphite_editor::messages::frontend::utility_types::{EyedropperPreviewImage, MouseCursorIcon, RenderStatus};
 use graphite_editor::messages::layout::utility_types::layout_widget::{Layout, LayoutTarget, WidgetDiff};
@@ -52,16 +50,17 @@ pub(crate) struct EyedropperSampling {
 	pub color_choice: String,
 }
 
+/// The hidden field that takes what's typed into the text being edited on the canvas.
 #[derive(Debug)]
-pub(crate) struct EditableTextbox {
+pub(crate) struct CanvasTextField {
+	/// What the text was when its editing began.
 	pub text: String,
-	pub selection_start: Option<[f64; 2]>,
-	pub font: Resource,
-	pub typesetting: TypesettingConfig,
-	pub color: SRGBA8,
-	pub transform: [f64; 6],
+	/// Tells the field from those of earlier texts.
 	pub generation: u64,
-	pub commit_requested: bool,
+	/// A selection that the editor made and the field is yet to take, as its anchor and focus counted in UTF-16 code units.
+	pub selection: Option<[u32; 2]>,
+	/// Where the caret, or what's being composed, begins in the viewport and how tall it is there.
+	pub caret: Option<([f64; 2], f64)>,
 }
 
 pub(crate) struct DocumentStore {
@@ -83,8 +82,8 @@ pub(crate) struct DocumentStore {
 	pub open_hand_cursor: bool,
 	pub eyedropper: Option<EyedropperSampling>,
 	pub gradient_stop_picker: Option<(SRGBA8, (f64, f64))>,
-	pub editable_textbox: Option<EditableTextbox>,
-	textbox_generation: u64,
+	pub canvas_text_field: Option<CanvasTextField>,
+	canvas_text_generation: u64,
 }
 
 impl Default for DocumentStore {
@@ -110,8 +109,8 @@ impl Default for DocumentStore {
 			open_hand_cursor: false,
 			eyedropper: None,
 			gradient_stop_picker: None,
-			editable_textbox: None,
-			textbox_generation: 0,
+			canvas_text_field: None,
+			canvas_text_generation: 0,
 		}
 	}
 }
@@ -163,56 +162,26 @@ impl DocumentStore {
 					self.gradient_stop_picker = Some((color, position));
 				}
 			}
-			FrontendMessage::TriggerTextCommit => {
-				if let Some(textbox) = &mut self.editable_textbox {
-					textbox.commit_requested = true;
-				}
-			}
-			FrontendMessage::DisplayEditableTextbox {
-				text,
-				selection_start,
-				line_height_ratio,
-				font_size,
-				letter_spacing,
-				letter_tilt,
-				color,
-				font_data,
-				transform,
-				max_width,
-				max_height,
-				align,
-			} => {
-				self.textbox_generation += 1;
-				self.editable_textbox = Some(EditableTextbox {
+			FrontendMessage::DisplayCanvasTextField { text } => {
+				self.canvas_text_generation += 1;
+				self.canvas_text_field = Some(CanvasTextField {
 					text,
-					selection_start,
-					font: Resource::new(font_data.into_vec()),
-					typesetting: TypesettingConfig {
-						font_size,
-						line_height_ratio,
-						letter_spacing,
-						letter_tilt,
-						max_width: max_width.filter(|width| *width > 0.),
-						max_height: max_height.filter(|height| *height > 0.),
-						align,
-					},
-					color,
-					transform,
-					generation: self.textbox_generation,
-					commit_requested: false,
+					generation: self.canvas_text_generation,
+					selection: None,
+					caret: None,
 				});
 			}
-			FrontendMessage::DisplayEditableTextboxUpdateFontData { font_data } => {
-				if let Some(textbox) = &mut self.editable_textbox {
-					textbox.font = Resource::new(font_data.into_vec());
+			FrontendMessage::UpdateCanvasTextFieldSelection { anchor, focus } => {
+				if let Some(field) = &mut self.canvas_text_field {
+					field.selection = Some([anchor, focus]);
 				}
 			}
-			FrontendMessage::DisplayEditableTextboxTransform { transform } => {
-				if let Some(textbox) = &mut self.editable_textbox {
-					textbox.transform = transform;
+			FrontendMessage::UpdateCanvasTextFieldPosition { position, height } => {
+				if let Some(field) = &mut self.canvas_text_field {
+					field.caret = Some((position, height));
 				}
 			}
-			FrontendMessage::DisplayRemoveEditableTextbox => self.editable_textbox = None,
+			FrontendMessage::DisplayRemoveCanvasTextField => self.canvas_text_field = None,
 			message => return Some(message),
 		}
 		None
@@ -237,31 +206,15 @@ impl DocumentStore {
 mod tests {
 	use super::*;
 
-	fn display_textbox() -> FrontendMessage {
-		FrontendMessage::DisplayEditableTextbox {
-			text: String::new(),
-			selection_start: None,
-			line_height_ratio: 1.2,
-			font_size: 24.,
-			letter_spacing: 0.,
-			letter_tilt: 0.,
-			color: SRGBA8::new(0, 0, 0, 255),
-			font_data: Default::default(),
-			transform: [1., 0., 0., 1., 0., 0.],
-			max_width: None,
-			max_height: None,
-			align: Default::default(),
-		}
-	}
-
 	#[test]
-	fn a_textbox_after_a_removed_one_is_a_new_one() {
+	fn a_text_field_after_a_removed_one_is_a_new_one() {
+		let display = || FrontendMessage::DisplayCanvasTextField { text: "Lake".into() };
 		let mut store = DocumentStore::default();
-		store.apply(display_textbox());
-		let first = store.editable_textbox.as_ref().map(|textbox| textbox.generation);
-		store.apply(FrontendMessage::DisplayRemoveEditableTextbox);
-		store.apply(display_textbox());
-		assert_ne!(store.editable_textbox.as_ref().map(|textbox| textbox.generation), first);
+		store.apply(display());
+		let first = store.canvas_text_field.as_ref().map(|field| field.generation);
+		store.apply(FrontendMessage::DisplayRemoveCanvasTextField);
+		store.apply(display());
+		assert_ne!(store.canvas_text_field.as_ref().map(|field| field.generation), first);
 	}
 
 	#[test]
@@ -279,13 +232,5 @@ mod tests {
 		assert_eq!(store.gradient_stop_picker, None);
 		store.apply(update((50., 20.), true));
 		assert_eq!(store.gradient_stop_picker, Some((color, (50., 20.))));
-	}
-
-	#[test]
-	fn a_commit_without_a_textbox_is_dropped() {
-		let mut store = DocumentStore::default();
-		store.apply(FrontendMessage::TriggerTextCommit);
-		store.apply(display_textbox());
-		assert!(store.editable_textbox.is_some_and(|textbox| !textbox.commit_requested));
 	}
 }

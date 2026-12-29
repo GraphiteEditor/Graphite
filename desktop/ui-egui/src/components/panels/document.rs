@@ -5,7 +5,6 @@ mod pickers;
 mod render_status;
 mod style;
 mod text_input;
-mod text_outlines;
 mod tool_shelf;
 mod viewport;
 
@@ -106,7 +105,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, id: Id) {
 
 	show_eyedropper_preview(&ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id, &style);
 	show_gradient_stop_picker(&ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id);
-	show_text_input(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id, &style);
+	show_text_input(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id);
 	show_loading_overlay(ui, cx, id, viewport);
 	show_render_status(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx, graph_open);
 	graph::show(&mut ui.new_child(UiBuilder::new().max_rect(viewport)), cx, id);
