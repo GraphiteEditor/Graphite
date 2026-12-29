@@ -17,7 +17,7 @@ use crate::messages::tool::common_functionality::snap_session::{Drawn, Moving, P
 use crate::messages::tool::common_functionality::transformation_cage::*;
 use crate::messages::tool::common_functionality::utility_functions::text_bounding_box;
 use crate::messages::tool::utility_types::ToolRefreshOptions;
-use graph_craft::application_io::resource::ResourceId;
+use graph_craft::application_io::resource::{Resource, ResourceHash, ResourceId};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId, NodeInput};
 use graphene_std::color::SRGBA8;
@@ -80,7 +80,7 @@ pub enum TextToolMessage {
 	TextChange { new_text: String, is_left_or_right_click: bool },
 	UpdateBounds { new_text: String },
 	UpdateOptions { options: TextOptionsUpdate },
-	RefreshEditingFontData,
+	RefreshEditingFontData { hash: ResourceHash },
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
@@ -321,15 +321,22 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Text
 			ToolMessage::Text(TextToolMessage::UpdateOptions { options }) => options,
 			ToolMessage::Text(TextToolMessage::SelectionChanged) => {
 				if let Some(layer) = can_edit_selected(context.document)
-					&& let Some((_, font, typesetting)) = graph_modification_utils::get_text(layer, &context.document.network_interface, context.fonts, &context.document.resources)
+					&& let Some((_, font_id, typesetting)) = graph_modification_utils::get_text(layer, &context.document.network_interface)
 				{
 					self.options.align = typesetting.align;
 					self.options.font_size = typesetting.font_size;
-					self.options.font = font.clone();
-					if let Some(editing_text) = self.tool_data.editing_text.as_mut() {
+					self.options.font = font_id.and_then(|id| context.fonts.id_font(&context.document.resources, id)).unwrap_or_default();
+					if self.fsm_state == TextToolFsmState::Editing
+						&& self.tool_data.layer == layer
+						&& let Some(editing_text) = self.tool_data.editing_text.as_mut()
+					{
 						editing_text.typesetting.align = typesetting.align;
 						editing_text.typesetting.font_size = typesetting.font_size;
-						editing_text.font = font;
+						if let Some(hash) = font_id.and_then(|id| context.document.resources.registry.hash(&id))
+							&& hash != editing_text.font.hash()
+						{
+							responses.add(TextToolMessage::RefreshEditingFontData { hash });
+						}
 					}
 				}
 
@@ -364,10 +371,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Text
 			TextOptionsUpdate::Font { font } => {
 				// The control bar font/style menus go through `SetInputValue` directly when a text layer is selected, so this
 				// arm only fires when no layer is selected (control bar font is just the default for the next-created text).
-				self.options.font = font.clone();
-				if let Some(editing_text) = self.tool_data.editing_text.as_mut() {
-					editing_text.font = font;
-				}
+				self.options.font = font;
 			}
 			TextOptionsUpdate::FontSize(font_size) => {
 				self.options.font_size = font_size;
@@ -476,7 +480,7 @@ enum TextToolFsmState {
 #[derive(Clone, Debug)]
 pub struct EditingText {
 	text: String,
-	font: Font,
+	font: Resource,
 	typesetting: TypesettingConfig,
 	color: Option<Color>,
 	transform: DAffine2,
@@ -524,10 +528,10 @@ impl TextToolData {
 		TextToolFsmState::Ready
 	}
 
-	fn show_textbox(&self, selection_start: Option<DVec2>, fonts: &FontsMessageHandler, responses: &mut VecDeque<Message>) {
+	fn show_textbox(&self, selection_start: Option<DVec2>, responses: &mut VecDeque<Message>) {
 		if let Some(editing_text) = self.editing_text.as_ref() {
 			let (align, align_last) = editing_text.typesetting.align.css();
-			let font_data = fonts.get_resource_or_queue_load(&editing_text.font, responses).as_ref().to_vec().into();
+			let font_data = editing_text.font.as_ref().to_vec().into();
 			responses.add(FrontendMessage::DisplayEditableTextbox {
 				text: editing_text.text.clone(),
 				selection_start: selection_start.map(|point| point.to_array()),
@@ -556,10 +560,17 @@ impl TextToolData {
 		}
 	}
 
-	fn load_layer_text_node(&mut self, document: &DocumentMessageHandler, fonts: &FontsMessageHandler) -> Option<()> {
+	fn load_layer_text_node(
+		&mut self,
+		document: &DocumentMessageHandler,
+		fonts: &FontsMessageHandler,
+		resource_storage: &ResourceStorageMessageHandler,
+		responses: &mut VecDeque<Message>,
+	) -> Option<()> {
 		let transform = document.metadata().transform_to_viewport(self.layer);
 		let color = graph_modification_utils::get_fill_color(self.layer, &document.network_interface).unwrap_or(Color::BLACK);
-		let (text, font, typesetting) = graph_modification_utils::get_text(self.layer, &document.network_interface, fonts, &document.resources)?;
+		let (text, font_id, typesetting) = graph_modification_utils::get_text(self.layer, &document.network_interface)?;
+		let font = fonts.get_resource_or_queue_load(font_id.and_then(|id| document.resources.registry.hash(&id)), resource_storage, responses);
 		self.editing_text = Some(EditingText {
 			text: text.clone(),
 			font,
@@ -571,18 +582,26 @@ impl TextToolData {
 		Some(())
 	}
 
-	fn start_editing_layer(&mut self, layer: LayerNodeIdentifier, selection_start: Option<DVec2>, document: &DocumentMessageHandler, fonts: &FontsMessageHandler, responses: &mut VecDeque<Message>) {
+	fn start_editing_layer(
+		&mut self,
+		layer: LayerNodeIdentifier,
+		selection_start: Option<DVec2>,
+		document: &DocumentMessageHandler,
+		fonts: &FontsMessageHandler,
+		resource_storage: &ResourceStorageMessageHandler,
+		responses: &mut VecDeque<Message>,
+	) {
 		if layer == LayerNodeIdentifier::ROOT_PARENT {
 			log::error!("Cannot edit ROOT_PARENT in TextTooLData")
 		}
 
 		self.layer = layer;
-		if self.load_layer_text_node(document, fonts).is_some() {
+		if self.load_layer_text_node(document, fonts, resource_storage, responses).is_some() {
 			// The temporarily empty input and the committed text must stay in one undo step, even across autosaves.
 			responses.add(DocumentMessage::StartTransaction);
 			responses.add(DocumentMessage::NameInteraction { action: "Edited Text".into() });
 
-			self.show_textbox(selection_start, fonts, responses);
+			self.show_textbox(selection_start, responses);
 
 			responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![self.layer.to_node()] });
 			// Make the rendered text invisible while editing
@@ -597,21 +616,17 @@ impl TextToolData {
 		};
 	}
 
-	fn new_text(&mut self, document: &DocumentMessageHandler, editing_text: EditingText, fonts: &FontsMessageHandler, responses: &mut VecDeque<Message>) {
+	fn new_text(&mut self, document: &DocumentMessageHandler, editing_text: EditingText, font: &Font, responses: &mut VecDeque<Message>) {
 		self.new_text = String::new();
 		responses.add(DocumentMessage::StartTransaction);
 		responses.add(DocumentMessage::NameInteraction { action: "Added Text".into() });
 
 		self.layer = LayerNodeIdentifier::new_unchecked(NodeId::new());
 
-		responses.add(FontsMessage::Load {
-			font: editing_text.font.clone(),
-			response: Box::new(NodeGraphMessage::RunDocumentGraph.into()),
-		});
 		responses.add(GraphOperationMessage::NewTextLayer {
 			id: self.layer.to_node(),
 			text: String::new(),
-			font: editing_text.font.clone(),
+			font: font.clone(),
 			typesetting: editing_text.typesetting,
 			parent: document.new_layer_parent(true),
 			insert_index: 0,
@@ -623,7 +638,7 @@ impl TextToolData {
 		let transform = editing_text.transform;
 		self.editing_text = Some(editing_text);
 
-		self.show_textbox(None, fonts, responses);
+		self.show_textbox(None, responses);
 
 		responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![self.layer.to_node()] });
 
@@ -691,6 +706,7 @@ impl Fsm for TextToolFsmState {
 			global_tool_data,
 			input,
 			fonts,
+			resource_storage,
 			viewport,
 			snap_session,
 			..
@@ -707,8 +723,7 @@ impl Fsm for TextToolFsmState {
 					.to_cols_array();
 				responses.add(FrontendMessage::DisplayEditableTextboxTransform { transform });
 				if let Some(editing_text) = tool_data.editing_text.as_mut() {
-					let font_resource = fonts.get_resource_or_queue_load(&editing_text.font, responses);
-					let far = graphene_std::text::bounding_box(&tool_data.new_text, &font_resource, editing_text.typesetting, false);
+					let far = graphene_std::text::bounding_box(&tool_data.new_text, &editing_text.font, editing_text.typesetting, false);
 					if far.x != 0. && far.y != 0. {
 						let quad = Quad::from_box([DVec2::ZERO, far]);
 						let transformed_quad = document
@@ -749,7 +764,7 @@ impl Fsm for TextToolFsmState {
 				let selected = document.network_interface.selected_nodes();
 				let mut all_layers = selected.selected_visible_and_unlocked_layers(&document.network_interface);
 				let layer = all_layers.find(|&layer| document.metadata().is_text_layer(layer));
-				let bounds = layer.map(|layer| text_bounding_box(layer, document, fonts, responses));
+				let bounds = layer.map(|layer| text_bounding_box(layer, document, fonts, resource_storage, responses));
 				let layer_transform = layer.map(|layer| document.metadata().transform_to_viewport(layer)).unwrap_or(DAffine2::IDENTITY);
 
 				if layer.is_none() || bounds.is_none() || layer_transform.matrix2.determinant() == 0. {
@@ -768,8 +783,8 @@ impl Fsm for TextToolFsmState {
 						}
 						// Draw red overlay if text is clipped
 						let transformed_quad = layer_transform * bounds;
-						if let Some((text, font, typesetting)) = graph_modification_utils::get_text(layer.unwrap(), &document.network_interface, fonts, &document.resources) {
-							let font_resource = fonts.get_resource_or_queue_load(&font, responses);
+						if let Some((text, font_id, typesetting)) = graph_modification_utils::get_text(layer.unwrap(), &document.network_interface) {
+							let font_resource = fonts.get_resource_or_queue_load(font_id.and_then(|id| document.resources.registry.hash(&id)), resource_storage, responses);
 							if lines_clipping(text.as_str(), &font_resource, typesetting) {
 								overlay_context.line(transformed_quad.0[2], transformed_quad.0[3], Some(COLOR_OVERLAY_RED), Some(3.));
 							}
@@ -788,7 +803,7 @@ impl Fsm for TextToolFsmState {
 					if state == TextToolFsmState::Editing {
 						tool_data.remove_textbox(responses);
 					}
-					tool_data.start_editing_layer(layer, None, document, fonts, responses);
+					tool_data.start_editing_layer(layer, None, document, fonts, resource_storage, responses);
 					snap_session.forget();
 					return TextToolFsmState::Editing;
 				}
@@ -922,7 +937,7 @@ impl Fsm for TextToolFsmState {
 					return self;
 				}
 
-				tool_data.start_editing_layer(tool_data.layer, dragged.then_some(tool_data.drag_start), document, fonts, responses);
+				tool_data.start_editing_layer(tool_data.layer, dragged.then_some(tool_data.drag_start), document, fonts, resource_storage, responses);
 				TextToolFsmState::Editing
 			}
 			(TextToolFsmState::Dragging, TextToolMessage::PointerMove { center, lock_ratio }) => {
@@ -1067,7 +1082,7 @@ impl Fsm for TextToolFsmState {
 
 				// Check if the user has clicked (no dragging) on some existing text
 				if !has_dragged && let Some((clicked_text_layer_path, _)) = TextToolData::text_at(document, input.mouse.position) {
-					tool_data.start_editing_layer(clicked_text_layer_path, None, document, fonts, responses);
+					tool_data.start_editing_layer(clicked_text_layer_path, None, document, fonts, resource_storage, responses);
 					return TextToolFsmState::Editing;
 				}
 
@@ -1085,10 +1100,11 @@ impl Fsm for TextToolFsmState {
 						align: tool_options.align,
 						..TypesettingConfig::default()
 					},
-					font: Font::new(tool_options.font.font_family.clone(), tool_options.font.font_style.clone()),
+					// A new layer has no resource ID until NewTextLayer runs.
+					font: fonts.get_resource_or_queue_load(fonts.cached_hash(&tool_options.font), resource_storage, responses),
 					color: tool_options.fill.new_shape_paint(true, global_tool_data.primary_color).and_then(|paint| paint.as_solid()),
 				};
-				tool_data.new_text(document, editing_text, fonts, responses);
+				tool_data.new_text(document, editing_text, &tool_options.font, responses);
 				TextToolFsmState::Editing
 			}
 			(TextToolFsmState::Dragging, TextToolMessage::DragStop) => {
@@ -1101,21 +1117,30 @@ impl Fsm for TextToolFsmState {
 				}
 
 				if drag_too_small && let Some(layer_info) = &tool_data.layer_dragging {
-					tool_data.start_editing_layer(layer_info.id, None, document, fonts, responses);
+					tool_data.start_editing_layer(layer_info.id, None, document, fonts, resource_storage, responses);
 					return TextToolFsmState::Editing;
 				}
 				tool_data.layer_dragging.take();
 
 				TextToolFsmState::Ready
 			}
-			(TextToolFsmState::Editing, TextToolMessage::RefreshEditingFontData) => {
-				let font = Font::new(tool_options.font.font_family.clone(), tool_options.font.font_style.clone());
-				let font_resource = fonts.get_resource_or_queue_load(&font, responses);
-				responses.add(FrontendMessage::DisplayEditableTextboxUpdateFontData {
-					font_data: font_resource.as_ref().to_vec().into(),
-				});
-
-				TextToolFsmState::Editing
+			(TextToolFsmState::Editing, TextToolMessage::RefreshEditingFontData { hash }) => {
+				// An earlier request can finish after switching fonts or layers. Only apply the current layer's resource.
+				if let Some(editing) = &mut tool_data.editing_text
+					&& editing.font.hash() != hash
+					&& let Some((_, Some(id), _)) = graph_modification_utils::get_text(tool_data.layer, &document.network_interface)
+					&& document.resources.registry.hash(&id) == Some(hash)
+				{
+					let resource = fonts.get_resource_or_queue_load(Some(hash), resource_storage, responses);
+					if resource.hash() == hash {
+						editing.font = resource;
+						responses.add(FrontendMessage::DisplayEditableTextboxUpdateFontData {
+							font_data: editing.font.as_ref().to_vec().into(),
+						});
+						responses.add(OverlaysMessage::Draw);
+					}
+				}
+				self
 			}
 			(TextToolFsmState::Editing, TextToolMessage::FinishEditing) => tool_data.finish_editing(document, responses),
 			(TextToolFsmState::Editing, TextToolMessage::TextChange { new_text, is_left_or_right_click }) => {
@@ -1216,8 +1241,10 @@ mod test_text_tool {
 	use crate::messages::portfolio::fonts::utility_types::FontCatalogFamily;
 	use crate::test_utils::test_prelude::*;
 	use glam::DAffine2;
-	use graph_craft::application_io::resource::ResourceHash;
+	use graph_craft::application_io::resource::{DataSource, ResourceHash, ResourceId};
 	use graph_craft::document::NodeId;
+	use graph_craft::document::value::TaggedValue;
+	use graphene_std::NodeParameter;
 	use graphene_std::renderer::Quad;
 	use graphene_std::text::{Font, TypesettingConfig};
 	use std::sync::Arc;
@@ -1280,9 +1307,7 @@ mod test_text_tool {
 
 	fn text(editor: &EditorTestUtils, layer: LayerNodeIdentifier) -> &str {
 		let document = editor.active_document();
-		super::graph_modification_utils::get_text(layer, &document.network_interface, &editor.portfolio_message_handler().fonts, &document.resources)
-			.unwrap()
-			.0
+		super::graph_modification_utils::get_text(layer, &document.network_interface).unwrap().0
 	}
 
 	#[tokio::test]
@@ -1369,6 +1394,109 @@ mod test_text_tool {
 			let [a, b] = text_box(&editor, layer);
 			assert!(a.abs_diff_eq(min, 1e-6) && b.abs_diff_eq(max, 1e-6), "dragging from {from} to {to} gave {a} to {b}");
 		}
+	}
+
+	// Keep the bundled font valid but give it a distinct content hash without adding a second font fixture.
+	fn distinct_font() -> Arc<[u8]> {
+		let mut bytes = FALLBACK_FONT_RESOURCE.as_ref().to_vec();
+		bytes.extend_from_slice(&[0; 4]);
+		bytes.into()
+	}
+
+	fn set_font(editor: &EditorTestUtils, layer: LayerNodeIdentifier, id: ResourceId) -> NodeGraphMessage {
+		let node_id = super::graph_modification_utils::get_text_id(layer, &editor.active_document().network_interface).unwrap();
+		NodeGraphMessage::SetInputValue {
+			node_id,
+			input_index: graphene_std::text::text::FontInput::INDEX,
+			value: TaggedValue::Resource(id).into(),
+		}
+	}
+
+	#[tokio::test]
+	async fn restored_text_font_uses_the_layers_bytes_on_the_first_frame() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		editor.drag_tool(ToolType::Text, 200., 200., 400., 300., ModifierKeys::empty()).await;
+		let layer = editor.get_selected_layer().await.unwrap();
+		commit_text(&mut editor, "1111111111").await;
+		let id = ResourceId::new();
+		let data = distinct_font();
+		let hash = ResourceHash::from(data.as_ref());
+		editor
+			.handle_message(ResourceMessage::StoreFont {
+				resource_id: id,
+				font: Font::default(),
+				data: data.clone(),
+			})
+			.await;
+		editor.handle_message(set_font(&editor, layer, id)).await;
+
+		let document_id = editor.portfolio_message_handler().active_document_id().unwrap();
+		editor.handle_message(PortfolioMessage::AutoSaveDocument { document_id }).await;
+		let mut state = editor.portfolio_message_handler().persisted_state_snapshot();
+		state.opening_document = None;
+		editor.dispatch(PortfolioMessage::DestroyAllDocuments);
+		editor.portfolio_message_handler_mut().fonts = Default::default();
+		editor.dispatch(PersistentStateMessage::LoadState { state });
+
+		// Simulate a second document resolving a different file under the same family and style.
+		provide_fonts(&mut editor).await;
+		assert_eq!(editor.active_document().resources.registry.hash(&id), Some(hash));
+		assert_eq!(editor.portfolio_message_handler().fonts.cached_hash(&Font::default()), Some(FALLBACK_FONT_RESOURCE.hash()));
+		editor.select_tool(ToolType::Text).await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+		let messages = editor.handle_message(TextToolMessage::EditSelected).await;
+		assert!(
+			messages
+				.iter()
+				.any(|message| matches!(message, FrontendMessage::DisplayEditableTextbox { font_data, text, .. } if text == "1111111111" && font_data.as_ref() == data.as_ref()))
+		);
+	}
+
+	#[tokio::test]
+	async fn editing_picks_up_its_font_when_the_bytes_arrive() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		editor.drag_tool(ToolType::Text, 200., 200., 400., 300., ModifierKeys::empty()).await;
+		let layer = editor.get_selected_layer().await.unwrap();
+		let (_, id, _) = super::graph_modification_utils::get_text(layer, &editor.active_document().network_interface).unwrap();
+		let data = distinct_font();
+		let hash = ResourceHash::from(data.as_ref());
+		editor.handle_message(ResourceStorageMessage::Store { data: data.clone() }).await;
+		let messages = editor
+			.handle_message(ResourceMessage::Resolved {
+				resource_id: id.unwrap(),
+				source: DataSource::Embedded,
+				hash,
+			})
+			.await;
+		assert!(
+			messages
+				.iter()
+				.any(|message| matches!(message, FrontendMessage::DisplayEditableTextboxUpdateFontData { font_data } if font_data.as_ref() == data.as_ref()))
+		);
+
+		// Changing to another stored resource without a family name must update the live textbox in place.
+		let next = ResourceId::new();
+		let original: Arc<[u8]> = Arc::from(FALLBACK_FONT_RESOURCE.as_ref());
+		let unrelated = editor
+			.handle_message(ResourceMessage::StoreEmbedded {
+				resource_id: next,
+				data: original.clone(),
+			})
+			.await;
+		assert!(!unrelated.iter().any(|message| matches!(message, FrontendMessage::DisplayEditableTextboxUpdateFontData { .. })));
+		let messages = editor.handle_message(set_font(&editor, layer, next)).await;
+		assert!(!messages.iter().any(|message| matches!(message, FrontendMessage::DisplayEditableTextbox { .. })));
+		assert!(
+			messages
+				.iter()
+				.any(|message| matches!(message, FrontendMessage::DisplayEditableTextboxUpdateFontData { font_data } if font_data.as_ref() == original.as_ref()))
+		);
+		let late = editor.dispatch(TextToolMessage::RefreshEditingFontData { hash });
+		assert!(!late.iter().any(|message| matches!(message, FrontendMessage::DisplayEditableTextboxUpdateFontData { .. })));
 	}
 
 	#[tokio::test]

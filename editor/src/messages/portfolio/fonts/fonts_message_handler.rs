@@ -7,8 +7,7 @@ use graphene_std::text::Font;
 use std::sync::Arc;
 
 #[derive(ExtractField)]
-pub struct FontsMessageContext<'a> {
-	pub resource_storage: &'a ResourceStorageMessageHandler,
+pub struct FontsMessageContext {
 	pub current_time: u64,
 }
 
@@ -30,9 +29,9 @@ enum CatalogRequest {
 }
 
 #[message_handler_data]
-impl MessageHandler<FontsMessage, FontsMessageContext<'_>> for FontsMessageHandler {
+impl MessageHandler<FontsMessage, FontsMessageContext> for FontsMessageHandler {
 	fn process_message(&mut self, message: FontsMessage, responses: &mut VecDeque<Message>, context: FontsMessageContext) {
-		let FontsMessageContext { resource_storage, current_time } = context;
+		let FontsMessageContext { current_time } = context;
 
 		match message {
 			FontsMessage::LoadCatalog => {
@@ -77,35 +76,12 @@ impl MessageHandler<FontsMessage, FontsMessageContext<'_>> for FontsMessageHandl
 				responses.add(InspectorMessage::Refresh);
 			}
 			FontsMessage::ResourceResolved { font, hash } => {
-				let font = self.normalize(font);
-				self.font_hashes.insert(font, hash);
-			}
-			FontsMessage::Load { font, response } => {
-				let font = self.normalize(font);
-				let Some(hash) = self.font_hashes.get(&font).copied() else {
-					log::warn!("FontsMessage::Load for {font:?} with no known hash; ignoring");
-					return;
-				};
-				if self.font_data.contains_key(&hash) {
-					responses.add(*response);
-					return;
-				}
-				let loader = resource_storage.resources();
-				responses.add(async move {
-					let resource = loader.load(hash).await;
-					match resource {
-						Some(resource) => Message::Batched {
-							messages: Box::new([FontsMessage::Cached { hash, resource }.into(), *response]),
-						},
-						None => {
-							log::warn!("Storage missing data for font hash {hash}");
-							*response
-						}
-					}
-				});
+				self.font_hashes.insert(self.normalize(font), hash);
 			}
 			FontsMessage::Cached { hash, resource } => {
-				self.font_data.insert(hash, resource);
+				if self.font_data.insert(hash, resource).is_none() {
+					responses.add(TextToolMessage::RefreshEditingFontData { hash });
+				}
 			}
 		}
 	}
@@ -119,17 +95,28 @@ impl FontsMessageHandler {
 		self.font_hashes.get(&font).copied()
 	}
 
-	pub fn get_resource_or_queue_load(&self, font: &Font, responses: &mut VecDeque<Message>) -> Resource {
-		let font = self.normalize(font.clone());
-		if let Some(hash) = self.font_hashes.get(&font) {
-			if let Some(resource) = self.font_data.get(hash) {
-				return resource.clone();
-			}
-			responses.add(FontsMessage::Load {
-				font: font.clone(),
-				response: Message::NoOp.into(),
-			});
+	/// Use the exact resource chosen by the artwork. Different files can share the same family and style.
+	pub fn get_resource_or_queue_load(&self, hash: Option<ResourceHash>, resource_storage: &ResourceStorageMessageHandler, responses: &mut VecDeque<Message>) -> Resource {
+		use futures::FutureExt;
+
+		let Some(hash) = hash else { return FALLBACK_FONT_RESOURCE.clone() };
+		if let Some(resource) = self.font_data.get(&hash) {
+			return resource.clone();
 		}
+
+		// Desktop's memory-mapped storage is ready immediately. Only use a temporary font for a pending or missing resource.
+		let loader = resource_storage.resources();
+		let mut load = Box::pin(async move { loader.load(hash).await });
+		if let Some(result) = load.as_mut().now_or_never() {
+			return result.unwrap_or_else(|| FALLBACK_FONT_RESOURCE.clone());
+		}
+
+		responses.add(async move {
+			match load.await {
+				Some(resource) => FontsMessage::Cached { hash, resource }.into(),
+				None => Message::NoOp,
+			}
+		});
 		FALLBACK_FONT_RESOURCE.clone()
 	}
 
@@ -159,16 +146,8 @@ mod test {
 	use crate::messages::portfolio::fonts::utility_types::FontCatalogFamily;
 
 	fn process(handler: &mut FontsMessageHandler, message: FontsMessage, current_time: u64) -> VecDeque<Message> {
-		let resource_storage = ResourceStorageMessageHandler::default();
 		let mut responses = VecDeque::new();
-		handler.process_message(
-			message,
-			&mut responses,
-			FontsMessageContext {
-				resource_storage: &resource_storage,
-				current_time,
-			},
-		);
+		handler.process_message(message, &mut responses, FontsMessageContext { current_time });
 		responses
 	}
 

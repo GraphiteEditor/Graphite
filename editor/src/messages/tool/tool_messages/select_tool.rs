@@ -1004,6 +1004,7 @@ impl Fsm for SelectToolFsmState {
 			input,
 			viewport,
 			fonts,
+			resource_storage,
 			snap_session,
 			..
 		} = tool_action_data;
@@ -1031,7 +1032,7 @@ impl Fsm for SelectToolFsmState {
 
 						if document.metadata().is_text_layer(layer) {
 							let layer_to_viewport = document.metadata().transform_to_viewport(layer);
-							let transformed_quad = layer_to_viewport * text_bounding_box(layer, document, fonts, responses);
+							let transformed_quad = layer_to_viewport * text_bounding_box(layer, document, fonts, resource_storage, responses);
 							overlay_context.follow_layer(layer, layer_to_viewport, move |overlay_context, movement| {
 								overlay_context.dashed_quad(movement * transformed_quad, None, None, Some(7.), Some(5.), None);
 							});

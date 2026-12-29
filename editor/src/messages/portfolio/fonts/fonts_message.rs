@@ -15,10 +15,6 @@ pub enum FontsMessage {
 		font: Font,
 		hash: ResourceHash,
 	},
-	Load {
-		font: Font,
-		response: Box<Message>,
-	},
 	Cached {
 		hash: ResourceHash,
 		#[serde(skip, default = "Resource::empty")]

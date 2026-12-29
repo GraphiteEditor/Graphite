@@ -28,6 +28,7 @@ pub struct ToolActionMessageContext<'a> {
 	pub global_tool_data: &'a DocumentToolData,
 	pub input: &'a InputPreprocessorMessageHandler,
 	pub fonts: &'a FontsMessageHandler,
+	pub resource_storage: &'a ResourceStorageMessageHandler,
 	pub shape_editor: &'a mut ShapeState,
 	pub snap_session: &'a mut SnapSession,
 	pub node_graph: &'a NodeGraphExecutor,
