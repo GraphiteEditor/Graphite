@@ -76,6 +76,17 @@ impl LaidOutText {
 		self.layout.get(index).is_none_or(|line| f64::from(line.metrics().baseline) <= max_height)
 	}
 
+	/// The ends of the underline on each line of text being composed with an input method.
+	pub fn underlines(&self, composed: &Selection) -> Vec<[DVec2; 2]> {
+		let shown = composed.geometry(&self.layout).into_iter().filter(|(_, line)| self.shows_line(*line));
+		shown
+			.filter_map(|(bounds, line)| {
+				let baseline = f64::from(self.layout.get(line)?.metrics().baseline);
+				Some([bounds.x0, bounds.x1].map(|x| DVec2::new(x, baseline.midpoint(bounds.y1))))
+			})
+			.collect()
+	}
+
 	pub fn shows_caret(&self, caret: &BoundingBox) -> bool {
 		let middle = ((caret.y0 + caret.y1) / 2.) as f32;
 		let line = self.layout.lines().position(|line| middle < line.metrics().block_max_coord);
@@ -354,17 +365,11 @@ impl TextEditor {
 		let glyphs: BezPath = self.laid_out.outlines.iter().flat_map(|outline| outline.elements().iter().copied()).collect();
 		context.fill_path_unsnapped(&glyphs, transform, color);
 
-		// Underlines what's still being composed
 		if let Some(composition) = &self.composition {
 			let composed = self.laid_out.selection_between(Selection::default(), composition.start, composition.end);
-			for (bounds, line) in composed.geometry(layout) {
-				if self.laid_out.shows_line(line)
-					&& let Some(line) = layout.get(line)
-				{
-					let y = f64::from(line.metrics().baseline).midpoint(bounds.y1);
-					let [start, end] = [bounds.x0, bounds.x1].map(|x| transform.transform_point2(DVec2::new(x, y)));
-					context.line(start, end, Some(color), None);
-				}
+			for underline in self.laid_out.underlines(&composed) {
+				let [start, end] = underline.map(|point| transform.transform_point2(point));
+				context.line(start, end, Some(color), None);
 			}
 		}
 

@@ -9,7 +9,8 @@ use egui::os::OperatingSystem;
 use egui::text::{CCursor, CCursorRange, LayoutJob};
 use egui::text_edit::TextEditState;
 use egui::{
-	Color32, CursorIcon, Event, EventFilter, Frame, Id, Key, Mesh, Modifiers, Pos2, Rect, Sense, Shape, Stroke, TextBuffer, TextEdit, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, pos2, vec2,
+	Color32, CursorIcon, Event, EventFilter, Frame, Id, ImeEvent, Key, Mesh, Modifiers, Pos2, Rect, Sense, Shape, Stroke, TextBuffer, TextEdit, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2,
+	pos2, vec2,
 };
 use glam::DVec2;
 use graphene_std::color::SRGBA8;
@@ -17,7 +18,7 @@ use graphite_editor::messages::input_mapper::utility_types::keyboard::ModifierKe
 use graphite_editor::messages::tool::common_functionality::text_editing::{CaretKey, LaidOutText, SelectionDrag};
 use graphite_wasm_wrapper::EditorCommand;
 use kurbo::{Affine, Point};
-use parley::{BoundingBox, Selection};
+use parley::{Affinity, BoundingBox, Cursor, Selection};
 use std::sync::Arc;
 
 #[derive(Clone, Default)]
@@ -26,6 +27,8 @@ struct TextInputState {
 	text: String,
 	laid_out: Option<Arc<LaidOutText>>,
 	selection: Selection,
+	/// Whether the selection is text being composed with an input method, which egui's widget keeps selected.
+	composing: bool,
 	drag: Option<SelectionDrag>,
 	caret_shown_at: f64,
 	drawn: Option<DrawnText>,
@@ -65,6 +68,7 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 	let opening = state.generation != Some(textbox.generation);
 	if opening {
 		state.drag = None;
+		state.composing = false;
 		state.text = textbox.text.clone();
 		ui.memory_mut(|memory| memory.request_focus(edit_id));
 		if textbox.selection_start.is_none() {
@@ -108,11 +112,20 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 				if focused && !ui.memory(|memory| memory.has_focus(edit_id)) {
 					ui.memory_mut(|memory| memory.request_focus(edit_id));
 				}
+				if let Some(composing) = edits.iter().rev().find_map(composes) {
+					state.composing = composing;
+				}
 				ui.input_mut(|input| input.events = edits);
 				changed |= edit_text(ui, id, edit_id, &mut state.text);
 
 				laid_out = lay_out(&mut state, textbox);
 				state.selection = synced_selection(ui, edit_id, &laid_out, state.selection);
+			}
+			KeyboardStep::SelectToLineStart => {
+				if state.selection.is_collapsed() {
+					state.selection = laid_out.moved_selection(state.selection, CaretKey::Home, ModifierKeys::SHIFT, is_mac);
+					store_selection(ui, edit_id, &laid_out.text, &state.selection);
+				}
 			}
 			KeyboardStep::Move(key, modifiers) => {
 				state.selection = laid_out.moved_selection(state.selection, key, modifiers, is_mac);
@@ -134,6 +147,7 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 	state.generation = Some(textbox.generation);
 
 	let has_focus = ui.memory(|memory| memory.has_focus(edit_id));
+	state.composing &= has_focus && !pressed && !state.selection.is_collapsed();
 	field_input::report_selection(ui.ctx(), Some(character_range(&state.text, &state.selection)).filter(|_| has_focus), &state.text);
 	if changed || pressed || state.selection != selection_before {
 		state.caret_shown_at = ui.input(|input| input.time);
@@ -142,7 +156,7 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 	if drawable {
 		let painter = ui.painter().with_clip_rect(viewport);
 
-		if has_focus && !state.selection.is_collapsed() {
+		if has_focus && !state.selection.is_collapsed() && !state.composing {
 			let selected = state.selection.geometry(&laid_out.layout).into_iter();
 			let selected = selected.filter(|(_, line)| laid_out.shows_line(*line)).map(|(bounds, _)| bounds);
 			painter.add(Shape::mesh(transformed_boxes(selected, to_screen, style.text_selection)));
@@ -152,12 +166,24 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 			painter.image(texture.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
 		}
 
-		if has_focus && ui.input(|input| input.focused) {
-			let caret = state.selection.focus().geometry(&laid_out.layout, 0.);
-			let ends = [caret.y0, caret.y1].map(|y| transform_point(to_screen, Point::new(caret.x0, y)));
-			let cursor_rect = Rect::from_two_pos(ends[0], ends[1]);
+		if state.composing {
+			for underline in laid_out.underlines(&state.selection) {
+				let ends = underline.map(|point| transform_point(to_screen, Point::new(point.x, point.y)));
+				painter.line_segment(ends, Stroke::new(style.text_caret_width, color));
+			}
+		}
 
-			// The hidden TextEdit doesn't report an IME position, so use the selection's active end even between blinks
+		if has_focus && ui.input(|input| input.focused) {
+			let caret_at = |cursor: Cursor| {
+				let caret = cursor.geometry(&laid_out.layout, 0.);
+				(caret, [caret.y0, caret.y1].map(|y| transform_point(to_screen, Point::new(caret.x0, y))))
+			};
+			let (caret, ends) = caret_at(state.selection.focus());
+
+			// The hidden TextEdit doesn't report an IME position, so use the caret even between blinks, or where the text being composed begins
+			let composition_start = Cursor::from_byte_index(&laid_out.layout, state.selection.anchor().index(), Affinity::Downstream);
+			let ime_ends = if state.composing { caret_at(composition_start).1 } else { ends };
+			let cursor_rect = Rect::from_two_pos(ime_ends[0], ime_ends[1]);
 			ui.output_mut(|output| {
 				output.ime = Some(egui::output::IMEOutput {
 					purpose: egui::IMEPurpose::Normal,
@@ -167,8 +193,8 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 				});
 			});
 
-			let in_view = viewport.intersects(cursor_rect.expand(style.text_caret_width));
-			if state.selection.is_collapsed() && in_view && laid_out.shows_caret(&caret) && caret_blinks_on(ui, state.caret_shown_at) {
+			let in_view = viewport.intersects(Rect::from_two_pos(ends[0], ends[1]).expand(style.text_caret_width));
+			if (state.selection.is_collapsed() || state.composing) && in_view && laid_out.shows_caret(&caret) && caret_blinks_on(ui, state.caret_shown_at) {
 				painter.line_segment(ends, Stroke::new(style.text_caret_width, color));
 			}
 		}
@@ -260,6 +286,17 @@ enum KeyboardStep {
 	/// Events for egui's widget to edit the text by.
 	Edit(Vec<Event>),
 	Move(CaretKey, ModifierKeys),
+	/// Extends a caret to the start of its line as the artwork wraps it, for what's then deleted.
+	SelectToLineStart,
+}
+
+/// Whether an event leaves text being composed with an input method, if it's about that.
+fn composes(event: &Event) -> Option<bool> {
+	match event {
+		Event::Ime(ImeEvent::Preedit { text, .. }) => Some(!text.is_empty()),
+		Event::Ime(ImeEvent::Commit(_)) => Some(false),
+		_ => None,
+	}
 }
 
 /// Splits the events of a frame into steps, in order. The first is always an edit, even an empty one, so egui's widget is shown in every frame.
@@ -270,6 +307,23 @@ fn keyboard_steps(events: &[Event], is_mac: bool) -> Vec<KeyboardStep> {
 			&& let Some((key, modifiers)) = caret_movement(*key, *modifiers, is_mac)
 		{
 			steps.push(KeyboardStep::Move(key, modifiers));
+			continue;
+		}
+		// From the start of a line, this deletes the character before it
+		if is_mac
+			&& let Event::Key {
+				key: Key::Backspace,
+				pressed: true,
+				modifiers,
+				..
+			} = event
+			&& modifiers.mac_cmd
+		{
+			let mut backspace = event.clone();
+			if let Event::Key { modifiers, .. } = &mut backspace {
+				*modifiers = Modifiers::NONE;
+			}
+			steps.extend([KeyboardStep::SelectToLineStart, KeyboardStep::Edit(vec![backspace])]);
 			continue;
 		}
 		if !matches!(event, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Copy | Event::Ime(_)) {
@@ -520,6 +574,8 @@ mod tests {
 		ctx: Context,
 		stores: Stores,
 		commands: Vec<Message>,
+		/// Where input methods open their window.
+		ime_position: Option<Pos2>,
 	}
 
 	impl Editing {
@@ -532,7 +588,12 @@ mod tests {
 			let mut stores = Stores::default();
 			stores.document.editable_textbox = Some(textbox);
 
-			let mut editing = Self { ctx, stores, commands: Vec::new() };
+			let mut editing = Self {
+				ctx,
+				stores,
+				commands: Vec::new(),
+				ime_position: None,
+			};
 			editing.pass(Vec::new());
 			editing.pass(Vec::new());
 			editing
@@ -552,6 +613,7 @@ mod tests {
 			});
 			let updates_atlas = output.textures_delta.set.iter().any(|(id, _)| *id == egui::TextureId::default());
 			output.textures_delta.clear();
+			self.ime_position = output.platform_output.ime.map(|ime| ime.cursor_rect.min);
 			updates_atlas
 		}
 
@@ -583,6 +645,73 @@ mod tests {
 		editing.pass(vec![Event::Ime(egui::ImeEvent::Commit("©".into()))]);
 		assert_eq!(editing.selection(), Some((1, 1)));
 		assert!(editing.commands.contains(&EditorCommand::UpdateBounds { new_text: "©".into() }.into()));
+	}
+
+	#[test]
+	fn an_input_method_stays_where_the_text_it_composes_begins() {
+		let mut editing = Editing::new(textbox("Lake ", [1., 0., 0., 1., 100., 100.]));
+		editing.pass(vec![key(Key::End)]);
+		let start = editing.ime_position;
+		assert!(start.is_some());
+
+		let state = |editing: &Editing| {
+			editing
+				.ctx
+				.data(|data| data.get_temp::<TextInputState>(Id::unique("document").with("text-tool-input")))
+				.unwrap_or_default()
+		};
+		for text in ["h", "hut"] {
+			let active_range_chars = None;
+			editing.pass(vec![Event::Ime(ImeEvent::Preedit {
+				text: text.into(),
+				active_range_chars,
+			})]);
+			assert_eq!(editing.ime_position, start);
+
+			let state = state(&editing);
+			assert!(state.composing);
+			let underlines = lay_out(&mut state.clone(), editing.stores.document.editable_textbox.as_ref().unwrap()).underlines(&state.selection);
+			assert!(matches!(underlines[..], [[from, to]] if from.x < to.x && from.y == to.y), "{underlines:?}");
+		}
+
+		editing.pass(vec![Event::Ime(ImeEvent::Commit("Hut".into()))]);
+		assert!(!state(&editing).composing);
+		assert_eq!(editing.selection(), Some((8, 8)));
+		assert!(editing.ime_position.unwrap().x > start.unwrap().x);
+	}
+
+	#[test]
+	fn an_input_method_composing_at_the_start_of_a_wrapped_line_stays_on_that_line() {
+		let mut textbox = textbox("Lake Hut", [1., 0., 0., 1., 100., 100.]);
+		textbox.typesetting.max_width = Some(55.);
+		let mut editing = Editing::new(textbox);
+		editing.pass(vec![key(Key::End), key(Key::Home)]);
+		let start = editing.ime_position;
+
+		let active_range_chars = None;
+		editing.pass(vec![Event::Ime(ImeEvent::Preedit { text: "a".into(), active_range_chars })]);
+		assert_eq!(editing.ime_position, start);
+	}
+
+	#[test]
+	fn command_backspace_deletes_to_the_start_of_the_wrapped_line_on_macos() {
+		let command_backspace = || Event::Key {
+			key: Key::Backspace,
+			physical_key: None,
+			pressed: true,
+			repeat: false,
+			modifiers: Modifiers::MAC_CMD | Modifiers::COMMAND,
+		};
+		for (moves, left) in [(vec![Key::End], "Lake "), (vec![Key::End, Key::Home], "LakeHut")] {
+			let mut textbox = textbox("Lake Hut", [1., 0., 0., 1., 100., 100.]);
+			textbox.typesetting.max_width = Some(55.);
+			let mut editing = Editing::new(textbox);
+			editing.ctx.set_os(OperatingSystem::Mac);
+
+			editing.pass(moves.into_iter().map(key).collect());
+			editing.pass(vec![command_backspace()]);
+			assert!(editing.commands.contains(&EditorCommand::UpdateBounds { new_text: left.into() }.into()), "{left}");
+		}
 	}
 
 	#[test]
