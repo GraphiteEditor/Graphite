@@ -648,6 +648,14 @@ mod tests {
 	}
 
 	#[test]
+	fn an_alt_code_replaces_the_selected_text() {
+		let mut editing = Editing::new(textbox("Lake", [1., 0., 0., 1., 100., 100.]));
+		editing.pass(vec![Event::Ime(egui::ImeEvent::Commit("©".into()))]);
+		assert_eq!(editing.selection(), Some((1, 1)));
+		assert!(editing.commands.contains(&EditorCommand::UpdateBounds { new_text: "©".into() }.into()));
+	}
+
+	#[test]
 	fn typing_goes_where_the_arrow_keys_moved_the_caret() {
 		let mut editing = Editing::new(textbox("Lake\nHut", [1., 0., 0., 1., 100., 100.]));
 		assert_eq!(editing.selection(), Some((8, 0)), "all of the text starts out selected");

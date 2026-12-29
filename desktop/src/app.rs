@@ -689,6 +689,8 @@ impl App {
 					}
 				});
 			}
+			#[cfg(target_os = "windows")]
+			AppEvent::AltCode(character) => self.process_input(&WindowEvent::Ime(winit::event::Ime::Commit(character.to_string()))),
 			#[cfg(target_os = "macos")]
 			AppEvent::MenuEvent { id } => {
 				self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::MenuEvent { id });

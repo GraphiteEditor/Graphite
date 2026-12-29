@@ -26,6 +26,8 @@ pub(crate) enum AppEvent {
 	ClipboardRead(IngestAction),
 	Focus,
 	ClipboardWrite(DataTransfer),
+	#[cfg(target_os = "windows")]
+	AltCode(char),
 	Exit,
 	UiCrashed,
 	OpenFiles(Vec<std::path::PathBuf>),

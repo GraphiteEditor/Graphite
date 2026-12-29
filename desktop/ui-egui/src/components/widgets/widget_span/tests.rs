@@ -243,6 +243,19 @@ fn clicking_a_breadcrumb_commits_its_index() {
 }
 
 #[test]
+fn an_alt_code_is_inserted_in_a_text_field() {
+	let mut harness = row(vec![TextInput::new("").tooltip_label("Name").widget_instance()]);
+	harness.get_by_role(Role::TextInput).click();
+	harness.run();
+	harness.event(Event::Ime(egui::ImeEvent::Commit("©".into())));
+	harness.run();
+	harness.key_press(Key::Enter);
+	harness.run();
+	let expected = commit_and_update(&harness, 0, json!("©"), true);
+	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
 fn typing_into_a_text_input_and_pressing_enter_commits_the_text() {
 	let mut harness = row(vec![TextInput::new("").tooltip_label("Name").widget_instance()]);
 	harness.get_by_role(Role::TextInput).click();

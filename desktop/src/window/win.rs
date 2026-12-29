@@ -36,8 +36,8 @@ impl super::NativeWindow for NativeWindowImpl {
 		attributes
 	}
 
-	fn new(window: &dyn Window, _app_event_scheduler: AppEventScheduler) -> Self {
-		let native_handle = native_handle::NativeWindowHandle::new(window);
+	fn new(window: &dyn Window, app_event_scheduler: AppEventScheduler) -> Self {
+		let native_handle = native_handle::NativeWindowHandle::new(window, app_event_scheduler);
 		NativeWindowImpl {
 			native_handle,
 			mouse_history: Default::default(),
