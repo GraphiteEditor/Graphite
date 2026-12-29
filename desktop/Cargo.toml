@@ -60,6 +60,10 @@ interprocess = "2.4.2"
 fd-lock = "4.0.4"
 ctrlc = "3.5.1"
 
+# Linux-specific dependencies
+[target.'cfg(target_os = "linux")'.dependencies]
+image = { workspace = true }
+
 # Windows-specific dependencies
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62.2", features = [

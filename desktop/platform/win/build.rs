@@ -3,7 +3,17 @@ fn main() {
 	{
 		let mut res = winres::WindowsResource::new();
 
-		res.set_icon("../../../branding/app-icons/graphite.ico");
+		const APP_ICON: &str = "../../../branding/app-icons/graphite.ico";
+		const DOCUMENT_ICON: &str = "../../../branding/file-icons/graphite-document.ico";
+		const DOCUMENT_ICON_ID: &str = "2";
+
+		println!("cargo:rerun-if-changed={APP_ICON}");
+		println!("cargo:rerun-if-changed={DOCUMENT_ICON}");
+		println!("cargo:rustc-env=GRAPHITE_DOCUMENT_ICON_ID={DOCUMENT_ICON_ID}");
+
+		// Keep the app first at ID 1, which the native windows load for the taskbar and title bar.
+		res.set_icon(APP_ICON);
+		res.set_icon_with_id(DOCUMENT_ICON, DOCUMENT_ICON_ID);
 
 		res.set_language(0x0409); // English (US)
 

@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=Graphite
 GenericName=Vector & Raster Graphics Editor
-Comment=Open-source vector & raster graphics editor. Featuring node based procedural nondestructive editing workflow.
+Comment=Create and animate vector and raster graphics with layers and procedural nodes
 Exec=graphite
 Terminal=false
 Type=Application

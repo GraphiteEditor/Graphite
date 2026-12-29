@@ -121,7 +121,7 @@ function wasmEditorReload(): PluginOption {
 
 function loadingScreen(): PluginOption {
 	function artwork(filename: string): string {
-		const file = path.resolve(projectRootDir, "../branding/assets", filename);
+		const file = path.resolve(projectRootDir, "../branding/ui-graphics", filename);
 		return readFileSync(file, "utf8")
 			.replace(/<!--.*?-->|\/\*.*?\*\//gs, "")
 			.replace(/>\s+</g, "><")
@@ -149,7 +149,7 @@ function loadingScreen(): PluginOption {
 function staticAssets(): PluginOption {
 	const STATIC_ASSET_DIRS: { source: string; urlPrefix: string }[] = [
 		{ source: "../demo-artwork", urlPrefix: "/demo-artwork" },
-		{ source: "../branding/favicons", urlPrefix: "" },
+		{ source: "../branding/app-icons/favicons", urlPrefix: "" },
 	];
 
 	// MIME types for all file extensions found in the static asset directories
@@ -158,8 +158,6 @@ function staticAssets(): PluginOption {
 		".ico": "image/x-icon",
 		".png": "image/png",
 		".svg": "image/svg+xml",
-		".webmanifest": "application/manifest+json",
-		".xml": "application/xml",
 	};
 
 	return {
@@ -194,11 +192,14 @@ function staticAssets(): PluginOption {
 				res.end(readFileSync(filePath));
 			});
 		},
-		// Build: copy the listed directories into the output
 		writeBundle(options) {
+			// Keep the manifest at the root so its relative icon URLs resolve.
+			const outputDir = options.dir || "dist";
+			copyFileSync(path.resolve(projectRootDir, "site.webmanifest"), path.join(outputDir, "site.webmanifest"));
+
 			STATIC_ASSET_DIRS.forEach(({ source, urlPrefix }) => {
 				const sourceDir = path.resolve(projectRootDir, source);
-				const destinationDir = path.join(options.dir || "dist", urlPrefix);
+				const destinationDir = path.join(outputDir, urlPrefix);
 
 				if (existsSync(sourceDir)) cpSync(sourceDir, destinationDir, { recursive: true });
 			});

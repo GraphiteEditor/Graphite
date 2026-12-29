@@ -198,8 +198,7 @@ https
 		console.error("Error downloading text-balancer.js:", err);
 	});
 
-// Fetch all favicon files from the /favicons directory of the Graphite Branded Assets repo and save them within ../static/
-// The URL of the repo is the first line of ../../.branding which is a .tar.gz file that we extract with the "tar" npm package
+// Copy only the website favicons from the pinned branding archive into ../static/.
 const brandingFilePath = path.join(basePath, "..", "..", ".branding");
 if (!fs.existsSync(brandingFilePath)) console.error("\nThe `.branding` file was not found");
 const brandingRepoUrl = fs.readFileSync(brandingFilePath, "utf8").split("\n")[0].trim();
@@ -213,11 +212,10 @@ downloadWithRedirects(
 			return;
 		}
 
-		// Pipe the response stream into tar to extract only the /favicons directory
 		const extract = tar.extract({
 			cwd: path.join(basePath, "../static/"),
-			filter: (path) => path.includes("/favicons/"),
-			strip: 2, // Remove leading directory components
+			filter: (path) => path.includes("/website/favicons/"),
+			strip: 3, // Remove the archive root and website/favicons/
 		});
 
 		res.pipe(extract);
