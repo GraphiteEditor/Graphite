@@ -38,7 +38,7 @@ pub struct DispatcherMessageHandlers {
 	pub(crate) layout_message_handler: LayoutMessageHandler,
 	menu_bar_message_handler: MenuBarMessageHandler,
 	network_message_handler: NetworkMessageHandler,
-	pub(crate) portfolio_message_handler: PortfolioMessageHandler,
+	pub portfolio_message_handler: PortfolioMessageHandler,
 	preferences_message_handler: PreferencesMessageHandler,
 	pub(crate) resource_storage_message_handler: ResourceStorageMessageHandler,
 	pub(crate) tool_message_handler: ToolMessageHandler,

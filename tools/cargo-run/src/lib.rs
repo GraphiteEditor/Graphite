@@ -14,6 +14,7 @@ pub enum Action {
 	Drive,
 	Migration,
 	Regression,
+	SvgImport,
 }
 
 pub enum Target {
@@ -62,6 +63,16 @@ impl Task {
 		if args.first() == Some(&"regression") {
 			return Some(Task {
 				action: Action::Regression,
+				target: Target::Cli,
+				profile: Profile::Default,
+				args: args[1..].iter().map(|s| s.to_string()).collect(),
+			});
+		}
+
+		// Everything after `svg-import` belongs to the SVG import test tool
+		if args.first() == Some(&"svg-import") {
+			return Some(Task {
+				action: Action::SvgImport,
 				target: Target::Cli,
 				profile: Profile::Default,
 				args: args[1..].iter().map(|s| s.to_string()).collect(),
