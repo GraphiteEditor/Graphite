@@ -75,6 +75,7 @@ pub struct DocumentMessageContext<'a> {
 	pub executor: &'a mut NodeGraphExecutor,
 	pub current_tool: &'a ToolType,
 	pub tool_edit_target: &'a EditTarget,
+	pub active_tools: Option<&'a ToolMessageHandler>,
 	pub preferences: &'a PreferencesMessageHandler,
 	pub data_panel_open: bool,
 	pub layers_panel_open: bool,
@@ -333,6 +334,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			viewport,
 			current_tool,
 			tool_edit_target,
+			active_tools,
 			preferences,
 			data_panel_open,
 			layers_panel_open,
@@ -385,6 +387,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			}
 			DocumentMessage::Inspector(message) => {
 				let context = InspectorMessageContext {
+					editing_text: active_tools.and_then(|tools| tools.tool_state.tool_data.active_tool().uncommitted_text()),
 					executor,
 					document_id,
 					network_interface: &mut self.network_interface,

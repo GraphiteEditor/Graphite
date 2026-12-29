@@ -128,6 +128,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					&& let Some(document) = self.documents.get_mut(&document_id)
 				{
 					let document_inputs = DocumentMessageContext {
+						active_tools: Some(tools),
 						document_id,
 						environment,
 						ipp,
@@ -269,6 +270,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			PortfolioMessage::DocumentPassMessage { document_id, message } => {
 				if let Some(document) = self.documents.get_mut(&document_id) {
 					let document_inputs = DocumentMessageContext {
+						active_tools: (self.active_document_id == Some(document_id)).then_some(tools),
 						document_id,
 						environment,
 						ipp,
@@ -399,7 +401,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 
 				// The frontend sends the text being typed only after this, so the document stays open to receive it
-				if self.active_document_id == Some(document_id) && tools.tool_state.tool_data.active_tool().has_uncommitted_text() {
+				if self.active_document_id == Some(document_id) && tools.tool_state.tool_data.active_tool().uncommitted_text().is_some() {
 					return;
 				}
 

@@ -21,6 +21,7 @@ use graphene_std::*;
 use std::collections::{HashMap, VecDeque};
 
 pub struct NodeInspectorContext<'a> {
+	pub editing_text: Option<(NodeId, &'a str)>,
 	pub responses: &'a mut VecDeque<Message>,
 	pub executor: &'a mut NodeGraphExecutor,
 	pub document_id: DocumentId,

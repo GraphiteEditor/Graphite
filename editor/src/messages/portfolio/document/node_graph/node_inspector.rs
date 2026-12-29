@@ -601,7 +601,8 @@ pub fn text_area_widget(parameter_widgets_info: ParameterWidgetsInfo) -> Vec<Wid
 	if let Some(TaggedValue::String(x)) = &input.as_non_exposed_value() {
 		widgets.extend_from_slice(&[
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-			TextAreaInput::new(x.clone())
+			TextAreaInput::new(parameter_widgets_info.editing_text.unwrap_or(x).to_owned())
+				.disabled(parameter_widgets_info.editing_text.is_some())
 				.on_update(parameter_widgets_info.update_value(|x: &TextAreaInput| TaggedValue::String(x.value.clone())))
 				.on_commit(commit_value)
 				.widget_instance(),
@@ -4041,6 +4042,7 @@ pub struct ParameterWidgetsInfo<'a> {
 	resources: &'a ResourceMessageHandler,
 	selection_network_path: &'a [NodeId],
 	document_node: Option<&'a DocumentNode>,
+	editing_text: Option<&'a str>,
 	node_id: NodeId,
 	index: usize,
 	name: String,
@@ -4091,6 +4093,10 @@ impl<'a> ParameterWidgetsInfo<'a> {
 			resources: context.resources,
 			selection_network_path: context.selection_network_path,
 			fonts: context.fonts,
+			editing_text: context
+				.editing_text
+				.filter(|(id, _)| *id == node_id && index == graphene_std::text::text::TextInput::INDEX)
+				.map(|(_, text)| text),
 			document_node,
 			node_id,
 			index,

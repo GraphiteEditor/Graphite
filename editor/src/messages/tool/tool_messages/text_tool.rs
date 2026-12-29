@@ -118,8 +118,8 @@ impl ToolEditTarget for TextTool {
 		}
 	}
 
-	fn has_uncommitted_text(&self) -> bool {
-		self.fsm_state == TextToolFsmState::Editing
+	fn uncommitted_text(&self) -> Option<(LayerNodeIdentifier, &str)> {
+		(self.fsm_state == TextToolFsmState::Editing).then_some((self.tool_data.layer, &self.tool_data.new_text))
 	}
 }
 
@@ -1240,6 +1240,53 @@ mod test_text_tool {
 
 		let [min, max] = editor.active_document().metadata().bounding_box_document(layer).expect("the text should have bounds");
 		assert!(max.x - min.x <= 100. + 1e-6, "the text is {} wide, wider than its max width of 100", max.x - min.x);
+	}
+
+	#[tokio::test]
+	async fn the_inspector_shows_the_text_read_only_during_canvas_editing() {
+		use crate::messages::layout::utility_types::layout_widget::{LayoutTarget, Widget};
+
+		fn field(editor: &EditorTestUtils) -> (&str, bool) {
+			let layout = editor.editor.dispatcher.message_handlers.layout_message_handler.layout(LayoutTarget::Inspector);
+			layout
+				.iter()
+				.find_map(|instance| match &*instance.widget {
+					Widget::TextAreaInput(input) => Some((input.value.as_str(), input.disabled)),
+					_ => None,
+				})
+				.expect("the Text node's text area")
+		}
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		let id = NodeId::new();
+		editor
+			.handle_message(GraphOperationMessage::NewTextLayer {
+				id,
+				text: "Lake\nHut".into(),
+				font: Font::default(),
+				typesetting: TypesettingConfig::default(),
+				parent: LayerNodeIdentifier::ROOT_PARENT,
+				insert_index: 0,
+			})
+			.await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![id] }).await;
+		editor.select_tool(ToolType::Text).await;
+		editor.handle_message(InspectorMessage::Refresh).await;
+		assert_eq!(field(&editor), ("Lake\nHut", false));
+
+		editor.handle_message(TextToolMessage::EditSelected).await;
+		editor.animation_frame(16).await;
+		assert_eq!(field(&editor), ("Lake\nHut", true));
+		editor
+			.handle_message(TextToolMessage::TextChange {
+				new_text: "Cabin".into(),
+				is_left_or_right_click: false,
+			})
+			.await;
+		editor.animation_frame(32).await;
+		assert_eq!(field(&editor), ("Cabin", false));
 	}
 
 	#[tokio::test]

@@ -10,6 +10,7 @@ use crate::messages::input_mapper::utility_types::macros::action_shortcut;
 use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayProvider;
+use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::preferences::PreferencesMessageHandler;
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::edit_target::EditTarget;
@@ -272,9 +273,9 @@ pub trait ToolEditTarget {
 	/// What the tool edits in its current state, which may change between its modes and interactions.
 	fn edit_target(&self) -> EditTarget;
 
-	/// Whether the user is typing text that the document doesn't have yet.
-	fn has_uncommitted_text(&self) -> bool {
-		false
+	/// The layer being edited on the canvas and its text, which the document doesn't have until the edit is committed.
+	fn uncommitted_text(&self) -> Option<(LayerNodeIdentifier, &str)> {
+		None
 	}
 }
 
