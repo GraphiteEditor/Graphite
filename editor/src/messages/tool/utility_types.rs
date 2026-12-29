@@ -3,6 +3,7 @@
 use super::common_functionality::shape_editor::ShapeState;
 use super::common_functionality::snap_session::SnapSession;
 use super::tool_messages::*;
+use crate::application::Environment;
 use crate::messages::broadcast::BroadcastMessage;
 use crate::messages::broadcast::event::EventMessage;
 use crate::messages::input_mapper::utility_types::keyboard::{Key, KeysGroup, LabeledKeyOrMouseMotion, LabeledShortcut, MouseMotion};
@@ -29,6 +30,7 @@ pub struct ToolActionMessageContext<'a> {
 	pub input: &'a InputPreprocessorMessageHandler,
 	pub fonts: &'a FontsMessageHandler,
 	pub resource_storage: &'a ResourceStorageMessageHandler,
+	pub environment: Environment,
 	pub shape_editor: &'a mut ShapeState,
 	pub snap_session: &'a mut SnapSession,
 	pub node_graph: &'a NodeGraphExecutor,

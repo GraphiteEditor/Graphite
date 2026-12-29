@@ -27,6 +27,7 @@ wgpu = { workspace = true }
 winit = { workspace = true, features = ["serde"] }
 tracing = { workspace = true }
 bytemuck = { workspace = true }
+glam = { workspace = true }
 kurbo = { workspace = true }
 parley = { workspace = true }
 usvg = { workspace = true }

@@ -1013,8 +1013,6 @@ impl Fsm for SelectToolFsmState {
 			document_id,
 			input,
 			viewport,
-			fonts,
-			resource_storage,
 			snap_session,
 			..
 		} = tool_action_data;
@@ -1040,9 +1038,9 @@ impl Fsm for SelectToolFsmState {
 					{
 						draw_layer_outline(&mut overlay_context, document, layer, None);
 
-						if document.metadata().is_text_layer(layer) {
+						if let Some(text_box) = text_bounding_box(layer, document) {
 							let layer_to_viewport = document.metadata().transform_to_viewport(layer);
-							let transformed_quad = layer_to_viewport * text_bounding_box(layer, document, fonts, resource_storage, responses);
+							let transformed_quad = layer_to_viewport * text_box;
 							overlay_context.follow_layer(layer, layer_to_viewport, move |overlay_context, movement| {
 								overlay_context.dashed_quad(movement * transformed_quad, None, None, Some(7.), Some(5.), None);
 							});
@@ -2091,7 +2089,7 @@ impl Fsm for SelectToolFsmState {
 					// Check that only one layer is selected
 					if selected_layers.next().is_none() && document.metadata().is_text_layer(layer) {
 						responses.add_front(ToolMessage::ActivateTool { tool_type: ToolType::Text });
-						responses.add(TextToolMessage::EditSelected);
+						responses.add(TextToolMessage::EditSelected { double_clicked: false });
 					}
 				}
 
@@ -2462,7 +2460,7 @@ fn edit_layer_shallowest_manipulation(document: &DocumentMessageHandler, layer: 
 fn edit_layer_deepest_manipulation(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface, responses: &mut VecDeque<Message>) {
 	if network_interface.document_metadata().is_text_layer(layer) {
 		responses.add_front(ToolMessage::ActivateTool { tool_type: ToolType::Text });
-		responses.add(TextToolMessage::EditSelected);
+		responses.add(TextToolMessage::EditSelected { double_clicked: true });
 	}
 }
 

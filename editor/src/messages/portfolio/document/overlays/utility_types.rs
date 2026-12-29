@@ -248,6 +248,8 @@ pub struct RenderedLayers {
 	/// The output of each Path node, computed by applying its modification to the input the render recorded.
 	path_vectors: HashMap<NodeId, VectorGeometry>,
 	layer_vectors: HashMap<NodeId, Arc<Item<Vector>>>,
+	/// The box of each text layer, as a transform of the unit square into the layer's space.
+	text_frames: HashMap<NodeId, DAffine2>,
 }
 
 /// Identifies where a layer's editable vector and its transform come from, matching `compute_modified_vector` and `transform_to_viewport_if_feeds`.
@@ -288,6 +290,7 @@ impl RenderedLayers {
 			targets,
 			path_vectors,
 			layer_vectors: metadata.vector_data.clone(),
+			text_frames: metadata.text_frames.clone(),
 		}
 	}
 
@@ -311,6 +314,12 @@ impl RenderedLayers {
 			Some(rendered) if layer_to_viewport.matrix2.determinant() != 0. => rendered * layer_to_viewport.inverse(),
 			_ => DAffine2::IDENTITY,
 		}
+	}
+
+	/// The layer's transform to the viewport and the box of its text in the layer's space, if the render has them.
+	pub fn text_box(&self, layer: LayerNodeIdentifier) -> Option<(DAffine2, Quad)> {
+		let frame = *self.text_frames.get(&layer.to_node())?;
+		Some((self.transform_to_viewport(layer, true)?, frame * Quad::from_box([DVec2::ZERO, DVec2::ONE])))
 	}
 
 	/// The layer's editable vector and its transform to the viewport, if the render has them.
@@ -413,6 +422,12 @@ impl OverlayContext {
 	pub fn dashed_line(&mut self, start: DVec2, end: DVec2, color: Option<&str>, thickness: Option<f64>, dash_width: Option<f64>, dash_gap_width: Option<f64>, dash_offset: Option<f64>) {
 		let color = owned(color);
 		self.record(move |overlays| overlays.dashed_line(start, end, color.as_deref(), thickness, dash_width, dash_gap_width, dash_offset));
+	}
+
+	/// Draws one side of a polygon thicker over its [dashed outline](Self::dashed_polygon), with the same dashes. The first side is from its first point to its second.
+	pub fn dashed_polygon_side(&mut self, polygon: &[DVec2], side: usize, color: &str, thickness: f64, dash_width: f64, dash_gap_width: f64) {
+		let (polygon, color) = (polygon.to_vec(), color.to_owned());
+		self.record(move |overlays| overlays.dashed_polygon_side(&polygon, side, &color, thickness, dash_width, dash_gap_width));
 	}
 
 	pub fn hover_manipulator_handle(&mut self, position: DVec2, selected: bool) {
@@ -591,6 +606,13 @@ impl OverlayContext {
 	pub fn fill_path(&mut self, bezpath: &BezPath, transform: DAffine2, color: &str) {
 		let (bezpath, color) = (bezpath.clone(), color.to_owned());
 		self.record(move |overlays| overlays.fill_path(&bezpath, transform, &color));
+	}
+
+	/// Fills the area inside the path like the artwork would, without moving its points onto whole pixels.
+	/// Used by the Text tool to draw the letters being edited.
+	pub fn fill_path_unsnapped(&mut self, bezpath: &BezPath, transform: DAffine2, color: &str) {
+		let (bezpath, color) = (bezpath.clone(), color.to_owned());
+		self.record(move |overlays| overlays.fill_path_unsnapped(&bezpath, transform, &color));
 	}
 
 	/// Fills the area inside the path with a pattern. Assumes `color` is an sRGB hex string.
@@ -785,6 +807,33 @@ impl OverlayContextInternal {
 		}
 
 		self.stroke_in_view(&stroke, Self::parse_color(stroke_color), &path);
+	}
+
+	fn dashed_polygon_side(&mut self, polygon: &[DVec2], side: usize, color: &str, thickness: f64, dash_width: f64, dash_gap_width: f64) {
+		// The points of the outline are placed by its own thickness, so its dashes are only met by going by that here too
+		let outline_thickness = self.physical_stroke_thickness(1.);
+		let points: Vec<_> = polygon.iter().map(|&point| self.snap_for_physical_stroke(point, outline_thickness)).collect();
+		let (Some(&last), Some(&start)) = (points.last(), points.get(side)) else { return };
+		let end = points[(side + 1) % points.len()];
+
+		// The outline begins at the last point
+		let distance = std::iter::once(&last).chain(&points[..=side]).zip(&points[..=side]).map(|(from, to)| from.distance(*to)).sum::<f64>();
+
+		// Being thicker by an even number of physical pixels keeps it crisp while centered on the outline
+		let extra_thickness = ((self.physical_stroke_thickness(thickness) - outline_thickness) / 2.).ceil().max(0.) * 2.;
+
+		// The outline's dashes have round ends that reach past them by half its thickness, and so does the outline at its corners
+		let reach = outline_thickness / self.physical_pixel_scale() / 2.;
+		let overhang = (end - start).normalize_or_zero() * reach;
+		let dashes = [dash_width + 2. * reach, (dash_gap_width - 2. * reach).max(0.)];
+		let [start, end] = [start - overhang, end + overhang].map(|point| kurbo::Point::new(point.x, point.y));
+
+		let stroke = kurbo::Stroke::new((outline_thickness + extra_thickness) / self.physical_pixel_scale()).with_caps(kurbo::Cap::Butt);
+		self.stroke_in_view(
+			&stroke.with_dashes(distance.rem_euclid(dash_width + dash_gap_width), dashes),
+			Self::parse_color(color),
+			&kurbo::Line::new(start, end),
+		);
 	}
 
 	fn line(&mut self, start: DVec2, end: DVec2, color: Option<&str>, thickness: Option<f64>) {
@@ -1333,6 +1382,11 @@ impl OverlayContextInternal {
 		let path = self.push_path(bezpath, transform);
 
 		self.scene.fill(peniko::Fill::NonZero, self.get_transform(), Self::parse_color(color), None, &path);
+	}
+
+	fn fill_path_unsnapped(&mut self, bezpath: &BezPath, transform: DAffine2, color: &str) {
+		let transform = self.get_transform() * kurbo::Affine::new(transform.to_cols_array());
+		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(color), None, bezpath);
 	}
 
 	/// Fills the area inside the path with a pattern. Assumes `color` is an sRGB hex string.

@@ -2,7 +2,7 @@ use super::common_functionality::shape_editor::ShapeState;
 use super::common_functionality::shapes::shape_utility::ShapeType::{Ellipse, Line, Rectangle};
 use super::common_functionality::snap_session::SnapSession;
 use super::utility_types::{LayerSections, ToolActionMessageContext, ToolFsmState, tool_message_to_tool_type};
-use crate::application::generate_uuid;
+use crate::application::{Environment, generate_uuid};
 use crate::messages::layout::utility_types::menu_sections::*;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayProvider;
@@ -25,6 +25,7 @@ pub struct ToolMessageContext<'a> {
 	pub input: &'a InputPreprocessorMessageHandler,
 	pub fonts: &'a FontsMessageHandler,
 	pub resource_storage: &'a ResourceStorageMessageHandler,
+	pub environment: Environment,
 	pub node_graph: &'a NodeGraphExecutor,
 	pub preferences: &'a PreferencesMessageHandler,
 	pub viewport: &'a ViewportMessageHandler,
@@ -48,6 +49,7 @@ impl ToolMessageHandler {
 	fn handle_message(&mut self, message: ToolMessage, responses: &mut VecDeque<Message>, context: ToolMessageContext) {
 		let ToolMessageContext {
 			resource_storage,
+			environment,
 			document_id,
 			document,
 			input,
@@ -150,6 +152,7 @@ impl ToolMessageHandler {
 					if let Some(tool) = tool_data.tools.get_mut(&new_tool) {
 						let mut data = ToolActionMessageContext {
 							resource_storage,
+							environment,
 							document,
 							document_id,
 							global_tool_data: &self.tool_state.document_tool_data,
@@ -198,6 +201,7 @@ impl ToolMessageHandler {
 				{
 					let mut data = ToolActionMessageContext {
 						resource_storage,
+						environment,
 						document,
 						document_id,
 						global_tool_data: &self.tool_state.document_tool_data,
@@ -302,6 +306,7 @@ impl ToolMessageHandler {
 
 				let mut data = ToolActionMessageContext {
 					resource_storage,
+					environment,
 					document,
 					document_id,
 					global_tool_data: &self.tool_state.document_tool_data,
@@ -347,6 +352,7 @@ impl ToolMessageHandler {
 				let Some(tool) = tool_data.tools.get_mut(&tool_data.active_tool_type) else { return };
 				let mut data = ToolActionMessageContext {
 					resource_storage,
+					environment,
 					document,
 					document_id,
 					global_tool_data: &self.tool_state.document_tool_data,
@@ -452,6 +458,7 @@ impl ToolMessageHandler {
 					if tool_type == tool_data.active_tool_type || released_sample {
 						let mut data = ToolActionMessageContext {
 							resource_storage,
+							environment,
 							document,
 							document_id,
 							global_tool_data: &self.tool_state.document_tool_data,

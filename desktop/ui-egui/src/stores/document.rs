@@ -1,7 +1,7 @@
 use crate::utility_functions::widgets::patch_layout;
 use graph_craft::application_io::resource::Resource;
 use graphene_std::color::SRGBA8;
-use graphene_std::text::{TextAlign, TypesettingConfig};
+use graphene_std::text::TypesettingConfig;
 use graphite_editor::messages::frontend::FrontendMessage;
 use graphite_editor::messages::frontend::utility_types::{EyedropperPreviewImage, MouseCursorIcon, RenderStatus};
 use graphite_editor::messages::layout::utility_types::layout_widget::{Layout, LayoutTarget, WidgetDiff};
@@ -58,7 +58,7 @@ pub(crate) struct EditableTextbox {
 	pub selection_start: Option<[f64; 2]>,
 	pub font: Resource,
 	pub typesetting: TypesettingConfig,
-	pub color: String,
+	pub color: SRGBA8,
 	pub transform: [f64; 6],
 	pub generation: u64,
 	pub commit_requested: bool,
@@ -181,7 +181,6 @@ impl DocumentStore {
 				max_width,
 				max_height,
 				align,
-				align_last,
 			} => {
 				self.textbox_generation += 1;
 				self.editable_textbox = Some(EditableTextbox {
@@ -195,7 +194,7 @@ impl DocumentStore {
 						letter_tilt,
 						max_width: max_width.filter(|width| *width > 0.),
 						max_height: max_height.filter(|height| *height > 0.),
-						align: text_align(&align, &align_last),
+						align,
 					},
 					color,
 					transform,
@@ -234,20 +233,6 @@ impl DocumentStore {
 	}
 }
 
-/// The alignment that the editor describes by the CSS values of its `text-align` and `text-align-last`.
-fn text_align(align: &str, align_last: &str) -> TextAlign {
-	let alignments = [
-		TextAlign::AlignLeft,
-		TextAlign::AlignCenter,
-		TextAlign::AlignRight,
-		TextAlign::JustifyLeft,
-		TextAlign::JustifyCenter,
-		TextAlign::JustifyRight,
-		TextAlign::JustifyAll,
-	];
-	alignments.into_iter().find(|alignment| alignment.css() == (align, align_last)).unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -260,13 +245,12 @@ mod tests {
 			font_size: 24.,
 			letter_spacing: 0.,
 			letter_tilt: 0.,
-			color: String::new(),
+			color: SRGBA8::new(0, 0, 0, 255),
 			font_data: Default::default(),
 			transform: [1., 0., 0., 1., 0., 0.],
 			max_width: None,
 			max_height: None,
-			align: "left".into(),
-			align_last: "auto".into(),
+			align: Default::default(),
 		}
 	}
 
@@ -278,14 +262,6 @@ mod tests {
 		store.apply(FrontendMessage::DisplayRemoveEditableTextbox);
 		store.apply(display_textbox());
 		assert_ne!(store.editable_textbox.as_ref().map(|textbox| textbox.generation), first);
-	}
-
-	#[test]
-	fn a_textbox_has_the_alignment_its_css_values_stand_for() {
-		for alignment in [TextAlign::AlignRight, TextAlign::JustifyLeft, TextAlign::JustifyAll] {
-			let (align, align_last) = alignment.css();
-			assert_eq!(text_align(align, align_last), alignment);
-		}
 	}
 
 	#[test]

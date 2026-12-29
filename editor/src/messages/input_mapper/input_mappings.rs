@@ -186,12 +186,12 @@ pub fn input_mappings(zoom_with_scroll: bool, environment: Environment) -> Mappi
 		//
 		// TextToolMessage
 		entry!(PointerMove; refresh_keys=[Alt, Shift, KeyQ, KeyW], action_dispatch=TextToolMessage::PointerMove { center: Alt, lock_ratio: Shift }),
-		entry!(KeyDown(MouseLeft); action_dispatch=TextToolMessage::DragStart { select_text: environment.is_desktop() }),
+		entry!(KeyDown(MouseLeft); action_dispatch=TextToolMessage::DragStart),
 		entry!(KeyUp(MouseLeft); action_dispatch=TextToolMessage::DragStop),
 		entry!(KeyDown(MouseRight); action_dispatch=TextToolMessage::Abort),
 		entry!(KeyDown(Escape); action_dispatch=TextToolMessage::Abort),
 		entry!(KeyDown(Enter); modifiers=[Accel], action_dispatch=TextToolMessage::Abort),
-		entry!(KeyDown(Enter); action_dispatch=TextToolMessage::EditSelected),
+		entry!(KeyDown(Enter); action_dispatch=TextToolMessage::EditSelected { double_clicked: false }),
 		//
 		// GradientToolMessage
 		entry!(DoubleClick(MouseButton::Left); action_dispatch=GradientToolMessage::DoubleClick),

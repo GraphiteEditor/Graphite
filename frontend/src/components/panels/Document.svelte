@@ -4,6 +4,7 @@
 	import EyedropperPreview from "/src/components/floating-menus/EyedropperPreview.svelte";
 	import LayoutCol from "/src/components/layout/LayoutCol.svelte";
 	import LayoutRow from "/src/components/layout/LayoutRow.svelte";
+	import CanvasTextField from "/src/components/views/CanvasTextField.svelte";
 	import Graph from "/src/components/views/Graph.svelte";
 	import RemoteCursor from "/src/components/views/RemoteCursor.svelte";
 	import RulerInput from "/src/components/widgets/inputs/RulerInput.svelte";
@@ -15,10 +16,7 @@
 	import type { PortfolioStore } from "/src/stores/portfolio";
 	import type { TooltipStore } from "/src/stores/tooltip";
 	import type { SubscriptionsRouter } from "/src/subscriptions-router";
-	import type { MessageBody } from "/src/subscriptions-router";
 	import { fillChoiceColor, createSRgba8, sRgba8FromCSS } from "/src/utility-functions/colors";
-	import { cleanupInputField } from "/src/utility-functions/input";
-	import { textInputCleanup } from "/src/utility-functions/keyboard-entry";
 	import { setupViewportResizeObserver, hasFirstArtworkBeenReceived, markFirstArtworkReceived } from "/src/utility-functions/viewports";
 	import type { EditorWrapper, FrontendRuler, MenuDirection, MouseCursorIcon, SRGBA8 } from "/wrapper/pkg/graphite_wasm_wrapper";
 
@@ -33,11 +31,6 @@
 	const portfolio = getContext<PortfolioStore>("portfolio");
 	const tooltip = getContext<TooltipStore>("tooltip");
 	const remoteCursors = document.remoteCursorsStore;
-
-	// Interactive text editing
-	let textInput: undefined | HTMLDivElement = undefined;
-	let showTextInput: boolean;
-	let textInputMatrix: [number, number, number, number, number, number];
 
 	// Scrollbars
 	let scrollbarPos = { x: 0.5, y: 0.5 };
@@ -113,7 +106,6 @@
 	let removeUpdatePixelRatio: (() => void) | undefined;
 	let viewportResizeObserver: ResizeObserver | undefined;
 	let cleanupViewportResizeObserver: (() => void) | undefined;
-	let addedFontFaces: FontFace[] = [];
 
 	// Dimension is rounded up to the nearest even number because resizing is centered, and dividing an odd number by 2 for centering causes antialiasing
 	$: canvasWidthRoundedToEven = canvasWidth && (canvasWidth % 2 === 1 ? canvasWidth + 1 : canvasWidth);
@@ -178,12 +170,11 @@
 	}
 
 	function canvasPointerDown(e: PointerEvent) {
-		const onEditbox = e.target instanceof HTMLDivElement && e.target.contentEditable;
+		viewport?.setPointerCapture(e.pointerId);
 
-		if (!onEditbox) viewport?.setPointerCapture(e.pointerId);
-		if (window.document.activeElement instanceof HTMLElement) {
-			window.document.activeElement.blur();
-		}
+		// Text being edited on the canvas keeps the focus, since the press may only move its caret
+		const focused = window.document.activeElement;
+		if (focused instanceof HTMLElement && !focused.hasAttribute("data-canvas-text-field")) focused.blur();
 	}
 
 	// Update rendered SVGs
@@ -324,83 +315,6 @@
 		toolCursor = cursorString;
 	}
 
-	function preventTextEditingScroll(e: Event) {
-		if (!(e.target instanceof HTMLElement)) return;
-		e.target.scrollTop = 0;
-		e.target.scrollLeft = 0;
-	}
-
-	// Text entry
-	export function triggerTextCommit() {
-		if (!textInput) return;
-		const textCleaned = textInputCleanup(textInput.innerText);
-		editor.onChangeText(textCleaned, false);
-	}
-
-	export async function displayEditableTextbox(data: MessageBody<"DisplayEditableTextbox">) {
-		showTextInput = true;
-
-		await tick();
-
-		if (!textInput) return;
-
-		// eslint-disable-next-line svelte/no-dom-manipulating
-		if (data.text === "") textInput.textContent = "";
-		// eslint-disable-next-line svelte/no-dom-manipulating
-		else textInput.textContent = `${data.text}\n`;
-
-		// Make it so `maxHeight` is a multiple of `lineHeight`
-		const lineHeight = data.lineHeightRatio * data.fontSize;
-		let height = data.maxHeight === undefined ? "auto" : `${Math.floor(data.maxHeight / lineHeight) * lineHeight}px`;
-
-		textInput.contentEditable = "true";
-		textInput.style.transformOrigin = "0 0";
-		textInput.style.width = data.maxWidth ? `${data.maxWidth}px` : "max-content";
-		textInput.style.height = height;
-		textInput.style.lineHeight = `${data.lineHeightRatio}`;
-		textInput.style.fontSize = `${data.fontSize}px`;
-		textInput.style.color = data.color;
-		textInput.style.textAlign = data.align;
-		textInput.style.textAlignLast = data.alignLast;
-
-		textInput.oninput = () => {
-			if (!textInput) return;
-			editor.updateBounds(textInputCleanup(textInput.innerText));
-		};
-
-		textInputMatrix = data.transform;
-
-		if (data.fontData.length > 0 && data.fontData.buffer instanceof ArrayBuffer) {
-			const fontView = new Uint8Array(data.fontData.buffer, data.fontData.byteOffset, data.fontData.byteLength);
-			const face = new FontFace("text-font", fontView);
-			window.document.fonts.add(face);
-			addedFontFaces.push(face);
-			textInput.style.fontFamily = "text-font";
-		}
-
-		// Necessary to select contenteditable: https://stackoverflow.com/questions/6139107/programmatically-select-text-in-a-contenteditable-html-element/6150060#6150060
-
-		const range = window.document.createRange();
-		range.selectNodeContents(textInput);
-
-		const selection = window.getSelection();
-		if (selection) {
-			selection.removeAllRanges();
-			selection.addRange(range);
-		}
-
-		textInput.focus();
-		textInput.click();
-
-		// Sends the text input element used for interactively editing with the text tool in a custom event
-		window.dispatchEvent(new CustomEvent("modifyinputfield", { detail: textInput }));
-	}
-
-	export function displayRemoveEditableTextbox() {
-		window.dispatchEvent(new CustomEvent("modifyinputfield", { detail: undefined }));
-		showTextInput = false;
-	}
-
 	function updateViewportInfo() {
 		if (!viewport) return;
 		// Resize the canvas
@@ -500,37 +414,6 @@
 			updateMouseCursor(data.cursor);
 		});
 
-		// Text entry
-		subscriptions.subscribeFrontendMessage("TriggerTextCommit", async () => {
-			await tick();
-
-			triggerTextCommit();
-		});
-		subscriptions.subscribeFrontendMessage("DisplayEditableTextbox", async (data) => {
-			await tick();
-
-			displayEditableTextbox(data);
-		});
-		subscriptions.subscribeFrontendMessage("DisplayEditableTextboxUpdateFontData", async (data) => {
-			await tick();
-
-			if (textInput && data.fontData.length > 0 && data.fontData.buffer instanceof ArrayBuffer) {
-				const fontView = new Uint8Array(data.fontData.buffer, data.fontData.byteOffset, data.fontData.byteLength);
-				const face = new FontFace("text-font", fontView);
-				window.document.fonts.add(face);
-				addedFontFaces.push(face);
-				textInput.style.fontFamily = "text-font";
-			}
-		});
-		subscriptions.subscribeFrontendMessage("DisplayEditableTextboxTransform", async (data) => {
-			textInputMatrix = data.transform;
-		});
-		subscriptions.subscribeFrontendMessage("DisplayRemoveEditableTextbox", async () => {
-			await tick();
-
-			displayRemoveEditableTextbox();
-		});
-
 		// Setup ResizeObserver for pixel-perfect viewport tracking with physical dimensions
 		// This must happen in onMount to ensure the viewport container element exists
 		cleanupViewportResizeObserver = setupViewportResizeObserver(editor);
@@ -551,8 +434,6 @@
 		viewportResizeObserver?.disconnect();
 		canvasRedrawObserver?.disconnect();
 		removeUpdatePixelRatio?.();
-		addedFontFaces.forEach((face) => window.document.fonts.delete(face));
-		cleanupInputField(editor);
 
 		subscriptions.unsubscribeFrontendMessage("UpdateDocumentArtwork");
 		subscriptions.unsubscribeFrontendMessage("UpdateEyedropperSamplingState");
@@ -561,11 +442,6 @@
 		subscriptions.unsubscribeFrontendMessage("UpdateDocumentRulers");
 		subscriptions.unsubscribeFrontendMessage("UpdateMouseCursor");
 		subscriptions.unsubscribeFrontendMessage("UpdateOpenHandCursor");
-		subscriptions.unsubscribeFrontendMessage("TriggerTextCommit");
-		subscriptions.unsubscribeFrontendMessage("DisplayEditableTextbox");
-		subscriptions.unsubscribeFrontendMessage("DisplayEditableTextboxUpdateFontData");
-		subscriptions.unsubscribeFrontendMessage("DisplayEditableTextboxTransform");
-		subscriptions.unsubscribeFrontendMessage("DisplayRemoveEditableTextbox");
 	});
 </script>
 
@@ -703,11 +579,7 @@
 								{@html artworkSvg}
 							</svg>
 						{/if}
-						<div class="text-input" style:width={canvasWidthCSS} style:height={canvasHeightCSS} style:pointer-events={showTextInput ? "auto" : ""}>
-							{#if showTextInput}
-								<div bind:this={textInput} style:transform="matrix({textInputMatrix})" on:scroll={preventTextEditingScroll}></div>
-							{/if}
-						</div>
+						<CanvasTextField />
 						{#if isWeb && (overlayOpaque || !["Error", "Panic"].includes($document.renderStatus))}
 							<div class="loading-overlay" class:show={overlayOpaque || !firstArtworkReceived} class:opaque={overlayOpaque}>
 								<TextLabel italic={true}>{overlayText}</TextLabel>
@@ -959,27 +831,6 @@
 						position: relative;
 						overflow: hidden;
 
-						.artwork,
-						.text-input {
-							position: absolute;
-							top: 0;
-							// Fallback values if JS hasn't set these to integers yet
-							width: 100%;
-							height: 100%;
-							// Allows dev tools to select the artwork without being blocked by the SVG containers
-							pointer-events: none;
-
-							// Prevent inheritance from reaching the child elements
-							> * {
-								pointer-events: auto;
-							}
-						}
-
-						.text-input {
-							word-break: break-all;
-							unicode-bidi: plaintext;
-						}
-
 						.loading-overlay {
 							position: absolute;
 							inset: 0;
@@ -1045,30 +896,6 @@
 
 							&.panic .text-label {
 								background: var(--color-error-red);
-							}
-						}
-
-						.text-input div {
-							cursor: text;
-							background: none;
-							border: none;
-							margin: 0;
-							padding: 0;
-							overflow-x: visible;
-							overflow-y: hidden;
-							overflow-wrap: anywhere;
-							white-space: pre-wrap;
-							word-break: normal;
-							unicode-bidi: plaintext;
-							display: inline-block;
-							// Workaround to force Chrome to display the flashing text entry cursor when text is empty
-							padding-left: 1px;
-							margin-left: -1px;
-
-							&:focus {
-								border: none;
-								outline: none; // Ok for contenteditable element
-								margin: -1px;
 							}
 						}
 					}

@@ -5,7 +5,7 @@ use crate::messages::portfolio::document::utility_types::document_metadata::Laye
 use crate::messages::portfolio::document::utility_types::network_interface::{NodeNetworkInterface, OutputConnector};
 use crate::messages::portfolio::document::utility_types::transformation::Selected;
 use crate::messages::prelude::*;
-use crate::messages::tool::common_functionality::graph_modification_utils::{NodeGraphLayer, get_text};
+use crate::messages::tool::common_functionality::graph_modification_utils::NodeGraphLayer;
 use crate::messages::tool::common_functionality::transformation_cage::SelectedEdges;
 use crate::messages::tool::tool_messages::path_tool::PathOverlayMode;
 use crate::messages::tool::utility_types::ToolType;
@@ -110,26 +110,10 @@ fn closest_candidate_point(
 	best
 }
 
-/// Calculates the bounding box of the layer's text, based on the settings for max width and height specified in the typesetting config.
-pub fn text_bounding_box(
-	layer: LayerNodeIdentifier,
-	document: &DocumentMessageHandler,
-	fonts: &FontsMessageHandler,
-	resource_storage: &ResourceStorageMessageHandler,
-	responses: &mut VecDeque<Message>,
-) -> Quad {
-	// Use the `editor:text_frame` attribute if available (handles multi-item glyphs and the 'Index Elements' node)
-	if let Some(&frame) = document.metadata().text_frames.get(&layer) {
-		return frame * Quad::from_box([DVec2::ZERO, DVec2::ONE]);
-	}
-
-	// Fallback: recompute from text content (e.g. layer hasn't rendered yet)
-	let Some((text, font_id, typesetting)) = get_text(layer, &document.network_interface) else {
-		return Quad::from_box([DVec2::ZERO, DVec2::ZERO]);
-	};
-	let font = fonts.get_resource_or_queue_load(font_id.and_then(|id| document.resources.registry.hash(&id)), resource_storage, responses);
-	let far = graphene_std::text::bounding_box(text, &font, typesetting, false);
-	Quad::from_box([DVec2::ZERO, far])
+/// The box of a text layer in the layer's space, as its latest render reported it. Other layers have none.
+pub fn text_bounding_box(layer: LayerNodeIdentifier, document: &DocumentMessageHandler) -> Option<Quad> {
+	let frame = *document.metadata().text_frames.get(&layer)?;
+	Some(frame * Quad::from_box([DVec2::ZERO, DVec2::ONE]))
 }
 
 pub fn calculate_segment_angle(anchor: PointId, segment: SegmentId, vector: &VectorGeometry, prefer_handle_direction: bool) -> Option<f64> {
@@ -386,7 +370,6 @@ pub fn transforming_transform_cage(
 
 		bounding_box.selected_edges = edges.map(|(top, bottom, left, right)| {
 			let selected_edges = SelectedEdges::new(top, bottom, left, right, bounding_box.bounds);
-			bounding_box.opposite_pivot = selected_edges.calculate_pivot();
 			selected_edges
 		});
 

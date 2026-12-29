@@ -276,7 +276,7 @@ async fn editing_text_in_two_windows() -> (Vec<Window>, DocumentId, LayerNodeIde
 	let layer = windows[1].editor.get_selected_layer().await.expect("the new text should be selected");
 	assert_eq!(text_of(&windows[0], document_id, layer), Some("Before"));
 
-	windows[1].editor.dispatch(TextToolMessage::EditSelected);
+	windows[1].editor.dispatch(TextToolMessage::EditSelected { double_clicked: false });
 	windows[1].editor.dispatch(TextToolMessage::UpdateBounds { new_text: "After".into() });
 	settle(&mut windows);
 	(windows, document_id, layer)
@@ -355,7 +355,7 @@ async fn deleting_the_layer_someone_is_typing_in_ends_their_typing() {
 	assert_eq!(text_of(&windows[1], document_id, layer), None, "the deletion waited for the typing to finish");
 
 	let context = OverlayContext::default();
-	windows[1].editor.dispatch(TextToolMessage::Overlays { context });
+	windows[1].editor.dispatch(TextToolMessage::EditedTextOverlays { context });
 	let tools = &windows[1].editor.editor.dispatcher.message_handlers.tool_message_handler;
 	assert!(tools.tool_state.tool_data.active_tool().uncommitted_text().is_none());
 	finish_typing(&mut windows[1], "After");

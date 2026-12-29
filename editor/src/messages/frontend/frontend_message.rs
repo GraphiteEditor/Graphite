@@ -15,6 +15,7 @@ use crate::messages::portfolio::utility_types::WorkspacePanelLayout;
 use crate::messages::prelude::*;
 use graph_craft::document::NodeId;
 use graphene_std::color::SRGBA8;
+use graphene_std::text::TextAlign;
 use graphene_std::vector::style::FillChoice;
 use std::path::PathBuf;
 
@@ -46,7 +47,7 @@ pub enum FrontendMessage {
 		letter_spacing: f64,
 		#[serde(rename = "letterTilt")]
 		letter_tilt: f64,
-		color: String,
+		color: SRGBA8,
 		#[serde(rename = "fontData")]
 		font_data: serde_bytes::ByteBuf,
 		transform: [f64; 6],
@@ -54,9 +55,7 @@ pub enum FrontendMessage {
 		max_width: Option<f64>,
 		#[serde(rename = "maxHeight")]
 		max_height: Option<f64>,
-		align: String,
-		#[serde(rename = "alignLast")]
-		align_last: String,
+		align: TextAlign,
 	},
 	DisplayEditableTextboxUpdateFontData {
 		#[serde(rename = "fontData")]
@@ -66,6 +65,20 @@ pub enum FrontendMessage {
 		transform: [f64; 6],
 	},
 	DisplayRemoveEditableTextbox,
+	/// Begins editing text that's drawn on the canvas by the editor, with a hidden field in the frontend that takes what's typed.
+	DisplayCanvasTextField {
+		text: String,
+	},
+	/// Selects text in the hidden field, by positions counted in UTF-16 code units.
+	UpdateCanvasTextFieldSelection {
+		anchor: u32,
+		focus: u32,
+	},
+	/// Moves the hidden field to the caret, in viewport coordinates, which is where input methods open their window.
+	UpdateCanvasTextFieldPosition {
+		position: [f64; 2],
+		height: f64,
+	},
 
 	// Send prefix: Send global, static data to the frontend that is never updated
 	SendShortcutFullscreen {
