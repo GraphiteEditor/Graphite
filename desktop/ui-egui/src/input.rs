@@ -8,7 +8,7 @@ use graphite_editor::messages::input_mapper::utility_types::keyboard::ModifierKe
 use graphite_editor::messages::input_mapper::utility_types::pointer::MouseKeys;
 use std::ops::Range;
 use winit::event::Ime;
-use winit::keyboard::{Key, NamedKey, PhysicalKey};
+use winit::keyboard::{Key, KeyLocation, NamedKey, PhysicalKey};
 
 #[derive(Default)]
 pub(crate) struct InputTranslator {
@@ -24,7 +24,7 @@ pub(crate) struct InputTranslator {
 	buttons: MouseKeys,
 	/// The modifier keys held down, with each of a left and right pair on its own.
 	held_modifier_keys: Vec<(PhysicalKey, ModifierKeys)>,
-	/// The keys held down that an input method took the presses of.
+	/// Held keys being used to compose text, including Windows Alt codes.
 	ime_keys: Vec<PhysicalKey>,
 }
 
@@ -194,16 +194,18 @@ impl InputTranslator {
 				key,
 				key_without_modifiers,
 				physical_key,
+				location,
 				text,
 				action,
-				..
 			} => {
 				let down = action != KeyAction::Release;
 
-				// On Windows, the keys an input method takes are still reported, but they're only for composing text
+				// Windows reports the individual digits of an Alt code even though it sends the character on releasing Alt.
+				// Like keys taken by an input method, they mustn't also act as shortcuts or move the caret.
+				let alt_code_digit = cfg!(target_os = "windows") && keys == ModifierKeys::ALT && is_numpad_digit(physical_key);
 				let was_ime_key = self.ime_keys.contains(&physical_key);
 				self.ime_keys.retain(|held| *held != physical_key);
-				if key == Key::Named(NamedKey::Process) {
+				if key == Key::Named(NamedKey::Process) || (down && alt_code_digit) {
 					if down {
 						self.ime_keys.push(physical_key);
 					}
@@ -214,7 +216,12 @@ impl InputTranslator {
 				}
 
 				let repeat = action == KeyAction::Repeat;
-				let egui_key = egui_key(&key_without_modifiers).or_else(|| egui_key(&key));
+				// On Windows the key without modifiers ignores Num Lock, so even typing a 7 would also press Home
+				let egui_key = if cfg!(target_os = "windows") && location == KeyLocation::Numpad {
+					egui_key(&key)
+				} else {
+					egui_key(&key_without_modifiers).or_else(|| egui_key(&key))
+				};
 				// This is a shortcut for cutting, but egui would delete the text ahead of that on Linux
 				let cuts = cfg!(not(target_os = "macos")) && egui_key == Some(EguiKey::Delete) && new_modifiers == EguiModifiers::SHIFT;
 				if let Some(egui_key) = egui_key.filter(|_| !cuts) {
@@ -374,6 +381,14 @@ pub(crate) fn mouse_key(button: MouseButton) -> MouseKeys {
 	}
 }
 
+fn is_numpad_digit(key: PhysicalKey) -> bool {
+	use winit::keyboard::KeyCode::*;
+	matches!(
+		key,
+		PhysicalKey::Code(Numpad0 | Numpad1 | Numpad2 | Numpad3 | Numpad4 | Numpad5 | Numpad6 | Numpad7 | Numpad8 | Numpad9)
+	)
+}
+
 fn egui_key(key: &Key) -> Option<EguiKey> {
 	match key {
 		Key::Named(named) => match named {
@@ -413,7 +428,7 @@ fn egui_key(key: &Key) -> Option<EguiKey> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use winit::keyboard::{KeyCode, KeyLocation, ModifiersState};
+	use winit::keyboard::{KeyCode, ModifiersState};
 
 	fn shift(translator: &mut InputTranslator, code: KeyCode, action: KeyAction, reported: bool) -> ModifierKeys {
 		let kind = InputEventKind::Key {
@@ -501,6 +516,40 @@ mod tests {
 			_ => None,
 		};
 		translator.events.into_iter().filter_map(text).collect()
+	}
+
+	#[cfg(target_os = "windows")]
+	#[test]
+	fn alt_code_digits_dont_move_the_caret() {
+		let mut translator = InputTranslator::default();
+		let alt = Modifiers { alt: true, ..Default::default() };
+		let mut send = |code, key, action, modifiers| {
+			let kind = InputEventKind::Key {
+				key,
+				key_without_modifiers: Key::Named(NamedKey::Home),
+				physical_key: PhysicalKey::Code(code),
+				location: if code == KeyCode::Home { KeyLocation::Standard } else { KeyLocation::Numpad },
+				text: None,
+				action,
+			};
+			translator.translate(InputEvent { kind, modifiers }, 1.).is_some()
+		};
+
+		let home = Key::Named(NamedKey::Home);
+		// With Alt held, winit reports the keypad key as Home or unidentified depending on Num Lock
+		for key in [home.clone(), Key::Unidentified(winit::keyboard::NativeKey::Unidentified)] {
+			assert!(!send(KeyCode::Numpad7, key.clone(), KeyAction::Press, alt));
+			assert!(!send(KeyCode::Numpad7, key.clone(), KeyAction::Repeat, alt));
+			assert!(!send(KeyCode::Numpad7, key, KeyAction::Release, Modifiers::default()));
+		}
+		assert!(send(KeyCode::Home, home.clone(), KeyAction::Press, alt));
+		assert!(send(KeyCode::Numpad7, home, KeyAction::Press, Modifiers::default()));
+		assert!(send(KeyCode::Numpad7, Key::Character("7".into()), KeyAction::Press, Modifiers::default()));
+		let keys = translator.events.iter().filter_map(|event| match event {
+			Event::Key { key, .. } => Some(*key),
+			_ => None,
+		});
+		assert_eq!(keys.collect::<Vec<_>>(), [EguiKey::Home, EguiKey::Home, EguiKey::Num7]);
 	}
 
 	#[test]
