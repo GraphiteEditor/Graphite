@@ -1792,7 +1792,7 @@ fn vector_to_points(
 /// Lists the positions of the open ends in the vector content, where a path stops without meeting another, like the tips of a tree's branches.
 ///
 /// Each point keeps its attributes, so **Read Attribute** can read them alongside the positions.
-#[node_macro::node(category("Vector", "Point", 1, 3), keywords("Endpoints"), icon("NodeOpenEnds"), path(core_types::vector))]
+#[node_macro::node(category("Vector", "Point", 1, 4), keywords("Endpoints"), icon("NodeOpenEnds"), path(core_types::vector))]
 fn open_ends(
 	_: impl Ctx,
 	/// The vector content with paths to find the open ends of.
@@ -1863,7 +1863,7 @@ fn points_to_polyline<V: MapVectorItems + Send>(
 }
 
 /// Evens out the distances between points by applying Lloyd's relaxation, moving every interior point toward the center of its Voronoi cell.
-#[node_macro::node(category("Vector", "Point", 2, 3), keywords("Lloyd Relaxation", "Even Out Points"), icon("NodeRelaxPoints"), path(core_types::vector))]
+#[node_macro::node(category("Vector", "Point", 2, 4), keywords("Lloyd Relaxation", "Even Out Points"), icon("NodeRelaxPoints"), path(core_types::vector))]
 fn relax_points<V: MapVectorItems + Send>(
 	_: impl Ctx,
 	/// A vector path or point cloud to relax.
@@ -2307,7 +2307,7 @@ fn solidify_stroke<V: SolidifyStroke + Send>(
 
 /// Splits the vector into separate items, one per path.
 #[node_macro::node(
-	category("Vector", "Path", 2, 3),
+	category("Vector", "Path", 2, 2),
 	keywords("Separate Subpaths", "Break Apart", "Explode", "Un-Compound Path"),
 	icon("NodeSeparatePaths"),
 	path(core_types::vector)
@@ -2367,7 +2367,7 @@ fn path_is_closed(
 }
 
 /// Moves each anchor point of the vector content to a new position computed by the *Mapped* steps. Inside them, **Read Position** reads the anchor's current position in the shape's own space and **Read Index** its number. Handles keep their positions, so curves may change shape.
-#[node_macro::node(category("Vector", "Point", 1, 4), keywords("Map Positions"), icon("NodeMapPoints"), path(graphene_core::vector))]
+#[node_macro::node(category("Vector", "Point", 2, 1), keywords("Map Positions"), icon("NodeMapPoints"), path(graphene_core::vector))]
 fn map_points<V: MapVectorItems + Send>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
 	/// The vector content whose anchor points are moved. Each shape is handled on its own, with its anchors numbered from 0.
@@ -2396,7 +2396,7 @@ fn map_points<V: MapVectorItems + Send>(
 
 /// Combines every vector path across the input into a single compound path.
 #[node_macro::node(
-	category("Vector", "Path", 2, 2),
+	category("Vector", "Path", 2, 1),
 	keywords("Join Geometry", "Compound Path", "Flatten Vector", "Merge Paths", "Join Paths"),
 	icon("NodeCombinePaths"),
 	path(graphene_core::vector)
@@ -3124,7 +3124,7 @@ fn apply_point_deltas(vector: &mut Vector, paths: &List<Path>, anchors: &[usize]
 
 /// Perturbs the positions of anchor points in vector geometry by random amounts and directions.
 #[node_macro::node(
-	category("Vector", "Point", 2, 2),
+	category("Vector", "Point", 2, 3),
 	keywords("Roughen", "Randomize Points", "Wiggle", "Perturb"),
 	icon("NodeJitterPoints"),
 	path(core_types::vector)
@@ -3181,7 +3181,7 @@ fn jitter_points<V: MapVectorItems + Send>(
 /// Displaces anchor points along their normal direction (perpendicular to the path) by a set distance.
 /// Points with 0 or 3+ segment connections have no well-defined normal and are left in place.
 #[node_macro::node(
-	category("Vector", "Point", 2, 1),
+	category("Vector", "Point", 2, 2),
 	keywords("Displace Geometry", "Peak", "Displace Along Normal"),
 	icon("NodeOffsetPoints"),
 	path(core_types::vector)

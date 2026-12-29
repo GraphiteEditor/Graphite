@@ -268,6 +268,7 @@ import NodeIndexPoints from "/../branding/assets/16x16-nodes/node-index-points.s
 import NodeIndices from "/../branding/assets/16x16-nodes/node-indices.svg";
 import NodeInnerGlow from "/../branding/assets/16x16-nodes/node-inner-glow.svg";
 import NodeInnerShadow from "/../branding/assets/16x16-nodes/node-inner-shadow.svg";
+import NodeIntersectionPoints from "/../branding/assets/16x16-nodes/node-intersection-points.svg";
 import NodeIntoChannels from "/../branding/assets/16x16-nodes/node-into-channels.svg";
 import NodeInvertTransform from "/../branding/assets/16x16-nodes/node-invert-transform.svg";
 import NodeInvert from "/../branding/assets/16x16-nodes/node-invert.svg";
@@ -334,6 +335,7 @@ import NodePercentage from "/../branding/assets/16x16-nodes/node-percentage.svg"
 import NodePhotoFilter from "/../branding/assets/16x16-nodes/node-photo-filter.svg";
 import NodePinch from "/../branding/assets/16x16-nodes/node-pinch.svg";
 import NodePixelate from "/../branding/assets/16x16-nodes/node-pixelate.svg";
+import NodePlanarCells from "/../branding/assets/16x16-nodes/node-planar-cells.svg";
 import NodePointInside from "/../branding/assets/16x16-nodes/node-point-inside.svg";
 import NodePointerPosition from "/../branding/assets/16x16-nodes/node-pointer-position.svg";
 import NodePointsToPolyline from "/../branding/assets/16x16-nodes/node-points-to-polyline.svg";
@@ -592,6 +594,7 @@ export const ICON_16X16_NODES = {
 	NodeIndices: { svg: NodeIndices, size: 16 },
 	NodeInnerGlow: { svg: NodeInnerGlow, size: 16 },
 	NodeInnerShadow: { svg: NodeInnerShadow, size: 16 },
+	NodeIntersectionPoints: { svg: NodeIntersectionPoints, size: 16 },
 	NodeIntoChannels: { svg: NodeIntoChannels, size: 16 },
 	NodeInvert: { svg: NodeInvert, size: 16 },
 	NodeInvertTransform: { svg: NodeInvertTransform, size: 16 },
@@ -658,6 +661,7 @@ export const ICON_16X16_NODES = {
 	NodePhotoFilter: { svg: NodePhotoFilter, size: 16 },
 	NodePinch: { svg: NodePinch, size: 16 },
 	NodePixelate: { svg: NodePixelate, size: 16 },
+	NodePlanarCells: { svg: NodePlanarCells, size: 16 },
 	NodePointerPosition: { svg: NodePointerPosition, size: 16 },
 	NodePointInside: { svg: NodePointInside, size: 16 },
 	NodePointsToPolyline: { svg: NodePointsToPolyline, size: 16 },

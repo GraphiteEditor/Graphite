@@ -25,7 +25,7 @@ pub enum BooleanOperationError {
 
 /// Combines the geometric forms of one or more paths into a new vector path that results from cutting or joining the paths by the chosen method.
 #[node_macro::node(
-	category("Vector", "Path", 2, 1),
+	category("Vector", "Path", 2, 3),
 	keywords("Unite", "Subtract", "Exclude", "Difference", "Pathfinder", "Cut Shapes", "Intersect", "Union", "Unify", "Join", "Trim"),
 	icon("NodeBooleanOperation"),
 	memoize,
@@ -64,6 +64,8 @@ fn boolean_operation(
 mod arrangement;
 #[cfg(test)]
 mod boolean_tests;
+mod intersection_points;
+mod planar_cells;
 mod sparse_winding;
 
 /// Whether the operation keeps a point inside exactly the `inside` operands, given in order, of `count` from the bottom of the stack up.
@@ -290,6 +292,19 @@ pub(crate) fn closed(mut path: BezPath) -> BezPath {
 		path.close_path();
 	}
 	path
+}
+
+/// The curves of every item, placed by its transform, or none if any has coordinates that aren't finite.
+pub(crate) fn placed_curves(vectors: &List<Vector>) -> Option<Vec<BezPath>> {
+	let mut curves: Vec<BezPath> = Vec::new();
+	for index in 0..vectors.len() {
+		let Some(vector) = vectors.element(index) else { continue };
+		let transform: DAffine2 = vectors.attribute_cloned_or_default(ATTR_TRANSFORM, index);
+		let transform = Affine::new(transform.to_cols_array());
+		let paths = paths_from_list_row_attributes(vectors, index).unwrap_or_else(|| no_paths());
+		curves.extend(vector.stroke_bezpath_iter(paths).map(|subpath| transform * subpath));
+	}
+	curves.iter().all(BezPath::is_finite).then_some(curves)
 }
 
 fn to_bez_path(vector: &Vector, element_paths: &List<Path>, transform: DAffine2) -> Result<BezPath, BooleanOperationError> {
