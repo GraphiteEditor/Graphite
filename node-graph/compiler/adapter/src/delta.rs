@@ -37,7 +37,7 @@ impl ImportedDocument {
 		Ok(Self { network, overlay, wrapped })
 	}
 
-	/// Replaces the overlay, rewriting only the nodes whose layer writer changed and the networks whose preview changed.
+	/// Replaces the overlay, rewriting only the nodes whose layer writer or replaced input changed and the networks whose preview changed.
 	///
 	/// # Errors
 	/// The [`SinkError`] of the first sink call that fails.
@@ -51,6 +51,14 @@ impl ImportedDocument {
 			.chain(overlay.writers.keys())
 			.copied()
 			.filter(|key| self.wrapped.get(key) != overlay.writers.get(key))
+			.chain(
+				previous
+					.replaced_inputs
+					.keys()
+					.chain(overlay.replaced_inputs.keys())
+					.filter(|key| previous.replaced_inputs.get(key) != overlay.replaced_inputs.get(key))
+					.map(|&(location, node, _)| (location, node)),
+			)
 			.collect();
 		let changed_previews: FxHashSet<NetworkLocation> = previous
 			.previews

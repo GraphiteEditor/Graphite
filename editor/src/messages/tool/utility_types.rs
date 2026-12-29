@@ -10,12 +10,12 @@ use crate::messages::input_mapper::utility_types::macros::action_shortcut;
 use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayProvider;
-use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::preferences::PreferencesMessageHandler;
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::edit_target::EditTarget;
 use crate::messages::tool::common_functionality::shapes::shape_utility::ShapeType;
 use crate::node_graph_executor::NodeGraphExecutor;
+use graph_craft::document::NodeId;
 use graphene_std::color::SRGBA8;
 use graphene_std::raster::color::Color;
 use std::borrow::Cow;
@@ -274,8 +274,8 @@ pub trait ToolEditTarget {
 	/// What the tool edits in its current state, which may change between its modes and interactions.
 	fn edit_target(&self) -> EditTarget;
 
-	/// The layer being edited on the canvas and its text, which the document doesn't have until the edit is committed.
-	fn uncommitted_text(&self) -> Option<(LayerNodeIdentifier, &str)> {
+	/// The text being typed on the canvas, which the document doesn't have until the edit is committed, and the 'Text' node it's for unless that's yet to be added.
+	fn uncommitted_text(&self) -> Option<(Option<NodeId>, &str)> {
 		None
 	}
 }

@@ -16,6 +16,8 @@ pub struct Overlay {
 	pub writer: String,
 	pub writers: FxHashMap<(NetworkLocation, NodeId), LayerWriter>,
 	pub previews: FxHashMap<NetworkLocation, NodeInput>,
+	/// Inputs that nodes are given in place of their own, by the node and the input's index.
+	pub replaced_inputs: FxHashMap<(NetworkLocation, NodeId, u32), NodeInput>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,8 +41,16 @@ pub(crate) struct Overlaying<'a, Sink: ?Sized> {
 }
 
 impl<Sink: GraphSink + ?Sized> Overlaying<'_, Sink> {
-	fn place(&mut self, location: NetworkLocation, node: NodeId, description: NodeDescription, new: bool) -> Result<(), SinkError> {
+	fn place(&mut self, location: NetworkLocation, node: NodeId, mut description: NodeDescription, new: bool) -> Result<(), SinkError> {
 		let key = (location, node);
+		if !self.overlay.replaced_inputs.is_empty() {
+			for (index, input) in (0..).zip(&mut description.inputs) {
+				if let Some(replacement) = self.overlay.replaced_inputs.get(&(location, node, index)) {
+					*input = input_description(replacement, ValueRole::Parameter);
+				}
+			}
+		}
+
 		let wrapper = wrapper_network(location, node);
 		let previous = if new { None } else { self.wrapped.get(&key).copied() };
 
@@ -189,6 +199,8 @@ impl<Sink: GraphSink + ?Sized> GraphSink for Overlaying<'_, Sink> {
 	}
 
 	fn set_input(&mut self, network: NetworkLocation, node: NodeId, index: u32, input: InputDescription) -> Result<(), SinkError> {
+		let replacement = self.overlay.replaced_inputs.get(&(network, node, index));
+		let input = replacement.map_or(input, |replacement| input_description(replacement, ValueRole::Parameter));
 		self.sink.set_input(network, node, index, input)
 	}
 

@@ -61,10 +61,20 @@ impl MessageHandler<ResourceMessage, ResourceMessageContext<'_>> for ResourceMes
 				self.registry.push_source_back(
 					&resource_id,
 					DataSource::Font {
-						family: font.font_family,
+						family: font.font_family.clone(),
 						style: Some(style_name),
 					},
 				);
+
+				// A font that's already stored is resolved right away, so the undo step adding it also stores which data it uses
+				let cached_hash = fonts.cached_hash(&font).filter(|hash| resource_storage.resources_mut().contains(hash));
+				if let Some(hash) = cached_hash {
+					self.registry.resolve(&resource_id, hash);
+					responses.add(TextToolMessage::RefreshEditingFontData { hash });
+					responses.add(NodeGraphMessage::RunDocumentGraph);
+					return;
+				}
+
 				let message = ResourceMessage::Resolve { resource_id }.into();
 				responses.add(PortfolioMessage::DocumentPassMessage { document_id, message });
 			}

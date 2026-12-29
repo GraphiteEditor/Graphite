@@ -96,7 +96,7 @@ fn the_overlay_writes_the_layer_paths_the_legacy_network_changes_write() {
 
 	for name in DEMO_ART {
 		let (network, layers) = open_demo(name);
-		let overlay = DocumentOverlay { layers, previews: Vec::new() };
+		let overlay = DocumentOverlay { layers, ..Default::default() };
 
 		let legacy = render_document(&mut LegacyGraphExecutor::default(), network.clone(), &overlay);
 		let overlaid = render_document(&mut GraphRuntimeExecutor::default(), network, &overlay);
@@ -121,7 +121,7 @@ fn hiding_a_layer_through_a_delta_renders_as_a_fresh_compile_of_the_hidden_layer
 			let Some(&layer) = layers.iter().find(|path| path.len() == 1).and_then(|path| path.first()) else {
 				continue;
 			};
-			let overlay = DocumentOverlay { layers, previews: Vec::new() };
+			let overlay = DocumentOverlay { layers, ..Default::default() };
 			let hide = RuntimeDelta::SetVisibility {
 				network: None,
 				node_id: layer,
@@ -149,7 +149,7 @@ fn hiding_a_layer_through_a_delta_renders_as_a_fresh_compile_of_the_hidden_layer
 #[test]
 fn a_wire_to_a_missing_node_fails_to_compile_until_the_node_arrives() {
 	let (network, layers) = open_demo(DEMO_ART[0]);
-	let overlay = DocumentOverlay { layers, previews: Vec::new() };
+	let overlay = DocumentOverlay { layers, ..Default::default() };
 
 	// The nodes that the document and the definition of its last layer are exported from
 	let exported = |network: &NodeNetwork| network.exports[0].as_node().expect("the network exports a node");

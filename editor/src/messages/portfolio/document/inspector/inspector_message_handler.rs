@@ -2,15 +2,13 @@ use graphene_std::uuid::NodeId;
 
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::NodeInspectorContext;
-use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::NodeNetworkInterface;
 use crate::messages::prelude::*;
-use crate::messages::tool::common_functionality::graph_modification_utils::get_text_id;
 use crate::node_graph_executor::NodeGraphExecutor;
 
 #[derive(ExtractField)]
 pub struct InspectorMessageContext<'a> {
-	pub editing_text: Option<(LayerNodeIdentifier, &'a str)>,
+	pub editing_text: Option<(Option<NodeId>, &'a str)>,
 	pub executor: &'a mut NodeGraphExecutor,
 	pub document_id: DocumentId,
 	pub network_interface: &'a mut NodeNetworkInterface,
@@ -54,10 +52,8 @@ impl MessageHandler<InspectorMessage, InspectorMessageContext<'_>> for Inspector
 					return;
 				}
 
-				// The Text tool temporarily blanks this input to hide the artwork beneath the editable text
-				let editing_text = editing_text
-					.filter(|_| selection_network_path.is_empty())
-					.and_then(|(layer, text)| Some((get_text_id(layer, network_interface)?, text)));
+				// The node keeps its earlier text until the edit is committed
+				let editing_text = editing_text.filter(|_| selection_network_path.is_empty()).and_then(|(text_node, text)| Some((text_node?, text)));
 				let mut node_inspector_context = NodeInspectorContext {
 					editing_text,
 					responses,

@@ -78,6 +78,28 @@ impl MessageHandler<FontsMessage, FontsMessageContext> for FontsMessageHandler {
 			FontsMessage::ResourceResolved { font, hash } => {
 				self.font_hashes.insert(self.normalize(font), hash);
 			}
+			FontsMessage::Load { font } => {
+				let font = self.normalize(font);
+				if self.font_hashes.contains_key(&font) {
+					return;
+				}
+				let Some(url) = self.font_catalog.download_url(&font) else { return };
+
+				responses.add(NetworkMessage::request(async move |client| {
+					let Some(data) = client.fetch(&url).await else {
+						log::warn!("Failed to fetch the font {font:?} from {url}");
+						return Message::NoOp;
+					};
+					let hash = ResourceHash::from(data.as_ref());
+					Message::Batched {
+						messages: Box::new([
+							ResourceStorageMessage::Store { data: Arc::from(data) }.into(),
+							FontsMessage::ResourceResolved { font, hash }.into(),
+							TextToolMessage::RefreshEditingFontData { hash }.into(),
+						]),
+					}
+				}));
+			}
 			FontsMessage::Cached { hash, resource } => {
 				if self.font_data.insert(hash, resource).is_none() {
 					responses.add(TextToolMessage::RefreshEditingFontData { hash });

@@ -119,8 +119,8 @@ impl ToolEditTarget for TextTool {
 		}
 	}
 
-	fn uncommitted_text(&self) -> Option<(LayerNodeIdentifier, &str)> {
-		(self.fsm_state == TextToolFsmState::Editing).then_some((self.tool_data.layer, &self.tool_data.new_text))
+	fn uncommitted_text(&self) -> Option<(Option<NodeId>, &str)> {
+		(self.fsm_state == TextToolFsmState::Editing).then_some((self.tool_data.text_node, &self.tool_data.new_text))
 	}
 }
 
@@ -327,6 +327,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Text
 					self.options.font_size = typesetting.font_size;
 					self.options.font = font_id.and_then(|id| context.fonts.id_font(&context.document.resources, id)).unwrap_or_default();
 					if self.fsm_state == TextToolFsmState::Editing
+						&& self.tool_data.new_layer.is_none()
 						&& self.tool_data.layer == layer
 						&& let Some(editing_text) = self.tool_data.editing_text.as_mut()
 					{
@@ -338,6 +339,13 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Text
 							responses.add(TextToolMessage::RefreshEditingFontData { hash });
 						}
 					}
+				}
+
+				// The font may only have a known download once the catalog has loaded, which refreshes the tool's options
+				if self.fsm_state == TextToolFsmState::Editing
+					&& let Some(new_layer) = &self.tool_data.new_layer
+				{
+					responses.add(FontsMessage::Load { font: new_layer.font.clone() });
 				}
 
 				// Only sync from a text selection; reading a non-text layer's fill would pollute the swatch
@@ -493,9 +501,22 @@ struct ResizingLayer {
 	original_transform: DAffine2,
 }
 
+/// Where new text is being typed, which gets a layer once that's finished.
+#[derive(Clone, Debug)]
+struct NewTextLayer {
+	font: Font,
+	transform_to_document: DAffine2,
+}
+
 #[derive(Clone, Debug, Default)]
 struct TextToolData {
+	/// The document that the text being edited belongs to, which may be closed from another window.
+	document_id: Option<DocumentId>,
 	layer: LayerNodeIdentifier,
+	/// The 'Text' node being edited, or none for a new layer. Someone else in the session may take it from the layer meanwhile.
+	text_node: Option<NodeId>,
+	/// Set while editing text that has yet to be given a layer.
+	new_layer: Option<NewTextLayer>,
 	editing_text: Option<EditingText>,
 	new_text: String,
 	drag_start: DVec2,
@@ -510,22 +531,88 @@ struct TextToolData {
 }
 
 impl TextToolData {
-	fn finish_editing(&mut self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) -> TextToolFsmState {
-		self.remove_textbox(responses);
-		if self.new_text.is_empty() {
-			responses.add(NodeGraphMessage::DeleteNodes {
-				node_ids: vec![self.layer.to_node()],
-				delete_children: true,
-			});
-		} else if let Some(id) = graph_modification_utils::get_text_id(self.layer, &document.network_interface) {
-			responses.add(NodeGraphMessage::SetInput {
-				input_connector: InputConnector::node(id, graphene_std::text::text::TextInput),
-				input: NodeInput::value(TaggedValue::String(std::mem::take(&mut self.new_text)), false),
-			});
+	/// Whether what's being typed still has a place in the document.
+	fn has_target(&self, document: &DocumentMessageHandler, document_id: DocumentId) -> bool {
+		if self.document_id != Some(document_id) {
+			return false;
 		}
-		responses.add(DocumentMessage::EndTransaction);
+		if self.new_layer.is_some() {
+			return true;
+		}
+
+		document.metadata().layer_exists(self.layer)
+			&& self.text_node.is_some()
+			&& graph_modification_utils::get_text_id(self.layer, &document.network_interface) == self.text_node
+			&& graph_modification_utils::has_editable_text(self.layer, &document.network_interface)
+	}
+
+	/// Closes the text's editor and puts what was typed into the document as one undo step, or none if nothing changed.
+	fn finish_editing(&mut self, document: &DocumentMessageHandler, document_id: DocumentId, responses: &mut VecDeque<Message>) -> TextToolFsmState {
+		let has_target = self.has_target(document, document_id);
+		self.remove_textbox(responses);
+
+		let text = std::mem::take(&mut self.new_text);
+		let new_layer = self.new_layer.take();
+		let Some(editing_text) = self.editing_text.take() else { return TextToolFsmState::Ready };
+
+		if let Some(new_layer) = new_layer {
+			if has_target && !text.is_empty() {
+				self.add_layer(text, new_layer, editing_text, document, responses);
+			}
+			return TextToolFsmState::Ready;
+		}
+
+		if let Some(text_id) = self.text_node.filter(|_| has_target)
+			&& (text.is_empty() || text != editing_text.text)
+		{
+			responses.add(DocumentMessage::StartTransaction);
+			responses.add(DocumentMessage::NameInteraction { action: "Edited Text".into() });
+			if text.is_empty() {
+				responses.add(NodeGraphMessage::DeleteNodes {
+					node_ids: vec![self.layer.to_node()],
+					delete_children: true,
+				});
+			} else {
+				responses.add(NodeGraphMessage::SetInput {
+					input_connector: InputConnector::node(text_id, graphene_std::text::text::TextInput),
+					input: NodeInput::value(TaggedValue::String(text), false),
+				});
+			}
+			responses.add(DocumentMessage::EndTransaction);
+		}
+
+		// Shows the artwork's text again
 		responses.add(NodeGraphMessage::RunDocumentGraph);
 		TextToolFsmState::Ready
+	}
+
+	fn add_layer(&mut self, text: String, new_layer: NewTextLayer, editing_text: EditingText, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+		self.layer = LayerNodeIdentifier::new_unchecked(NodeId::new());
+
+		responses.add(DocumentMessage::StartTransaction);
+		responses.add(DocumentMessage::NameInteraction { action: "Added Text".into() });
+		responses.add(GraphOperationMessage::NewTextLayer {
+			id: self.layer.to_node(),
+			text,
+			font: new_layer.font,
+			typesetting: editing_text.typesetting,
+			parent: document.new_layer_parent(true),
+			insert_index: 0,
+		});
+		responses.add(GraphOperationMessage::FillColorSet {
+			layer: self.layer,
+			color: editing_text.color,
+		});
+		responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![self.layer.to_node()] });
+		// The canvas may have been panned or zoomed while typing
+		responses.add(GraphOperationMessage::TransformSet {
+			layer: self.layer,
+			transform: document.metadata().document_to_viewport * new_layer.transform_to_document,
+			transform_in: TransformIn::Viewport,
+			skip_rerender: false,
+		});
+		responses.add(DocumentMessage::EndTransaction);
+		responses.add(NodeGraphMessage::RunDocumentGraph);
 	}
 
 	fn show_textbox(&self, selection_start: Option<DVec2>, responses: &mut VecDeque<Message>) {
@@ -587,68 +674,43 @@ impl TextToolData {
 		layer: LayerNodeIdentifier,
 		selection_start: Option<DVec2>,
 		document: &DocumentMessageHandler,
+		document_id: DocumentId,
 		fonts: &FontsMessageHandler,
 		resource_storage: &ResourceStorageMessageHandler,
 		responses: &mut VecDeque<Message>,
-	) {
+	) -> TextToolFsmState {
 		if layer == LayerNodeIdentifier::ROOT_PARENT {
 			log::error!("Cannot edit ROOT_PARENT in TextTooLData")
 		}
 
+		self.document_id = Some(document_id);
 		self.layer = layer;
-		if self.load_layer_text_node(document, fonts, resource_storage, responses).is_some() {
-			// The temporarily empty input and the committed text must stay in one undo step, even across autosaves.
-			responses.add(DocumentMessage::StartTransaction);
-			responses.add(DocumentMessage::NameInteraction { action: "Edited Text".into() });
+		self.text_node = graph_modification_utils::get_text_id(layer, &document.network_interface);
+		self.new_layer = None;
+		if self.load_layer_text_node(document, fonts, resource_storage, responses).is_none() {
+			return TextToolFsmState::Ready;
+		}
 
-			self.show_textbox(selection_start, responses);
-
-			responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![self.layer.to_node()] });
-			// Make the rendered text invisible while editing
-			responses.add(NodeGraphMessage::SetInput {
-				input_connector: InputConnector::node(
-					graph_modification_utils::get_text_id(self.layer, &document.network_interface).unwrap(),
-					graphene_std::text::text::TextInput,
-				),
-				input: NodeInput::value(TaggedValue::String("".to_string()), false),
-			});
-			responses.add(NodeGraphMessage::RunDocumentGraph);
-		};
+		self.show_textbox(selection_start, responses);
+		responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![self.layer.to_node()] });
+		// Renders the artwork without this text while it's edited. The document keeps the text, so undo, saving, and others in the session never get it blank.
+		responses.add(NodeGraphMessage::RunDocumentGraph);
+		TextToolFsmState::Editing
 	}
 
-	fn new_text(&mut self, document: &DocumentMessageHandler, editing_text: EditingText, font: &Font, responses: &mut VecDeque<Message>) {
+	fn new_text(&mut self, document: &DocumentMessageHandler, document_id: DocumentId, editing_text: EditingText, font: Font, responses: &mut VecDeque<Message>) -> TextToolFsmState {
+		self.document_id = Some(document_id);
 		self.new_text = String::new();
-		responses.add(DocumentMessage::StartTransaction);
-		responses.add(DocumentMessage::NameInteraction { action: "Added Text".into() });
-
-		self.layer = LayerNodeIdentifier::new_unchecked(NodeId::new());
-
-		responses.add(GraphOperationMessage::NewTextLayer {
-			id: self.layer.to_node(),
-			text: String::new(),
+		self.text_node = None;
+		self.new_layer = Some(NewTextLayer {
 			font: font.clone(),
-			typesetting: editing_text.typesetting,
-			parent: document.new_layer_parent(true),
-			insert_index: 0,
+			transform_to_document: document.metadata().document_to_viewport.inverse() * editing_text.transform,
 		});
-		responses.add(GraphOperationMessage::FillColorSet {
-			layer: self.layer,
-			color: editing_text.color,
-		});
-		let transform = editing_text.transform;
 		self.editing_text = Some(editing_text);
 
 		self.show_textbox(None, responses);
-
-		responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![self.layer.to_node()] });
-
-		responses.add(GraphOperationMessage::TransformSet {
-			layer: self.layer,
-			transform,
-			transform_in: TransformIn::Viewport,
-			skip_rerender: false,
-		});
-		responses.add(NodeGraphMessage::RunDocumentGraph);
+		responses.add(FontsMessage::Load { font });
+		TextToolFsmState::Editing
 	}
 
 	/// The same transformed frame governs the hover outline, snapping and which layer a press edits.
@@ -716,21 +778,22 @@ impl Fsm for TextToolFsmState {
 		let ToolMessage::Text(event) = event else { return self };
 		match (self, event) {
 			(TextToolFsmState::Editing, TextToolMessage::Overlays { context: mut overlay_context }) => {
-				// While editing, the text is blanked, so the layer's rendered transform metadata is absent; read the Transform node so the overlay tracks placement
-				let transform = document
-					.metadata()
-					.transform_to_viewport_with_first_transform_node_if_group(tool_data.layer, &document.network_interface)
-					.to_cols_array();
-				responses.add(FrontendMessage::DisplayEditableTextboxTransform { transform });
+				if !tool_data.has_target(document, *document_id) {
+					return tool_data.finish_editing(document, *document_id, responses);
+				}
+
+				let metadata = document.metadata();
+				let transform = match &tool_data.new_layer {
+					Some(new_layer) => metadata.document_to_viewport * new_layer.transform_to_document,
+					// The text is hidden while editing, so the layer's rendered transform metadata is absent; read the Transform node so the overlay tracks placement
+					None => metadata.transform_to_viewport_with_first_transform_node_if_group(tool_data.layer, &document.network_interface),
+				};
+				responses.add(FrontendMessage::DisplayEditableTextboxTransform { transform: transform.to_cols_array() });
 				if let Some(editing_text) = tool_data.editing_text.as_mut() {
 					let far = graphene_std::text::bounding_box(&tool_data.new_text, &editing_text.font, editing_text.typesetting, false);
 					if far.x != 0. && far.y != 0. {
 						let quad = Quad::from_box([DVec2::ZERO, far]);
-						let transformed_quad = document
-							.metadata()
-							.transform_to_viewport_with_first_transform_node_if_group(tool_data.layer, &document.network_interface)
-							* quad;
-						overlay_context.quad(transformed_quad, None, Some(fill_color));
+						overlay_context.quad(transform * quad, None, Some(fill_color));
 					}
 				}
 
@@ -799,13 +862,14 @@ impl Fsm for TextToolFsmState {
 				self
 			}
 			(state, TextToolMessage::EditSelected) => {
+				if state == TextToolFsmState::Editing {
+					let finished = tool_data.finish_editing(document, *document_id, responses);
+					responses.add(TextToolMessage::EditSelected);
+					return finished;
+				}
 				if let Some(layer) = can_edit_selected(document) {
-					if state == TextToolFsmState::Editing {
-						tool_data.remove_textbox(responses);
-					}
-					tool_data.start_editing_layer(layer, None, document, fonts, resource_storage, responses);
 					snap_session.forget();
-					return TextToolFsmState::Editing;
+					return tool_data.start_editing_layer(layer, None, document, *document_id, fonts, resource_storage, responses);
 				}
 
 				state
@@ -937,8 +1001,7 @@ impl Fsm for TextToolFsmState {
 					return self;
 				}
 
-				tool_data.start_editing_layer(tool_data.layer, dragged.then_some(tool_data.drag_start), document, fonts, resource_storage, responses);
-				TextToolFsmState::Editing
+				tool_data.start_editing_layer(tool_data.layer, dragged.then_some(tool_data.drag_start), document, *document_id, fonts, resource_storage, responses)
 			}
 			(TextToolFsmState::Dragging, TextToolMessage::PointerMove { center, lock_ratio }) => {
 				if let Some(dragging_layer) = &tool_data.layer_dragging {
@@ -1082,8 +1145,7 @@ impl Fsm for TextToolFsmState {
 
 				// Check if the user has clicked (no dragging) on some existing text
 				if !has_dragged && let Some((clicked_text_layer_path, _)) = TextToolData::text_at(document, input.mouse.position) {
-					tool_data.start_editing_layer(clicked_text_layer_path, None, document, fonts, resource_storage, responses);
-					return TextToolFsmState::Editing;
+					return tool_data.start_editing_layer(clicked_text_layer_path, None, document, *document_id, fonts, resource_storage, responses);
 				}
 
 				// Otherwise create some new text. The window-aligned transform is in viewport space, so the editing overlay (a screen-space CSS matrix) carries the zoom.
@@ -1100,12 +1162,11 @@ impl Fsm for TextToolFsmState {
 						align: tool_options.align,
 						..TypesettingConfig::default()
 					},
-					// A new layer has no resource ID until NewTextLayer runs.
+					// A new layer has no resource ID until `NewTextLayer` runs
 					font: fonts.get_resource_or_queue_load(fonts.cached_hash(&tool_options.font), resource_storage, responses),
 					color: tool_options.fill.new_shape_paint(true, global_tool_data.primary_color).and_then(|paint| paint.as_solid()),
 				};
-				tool_data.new_text(document, editing_text, &tool_options.font, responses);
-				TextToolFsmState::Editing
+				tool_data.new_text(document, *document_id, editing_text, tool_options.font.clone(), responses)
 			}
 			(TextToolFsmState::Dragging, TextToolMessage::DragStop) => {
 				let drag_too_small = input.mouse.position.distance(tool_data.drag_start) < 10. * f64::EPSILON;
@@ -1117,8 +1178,7 @@ impl Fsm for TextToolFsmState {
 				}
 
 				if drag_too_small && let Some(layer_info) = &tool_data.layer_dragging {
-					tool_data.start_editing_layer(layer_info.id, None, document, fonts, resource_storage, responses);
-					return TextToolFsmState::Editing;
+					return tool_data.start_editing_layer(layer_info.id, None, document, *document_id, fonts, resource_storage, responses);
 				}
 				tool_data.layer_dragging.take();
 
@@ -1126,10 +1186,13 @@ impl Fsm for TextToolFsmState {
 			}
 			(TextToolFsmState::Editing, TextToolMessage::RefreshEditingFontData { hash }) => {
 				// An earlier request can finish after switching fonts or layers. Only apply the current layer's resource.
-				if let Some(editing) = &mut tool_data.editing_text
+				let current = match &tool_data.new_layer {
+					Some(new_layer) => fonts.cached_hash(&new_layer.font),
+					None => graph_modification_utils::get_text(tool_data.layer, &document.network_interface).and_then(|(_, id, _)| document.resources.registry.hash(&id?)),
+				};
+				if current == Some(hash)
+					&& let Some(editing) = &mut tool_data.editing_text
 					&& editing.font.hash() != hash
-					&& let Some((_, Some(id), _)) = graph_modification_utils::get_text(tool_data.layer, &document.network_interface)
-					&& document.resources.registry.hash(&id) == Some(hash)
 				{
 					let resource = fonts.get_resource_or_queue_load(Some(hash), resource_storage, responses);
 					if resource.hash() == hash {
@@ -1142,17 +1205,22 @@ impl Fsm for TextToolFsmState {
 				}
 				self
 			}
-			(TextToolFsmState::Editing, TextToolMessage::FinishEditing) => tool_data.finish_editing(document, responses),
+			(TextToolFsmState::Editing, TextToolMessage::FinishEditing) => tool_data.finish_editing(document, *document_id, responses),
 			(TextToolFsmState::Editing, TextToolMessage::TextChange { new_text, is_left_or_right_click }) => {
 				tool_data.new_text = new_text;
 				if is_left_or_right_click && !tool_data.new_text.is_empty() {
 					responses.add(FrontendMessage::TriggerTextCommit);
 					self
 				} else {
-					tool_data.finish_editing(document, responses)
+					tool_data.finish_editing(document, *document_id, responses)
 				}
 			}
 			(TextToolFsmState::Editing, TextToolMessage::UpdateBounds { new_text }) => {
+				// The overlays also check this, but they may be turned off
+				if !tool_data.has_target(document, *document_id) {
+					return tool_data.finish_editing(document, *document_id, responses);
+				}
+
 				tool_data.new_text = new_text;
 				responses.add(OverlaysMessage::Draw);
 				TextToolFsmState::Editing
@@ -1165,7 +1233,7 @@ impl Fsm for TextToolFsmState {
 			}
 			(TextToolFsmState::Editing, TextToolMessage::Abort) => {
 				if tool_data.new_text.is_empty() {
-					return tool_data.finish_editing(document, responses);
+					return tool_data.finish_editing(document, *document_id, responses);
 				}
 
 				responses.add(FrontendMessage::TriggerTextCommit);
@@ -1310,6 +1378,18 @@ mod test_text_tool {
 		super::graph_modification_utils::get_text(layer, &document.network_interface).unwrap().0
 	}
 
+	fn is_typing(editor: &EditorTestUtils) -> bool {
+		let tools = &editor.editor.dispatcher.message_handlers.tool_message_handler;
+		tools.tool_state.tool_data.active_tool().uncommitted_text().is_some()
+	}
+
+	/// Drags out a text box, types in it, and finishes, giving the layer that makes.
+	async fn add_text(editor: &mut EditorTestUtils, text: &str) -> LayerNodeIdentifier {
+		editor.drag_tool(ToolType::Text, 200., 200., 400., 300., ModifierKeys::empty()).await;
+		commit_text(editor, text).await;
+		editor.get_selected_layer().await.expect("the new text should be selected")
+	}
+
 	#[tokio::test]
 	async fn text_edit_undo_skips_the_empty_frame_even_after_a_pause() {
 		let mut editor = EditorTestUtils::create();
@@ -1317,13 +1397,15 @@ mod test_text_tool {
 		provide_fonts(&mut editor).await;
 		let document_id = editor.portfolio_message_handler().active_document_id().unwrap();
 		editor.drag_tool(ToolType::Text, 200., 200., 400., 300., ModifierKeys::empty()).await;
-		let layer = editor.get_selected_layer().await.unwrap();
+		assert!(editor.active_document().network_interface.document_network().nodes.is_empty(), "the layer comes with its text");
 		editor.handle_message(PortfolioMessage::AutoSaveDocument { document_id }).await;
 		editor.handle_message(HistoryMessage::RetirePending).await;
 		commit_text(&mut editor, "Before").await;
+		let layer = editor.get_selected_layer().await.unwrap();
 		editor.handle_message(TextToolMessage::EditSelected).await;
 		editor.handle_message(TextToolMessage::UpdateBounds { new_text: "After".into() }).await;
-		// Autosave can stage the temporarily empty input, then the History panel closes idle steps.
+		assert_eq!(text(&editor, layer), "Before", "the document keeps its text until the edit is finished");
+		// Autosave stages what the document has, then the History panel closes idle steps
 		editor.handle_message(PortfolioMessage::AutoSaveDocument { document_id }).await;
 		editor.handle_message(HistoryMessage::RetirePending).await;
 		commit_text(&mut editor, "After").await;
@@ -1347,9 +1429,9 @@ mod test_text_tool {
 		provide_fonts(&mut editor).await;
 
 		editor.drag_tool(ToolType::Text, 200., 200., 400., 300., ModifierKeys::empty()).await;
-		let layer = editor.get_selected_layer().await.unwrap();
 		editor.handle_message(TextToolMessage::UpdateBounds { new_text: "Before".into() }).await;
 		editor.select_tool(ToolType::Select).await;
+		let layer = editor.get_selected_layer().await.unwrap();
 		assert_eq!(text(&editor, layer), "Before");
 		editor.select_tool(ToolType::Text).await;
 		editor.handle_message(TextToolMessage::EditSelected).await;
@@ -1363,13 +1445,99 @@ mod test_text_tool {
 	}
 
 	#[tokio::test]
+	async fn text_is_only_hidden_from_the_artwork_while_its_edited() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		let layer = add_text(&mut editor, "Lake").await;
+		let shown = |editor: &EditorTestUtils| editor.active_document().metadata().text_frames.contains_key(&layer) && editor.active_document().metadata().bounding_box_document(layer).is_some();
+		assert!(shown(&editor));
+
+		editor.handle_message(TextToolMessage::EditSelected).await;
+		assert!(!shown(&editor), "the textbox shows the text instead");
+		assert_eq!(text(&editor, layer), "Lake");
+
+		commit_text(&mut editor, "Lake").await;
+		assert!(shown(&editor));
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert!(!editor.active_document().metadata().layer_exists(layer), "finishing without a change should add no undo step");
+	}
+
+	#[tokio::test]
+	async fn placing_text_without_typing_leaves_the_document_and_redo_alone() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		let layer = add_text(&mut editor, "Lake").await;
+		editor.handle_message(DocumentMessage::Undo).await;
+
+		editor.drag_tool(ToolType::Text, 200., 200., 400., 300., ModifierKeys::empty()).await;
+		assert!(is_typing(&editor));
+		editor.handle_message(TextToolMessage::Abort).await;
+		assert!(!is_typing(&editor));
+		assert!(editor.active_document().network_interface.document_network().nodes.is_empty());
+
+		editor.handle_message(DocumentMessage::Redo).await;
+		assert_eq!(text(&editor, layer), "Lake");
+	}
+
+	#[tokio::test]
+	async fn undoing_while_typing_takes_back_what_was_typed() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		let layer = add_text(&mut editor, "Before").await;
+		editor.handle_message(TextToolMessage::EditSelected).await;
+		editor.handle_message(TextToolMessage::UpdateBounds { new_text: "After".into() }).await;
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert!(!is_typing(&editor));
+		assert_eq!(text(&editor, layer), "Before");
+		editor.handle_message(DocumentMessage::Redo).await;
+		assert_eq!(text(&editor, layer), "After");
+	}
+
+	#[tokio::test]
+	async fn closing_a_saved_document_while_typing_asks_about_the_typed_text() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		let layer = add_text(&mut editor, "Before").await;
+		editor.handle_message(DocumentMessage::MarkAsSaved).await;
+		let document_id = editor.portfolio_message_handler().active_document_id().unwrap();
+		assert!(editor.active_document().is_saved());
+
+		editor.handle_message(TextToolMessage::EditSelected).await;
+		editor.handle_message(TextToolMessage::UpdateBounds { new_text: "After".into() }).await;
+		editor.handle_message(PortfolioMessage::CloseDocumentWithConfirmation { document_id }).await;
+
+		assert_eq!(editor.portfolio_message_handler().active_document_id(), Some(document_id), "the document should stay open");
+		assert_eq!(text(&editor, layer), "After");
+		assert!(!editor.active_document().is_saved());
+	}
+
+	#[tokio::test]
+	async fn leaving_the_page_while_typing_keeps_the_typed_text() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		let layer = add_text(&mut editor, "Before").await;
+		editor.handle_message(DocumentMessage::MarkAsSaved).await;
+		let document_id = editor.portfolio_message_handler().active_document_id().unwrap();
+
+		editor.handle_message(TextToolMessage::EditSelected).await;
+		editor.handle_message(TextToolMessage::UpdateBounds { new_text: "After".into() }).await;
+		editor.handle_message(PortfolioMessage::AutoSaveDocumentBeforeUnload { document_id }).await;
+		assert_eq!(text(&editor, layer), "After");
+		assert!(!editor.active_document().is_saved(), "the page should warn about the unsaved text");
+	}
+
+	#[tokio::test]
 	async fn text_frame_hover_includes_the_empty_part_of_an_unselected_box() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		provide_fonts(&mut editor).await;
-		editor.drag_tool(ToolType::Text, 200., 200., 400., 300., ModifierKeys::empty()).await;
-		let layer = editor.get_selected_layer().await.unwrap();
-		commit_text(&mut editor, "A").await;
+		let layer = add_text(&mut editor, "A").await;
 		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
 
 		let document = editor.active_document();
@@ -1389,8 +1557,8 @@ mod test_text_tool {
 			provide_fonts(&mut editor).await;
 			let to = min + max - from;
 			editor.drag_tool(ToolType::Text, from.x, from.y, to.x, to.y, ModifierKeys::empty()).await;
-			let layer = editor.get_selected_layer().await.unwrap();
 			commit_text(&mut editor, "Text").await;
+			let layer = editor.get_selected_layer().await.unwrap();
 			let [a, b] = text_box(&editor, layer);
 			assert!(a.abs_diff_eq(min, 1e-6) && b.abs_diff_eq(max, 1e-6), "dragging from {from} to {to} gave {a} to {b}");
 		}
@@ -1417,9 +1585,7 @@ mod test_text_tool {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		provide_fonts(&mut editor).await;
-		editor.drag_tool(ToolType::Text, 200., 200., 400., 300., ModifierKeys::empty()).await;
-		let layer = editor.get_selected_layer().await.unwrap();
-		commit_text(&mut editor, "1111111111").await;
+		let layer = add_text(&mut editor, "1111111111").await;
 		let id = ResourceId::new();
 		let data = distinct_font();
 		let hash = ResourceHash::from(data.as_ref());
@@ -1459,8 +1625,8 @@ mod test_text_tool {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		provide_fonts(&mut editor).await;
-		editor.drag_tool(ToolType::Text, 200., 200., 400., 300., ModifierKeys::empty()).await;
-		let layer = editor.get_selected_layer().await.unwrap();
+		let layer = add_text(&mut editor, "Lake").await;
+		editor.handle_message(TextToolMessage::EditSelected).await;
 		let (_, id, _) = super::graph_modification_utils::get_text(layer, &editor.active_document().network_interface).unwrap();
 		let data = distinct_font();
 		let hash = ResourceHash::from(data.as_ref());
@@ -1525,8 +1691,9 @@ mod test_text_tool {
 		editor.move_mouse(to.x, to.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
 		editor.left_mouseup(to.x, to.y, ModifierKeys::empty()).await;
 
+		let text_node = super::graph_modification_utils::get_text_id(layer, &editor.active_document().network_interface);
 		let tools = &editor.editor.dispatcher.message_handlers.tool_message_handler;
-		assert_eq!(tools.tool_state.tool_data.active_tool().uncommitted_text(), Some((layer, "Lake\nHut")));
+		assert_eq!(tools.tool_state.tool_data.active_tool().uncommitted_text(), Some((text_node, "Lake\nHut")));
 		editor
 			.handle_message(TextToolMessage::TextChange {
 				new_text: "Lake\nHut".into(),
@@ -1697,12 +1864,8 @@ mod test_text_tool {
 
 		// The far corner of the text box is brought a few pixels from the rectangle's top left corner
 		editor.drag_tool(ToolType::Text, 300., 300., 497., 397., ModifierKeys::empty()).await;
+		commit_text(&mut editor, "Text").await;
 		let layer = editor.get_selected_layer().await.expect("the new text should be selected");
-		let commit = TextToolMessage::TextChange {
-			new_text: "Text".into(),
-			is_left_or_right_click: false,
-		};
-		editor.handle_message(commit).await;
 
 		let [min, max] = text_box(&editor, layer);
 		assert!(

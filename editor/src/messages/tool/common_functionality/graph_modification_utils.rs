@@ -644,6 +644,13 @@ pub fn get_grid_id(layer: LayerNodeIdentifier, network_interface: &NodeNetworkIn
 	NodeGraphLayer::new(layer, network_interface).upstream_node_id_from_name(&DefinitionIdentifier::ProtoNode(graphene_std::vector::generator_nodes::grid::IDENTIFIER))
 }
 
+/// Whether the layer's 'Text' node has text of its own, rather than getting it through a wire.
+pub fn has_editable_text(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> bool {
+	use graphene_std::text::text;
+	let parameters = NodeGraphLayer::new(layer, network_interface).find_node_parameters(text::IDENTIFIER);
+	parameters.is_some_and(|parameters| matches!(parameters.value(text::TextInput), Some(TaggedValue::String(_))))
+}
+
 /// Read the Text node's properties, keeping its resource ID even for fonts without a catalog name.
 pub fn get_text(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<(&String, Option<ResourceId>, TypesettingConfig)> {
 	use graphene_std::text::text;

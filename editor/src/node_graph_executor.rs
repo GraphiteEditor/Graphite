@@ -154,6 +154,8 @@ pub struct NodeGraphExecutor {
 
 	/// The document graph the runtime was last sent, or `None` if it holds some other network.
 	sent: Option<SentGraph>,
+	/// The 'Text' node evaluated without its text while that's edited on the canvas, which leaves the document as it is.
+	hidden_text: Option<NodeId>,
 	graph_ui_scene: GraphUiScene,
 	new_compiler: bool,
 	/// Full path from the root document network to the node currently being inspected by the Data panel, or empty if nothing is selected.
@@ -185,6 +187,7 @@ struct SentGraph {
 	graph_hash: u64,
 	network_hash: u64,
 	feed_epoch: u64,
+	hidden_text: Option<NodeId>,
 }
 
 #[derive(Debug)]
@@ -235,6 +238,7 @@ impl NodeGraphExecutor {
 			current_export_id: 0,
 			exports: HashMap::new(),
 			sent: None,
+			hidden_text: None,
 			new_compiler: false,
 			graph_ui_scene: GraphUiScene::default(),
 			previous_node_to_inspect: Vec::new(),
@@ -381,6 +385,11 @@ impl NodeGraphExecutor {
 			.expect("Failed to send the thumbnails in view");
 	}
 
+	/// Sets which 'Text' node of the next submitted document is evaluated without its text, which exports still include.
+	pub fn hide_text(&mut self, text_node: Option<NodeId>) {
+		self.hidden_text = text_node;
+	}
+
 	/// Update the cached network if necessary.
 	fn update_node_graph(&mut self, document: &mut DocumentMessageHandler, document_id: DocumentId, node_to_inspect: Vec<NodeId>, ignore_hash: bool) -> Result<(), String> {
 		let inspected_node_changed = self.previous_node_to_inspect != node_to_inspect;
@@ -392,10 +401,10 @@ impl NodeGraphExecutor {
 		let network_hash = document.network_interface.network_hash();
 		let graph_hash = network_hash.wrapping_add(document.resources.resolved_hash());
 		let sent = self.sent.as_ref().filter(|sent| sent.document == document_id);
-		if sent.is_none_or(|sent| sent.graph_hash != graph_hash) || ignore_hash {
+		if sent.is_none_or(|sent| sent.graph_hash != graph_hash || sent.hidden_text != self.hidden_text) || ignore_hash {
 			let interface = &mut document.network_interface;
 			let layers = interface.layer_paths();
-			let overlay = document_overlay(&interface.previewed_nodes(), &layers);
+			let overlay = with_hidden_text(document_overlay(&interface.previewed_nodes(), &layers), self.hidden_text);
 			let thumbnails = match overlay.previews.is_empty() {
 				true => thumbnail_sources(interface.document_network(), &layers),
 				false => {
@@ -420,6 +429,7 @@ impl NodeGraphExecutor {
 				graph_hash,
 				network_hash,
 				feed_epoch,
+				hidden_text: self.hidden_text,
 			});
 
 			let resources = document.resources.registry.clone();
@@ -1365,7 +1375,16 @@ pub(crate) fn document_overlay(previewed: &[(Vec<NodeId>, RootNode)], layers: &[
 			.iter()
 			.map(|(network_path, root)| (network_path.clone(), NodeInput::node(root.node_id, root.output_index)))
 			.collect(),
+		..Default::default()
 	}
+}
+
+fn with_hidden_text(mut overlay: DocumentOverlay, text_node: Option<NodeId>) -> DocumentOverlay {
+	let no_text = || NodeInput::value(TaggedValue::String(String::new()), false);
+	overlay
+		.replaced_inputs
+		.extend(text_node.map(|node_id| (node_id, graphene_std::text::text::TextInput::INDEX, no_text())));
+	overlay
 }
 
 /// The node giving the content each layer's thumbnail shows, which is only what the layer adds if it extends the stack below it.
@@ -1515,7 +1534,7 @@ mod test {
 
 			let layers = document.network_interface.layer_paths();
 			let thumbnails = thumbnail_sources(&network, &layers);
-			let overlay = document_overlay(&[], &layers);
+			let overlay = with_hidden_text(document_overlay(&[], &layers), self.hidden_text);
 
 			let resources = document.resources.registry.clone();
 

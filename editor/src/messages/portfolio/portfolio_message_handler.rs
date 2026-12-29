@@ -121,6 +121,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			resource_storage,
 		} = context;
 
+		// Tool messages are dropped while the active document is still loading, so nothing can wait on finishing the text then
+		let typing_text = self.active_document().is_some() && tools.tool_state.tool_data.active_tool().uncommitted_text().is_some();
+
 		match message {
 			// Sub-messages
 			PortfolioMessage::Document(message) => {
@@ -307,6 +310,11 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 			}
 			message @ (PortfolioMessage::AutoSaveDocument { document_id } | PortfolioMessage::AutoSaveDocumentBeforeUnload { document_id }) => {
+				// There's no later chance to keep the text being typed
+				if matches!(message, PortfolioMessage::AutoSaveDocumentBeforeUnload { .. }) && self.active_document_id == Some(document_id) && typing_text {
+					return finish_typing_before(PortfolioMessage::AutoSaveDocumentBeforeUnload { document_id }, responses);
+				}
+
 				let Some(document) = self.documents.get_mut(&document_id) else { return };
 				let Some(container) = document.container.clone() else { return };
 				self.resource_collection_due = true;
@@ -368,6 +376,11 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
 			PortfolioMessage::CloseAllDocumentsWithConfirmation => {
+				// Text being typed counts as an unsaved change
+				if typing_text {
+					return finish_typing_before(PortfolioMessage::CloseAllDocumentsWithConfirmation, responses);
+				}
+
 				if self.unsaved_document_names(None).is_empty() {
 					responses.add(PortfolioMessage::CloseAllDocuments)
 				} else {
@@ -405,6 +418,10 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(PortfolioMessage::CloseDocument { document_id });
 			}
 			PortfolioMessage::CloseDocumentWithConfirmation { document_id } => {
+				if self.active_document_id == Some(document_id) && typing_text {
+					return finish_typing_before(PortfolioMessage::CloseDocumentWithConfirmation { document_id }, responses);
+				}
+
 				// The details also cover a document that's still loading, so its unsaved changes are asked about too
 				let Some(details) = self.document_details(document_id) else { return };
 
@@ -432,6 +449,10 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 			}
 			PortfolioMessage::CloseOtherDocumentsWithConfirmation { document_id } => {
+				if typing_text {
+					return finish_typing_before(PortfolioMessage::CloseOtherDocumentsWithConfirmation { document_id }, responses);
+				}
+
 				if self.unsaved_document_names(Some(document_id)).is_empty() {
 					responses.add(PortfolioMessage::CloseOtherDocuments { document_id });
 				} else {
@@ -1249,11 +1270,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if self.active_document_id != Some(document_id)
 					&& let Some(document) = self.active_document_mut()
 				{
-					// Finish the Text tool's open undo step while its layer still belongs to the active document.
-					if tools.tool_state.tool_data.active_tool().uncommitted_text().is_some() {
-						responses.add(TextToolMessage::FinishEditing);
-						responses.add(PortfolioMessage::SelectDocument { document_id });
-						return;
+					// The text goes in the document it was typed in
+					if typing_text {
+						return finish_typing_before(PortfolioMessage::SelectDocument { document_id }, responses);
 					}
 					document.node_graph_handler.graph_ui.stop_animations(responses);
 					document.node_graph_handler.cancel_placing_node(responses);
@@ -1456,6 +1475,10 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if !document.pending_gradient_bbox_bake.is_empty() && self.executor.drive_gradient_migration(document, document_id, physical_resolution, scale, responses) {
 					return;
 				}
+
+				// The text is drawn by the frontend while it's edited
+				let edited_text_node = tools.tool_state.tool_data.active_tool().uncommitted_text().and_then(|(text_node, _)| text_node);
+				self.executor.hide_text(edited_text_node.filter(|_| self.active_document_id == Some(document_id)));
 
 				let result = self.executor.submit_node_graph_evaluation(
 					document,
@@ -2052,6 +2075,12 @@ impl PortfolioMessageHandler {
 		path.push(*node_id);
 		path
 	}
+}
+
+/// Puts the text being typed on the canvas into the document and then sends the message again.
+fn finish_typing_before(message: PortfolioMessage, responses: &mut VecDeque<Message>) {
+	responses.add(TextToolMessage::FinishEditing);
+	responses.add(message);
 }
 
 /// Lets the Layers panel brighten the nodes an edit in progress, like a drag, has written to so far.

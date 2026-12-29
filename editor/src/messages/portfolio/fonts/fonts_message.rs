@@ -15,6 +15,10 @@ pub enum FontsMessage {
 		font: Font,
 		hash: ResourceHash,
 	},
+	/// Downloads a font that no document uses yet.
+	Load {
+		font: Font,
+	},
 	Cached {
 		hash: ResourceHash,
 		#[serde(skip, default = "Resource::empty")]
