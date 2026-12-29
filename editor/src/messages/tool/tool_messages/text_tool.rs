@@ -69,7 +69,7 @@ pub enum TextToolMessage {
 	Overlays { context: OverlayContext },
 
 	// Tool-specific messages
-	DragStart,
+	DragStart { select_text: bool },
 	DragStop,
 	EditSelected,
 	Interact,
@@ -111,7 +111,7 @@ impl ToolMetadata for TextTool {
 impl ToolEditTarget for TextTool {
 	fn edit_target(&self) -> EditTarget {
 		match self.fsm_state {
-			TextToolFsmState::Ready | TextToolFsmState::Editing | TextToolFsmState::Placing | TextToolFsmState::ResizingBounds => {
+			TextToolFsmState::Ready | TextToolFsmState::Editing | TextToolFsmState::Selecting | TextToolFsmState::Placing | TextToolFsmState::ResizingBounds => {
 				EditTarget::proto_node(graphene_std::text::text::IDENTIFIER, Insertion::Never)
 			}
 			TextToolFsmState::Dragging => EditTarget::transform(),
@@ -425,7 +425,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Text
 				DragStart,
 				Abort,
 			),
-			TextToolFsmState::Placing | TextToolFsmState::Dragging => actions!(TextToolMessageDiscriminant;
+			TextToolFsmState::Placing | TextToolFsmState::Selecting | TextToolFsmState::Dragging => actions!(TextToolMessageDiscriminant;
 				DragStop,
 				Abort,
 				PointerMove,
@@ -464,6 +464,8 @@ enum TextToolFsmState {
 	Editing,
 	/// The user is dragging to create a new text area.
 	Placing,
+	/// A press on existing text selects all on release or starts a range once dragged.
+	Selecting,
 	/// The user is dragging an existing text layer to move it.
 	Dragging,
 	/// The user is dragging to resize the text area.
@@ -503,9 +505,9 @@ struct TextToolData {
 }
 
 impl TextToolData {
-	fn delete_empty_layer(&mut self, fonts: &FontsMessageHandler, responses: &mut VecDeque<Message>) -> TextToolFsmState {
+	fn delete_empty_layer(&mut self, responses: &mut VecDeque<Message>) -> TextToolFsmState {
 		// Remove the editable textbox UI first
-		self.set_editing(false, fonts, responses);
+		self.remove_textbox(responses);
 
 		// Delete the empty text layer and update the graph
 		responses.add(NodeGraphMessage::DeleteNodes {
@@ -517,13 +519,13 @@ impl TextToolData {
 		TextToolFsmState::Ready
 	}
 
-	/// Set the editing state of the currently modifying layer
-	fn set_editing(&self, editable: bool, fonts: &FontsMessageHandler, responses: &mut VecDeque<Message>) {
-		if let Some(editing_text) = self.editing_text.as_ref().filter(|_| editable) {
+	fn show_textbox(&self, selection_start: Option<DVec2>, fonts: &FontsMessageHandler, responses: &mut VecDeque<Message>) {
+		if let Some(editing_text) = self.editing_text.as_ref() {
 			let (align, align_last) = editing_text.typesetting.align.css();
 			let font_data = fonts.get_resource_or_queue_load(&editing_text.font, responses).as_ref().to_vec().into();
 			responses.add(FrontendMessage::DisplayEditableTextbox {
 				text: editing_text.text.clone(),
+				selection_start: selection_start.map(|point| point.to_array()),
 				line_height_ratio: editing_text.typesetting.line_height_ratio,
 				font_size: editing_text.typesetting.font_size,
 				letter_spacing: editing_text.typesetting.letter_spacing,
@@ -536,14 +538,16 @@ impl TextToolData {
 				align: align.to_string(),
 				align_last: align_last.to_string(),
 			});
-		} else {
-			// Check if DisplayRemoveEditableTextbox is already in the responses queue
-			let has_remove_textbox = responses.iter().any(|msg| matches!(msg, Message::Frontend(FrontendMessage::DisplayRemoveEditableTextbox)));
-			responses.add(FrontendMessage::DisplayRemoveEditableTextbox);
+		}
+	}
 
-			if has_remove_textbox {
-				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: Vec::new() });
-			}
+	fn remove_textbox(&self, responses: &mut VecDeque<Message>) {
+		// Check if DisplayRemoveEditableTextbox is already in the responses queue
+		let has_remove_textbox = responses.iter().any(|msg| matches!(msg, Message::Frontend(FrontendMessage::DisplayRemoveEditableTextbox)));
+		responses.add(FrontendMessage::DisplayRemoveEditableTextbox);
+
+		if has_remove_textbox {
+			responses.add(NodeGraphMessage::SelectedNodesSet { nodes: Vec::new() });
 		}
 	}
 
@@ -562,13 +566,9 @@ impl TextToolData {
 		Some(())
 	}
 
-	fn start_editing_layer(&mut self, layer: LayerNodeIdentifier, tool_state: TextToolFsmState, document: &DocumentMessageHandler, fonts: &FontsMessageHandler, responses: &mut VecDeque<Message>) {
+	fn start_editing_layer(&mut self, layer: LayerNodeIdentifier, selection_start: Option<DVec2>, document: &DocumentMessageHandler, fonts: &FontsMessageHandler, responses: &mut VecDeque<Message>) {
 		if layer == LayerNodeIdentifier::ROOT_PARENT {
 			log::error!("Cannot edit ROOT_PARENT in TextTooLData")
-		}
-
-		if tool_state == TextToolFsmState::Editing {
-			self.set_editing(false, fonts, responses);
 		}
 
 		self.layer = layer;
@@ -576,7 +576,7 @@ impl TextToolData {
 			responses.add(DocumentMessage::AddTransaction);
 			responses.add(DocumentMessage::NameInteraction { action: "Edited Text".into() });
 
-			self.set_editing(true, fonts, responses);
+			self.show_textbox(selection_start, fonts, responses);
 
 			responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![self.layer.to_node()] });
 			// Make the rendered text invisible while editing
@@ -617,7 +617,7 @@ impl TextToolData {
 		let transform = editing_text.transform;
 		self.editing_text = Some(editing_text);
 
-		self.set_editing(true, fonts, responses);
+		self.show_textbox(None, fonts, responses);
 
 		responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![self.layer.to_node()] });
 
@@ -755,14 +755,17 @@ impl Fsm for TextToolFsmState {
 			}
 			(state, TextToolMessage::EditSelected) => {
 				if let Some(layer) = can_edit_selected(document) {
-					tool_data.start_editing_layer(layer, state, document, fonts, responses);
+					if state == TextToolFsmState::Editing {
+						tool_data.remove_textbox(responses);
+					}
+					tool_data.start_editing_layer(layer, None, document, fonts, responses);
 					snap_session.forget();
 					return TextToolFsmState::Editing;
 				}
 
 				state
 			}
-			(TextToolFsmState::Ready, TextToolMessage::DragStart) => {
+			(TextToolFsmState::Ready, TextToolMessage::DragStart { select_text }) => {
 				tool_data.drag_start = input.mouse.position;
 				tool_data.drag_current = input.mouse.position;
 
@@ -805,6 +808,12 @@ impl Fsm for TextToolFsmState {
 
 					return TextToolFsmState::ResizingBounds;
 				} else if let Some(clicked_layer) = TextToolData::check_click(document, input, fonts, responses) {
+					snap_session.forget();
+					if select_text {
+						tool_data.layer = clicked_layer;
+						return TextToolFsmState::Selecting;
+					}
+
 					responses.add(DocumentMessage::StartTransaction);
 
 					if selected != Some(clicked_layer) {
@@ -816,7 +825,6 @@ impl Fsm for TextToolFsmState {
 						id: clicked_layer,
 						original_transform,
 					});
-					snap_session.forget();
 
 					return TextToolFsmState::Dragging;
 				}
@@ -881,6 +889,16 @@ impl Fsm for TextToolFsmState {
 				tool_data.auto_panning.setup_by_mouse_position(input, viewport, &messages, responses);
 
 				TextToolFsmState::Placing
+			}
+			(TextToolFsmState::Selecting, TextToolMessage::Abort) => TextToolFsmState::Ready,
+			(TextToolFsmState::Selecting, event @ (TextToolMessage::PointerMove { .. } | TextToolMessage::DragStop)) => {
+				let dragged = tool_data.drag_start.distance(input.mouse.position) > DRAG_THRESHOLD;
+				if !dragged && !matches!(event, TextToolMessage::DragStop) {
+					return self;
+				}
+
+				tool_data.start_editing_layer(tool_data.layer, dragged.then_some(tool_data.drag_start), document, fonts, responses);
+				TextToolFsmState::Editing
 			}
 			(TextToolFsmState::Dragging, TextToolMessage::PointerMove { center, lock_ratio }) => {
 				if let Some(dragging_layer) = &tool_data.layer_dragging {
@@ -1024,7 +1042,7 @@ impl Fsm for TextToolFsmState {
 
 				// Check if the user has clicked (no dragging) on some existing text
 				if !has_dragged && let Some(clicked_text_layer_path) = TextToolData::check_click(document, input, fonts, responses) {
-					tool_data.start_editing_layer(clicked_text_layer_path, self, document, fonts, responses);
+					tool_data.start_editing_layer(clicked_text_layer_path, None, document, fonts, responses);
 					return TextToolFsmState::Editing;
 				}
 
@@ -1058,7 +1076,7 @@ impl Fsm for TextToolFsmState {
 				}
 
 				if drag_too_small && let Some(layer_info) = &tool_data.layer_dragging {
-					tool_data.start_editing_layer(layer_info.id, self, document, fonts, responses);
+					tool_data.start_editing_layer(layer_info.id, None, document, fonts, responses);
 					return TextToolFsmState::Editing;
 				}
 				tool_data.layer_dragging.take();
@@ -1078,7 +1096,7 @@ impl Fsm for TextToolFsmState {
 				tool_data.new_text = new_text;
 
 				if !is_left_or_right_click {
-					tool_data.set_editing(false, fonts, responses);
+					tool_data.remove_textbox(responses);
 
 					responses.add(NodeGraphMessage::SetInput {
 						input_connector: InputConnector::node(
@@ -1092,7 +1110,7 @@ impl Fsm for TextToolFsmState {
 					TextToolFsmState::Ready
 				} else {
 					if tool_data.new_text.is_empty() {
-						return tool_data.delete_empty_layer(fonts, responses);
+						return tool_data.delete_empty_layer(responses);
 					}
 
 					responses.add(FrontendMessage::TriggerTextCommit);
@@ -1113,7 +1131,7 @@ impl Fsm for TextToolFsmState {
 			}
 			(TextToolFsmState::Editing, TextToolMessage::Abort) => {
 				if tool_data.new_text.is_empty() {
-					return tool_data.delete_empty_layer(fonts, responses);
+					return tool_data.delete_empty_layer(responses);
 				}
 
 				responses.add(FrontendMessage::TriggerTextCommit);
@@ -1161,7 +1179,7 @@ impl Fsm for TextToolFsmState {
 				HintGroup(vec![HintInfo::keys([Key::Shift], "Constrain Square"), HintInfo::keys([Key::Alt], "From Center")]),
 				snapping_hints(),
 			]),
-			TextToolFsmState::Dragging => HintData(vec![HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()])]),
+			TextToolFsmState::Selecting | TextToolFsmState::Dragging => HintData(vec![HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()])]),
 			TextToolFsmState::ResizingBounds => HintData(vec![
 				HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
 				HintGroup(vec![HintInfo::keys([Key::Shift], "Lock Aspect Ratio"), HintInfo::keys([Key::Alt], "From Center")]),
@@ -1240,6 +1258,43 @@ mod test_text_tool {
 
 		let [min, max] = editor.active_document().metadata().bounding_box_document(layer).expect("the text should have bounds");
 		assert!(max.x - min.x <= 100. + 1e-6, "the text is {} wide, wider than its max width of 100", max.x - min.x);
+	}
+
+	#[tokio::test]
+	async fn drag_into_editing_leaves_the_text_frame_in_place() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		let layer = LayerNodeIdentifier::new_unchecked(NodeId::new());
+		editor
+			.handle_message(GraphOperationMessage::NewTextLayer {
+				id: layer.to_node(),
+				text: "Lake\nHut".into(),
+				font: Font::default(),
+				typesetting: TypesettingConfig { font_size: 40., ..Default::default() },
+				parent: LayerNodeIdentifier::ROOT_PARENT,
+				insert_index: 0,
+			})
+			.await;
+		editor.select_tool(ToolType::Text).await;
+
+		let [min, max] = text_box(&editor, layer);
+		let from = min.lerp(max, 0.25);
+		let to = min.lerp(max, 0.75);
+		editor.move_mouse(from.x, from.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(from.x, from.y, ModifierKeys::empty()).await;
+		editor.move_mouse(to.x, to.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(to.x, to.y, ModifierKeys::empty()).await;
+
+		let tools = &editor.editor.dispatcher.message_handlers.tool_message_handler;
+		assert_eq!(tools.tool_state.tool_data.active_tool().uncommitted_text(), Some((layer, "Lake\nHut")));
+		editor
+			.handle_message(TextToolMessage::TextChange {
+				new_text: "Lake\nHut".into(),
+				is_left_or_right_click: false,
+			})
+			.await;
+		assert_eq!(text_box(&editor, layer), [min, max]);
 	}
 
 	#[tokio::test]

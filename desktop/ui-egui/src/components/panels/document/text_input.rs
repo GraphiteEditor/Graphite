@@ -119,11 +119,15 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 	};
 
 	let mut state: TextInputState = ui.data(|data| data.get_temp(id)).unwrap_or_default();
-	if state.generation != Some(textbox.generation) {
-		state.generation = Some(textbox.generation);
+	let opening = state.generation != Some(textbox.generation);
+	if opening {
+		state.selecting = false;
+		state.last_press = None;
 		state.text = textbox.text.clone();
 		ui.memory_mut(|memory| memory.request_focus(edit_id));
-		field_input::select_all_text(ui, edit_id, &state.text);
+		if textbox.selection_start.is_none() {
+			field_input::select_all_text(ui, edit_id, &state.text);
+		}
 	}
 
 	let viewport = ui.max_rect();
@@ -133,7 +137,17 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 
 	let selection_before = state.selection;
 	let mut laid_out = lay_out(&mut state, textbox);
-	state.selection = synced_selection(ui, edit_id, &laid_out, state.selection);
+	if opening
+		&& drawable
+		&& let Some([x, y]) = textbox.selection_start
+	{
+		let start = Affine::new(textbox.transform).inverse() * Point::new(x, y);
+		state.selection = Selection::from_point(&laid_out.layout, start.x as f32, start.y as f32);
+		state.selecting = true;
+		store_selection(ui, edit_id, &laid_out.text, &state.selection);
+	} else {
+		state.selection = synced_selection(ui, edit_id, &laid_out, state.selection);
+	}
 
 	let focused = ui.memory(|memory| memory.has_focus(edit_id));
 	if focused {
@@ -172,7 +186,8 @@ pub(super) fn show_text_input(ui: &mut Ui, cx: &mut Cx, id: Id, style: &Document
 		text: state.text.clone(),
 	};
 	let bounds = if drawable { screen_bounds(to_screen, size) } else { Rect::NOTHING };
-	let pressed = drawable && select_with_pointer(ui, id, edit_id, &input, bounds.intersect(viewport), &laid_out, &mut state);
+	let pressed = drawable && select_with_pointer(ui, id, &input, bounds.intersect(viewport), &laid_out, &mut state, opening);
+	state.generation = Some(textbox.generation);
 
 	let has_focus = ui.memory(|memory| memory.has_focus(edit_id));
 	field_input::report_selection(ui.ctx(), Some(character_range(&state.text, &state.selection)).filter(|_| has_focus), &state.text);
@@ -390,7 +405,8 @@ fn screen_bounds(to_screen: Affine, size: Vec2) -> Rect {
 }
 
 /// Places the caret and selects text where the pointer is once mapped back through the text's transform. Returns whether the text was pressed.
-fn select_with_pointer(ui: &Ui, id: Id, edit_id: Id, input: &TextToolInput, bounds: Rect, laid_out: &LaidOutText, state: &mut TextInputState) -> bool {
+fn select_with_pointer(ui: &Ui, id: Id, input: &TextToolInput, bounds: Rect, laid_out: &LaidOutText, state: &mut TextInputState, opening: bool) -> bool {
+	let edit_id = id.with("edit");
 	let response = ui.interact(bounds, id.with("pointer"), Sense::CLICK | Sense::DRAG);
 	let (press, release, pointer, is_down, shift) = ui.input(|input| {
 		let button = |is_press: bool| {
@@ -403,6 +419,13 @@ fn select_with_pointer(ui: &Ui, id: Id, edit_id: Id, input: &TextToolInput, boun
 	});
 	let layout = &laid_out.layout;
 
+	// The opening press was handled by the tool, even if egui sees it in this pass too.
+	let press = press.filter(|_| !opening);
+	let release = if opening && state.selecting {
+		release.or_else(|| editor::frame(ui.ctx(), |frame| frame.first_press.last_primary_release))
+	} else {
+		release
+	};
 	if let Some(press) = press {
 		state.selecting = input.contains(press) && editor::last_frame(ui.ctx(), |last| last.targets_canvas(press));
 	}
@@ -417,6 +440,9 @@ fn select_with_pointer(ui: &Ui, id: Id, edit_id: Id, input: &TextToolInput, boun
 			2 => Selection::word_from_point(layout, x, y),
 			_ => Selection::hard_line_from_point(layout, x, y),
 		};
+	}
+	// The hidden TextEdit can surrender focus to the same press that opened it.
+	if opening || pressed_text.is_some() {
 		ui.memory_mut(|memory| memory.request_focus(edit_id));
 	}
 
@@ -523,6 +549,7 @@ mod tests {
 	fn textbox(text: &str, transform: [f64; 6]) -> EditableTextbox {
 		EditableTextbox {
 			text: text.into(),
+			selection_start: None,
 			font: FALLBACK_FONT_RESOURCE.clone(),
 			typesetting: TypesettingConfig { font_size: 20., ..Default::default() },
 			color: "#000000".into(),
@@ -686,6 +713,37 @@ mod tests {
 		assert_eq!(editing.selection(), Some((0, 0)), "the text starts at its right");
 		editing.pass(vec![key(Key::ArrowLeft)]);
 		assert_eq!(editing.selection(), Some((1, 1)));
+	}
+
+	#[test]
+	fn drag_into_editing_extends_from_the_press_across_lines() {
+		let mut editing = Editing::new(textbox("Lake\nHut", [2., 0., 0., 2., 100., 100.]));
+		let textbox = editing.stores.document.editable_textbox.as_mut().unwrap();
+		textbox.generation += 1;
+		textbox.selection_start = Some([101., 172.]);
+
+		let start = VIEWPORT.min + vec2(101., 172.);
+		let top = VIEWPORT.min + vec2(101., 124.);
+		editing.pass(vec![button(start, true), Event::PointerMoved(top)]);
+		assert_eq!(editing.selection(), Some((0, 5)), "up to the first line");
+
+		let end = VIEWPORT.min + vec2(300., 172.);
+		editing.pass(vec![button(end, false)]);
+		assert_eq!(editing.selection(), Some((8, 5)), "back past the anchor on release");
+		editing.pass(vec![Event::Text("house".into())]);
+		assert!(editing.commands.contains(&EditorCommand::UpdateBounds { new_text: "Lake\nhouse".into() }.into()));
+	}
+
+	#[test]
+	fn drag_into_editing_uses_the_release_even_if_the_editor_opens_a_frame_later() {
+		let mut editing = Editing::new(textbox("Lake\nHut", [1., 0., 0., 1., 100., 100.]));
+		let textbox = editing.stores.document.editable_textbox.as_mut().unwrap();
+		textbox.generation += 1;
+		textbox.selection_start = Some([101., 112.]);
+		let release = VIEWPORT.min + vec2(101., 136.);
+		editor::frame(&editing.ctx, |frame| frame.first_press = frame.first_press.next_pass(&[button(release, false)]));
+		editing.pass(vec![Event::PointerMoved(VIEWPORT.max)]);
+		assert_eq!(editing.selection(), Some((5, 0)));
 	}
 
 	#[test]

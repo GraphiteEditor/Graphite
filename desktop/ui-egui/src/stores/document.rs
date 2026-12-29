@@ -55,6 +55,7 @@ pub(crate) struct EyedropperSampling {
 #[derive(Debug)]
 pub(crate) struct EditableTextbox {
 	pub text: String,
+	pub selection_start: Option<[f64; 2]>,
 	pub font: Resource,
 	pub typesetting: TypesettingConfig,
 	pub color: String,
@@ -169,6 +170,7 @@ impl DocumentStore {
 			}
 			FrontendMessage::DisplayEditableTextbox {
 				text,
+				selection_start,
 				line_height_ratio,
 				font_size,
 				letter_spacing,
@@ -184,6 +186,7 @@ impl DocumentStore {
 				self.textbox_generation += 1;
 				self.editable_textbox = Some(EditableTextbox {
 					text,
+					selection_start,
 					font: Resource::new(font_data.into_vec()),
 					typesetting: TypesettingConfig {
 						font_size,
@@ -252,6 +255,7 @@ mod tests {
 	fn display_textbox() -> FrontendMessage {
 		FrontendMessage::DisplayEditableTextbox {
 			text: String::new(),
+			selection_start: None,
 			line_height_ratio: 1.2,
 			font_size: 24.,
 			letter_spacing: 0.,

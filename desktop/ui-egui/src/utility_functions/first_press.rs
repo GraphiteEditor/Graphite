@@ -7,6 +7,8 @@ use egui::{Context, Event, NUM_POINTER_BUTTONS, Pos2};
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct FirstPress {
 	origin: Option<Pos2>,
+	/// A text selection can finish before the editor has opened on the next frame.
+	pub last_primary_release: Option<Pos2>,
 	held: [bool; NUM_POINTER_BUTTONS],
 }
 
@@ -15,6 +17,9 @@ impl FirstPress {
 	pub(crate) fn next_pass(mut self, events: &[Event]) -> Self {
 		for event in events {
 			let Event::PointerButton { pos, button, pressed, .. } = event else { continue };
+			if *button == egui::PointerButton::Primary {
+				self.last_primary_release = (!*pressed).then_some(*pos);
+			}
 			let was_held = std::mem::replace(&mut self.held[*button as usize], *pressed);
 
 			if !self.held.contains(&true) {
