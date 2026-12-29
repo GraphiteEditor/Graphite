@@ -13,6 +13,7 @@ const APP_FRIENDLY_NAME: &str = "Graphite";
 const DOCUMENT_FRIENDLY_NAME: &str = "Graphite Document";
 const MIME_TYPE: &str = "application/graphite+json";
 const FILE_EXTENSION: &str = ".graphite";
+const DOCUMENT_ICON_ID: &str = env!("GRAPHITE_DOCUMENT_ICON_ID");
 const SUPPORTED_EXTENSIONS: &[&str] = &[FILE_EXTENSION, ".svg", ".png", ".jpg", ".jpeg"];
 
 pub fn write() {
@@ -43,7 +44,7 @@ impl FileAssociationWriter {
 		let exe_string = executable.to_string_lossy();
 		Self {
 			open_command: format!("\"{exe_string}\" \"%1\""),
-			icon_value: format!("{exe_string},0"),
+			icon_value: format!("{exe_string},-{DOCUMENT_ICON_ID}"),
 			entries: Vec::new(),
 		}
 	}

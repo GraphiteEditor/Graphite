@@ -4,6 +4,6 @@
 		<comment>Graphite Document</comment>
 		<sub-class-of type="application/json"/>
 		<glob pattern="*.graphite"/>
-		<icon name="art.graphite.Graphite"/>
+		<icon name="art.graphite.Graphite.document"/>
 	</mime-type>
 </mime-info>
