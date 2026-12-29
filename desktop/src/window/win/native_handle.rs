@@ -21,7 +21,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON, MK_XBUTTON1, MK_XBUTTON2};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VSC_TO_VK, MapVirtualKeyW, VK_MENU};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, IsWindowEnabled, MAPVK_VSC_TO_VK, MapVirtualKeyW, SetFocus, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR};
 use winit::event::WindowEvent;
@@ -302,6 +302,8 @@ fn alt_code_character(wparam: WPARAM, lparam: LPARAM) -> Option<char> {
 	char::from_u32(wparam.0 as u32).filter(|character| !character.is_control())
 }
 
+const WM_CHECK_KEYBOARD_FOCUS: u32 = WM_APP + 1;
+
 // Main window message handler, called on the UI thread for every message the main window receives.
 unsafe extern "system" fn main_window_handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 	if msg == WM_NCCALCSIZE && wparam.0 != 0 {
@@ -339,6 +341,20 @@ unsafe extern "system" fn main_window_handle_message(hwnd: HWND, msg: u32, wpara
 				}
 			}
 			unsafe { position_helper(hwnd, handle.helper) };
+		}
+
+		// Clicking elsewhere during launch can leave the window active without keyboard focus.
+		// Windows then sends ordinary keystrokes as system keys and beeps. Let activation finish before checking.
+		WM_ACTIVATE if wparam.0 as u16 != WA_INACTIVE as u16 => {
+			let _ = unsafe { PostMessageW(Some(hwnd), WM_CHECK_KEYBOARD_FOCUS, WPARAM(0), LPARAM(0)) };
+		}
+		WM_CHECK_KEYBOARD_FOCUS => {
+			unsafe {
+				if GetForegroundWindow() == hwnd && GetActiveWindow() == hwnd && GetFocus().is_invalid() && IsWindowEnabled(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+					let _ = SetFocus(Some(hwnd));
+				}
+			}
+			return LRESULT(0);
 		}
 
 		WM_CHAR => {
