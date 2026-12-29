@@ -1,16 +1,15 @@
 use core_types::list::ATTR_PATHS;
-use core_types::list::{ATTR_APPEARANCE, ATTR_EFFECTS, Item, List, NodeIdPath};
-use core_types::{ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, Ctx};
+use core_types::list::{Item, List, NodeIdPath};
+use core_types::{ATTR_CLIPPING_MASK, ATTR_EDITOR_CLICK_TARGET, ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_EDITOR_TEXT_FRAME, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, Ctx};
 use glam::DAffine2;
 use graphic_types::graphic::bake_transform_into_attributes;
 use graphic_types::vector_types::vector::algorithms::weld::WeldExt;
-use graphic_types::vector_types::vector::{Path, SetVectorPaths, no_paths, paths_from_list_row_attributes, set_paths_at};
-use graphic_types::{Appearance, Effects};
+use graphic_types::vector_types::vector::{Path, SetVectorPaths, no_paths, paths_from_list_row_attributes};
 use graphic_types::{Graphic, Vector};
 use linesweeper::topology::Topology;
 use linesweeper::{BinaryOp, FillRule, binary_op};
-use smallvec::SmallVec;
-use vector_types::kurbo::{Affine, BezPath, CubicBez, Line, ParamCurve, PathEl, PathSeg, Point, QuadBez, Shape};
+use sparse_winding::SparseWinding;
+use vector_types::kurbo::{Affine, BezPath, CubicBez, Line, PathEl, PathSeg, Point, QuadBez, Shape};
 pub use vector_types::vector::misc::BooleanOperation;
 
 /// Why a boolean operation gives no result.
@@ -24,11 +23,7 @@ pub enum BooleanOperationError {
 	Topology(#[from] linesweeper::Error),
 }
 
-// TODO: Fix boolean ops to work by removing .transform() and .one_instance_*() calls,
-// TODO: since before we used a Vec of single-item `List`s and now we use a single `List`
-// TODO: with multiple items while still assuming a single item for the boolean operations.
-
-/// Combines the geometric forms of one or more closed paths into a new vector path that results from cutting or joining the paths by the chosen method.
+/// Combines the geometric forms of one or more paths into a new vector path that results from cutting or joining the paths by the chosen method.
 #[node_macro::node(
 	category("Vector", "Path", 2, 1),
 	keywords("Unite", "Subtract", "Exclude", "Difference", "Pathfinder", "Cut Shapes", "Intersect", "Union", "Unify", "Join", "Trim"),
@@ -42,8 +37,8 @@ fn boolean_operation(
 	content: List<Graphic>,
 	/// Which boolean operation to perform on the paths.
 	///
-	/// Union combines all paths while cutting out overlapping areas (even the interiors of a single path).
-	/// Subtraction cuts overlapping areas out from the last (Subtract Front) or first (Subtract Back) path.
+	/// Union combines all paths into one, leaving no edges where they overlap (even inside a single path).
+	/// Subtraction cuts the other paths out of the first (Subtract Front) or last (Subtract Back) path.
 	/// Intersection cuts away all but the overlapping areas shared by every path.
 	/// Difference cuts away the areas where an even number of paths overlap, keeping those where an odd number do.
 	operation: Item<BooleanOperation>,
@@ -52,109 +47,49 @@ fn boolean_operation(
 
 	// The first index is the bottom of the stack
 	let flattened = flatten_vector(&content)?;
-	let mut result_vector_list = boolean_operation_on_vector_list(&flattened, operation)?;
+	let mut result = boolean_operation_on_vector_list(&flattened, operation)?.into_iter().next().unwrap_or_default();
 
-	// Replace the transformation matrix with a mutation of the vector points themselves
-	if result_vector_list.element_mut(0).is_some() {
-		let transform: DAffine2 = result_vector_list.attribute_cloned_or_default(ATTR_TRANSFORM, 0);
-		result_vector_list.set_attribute(ATTR_TRANSFORM, 0, DAffine2::IDENTITY);
+	// Snapshot the input layers as the `editor:merged_layers` attribute so the renderer can recurse into them
+	// for editor click-target preservation.
+	result.set_attribute(ATTR_EDITOR_MERGED_LAYERS, content);
 
-		let result_vector = result_vector_list.element_mut(0).unwrap();
-		Vector::transform(result_vector, transform);
+	// Weld duplicated points within each contour only, since welding contours that touch would make the result fill as a mesh, holes included
+	let mut paths = result.attribute::<List<Path>>(ATTR_PATHS).cloned().unwrap_or_default();
+	result.element_mut().weld_within_pieces(&mut paths, DAffine2::IDENTITY, 0.0001);
+	result.set_paths(paths);
 
-		// The geometry is baked into identity space, so the coverages and effects move onto it to keep measuring in the same space
-		if let Some(appearance) = result_vector_list.attribute::<Appearance>(ATTR_APPEARANCE, 0) {
-			let mut appearance = appearance.clone();
-			appearance.rebase_stamped_transforms(transform);
-			result_vector_list.set_attribute(ATTR_APPEARANCE, 0, appearance);
-		}
-		if let Some(effects) = result_vector_list.attribute::<Effects>(ATTR_EFFECTS, 0) {
-			let mut effects = effects.clone();
-			effects.rebase_stamped_transforms(transform);
-			result_vector_list.set_attribute(ATTR_EFFECTS, 0, effects);
-		}
-
-		// Snapshot the input layers as the `editor:merged_layers` attribute so the renderer can recurse into them
-		// for editor click-target preservation.
-		result_vector_list.set_attribute(ATTR_EDITOR_MERGED_LAYERS, 0, content.clone());
-
-		// Weld duplicated points within each contour only, since welding contours that touch would make the result fill as a mesh, holes included
-		let merge_transform: DAffine2 = result_vector_list.attribute_cloned_or_default(ATTR_TRANSFORM, 0);
-		let mut result_paths = result_vector_list.attribute::<List<Path>>(ATTR_PATHS, 0).cloned().unwrap_or_default();
-		result_vector_list.element_mut(0).unwrap().weld_within_pieces(&mut result_paths, merge_transform, 0.0001);
-		set_paths_at(&mut result_vector_list, 0, result_paths);
-	}
-
-	Ok(result_vector_list.into_iter().next().unwrap_or_default())
+	Ok(result)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct WindingNumber {
-	elems: SmallVec<[i16; 8]>,
-}
+mod arrangement;
+#[cfg(test)]
+mod boolean_tests;
+mod sparse_winding;
 
-impl linesweeper::topology::WindingNumber for WindingNumber {
-	type Tag = (usize, usize);
-
-	fn single((tag, out_of): (usize, usize), positive: bool) -> Self {
-		let mut elems = SmallVec::with_capacity(out_of);
-		elems.resize(out_of, 0);
-		elems[tag] = if positive { 1 } else { -1 };
-		Self { elems }
-	}
-
-	fn of_tag(&self, (tag, out_of): Self::Tag) -> Self {
-		let mut elems = SmallVec::with_capacity(out_of);
-		elems.resize(out_of, 0);
-		if let (Some(slot), Some(&value)) = (elems.get_mut(tag), self.elems.get(tag)) {
-			*slot = value;
-		} else {
-			log::warn!("WindingNumber::of_tag: tag {tag} out of bounds (out_of {out_of}, len {})", self.elems.len());
-		}
-		Self { elems }
+/// Whether the operation keeps a point inside exactly the `inside` operands, given in order, of `count` from the bottom of the stack up.
+/// Takes constant time, so a result's cost doesn't grow with the number of operands.
+fn keeps(operation: BooleanOperation, count: usize, inside: impl ExactSizeIterator<Item = u32>) -> bool {
+	let inside_count = inside.len();
+	let mut inside = inside;
+	match operation {
+		BooleanOperation::Union => inside_count > 0,
+		BooleanOperation::SubtractFront => inside_count == 1 && inside.next() == Some(0),
+		BooleanOperation::SubtractBack => inside_count == 1 && count > 0 && inside.next() == Some(count as u32 - 1),
+		BooleanOperation::Intersect => count > 0 && inside_count == count,
+		BooleanOperation::Difference => inside_count % 2 == 1,
 	}
 }
 
-impl std::ops::AddAssign for WindingNumber {
-	fn add_assign(&mut self, rhs: Self) {
-		if rhs.elems.is_empty() {
-			return;
-		}
-		if self.elems.is_empty() {
-			self.elems = rhs.elems;
-		} else {
-			for (me, them) in self.elems.iter_mut().zip(&rhs.elems) {
-				*me = me.wrapping_add(*them);
-			}
-		}
-	}
-}
+/// The sweep tolerance for operands with these outlines. Far from the origin it grows with the coordinates' magnitude like linesweeper's own `binary_op`, since the sweep can't resolve less.
+pub(crate) fn sweep_epsilon<'a>(paths: impl IntoIterator<Item = &'a BezPath>) -> f64 {
+	const EPSILON: f64 = 1e-5;
 
-impl std::ops::Add for WindingNumber {
-	type Output = WindingNumber;
-
-	fn add(mut self, rhs: Self) -> Self::Output {
-		self += rhs;
-		self
-	}
-}
-
-impl WindingNumber {
-	fn is_inside(&self, op: BooleanOperation) -> bool {
-		let is_in = |w: &i16| *w != 0;
-		let is_out = |w: &i16| *w == 0;
-		match op {
-			BooleanOperation::Union => self.elems.iter().any(is_in),
-			BooleanOperation::SubtractFront => self.elems.first().is_some_and(is_in) && self.elems.iter().skip(1).all(is_out),
-			BooleanOperation::SubtractBack => self.elems.last().is_some_and(is_in) && self.elems.iter().rev().skip(1).all(is_out),
-			BooleanOperation::Intersect => !self.elems.is_empty() && self.elems.iter().all(is_in),
-			BooleanOperation::Difference => self.elems.iter().filter(|&winding| is_in(winding)).count() % 2 == 1,
-		}
-	}
+	let bounds = paths.into_iter().map(Shape::bounding_box).reduce(|a, b| a.union(b)).unwrap_or_default();
+	let magnitude = bounds.min_x().min(bounds.min_y()).abs().max(bounds.max_x().max(bounds.max_y()).abs());
+	EPSILON.max(magnitude * f64::EPSILON * 64.)
 }
 
 fn boolean_operation_on_vector_list(vector: &List<Vector>, boolean_operation: BooleanOperation) -> Result<List<Vector>, BooleanOperationError> {
-	const EPSILON: f64 = 1e-5;
 	let mut list = List::new();
 	let mut paths = Vec::new();
 
@@ -163,20 +98,7 @@ fn boolean_operation_on_vector_list(vector: &List<Vector>, boolean_operation: Bo
 	} else {
 		if !vector.is_empty() { Some(vector.len() - 1) } else { None }
 	};
-	let mut row = if let Some(index) = copy_from_index {
-		let mut attributes = vector.clone_item_attributes(index);
-		let copy_from_transform: DAffine2 = vector.attribute_cloned_or_default(ATTR_TRANSFORM, index);
-		// The boolean op bakes input transforms into the output geometry, so the result item carries no transform of its own
-		attributes.insert(ATTR_TRANSFORM, DAffine2::IDENTITY);
-		// The result weaves its own paths rather than inheriting the operand's
-		attributes.remove::<List<Path>>(ATTR_PATHS);
-
-		bake_transform_into_attributes(&mut attributes, copy_from_transform);
-
-		Item::from_parts(Vector::default(), attributes)
-	} else {
-		Item::<Vector>::default()
-	};
+	let mut row = copy_from_index.map(|index| result_item(vector, index)).unwrap_or_default();
 
 	for index in 0..vector.len() {
 		let element = vector.element(index).unwrap();
@@ -184,13 +106,19 @@ fn boolean_operation_on_vector_list(vector: &List<Vector>, boolean_operation: Bo
 		paths.push(to_bez_path(element, element_paths, vector.attribute_cloned_or_default(ATTR_TRANSFORM, index))?);
 	}
 
-	// Far from the origin, the tolerance grows with the coordinates' magnitude like linesweeper's own `binary_op`, since the sweep can't resolve less
-	let bounds = paths.iter().map(Shape::bounding_box).reduce(|a, b| a.union(b)).unwrap_or_default();
-	let magnitude = bounds.min_x().min(bounds.min_y()).abs().max(bounds.max_x().max(bounds.max_y()).abs());
-	let epsilon = EPSILON.max(magnitude * f64::EPSILON * 64.);
+	let epsilon = sweep_epsilon(&paths);
+	let mut top = Topology::<SparseWinding>::from_paths(paths.iter().zip(0..), epsilon).map_err(linesweeper::Error::from)?;
 
-	let top = Topology::<WindingNumber>::from_paths(paths.iter().enumerate().map(|(idx, path)| (path, (idx, paths.len()))), epsilon).map_err(linesweeper::Error::from)?;
-	let contours = top.contours(|winding| winding.is_inside(boolean_operation));
+	// Each operand fills its own area before they're combined, so edges inside one don't split another's outline
+	let overlapping = self_overlapping(&top, paths.len());
+	if !overlapping.is_empty() {
+		for operand in overlapping {
+			let path = &mut paths[operand as usize];
+			*path = filled_area(&[path], epsilon)?.into_iter().flatten().collect();
+		}
+		top = Topology::<SparseWinding>::from_paths(paths.iter().zip(0..), epsilon).map_err(linesweeper::Error::from)?;
+	}
+	let contours = top.contours(|winding| keeps(boolean_operation, paths.len(), winding.paths()));
 	let mut result_paths = List::new();
 	let closed_contours = contours.contours().map(|contour| closed(contour.path.clone()));
 	row.element_mut().append_bezpaths(&mut result_paths, closed_contours);
@@ -198,6 +126,47 @@ fn boolean_operation_on_vector_list(vector: &List<Vector>, boolean_operation: Bo
 
 	list.push(row);
 	Ok(list)
+}
+
+/// The operands, of `count`, with an edge inside their own filled area, where their subpaths overlap or one crosses itself.
+pub(crate) fn self_overlapping(topology: &Topology<SparseWinding>, count: usize) -> Vec<u32> {
+	let mut found = vec![false; count];
+	let mut overlapping = Vec::new();
+	for segment in topology.segment_indices() {
+		let half = segment.first_half();
+		let (clockwise, counter_clockwise) = (topology.winding_clockwise(half), topology.winding_counter_clockwise(half));
+		for operand in clockwise.differing_paths(counter_clockwise) {
+			if clockwise.of(operand) != 0 && counter_clockwise.of(operand) != 0 && found.get(operand as usize).is_some_and(|found| !found) {
+				found[operand as usize] = true;
+				overlapping.push(operand);
+			}
+		}
+	}
+	overlapping
+}
+
+/// The outline of the area the paths fill together by the nonzero rule, leaving out the edges inside it.
+pub(crate) fn filled_area(paths: &[&BezPath], epsilon: f64) -> Result<Vec<BezPath>, BooleanOperationError> {
+	let topology = Topology::<SparseWinding>::from_paths(paths.iter().map(|&path| (path, 0)), epsilon).map_err(linesweeper::Error::from)?;
+	Ok(topology.contours(|winding| !winding.0.is_empty()).contours().map(|contour| closed(contour.path.clone())).collect())
+}
+
+/// An empty item with the operand's attributes, for a result drawn from it. The result's geometry is baked into
+/// the same space as every operand's, so the item carries no transform of its own and weaves its own paths.
+pub(crate) fn result_item(operands: &List<Vector>, index: usize) -> Item<Vector> {
+	let mut attributes = operands.clone_item_attributes(index);
+	let transform: DAffine2 = operands.attribute_cloned_or_default(ATTR_TRANSFORM, index);
+	attributes.insert(ATTR_TRANSFORM, DAffine2::IDENTITY);
+	attributes.remove::<List<Path>>(ATTR_PATHS);
+	bake_transform_into_attributes(&mut attributes, transform);
+
+	// What described the operand's own outline, text, or place among its siblings doesn't apply to new geometry
+	attributes.remove::<BezPath>(ATTR_EDITOR_CLICK_TARGET);
+	attributes.remove::<DAffine2>(ATTR_EDITOR_TEXT_FRAME);
+	attributes.remove::<List<Graphic>>(ATTR_EDITOR_MERGED_LAYERS);
+	attributes.remove::<bool>(ATTR_CLIPPING_MASK);
+
+	Item::from_parts(Vector::default(), attributes)
 }
 
 /// Flattens graphic content into the operands of a boolean operation, matching `flatten_graphic_list`'s attribute composition.
@@ -293,7 +262,7 @@ fn flatten_vector(graphic_list: &List<Graphic>) -> Result<List<Vector>, BooleanO
 // This quantization should potentially be removed since it's not conceptually necessary,
 // but without it, the oak leaf in the Changing Seasons demo artwork is funky because
 // quantization is needed for the top and bottom points to line up vertically.
-fn quantize_segment(seg: PathSeg) -> PathSeg {
+pub(crate) fn quantize_segment(seg: PathSeg) -> PathSeg {
 	const QUANTIZE_EPS: f64 = 1e-8;
 	fn q(p: Point) -> Point {
 		Point::new((p.x / QUANTIZE_EPS).round() * QUANTIZE_EPS, (p.y / QUANTIZE_EPS).round() * QUANTIZE_EPS)
@@ -307,7 +276,7 @@ fn quantize_segment(seg: PathSeg) -> PathSeg {
 }
 
 /// Every operand and result region is treated as closed, so an open path gets its closing segment here.
-fn closed(mut path: BezPath) -> BezPath {
+pub(crate) fn closed(mut path: BezPath) -> BezPath {
 	if !path.elements().is_empty() && path.elements().last() != Some(&PathEl::ClosePath) {
 		path.close_path();
 	}
@@ -318,20 +287,17 @@ fn to_bez_path(vector: &Vector, element_paths: &List<Path>, transform: DAffine2)
 	let transform = Affine::new(transform.to_cols_array());
 	let mut path = BezPath::new();
 
-	for subpath in vector.stroke_bezpath_iter(element_paths) {
-		let mut first = true;
-
-		for segment in closed(subpath).segments() {
-			let quantized = quantize_segment(transform * segment);
-			if first {
-				first = false;
-				path.move_to(quantized.start());
-			}
-			path.push(quantized.as_path_el());
-		}
-
-		if !first {
-			path.close_path();
+	// A branching mesh fills the faces of its segment graph, as the renderer draws it
+	let subpaths: Vec<BezPath> = if vector.use_face_fill(element_paths) {
+		vector.construct_faces(element_paths).iter().flat_map(arrangement::split_subpaths).collect()
+	} else {
+		vector.stroke_bezpath_iter(element_paths).collect()
+	};
+	for subpath in subpaths {
+		// Closing a path that runs along one line encloses nothing, so it neither covers nor cuts anything
+		let placed = arrangement::quantized(&(transform * closed(subpath)));
+		if !lies_along_a_line(&placed) {
+			path.extend(placed);
 		}
 	}
 
@@ -341,7 +307,36 @@ fn to_bez_path(vector: &Vector, element_paths: &List<Path>, transform: DAffine2)
 	Ok(path)
 }
 
+/// Whether every anchor and handle of the path lies within a millionth of a unit of one line, so it encloses no area.
+fn lies_along_a_line(path: &BezPath) -> bool {
+	const TOLERANCE: f64 = 1e-6;
+
+	let points: Vec<Point> = path
+		.elements()
+		.iter()
+		.flat_map(|element| match *element {
+			PathEl::MoveTo(p) | PathEl::LineTo(p) => vec![p],
+			PathEl::QuadTo(p1, p2) => vec![p1, p2],
+			PathEl::CurveTo(p1, p2, p3) => vec![p1, p2, p3],
+			PathEl::ClosePath => Vec::new(),
+		})
+		.collect();
+	let Some(&first) = points.first() else { return true };
+	let Some(&farthest) = points.iter().max_by(|a, b| (**a - first).hypot2().total_cmp(&(**b - first).hypot2())) else {
+		return true;
+	};
+
+	let direction = farthest - first;
+	let length = direction.hypot();
+	length == 0. || points.iter().all(|&point| (point - first).cross(direction).abs() / length <= TOLERANCE)
+}
+
 pub fn boolean_intersect(a: &BezPath, b: &BezPath) -> Vec<BezPath> {
+	if !a.is_finite() || !b.is_finite() {
+		log::error!("Boolean Operation failed: {}", BooleanOperationError::NonFiniteCoordinates);
+		return Vec::new();
+	}
+
 	match binary_op(a, b, FillRule::NonZero, BinaryOp::Intersection) {
 		Ok(contours) => contours.contours().map(|c| c.path.clone()).collect(),
 		Err(e) => {
@@ -373,6 +368,52 @@ mod tests {
 		assert_eq!(outline.winding(Point::new(60., 60.)), 0, "the overlap should be empty");
 		assert_ne!(outline.winding(Point::new(-50., 0.)), 0, "the circle's own area should be filled");
 		assert_ne!(outline.winding(Point::new(150., 150.)), 0, "the square's own area should be filled");
+	}
+
+	#[test]
+	fn a_straight_line_adds_nothing_and_leaves_no_anchors_where_it_crosses() {
+		let mut line = BezPath::new();
+		line.move_to((-50., 50.));
+		line.line_to((150., 50.));
+		let content: List<Graphic> = [operand(&Rect::new(0., 0., 100., 100.)), operand(&line)].into_iter().collect();
+		let result = boolean_operation((), content, Item::new_from_element(BooleanOperation::Union)).unwrap();
+
+		let paths = result.attribute::<List<Path>>(ATTR_PATHS).cloned().unwrap_or_default();
+		let outlines: Vec<BezPath> = result.element().stroke_bezpath_iter(&paths).collect();
+		assert_eq!(outlines.len(), 1);
+		assert_eq!(outlines[0].segments().count(), 4, "the square as it was: {}", outlines[0].to_svg());
+	}
+
+	#[test]
+	fn a_loop_of_one_curve_survives() {
+		let looped = BezPath::from_svg("M0 0 C100 100 -100 100 0 0 Z").unwrap();
+		let result = boolean_operation((), [operand(&looped)].into_iter().collect(), Item::new_from_element(BooleanOperation::Union)).unwrap();
+		let paths = result.attribute::<List<Path>>(ATTR_PATHS).cloned().unwrap_or_default();
+		let area: f64 = result.element().stroke_bezpath_iter(&paths).map(|path| path.area()).sum::<f64>().abs();
+		assert!((area - looped.area().abs()).abs() < 1., "{area}");
+	}
+
+	#[test]
+	fn a_branching_mesh_counts_as_the_faces_it_fills() {
+		// A square drawn as four separate sides, with a spur off one corner, fills only its square as a branching mesh
+		let mut vector = Vector::default();
+		let mut point_id = vector_types::vector::PointId::ZERO;
+		for (x, y) in [(0., 0.), (100., 0.), (100., 100.), (0., 100.), (-50., -50.)] {
+			vector
+				.0
+				.push(Item::new_from_element(glam::DVec2::new(x, y)).with_attribute(core_types::list::ATTR_ID, point_id.next_id()));
+		}
+		let mut paths = List::new();
+		for references in [[0, 1], [2, 1], [2, 3], [0, 3], [0, 4]] {
+			vector_types::vector::push_path(&mut paths, vector_types::vector::CurveType::Linear, references, []);
+		}
+		let mesh = Item::new_from_element(vector).with_attribute(ATTR_PATHS, paths);
+
+		let content = List::new_from_item(Item::new_from_element(Graphic::Vector(Box::new(mesh))));
+		let result = boolean_operation((), content, Item::new_from_element(BooleanOperation::Union)).unwrap();
+		let paths = result.attribute::<List<Path>>(ATTR_PATHS).cloned().unwrap_or_default();
+		let area: f64 = result.element().stroke_bezpath_iter(&paths).map(|path| path.area()).sum::<f64>().abs();
+		assert!((area - 10_000.).abs() < 1e-6, "{area}");
 	}
 
 	#[test]
