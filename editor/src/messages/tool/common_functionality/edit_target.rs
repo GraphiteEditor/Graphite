@@ -50,8 +50,8 @@ impl ResolvedEditTarget {
 	/// The tooltip description of the node in a Layers panel row.
 	pub fn tooltip_description(&self) -> &'static str {
 		match self {
-			Self::Edited(_) => "Edited by the active tool.",
-			Self::Inserted { .. } => "Inserted here when the active tool edits this layer.",
+			Self::Edited(_) => "(Edited by the active tool.)",
+			Self::Inserted { .. } => "(Inserted here when the active tool edits this layer.)",
 		}
 	}
 }

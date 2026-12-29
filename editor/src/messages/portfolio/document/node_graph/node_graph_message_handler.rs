@@ -3790,14 +3790,26 @@ impl NodeGraphMessageHandler {
 				let clippable = layer.can_be_clipped(network_interface.document_metadata()) && network_interface.layer_hosts_blending_nodes(&node_id, &[]);
 
 				let tool_target = tool_targets.get(&node_id);
-				let description_if_outlined = |node: NodeId| tool_target.filter(|target| target.outlined_node() == Some(node)).map(|target| target.tooltip_description().to_string());
+				let is_tool_target = |node: NodeId| tool_target.is_some_and(|target| target.outlined_node() == Some(node));
+
+				// How the active tool edits the node, followed by what the node does
+				let describe = |node_description: &str, target: Option<&ResolvedEditTarget>| {
+					let parts = [target.map(|target| target.tooltip_description()), Some(node_description)];
+					parts.into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
+				};
+				let describe_node = |node: NodeId| describe(network_interface.node_description(&node, &[]), tool_target.filter(|_| is_tool_target(node)));
+
 				let tool_target_insertion = match tool_target {
-					Some(target @ ResolvedEditTarget::Inserted { definition, index }) => Some(LayerPanelChainInsertion {
-						index: *index as u32,
-						icon: resolve_document_node_type(definition).and_then(|definition| definition.icon).unwrap_or("NodeIconFallback").to_string(),
-						name: definition.implementation_name_from_identifier(),
-						description: target.tooltip_description().to_string(),
-					}),
+					Some(target @ ResolvedEditTarget::Inserted { definition, index }) => {
+						let node_type = resolve_document_node_type(definition);
+
+						Some(LayerPanelChainInsertion {
+							index: *index as u32,
+							icon: node_type.and_then(|node_type| node_type.icon).unwrap_or("NodeIconFallback").to_string(),
+							name: definition.implementation_name_from_identifier(),
+							description: describe(node_type.map(|node_type| node_type.description.trim()).unwrap_or_default(), Some(target)),
+						})
+					}
 					_ => None,
 				};
 
@@ -3814,7 +3826,8 @@ impl NodeGraphMessageHandler {
 						selected: selected_nodes.contains(&chain_node_id),
 						reorderable: network_interface.has_primary_input(&chain_node_id, &[]),
 						visible: network_interface.is_visible(&chain_node_id, &[]),
-						tool_target_description: description_if_outlined(chain_node_id),
+						description: describe_node(chain_node_id),
+						tool_target: is_tool_target(chain_node_id),
 						edit_in_progress: edited_nodes.contains(&chain_node_id),
 					})
 					.collect::<Vec<_>>();
@@ -3825,7 +3838,8 @@ impl NodeGraphMessageHandler {
 					icon_name: network_interface.node_icon(&node_id, &[]).to_string(),
 					chain_nodes,
 					chain_expanded: expanded_chains.contains(&node_id),
-					tool_target_description: description_if_outlined(node_id),
+					description: describe_node(node_id),
+					tool_target: is_tool_target(node_id),
 					edit_in_progress: edited_nodes.contains(&node_id),
 					tool_target_insertion,
 					alias: network_interface.display_name(&node_id, &[]),

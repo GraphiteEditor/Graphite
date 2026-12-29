@@ -45,9 +45,11 @@ pub struct LayerPanelEntry {
 	/// Whether the chain is expanded into a row per node beneath the layer's row.
 	#[serde(rename = "chainExpanded")]
 	pub chain_expanded: bool,
-	/// How the active tool edits the layer node itself, if it does, for the tooltip of its outlined icon.
-	#[serde(rename = "toolTargetDescription")]
-	pub tool_target_description: Option<String>,
+	/// How the active tool edits the layer node itself, if it does, and what the node does, for the tooltip of its icon.
+	pub description: String,
+	/// Whether the active tool edits the layer node itself, which outlines its icon.
+	#[serde(rename = "toolTarget")]
+	pub tool_target: bool,
 	/// Whether an edit in progress, like a drag, has written to the layer node itself, which brightens its icon's outline.
 	#[serde(rename = "editInProgress")]
 	pub edit_in_progress: bool,
@@ -83,9 +85,11 @@ pub struct LayerPanelChainNode {
 	/// Whether the node can be dragged to reorder it, unlike a source node (with no primary input) fixed at the chain's upstream end.
 	pub reorderable: bool,
 	pub visible: bool,
-	/// How the active tool edits this node, if it does, for the tooltip of its outlined icon.
-	#[serde(rename = "toolTargetDescription")]
-	pub tool_target_description: Option<String>,
+	/// How the active tool edits this node, if it does, and what the node does, for the tooltip of its icon.
+	pub description: String,
+	/// Whether the active tool edits this node, which outlines its icon.
+	#[serde(rename = "toolTarget")]
+	pub tool_target: bool,
 	/// Whether an edit in progress, like a drag, has written to this node, which brightens its outline.
 	#[serde(rename = "editInProgress")]
 	pub edit_in_progress: bool,

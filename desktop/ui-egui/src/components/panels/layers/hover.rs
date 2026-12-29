@@ -109,7 +109,7 @@ pub(super) fn offer_tooltip(ui: &Ui, cx: &Cx, state: &LayersState, frame: &ListF
 					)
 				}
 				LayerPart::ChainItem(item) => match layout.chain_items.get(item).and_then(|item| item.slot) {
-					Some(ChainSlot::Node { node, .. }) => TooltipContent::new(&chain_node_tooltip_label(node), node.tool_target_description.as_deref().unwrap_or_default(), &None),
+					Some(ChainSlot::Node { node, .. }) => TooltipContent::new(&chain_node_tooltip_label(node), &node.description, &None),
 					Some(ChainSlot::Insertion { insertion }) => TooltipContent::new(&insertion.name, &insertion.description, &None),
 					None => {
 						let Some(ellipsis) = &layout.ellipsis else { return };
@@ -127,7 +127,7 @@ pub(super) fn offer_tooltip(ui: &Ui, cx: &Cx, state: &LayersState, frame: &ListF
 						TooltipContent::new("Expand Chain", "List this layer's chain one node per row, beneath the layer.", &None)
 					}
 				}
-				LayerPart::LayerIcon => TooltipContent::new(&entry.implementation_name, entry.tool_target_description.as_deref().unwrap_or_default(), &None),
+				LayerPart::LayerIcon => TooltipContent::new(&entry.implementation_name, &entry.description, &None),
 				LayerPart::Row | LayerPart::Name => return,
 				LayerPart::Clipped => TooltipContent::new(
 					"Layer Clipped",
@@ -142,7 +142,7 @@ pub(super) fn offer_tooltip(ui: &Ui, cx: &Cx, state: &LayersState, frame: &ListF
 			};
 			match part {
 				ChainRowPart::Visibility => TooltipContent::new(if node.visible { "Hide" } else { "Show" }, "", &None),
-				ChainRowPart::Icon => TooltipContent::new(&node.implementation_name, node.tool_target_description.as_deref().unwrap_or_default(), &None),
+				ChainRowPart::Name | ChainRowPart::Icon => TooltipContent::new(&node.implementation_name, &node.description, &None),
 				_ => return,
 			}
 		}
