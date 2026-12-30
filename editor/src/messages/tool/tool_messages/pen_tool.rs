@@ -21,8 +21,8 @@ use crate::messages::tool::utility_types::DocumentToolData;
 use glam::DMat2;
 use graph_craft::document::NodeId;
 use graphene_std::Color;
-use graphene_std::vector::misc::pathseg_points;
-use graphene_std::vector::misc::{HandleId, ManipulatorPointId, dvec2_to_point};
+use graphene_std::vector::misc::{HandleId, HandleType, ManipulatorPointId, dvec2_to_point};
+use graphene_std::vector::misc::{is_linear, pathseg_points};
 use graphene_std::vector::style::FillChoice;
 use graphene_std::vector::{PointId, SegmentId, VectorGeometry, VectorModificationType};
 use kurbo::{BezPath, CubicBez, PathSeg};
@@ -992,7 +992,7 @@ impl PenToolData {
 		};
 		let next_point = self.next_point;
 		self.place_anchor(snap_session, view, transform, mouse, responses);
-		let handles = [handle_start - self.latest_point()?.pos, handle_end - next_point].map(Some);
+		let mut handles = [handle_start - self.latest_point()?.pos, handle_end - next_point].map(Some);
 
 		// Get close path
 		let mut end = None;
@@ -1021,17 +1021,52 @@ impl PenToolData {
 			end
 		});
 
-		// Store the segment
+		// Retracing a straight edge would add a second copy and turn its endpoint into a junction.
+		if close_subpath && handles == [Some(DVec2::ZERO); 2] && vector.segment_iter().any(|(_, curve, a, b)| ((a, b) == (start, end) || (a, b) == (end, start)) && is_linear(curve)) {
+			self.path_closed = false;
+			self.prior_segment_endpoint = None;
+			return Some(PenToolFsmState::Ready);
+		}
+
+		// Continue the existing flow even when drawing out from its start. Junctions have no unique direction.
+		let endpoint = |point| {
+			let mut connected = vector.all_connected(point);
+			let handle = connected.next()?;
+			connected.next().is_none().then_some(handle.ty)
+		};
+		let mut direction = endpoint(start);
+		if !close_subpath
+			&& direction.is_none()
+			&& let Some((a, b)) = Self::collapsed_side(&vector, start)
+		{
+			for id in vector.anchor_points().filter(|&p| p != a && p != b) {
+				responses.add(GraphOperationMessage::Vector {
+					layer,
+					modification_type: VectorModificationType::RemovePoint { id },
+				});
+			}
+			direction = Some(if a == start { HandleType::Primary } else { HandleType::End });
+		}
+		let reverse = match direction {
+			Some(direction) => direction == HandleType::Primary,
+			None => close_subpath && endpoint(end) == Some(HandleType::End),
+		};
 		let id = SegmentId::generate();
+		let (points, at_start, at_end) = if reverse {
+			handles.reverse();
+			([end, start], HandleId::end(id), HandleId::primary(id))
+		} else {
+			([start, end], HandleId::primary(id), HandleId::end(id))
+		};
 		if self.path_closed
 			&& let Some((handles, handle1_pos)) = match self.get_opposite_handle_type(TargetHandle::PreviewInHandle, &vector) {
 				TargetHandle::PriorOutHandle(segment) => {
-					let handles = [HandleId::end(id), HandleId::primary(segment)];
+					let handles = [at_end, HandleId::primary(segment)];
 					let handle1_pos = vector.position_of(handles[1].to_manipulator_point());
 					handle1_pos.map(|pos| (handles, pos))
 				}
 				TargetHandle::PriorInHandle(segment) => {
-					let handles = [HandleId::end(id), HandleId::end(segment)];
+					let handles = [at_end, HandleId::end(segment)];
 					let handle1_pos = vector.position_of(handles[1].to_manipulator_point());
 					handle1_pos.map(|pos| (handles, pos))
 				}
@@ -1046,18 +1081,13 @@ impl PenToolData {
 
 		self.prior_segment = Some(id);
 
-		let points = [start, end];
 		let modification_type = VectorModificationType::InsertSegment { id, points, handles };
 		responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
 		// Keep the previous anchor smooth if its handles still line up
 		if let Some((last_segment, last_point)) = self.latest_point().and_then(|point| point.in_segment).zip(self.latest_point()) {
 			let end = vector.segment_end_from_id(last_segment) == Some(last_point.id);
-			let handles = if end {
-				[HandleId::end(last_segment), HandleId::primary(id)]
-			} else {
-				[HandleId::primary(last_segment), HandleId::primary(id)]
-			};
+			let handles = [if end { HandleId::end(last_segment) } else { HandleId::primary(last_segment) }, at_start];
 
 			if let Some(h1) = vector.position_of(handles[0].to_manipulator_point()) {
 				let smooth = handles_are_smooth(last_point.pos, h1, last_point.handle_start);
@@ -1078,6 +1108,24 @@ impl PenToolData {
 		self.path_closed = false;
 		self.prior_segment_endpoint = None;
 		Some(if close_subpath { PenToolFsmState::Ready } else { PenToolFsmState::PlacingAnchor })
+	}
+
+	/// An outline collapsed to a line traces it twice. Only simplify an isolated straight loop with two distinct positions.
+	fn collapsed_side(vector: &VectorGeometry, start: PointId) -> Option<(PointId, PointId)> {
+		if vector.connected_count(start) != 2 {
+			return None;
+		}
+		let contours = vector.oriented_contours();
+		let [outline] = contours.as_slice() else { return None };
+		if !outline.closed || outline.segments.len() < 3 || !outline.segments.iter().all(|s| matches!(s, PathSeg::Line(_))) {
+			return None;
+		}
+		let mut sides = vector.segment_iter().filter(|(_, _, a, b)| vector.position_from_id(*a) != vector.position_from_id(*b));
+		let pair = [sides.next()?, sides.next()?];
+		let (_, _, a, b) = pair.into_iter().find(|(_, _, a, b)| *a == start || *b == start)?;
+		let positions = [a, b].map(|p| vector.position_from_id(p));
+		let isolated = vector.anchor_points().all(|p| positions.contains(&vector.position_from_id(p)) && vector.connected_count(p) == 2);
+		(isolated && sides.next().is_none()).then_some((a, b))
 	}
 
 	/// Snaps the slide of the anchor and its handles while Space is held, and returns how far they move in layer space.
@@ -1574,13 +1622,9 @@ impl PenToolData {
 						(Some(p1), None) | (None, Some(p1)) => p1,
 						_ => return None,
 					};
-					Some((segment_id, is_end, handle))
+					Some((segment_id, handle))
 				})
-				.map(|(segment_id, is_end, handle)| {
-					let mirrored_handle = position * 2. - handle;
-					let in_segment = if is_end { Some(segment_id) } else { None };
-					(mirrored_handle, in_segment)
-				})
+				.map(|(segment_id, handle)| (position * 2. - handle, Some(segment_id)))
 				.unwrap_or_else(|| (position, None))
 		} else {
 			(position, None)
@@ -4077,6 +4121,74 @@ mod test_pen_tool {
 			handles.iter().all(|handle| handle.length() < 1e-6),
 			"The slip should have left the handles retracted, but they reach out to {handles:?}"
 		);
+	}
+
+	#[tokio::test]
+	async fn extending_backwards_keeps_the_curve_handles_at_their_anchors() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		click_pen(&mut editor, A).await;
+		click_pen(&mut editor, B).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+		click_pen(&mut editor, A).await;
+		let handle = D + DVec2::new(30., 10.);
+		editor.drag_path(&[D, handle], ModifierKeys::empty()).await;
+		click_pen(&mut editor, B).await;
+		let (layer, vector) = drawn_path(&editor).unwrap();
+		let transform = editor.active_document().metadata().transform_to_viewport(layer);
+		let d = get_anchor_near(&vector, transform, D);
+		let da = get_segment_between(&vector, d, get_anchor_near(&vector, transform, A));
+		let incoming = get_handle_at(&vector, da, d).unwrap();
+		assert!(transform.transform_point2(incoming).distance(2. * D - handle) < 1e-4);
+		assert!(vector.smooth_pair_containing(HandleId::primary(da)).is_some());
+		assert!(vector.oriented_contours()[0].closed);
+	}
+
+	#[tokio::test]
+	async fn extending_a_retraced_edge_keeps_one_stroke() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		click_pen(&mut editor, A).await;
+		click_pen(&mut editor, B).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+		for point in [(A + B) / 2., B, B, C] {
+			click_pen(&mut editor, point).await;
+		}
+		let (_, vector) = drawn_path(&editor).unwrap();
+		assert_eq!(vector.oriented_contours().len(), 1);
+	}
+
+	#[tokio::test]
+	async fn extending_a_flat_rectangle_keeps_one_stroke() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(A.x, A.y, B.x, B.y).await;
+		click_pen(&mut editor, A).await;
+		click_pen(&mut editor, D).await;
+		let layer = editor.active_document().metadata().all_layers().next().unwrap();
+		let vector = editor.active_document().network_interface.compute_modified_vector(layer).unwrap();
+		assert_eq!(vector.oriented_contours().len(), 1);
+		assert_eq!(vector.oriented_contours()[0].segments.len(), 2);
+	}
+
+	#[tokio::test]
+	async fn resuming_from_either_endpoint_closes_one_stroke() {
+		for (initial, resumed) in [(&[A, B, C, D][..], &[A, D][..]), (&[A, B, C, D], &[D, A]), (&[A, B], &[A, D, C, B]), (&[A, B, C], &[A, C])] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			for &point in initial {
+				click_pen(&mut editor, point).await;
+			}
+			editor.press(Key::Enter, ModifierKeys::empty()).await;
+			for &point in resumed {
+				click_pen(&mut editor, point).await;
+			}
+			let (_, vector) = drawn_path(&editor).unwrap();
+			let contours = vector.oriented_contours();
+			assert_eq!(contours.len(), 1, "{resumed:?}");
+			assert!(contours[0].closed);
+			assert_eq!(contours[0].segments.len(), initial.len() + resumed.len() - 2);
+		}
 	}
 
 	#[tokio::test]

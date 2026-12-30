@@ -1,0 +1,12 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Graphite web",
+			"type": "shell",
+			"command": "/Users/namanpandey/.cargo/bin/cargo run",
+			"isBackground": true,
+			"problemMatcher": []
+		}
+	]
+}
