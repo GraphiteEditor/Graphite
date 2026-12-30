@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-	<mime-type type="application/graphite+json">
+	<mime-type type="application/vnd.graphite.document">
 		<comment>Graphite Document</comment>
-		<sub-class-of type="application/json"/>
+		<glob pattern="*.gsd"/>
 		<glob pattern="*.graphite"/>
 		<icon name="art.graphite.Graphite.document"/>
 	</mime-type>

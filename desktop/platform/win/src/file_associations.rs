@@ -11,16 +11,24 @@ const PROG_ID: &str = "Graphite.Document";
 const EXECUTABLE_NAME: &str = "Graphite.exe";
 const APP_FRIENDLY_NAME: &str = "Graphite";
 const DOCUMENT_FRIENDLY_NAME: &str = "Graphite Document";
-const MIME_TYPE: &str = "application/graphite+json";
-const FILE_EXTENSION: &str = ".graphite";
+const MIME_TYPE: &str = "application/vnd.graphite.document";
+const DOCUMENT_EXTENSIONS: &[&str] = &[".gsd", ".graphite"];
 const DOCUMENT_ICON_ID: &str = env!("GRAPHITE_DOCUMENT_ICON_ID");
-const SUPPORTED_EXTENSIONS: &[&str] = &[FILE_EXTENSION, ".svg", ".png", ".jpg", ".jpeg"];
+const IMAGE_EXTENSIONS: &[&str] = &[".svg", ".png", ".jpg", ".jpeg"];
 
 pub fn write() {
-	if let Err(e) = FileAssociationWriter::new(&env::current_exe().unwrap())
+	let executable = match env::current_exe() {
+		Ok(executable) => executable,
+		Err(e) => {
+			eprintln!("Failed to find the executable to register file associations for: {e}");
+			return;
+		}
+	};
+
+	if let Err(e) = FileAssociationWriter::new(&executable)
 		.document_type(PROG_ID, DOCUMENT_FRIENDLY_NAME)
-		.application(EXECUTABLE_NAME, APP_FRIENDLY_NAME, SUPPORTED_EXTENSIONS)
-		.extension(FILE_EXTENSION, PROG_ID, MIME_TYPE)
+		.application(EXECUTABLE_NAME, APP_FRIENDLY_NAME, &[DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS].concat())
+		.extensions(DOCUMENT_EXTENSIONS, PROG_ID, MIME_TYPE)
 		.write()
 	{
 		eprintln!("Failed to register file associations: {e}");
@@ -69,10 +77,12 @@ impl FileAssociationWriter {
 		self
 	}
 
-	fn extension(mut self, extension: &str, prog_id: &str, mime_type: &str) -> Self {
-		let path = format!("Software\\Classes\\{extension}");
-		self.push(&path, "", prog_id);
-		self.push(&path, "Content Type", mime_type);
+	fn extensions(mut self, extensions: &[&str], prog_id: &str, mime_type: &str) -> Self {
+		for extension in extensions {
+			let path = format!("Software\\Classes\\{extension}");
+			self.push(&path, "", prog_id);
+			self.push(&path, "Content Type", mime_type);
+		}
 		self
 	}
 

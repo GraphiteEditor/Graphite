@@ -17,8 +17,8 @@ const RESOURCES_PATH: &str = "Contents/Resources";
 #[cfg(feature = "cef")]
 const CEF_FRAMEWORK: &str = "Chromium Embedded Framework.framework";
 const GRAPHITE_DOCUMENT_TYPE: &str = "art.graphite.document";
-const GRAPHITE_FILE_EXTENSION: &str = "graphite";
-const GRAPHITE_MIME_TYPE: &str = "application/graphite+json";
+const GRAPHITE_FILE_EXTENSIONS: &[&str] = &["gsd", "graphite"];
+const GRAPHITE_MIME_TYPE: &str = "application/vnd.graphite.document";
 
 pub fn main() -> Result<(), Box<dyn Error>> {
 	let app_bin = build_bin("graphite-desktop-platform-mac", None, Some("main"))?;
@@ -113,7 +113,7 @@ fn document_types() -> Vec<DocumentType> {
 		DocumentType {
 			cf_bundle_type_name: "Graphite Document".to_string(),
 			cf_bundle_type_role: "Editor".to_string(),
-			cf_bundle_type_extensions: Some(vec![GRAPHITE_FILE_EXTENSION.to_string()]),
+			cf_bundle_type_extensions: Some(graphite_file_extensions()),
 			cf_bundle_type_icon_file: Some(DOCUMENT_ICON.to_string()),
 			ls_handler_rank: Some("Owner".to_string()),
 			ls_item_content_types: vec![GRAPHITE_DOCUMENT_TYPE.to_string()],
@@ -137,14 +137,18 @@ fn document_types() -> Vec<DocumentType> {
 	]
 }
 
+fn graphite_file_extensions() -> Vec<String> {
+	GRAPHITE_FILE_EXTENSIONS.iter().map(|extension| extension.to_string()).collect()
+}
+
 fn exported_type_declarations() -> Vec<ExportedTypeDeclaration> {
 	vec![ExportedTypeDeclaration {
 		ut_type_identifier: GRAPHITE_DOCUMENT_TYPE.to_string(),
 		ut_type_description: "Graphite Document".to_string(),
 		ut_type_icon_file: DOCUMENT_ICON.to_string(),
-		ut_type_conforms_to: vec!["public.json".to_string()],
+		ut_type_conforms_to: vec!["public.data".to_string()],
 		ut_type_tag_specification: TypeTagSpecification {
-			public_filename_extension: vec![GRAPHITE_FILE_EXTENSION.to_string()],
+			public_filename_extension: graphite_file_extensions(),
 			public_mime_type: GRAPHITE_MIME_TYPE.to_string(),
 		},
 	}]

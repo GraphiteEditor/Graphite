@@ -9,4 +9,4 @@ Icon=art.graphite.Graphite
 Categories=Graphics;VectorGraphics;RasterGraphics;
 Keywords=graphite;editor;vector;raster;procedural;design;
 StartupWMClass=art.graphite.Graphite
-MimeType=application/graphite+json;image/svg+xml;image/png;image/jpeg;
+MimeType=application/vnd.graphite.document;image/svg+xml;image/png;image/jpeg;
