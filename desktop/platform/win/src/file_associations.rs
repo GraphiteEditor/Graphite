@@ -1,5 +1,4 @@
-// This is a bit of a hack to get file associations working without an installer.
-// TODO: Replace this with a proper installer that can set up file associations.
+// Done by the app rather than its installer, which updates don't run again, so that they can add file types too
 
 use std::env;
 use std::path::Path;
