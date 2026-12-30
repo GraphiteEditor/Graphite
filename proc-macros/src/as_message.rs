@@ -26,6 +26,7 @@ pub fn derive_as_message_impl(input_item: TokenStream) -> syn::Result<TokenStrea
 						format!("{}.{}", #var_name_s, child.local_name())
 					},
 				)
+				
 			} else {
 				(
 					quote::quote! {
