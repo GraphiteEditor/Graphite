@@ -5,7 +5,7 @@ pub(crate) mod linux;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac;
 #[cfg(target_os = "windows")]
-pub(crate) mod win;
+pub(crate) mod windows;
 
 pub(crate) fn accelerated_paint(acceleration: Acceleration) -> bool {
 	#[cfg(feature = "accelerated_paint")]

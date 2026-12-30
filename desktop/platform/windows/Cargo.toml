@@ -1,5 +1,5 @@
 [package]
-name = "graphite-desktop-platform-win"
+name = "graphite-desktop-platform-windows"
 description = "Graphite Desktop Platform Windows"
 version.workspace = true
 license.workspace = true

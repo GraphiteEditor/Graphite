@@ -72,9 +72,9 @@ mod mac;
 use mac as native;
 
 #[cfg(target_os = "windows")]
-mod win;
+mod windows;
 #[cfg(target_os = "windows")]
-use win as native;
+use windows as native;
 
 pub(crate) struct Window {
 	winit_window: Arc<dyn winit::window::Window>,

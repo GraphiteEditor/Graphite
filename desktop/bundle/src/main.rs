@@ -5,7 +5,7 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "windows")]
-mod win;
+mod windows;
 
 // Avoid incorrect warnings about an unused dependency (this crate sets `DEP_CEF_DLL_WRAPPER_CEF_DIR` which is used in `build.rs`)
 #[cfg(feature = "cef")]
@@ -17,5 +17,5 @@ fn main() {
 	#[cfg(target_os = "macos")]
 	mac::main().unwrap();
 	#[cfg(target_os = "windows")]
-	win::main().unwrap();
+	windows::main().unwrap();
 }

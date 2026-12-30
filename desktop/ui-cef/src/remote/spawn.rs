@@ -26,7 +26,7 @@ pub(crate) struct HostHandle {
 	#[cfg_attr(any(not(feature = "accelerated_paint"), target_os = "windows"), expect(dead_code))]
 	host_acceleration: bool,
 	#[cfg(target_os = "windows")]
-	_job: Option<platform::win::KillOnCloseJob>,
+	_job: Option<platform::windows::KillOnCloseJob>,
 }
 
 struct InstanceReceivers {
@@ -142,7 +142,7 @@ pub(crate) fn spawn_host(acceleration: bool) -> Result<HostHandle, UiError> {
 	let mut child = command.spawn().map_err(UiError::Spawn)?;
 
 	#[cfg(target_os = "windows")]
-	let job = match platform::win::KillOnCloseJob::assign(&child) {
+	let job = match platform::windows::KillOnCloseJob::assign(&child) {
 		Ok(job) => Some(job),
 		Err(e) => {
 			tracing::error!("Failed to assign the CEF host to a job object (orphan prevention degraded): {e}");

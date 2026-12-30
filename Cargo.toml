@@ -9,7 +9,7 @@ members = [
 	"desktop/bundle",
 	"desktop/platform/linux",
 	"desktop/platform/mac",
-	"desktop/platform/win",
+	"desktop/platform/windows",
 	"document/format",
 	"document/graph-storage",
 	"document/container",
