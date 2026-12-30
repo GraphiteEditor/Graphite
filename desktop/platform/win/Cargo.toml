@@ -27,7 +27,11 @@ graphite-desktop = { path = "../..", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-registry = "0.6"
-windows = { version = "0.62", features = ["Win32_UI_Shell"] }
+windows = { version = "0.62", features = [
+	"Win32_Storage_FileSystem",
+	"Win32_System_WindowsProgramming",
+	"Win32_UI_Shell",
+] }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winres = "0.1"
