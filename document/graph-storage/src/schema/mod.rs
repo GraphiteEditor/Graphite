@@ -14,6 +14,7 @@ mod resources;
 mod session;
 mod session_state;
 mod value;
+mod variables;
 
 pub use attributes::*;
 pub use delta::*;
@@ -25,3 +26,4 @@ pub use resources::*;
 pub use session::*;
 pub use session_state::*;
 pub use value::*;
+pub use variables::*;

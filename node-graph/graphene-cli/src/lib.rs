@@ -14,9 +14,11 @@ use graph_craft::proto::ProtoNetwork;
 use graph_executor::{GraphExecutor, GraphHandle, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor, Wrapping};
 use graphene_std::application_io::ApplicationIo;
 use graphene_std::runtime::{AsyncRuntime, RuntimeHandle, Spawn, Task};
+use graphene_std::variable_types::ResolvedVariables;
 use graphene_std::{Context, Poll};
 use interpreted_executor::layer_paths::write_layer_paths;
 use interpreted_executor::util::wrap_network_with_render_node_in_scope;
+use preprocessor::LegacyPreprocessorEnvironment;
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::Path;
@@ -129,12 +131,18 @@ pub async fn editor_api(gsd: Option<&GsdV1>) -> (Arc<PlatformApplicationIo>, Arc
 /// Compile `network`, writing the path of each of its `layers` onto what that layer renders.
 pub fn compile_graph(mut network: NodeNetwork, layers: &[Vec<NodeId>], editor_api: Arc<PlatformEditorApi>, gsd: Option<&GsdV1>, runtime: RuntimeHandle) -> Result<ProtoNetwork, Box<dyn Error>> {
 	write_layer_paths(&mut network, layers);
-	let mut network = wrap_network_with_render_node_in_scope(network, editor_api, runtime);
+	let mut network = wrap_network_with_render_node_in_scope(network, editor_api, runtime, ResolvedVariables::default());
 
 	let preprocessor = preprocessor::Preprocessor::new();
 	let preprocessed = match gsd {
-		Some(gsd) => preprocessor.preprocess(&mut network, &|resource_id| gsd.registry().resources.get(&resource_id).and_then(|resource| resource.hash)),
-		None => preprocessor.preprocess(&mut network, &|_| None),
+		Some(gsd) => preprocessor.preprocess(
+			&mut network,
+			&LegacyPreprocessorEnvironment {
+				resolve_resource: &|resource_id| gsd.registry().resources.get(&resource_id).and_then(|resource| resource.hash),
+				resolve_variable: &|variable_id| gsd.registry().variables.get(&document_graph_storage::VariableId(variable_id.0)).and_then(|entry| entry.tagged_value()),
+			},
+		),
+		None => preprocessor.preprocess(&mut network, &LegacyPreprocessorEnvironment::default()),
 	};
 	preprocessed.map_err(|error| format!("Failed to expand network: {error:?}"))?;
 
@@ -166,7 +174,15 @@ pub fn compile_into(
 		.flat_map(|gsd| gsd.registry().resources.iter().filter_map(|(&id, resource)| Some((id, resource.hash?))))
 		.collect();
 
-	let warnings = executor.compile(graph, network, &HostValues { editor_api, runtime, resources })?;
+	let variables = gsd.and_then(|gsd| gsd.registry().to_variable_values().ok()).map_or_default(|variables| variables.raw_values());
+
+	let host = HostValues {
+		editor_api,
+		runtime,
+		resources,
+		variables,
+	};
+	let warnings = executor.compile(graph, network, &host)?;
 	for warning in &warnings {
 		eprintln!("{warning:?}");
 	}

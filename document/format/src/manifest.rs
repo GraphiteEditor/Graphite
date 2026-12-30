@@ -12,7 +12,7 @@ pub const FORMAT_MAGIC: &str = "gsd";
 pub const FORMER_FORMAT_MAGIC: &str = "gdd";
 
 /// Newest format version this build can open, which older documents migrate to. `cargo run migration snapshot` bumps it when the stored types change.
-pub const SUPPORTED_FORMAT_VERSION: u32 = 5;
+pub const SUPPORTED_FORMAT_VERSION: u32 = 6;
 
 /// The on-disk codec for each working-copy payload, recorded so reads/writes never have to probe
 /// the filesystem to discover it. The manifest itself is excluded: it is always JSON, since it must

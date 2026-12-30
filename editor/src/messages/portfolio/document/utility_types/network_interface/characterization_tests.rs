@@ -4370,7 +4370,9 @@ fn assert_storage_matches_document(editor: &EditorTestUtils, context: &str) {
 	let network_interface = &document.network_interface;
 
 	let metadata_view = super::storage_metadata::StorageMetadataView::new(network_interface);
-	let converted = document_graph_storage::Registry::convert_from_runtime(network_interface.document_network(), &metadata_view, &document.resources.registry, storage.session().peer())
+	let resources = &document.resources.registry;
+	let variables = document.network_interface.variables();
+	let converted = document_graph_storage::Registry::convert_from_runtime(network_interface.document_network(), &metadata_view, resources, variables, storage.session().peer())
 		.expect("the document should convert")
 		.registry;
 

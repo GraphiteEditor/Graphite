@@ -5,6 +5,7 @@ extern crate log;
 mod readback_tests;
 mod value_types;
 
+use core_types::uuid::VariableId;
 use graph_craft::Type;
 use graph_craft::application_io::resource::ResourceId;
 use graph_craft::document::value::*;
@@ -41,6 +42,20 @@ struct Substitution {
 	wrapped_node_id: NodeId,
 }
 
+pub struct LegacyPreprocessorEnvironment<'a> {
+	pub resolve_resource: &'a dyn Fn(ResourceId) -> Option<ResourceHash>,
+	pub resolve_variable: &'a dyn Fn(VariableId) -> Option<TaggedValue>,
+}
+
+impl Default for LegacyPreprocessorEnvironment<'_> {
+	fn default() -> Self {
+		Self {
+			resolve_resource: &|_| None,
+			resolve_variable: &|_| None,
+		}
+	}
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Preprocessor {
 	substitutions: HashMap<ProtoNodeIdentifier, Substitution>,
@@ -50,7 +65,7 @@ pub struct Preprocessor {
 }
 
 impl Preprocessor {
-	pub fn preprocess(&self, network: &mut NodeNetwork, resolve_resource: &dyn Fn(ResourceId) -> Option<ResourceHash>) -> Result<(), PreprocessorError> {
+	pub fn preprocess(&self, network: &mut NodeNetwork, environment: &LegacyPreprocessorEnvironment<'_>) -> Result<(), PreprocessorError> {
 		network.validate_definitions().map_err(PreprocessorError::Definition)?;
 		self.insert_inject_scopes(network);
 
@@ -59,9 +74,9 @@ impl Preprocessor {
 			self.fill_unset_inputs(definition);
 		}
 
-		self.replace_inputs_with_producer_nodes(network, resolve_resource);
+		self.replace_inputs_with_producer_nodes(network, environment);
 		for definition in network.definitions.values_mut() {
-			self.replace_inputs_with_producer_nodes(definition, resolve_resource);
+			self.replace_inputs_with_producer_nodes(definition, environment);
 		}
 
 		let mut substitutes = HashMap::new();
@@ -89,13 +104,13 @@ impl Preprocessor {
 	}
 
 	/// Replace every `TaggedValue::Resource(hash)` and `TaggedValue::AnimationCurve(curve)` input with a reference to a freshly inserted `resource` / `evaluate_curve` proto node.
-	fn replace_inputs_with_producer_nodes(&self, network: &mut NodeNetwork, resolve_resource: &dyn Fn(ResourceId) -> Option<ResourceHash>) {
+	fn replace_inputs_with_producer_nodes(&self, network: &mut NodeNetwork, environment: &LegacyPreprocessorEnvironment<'_>) {
 		let mut hash_to_node_id: HashMap<ResourceHash, NodeId> = HashMap::new();
 		let mut new_nodes: Vec<(NodeId, DocumentNode)> = Vec::new();
 
 		for (&consumer_id, node) in &mut network.nodes {
 			if let DocumentNodeImplementation::Network(nested) = &mut node.implementation {
-				self.replace_inputs_with_producer_nodes(nested, resolve_resource);
+				self.replace_inputs_with_producer_nodes(nested, environment);
 				continue;
 			}
 
@@ -105,7 +120,7 @@ impl Preprocessor {
 				let node_id = match &**tagged_value {
 					TaggedValue::Resource(resource_id) => {
 						let resource_id = *resource_id;
-						let Some(hash) = resolve_resource(resource_id) else {
+						let Some(hash) = (environment.resolve_resource)(resource_id) else {
 							let id = producer_node_id(&platform_application_io::missing_resource::IDENTIFIER, resource_id);
 							let missing_resource_node = DocumentNode {
 								inputs: vec![NodeInput::value(TaggedValue::Resource(resource_id), false)],
@@ -130,6 +145,15 @@ impl Preprocessor {
 							new_nodes.push((id, resource_node));
 							id
 						})
+					}
+					TaggedValue::Variable(variable_id) => {
+						let Some(value) = (environment.resolve_variable)(*variable_id) else {
+							warn!("unresolved variable in legacy preprocessor {variable_id:?}");
+							continue;
+						};
+
+						*input = NodeInput::value(value, false);
+						continue;
 					}
 					TaggedValue::AnimationCurve(curve) => {
 						let id = producer_node_id(&graphene_core::animation::evaluate_curve::IDENTIFIER, (consumer_id, input_index));
@@ -527,6 +551,38 @@ pub enum PreprocessorError {
 	Definition(DefinitionError),
 }
 
+/// Inject all the global scopes with default values
+fn mock_scopes(exports: Vec<NodeInput>, nodes: impl IntoIterator<Item = (NodeId, DocumentNode)>) -> NodeNetwork {
+	let mut result = NodeNetwork {
+		exports,
+		nodes: nodes.into_iter().collect(),
+		scope_injections: Default::default(),
+		definitions: Default::default(),
+		generated: true,
+	};
+
+	let scopes = [
+		("editor-api", item!(Arc<graphene_std::platform_application_io::PlatformEditorApi>)),
+		("runtime", item!(RuntimeHandle)),
+		("variables", item!(graphene_std::variable_types::ResolvedVariables)),
+	];
+
+	for (name, ty) in scopes {
+		let id = NodeId(result.nodes.keys().map(|id| id.0).max().unwrap_or_default() + 1);
+		result.nodes.insert(
+			id,
+			DocumentNode {
+				implementation: DocumentNodeImplementation::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER),
+				inputs: vec![NodeInput::value(TaggedValue::TypeDefault(ty.clone()), false)],
+				..Default::default()
+			},
+		);
+		result.scope_injections.insert(name.to_string(), (id, ty));
+	}
+
+	result
+}
+
 #[cfg(test)]
 mod destructure_tests {
 	use super::*;
@@ -582,36 +638,20 @@ mod destructure_tests {
 	/// A network where the outputs of the given multi-output node feed an Add node.
 	/// Includes a stub "editor-api" scope injection, which preprocessing requires and `wrap_network_in_scope` normally provides.
 	fn multi_output_into_add_network(node: DocumentNode, added_output_indices: [usize; 2]) -> NodeNetwork {
-		NodeNetwork {
-			exports: vec![NodeInput::node(NodeId(1), 0)],
-			nodes: [
-				(NodeId(0), node),
-				(
-					NodeId(1),
-					DocumentNode {
-						inputs: vec![NodeInput::node(NodeId(0), added_output_indices[0]), NodeInput::node(NodeId(0), added_output_indices[1])],
-						implementation: DocumentNodeImplementation::ProtoNode(graphene_std::math_nodes::add::IDENTIFIER),
-						..Default::default()
-					},
-				),
-				(
-					NodeId(2),
-					DocumentNode {
-						inputs: vec![NodeInput::value(TaggedValue::EditorApi(std::sync::Arc::default()), false)],
-						implementation: DocumentNodeImplementation::ProtoNode(ops::passthrough::IDENTIFIER),
-						..Default::default()
-					},
-				),
-			]
-			.into_iter()
-			.collect(),
-			scope_injections: [("editor-api".to_string(), (NodeId(2), concrete!(&graph_craft::application_io::PlatformEditorApi)))]
-				.into_iter()
-				.collect(),
-			..Default::default()
-		}
+		let nodes = [
+			(NodeId(0), node),
+			(
+				NodeId(1),
+				DocumentNode {
+					inputs: vec![NodeInput::node(NodeId(0), added_output_indices[0]), NodeInput::node(NodeId(0), added_output_indices[1])],
+					implementation: DocumentNodeImplementation::ProtoNode(graphene_std::math_nodes::add::IDENTIFIER),
+					..Default::default()
+				},
+			),
+		];
+		let exports = vec![NodeInput::node(NodeId(1), 0)];
+		mock_scopes(exports, nodes)
 	}
-
 	/// A network where a multi-output Vec2 to Numbers node's X and Y outputs (indices 1 and 2, after the hidden primary) feed an Add node.
 	fn vec2_to_numbers_network() -> NodeNetwork {
 		let vec2_to_numbers = DocumentNode {
@@ -642,7 +682,7 @@ mod destructure_tests {
 		assert!(destructure.hidden_primary_output());
 
 		let mut network = vec2_to_numbers_network();
-		Preprocessor::new().preprocess(&mut network, &|_| None).expect("Preprocessing should succeed");
+		Preprocessor::new().preprocess(&mut network, &Default::default()).expect("Preprocessing should succeed");
 
 		// The multi-output node is substituted with a transient generated network: the struct as the hidden primary export,
 		// followed by one export per field, each pulled out of the struct by that field's extractor node
@@ -680,7 +720,7 @@ mod destructure_tests {
 	#[test]
 	fn multi_output_node_compiles_and_executes() {
 		let mut network = vec2_to_numbers_network();
-		Preprocessor::new().preprocess(&mut network, &|_| None).expect("Preprocessing should succeed");
+		Preprocessor::new().preprocess(&mut network, &Default::default()).expect("Preprocessing should succeed");
 
 		// X + Y of (3, 5) should be 8
 		assert_execution_result(network, TaggedValue::Number(8.));
@@ -699,7 +739,7 @@ mod destructure_tests {
 			..Default::default()
 		};
 		let mut network = multi_output_into_add_network(node, [0, 1]);
-		Preprocessor::new().preprocess(&mut network, &|_| None).expect("Preprocessing should succeed");
+		Preprocessor::new().preprocess(&mut network, &Default::default()).expect("Preprocessing should succeed");
 
 		// With a `#[primary]` field there is no hidden primary output, so there's one export per field
 		let node = network.nodes.get(&NodeId(0)).unwrap();
@@ -742,7 +782,7 @@ mod destructure_tests {
 			..Default::default()
 		};
 		let mut network = multi_output_into_add_network(node, [0, 1]);
-		Preprocessor::new().preprocess(&mut network, &|_| None).expect("Preprocessing should succeed");
+		Preprocessor::new().preprocess(&mut network, &Default::default()).expect("Preprocessing should succeed");
 		assert_execution_result(network, TaggedValue::Numbers(vec![21., 32., 43.]));
 	}
 
@@ -763,7 +803,7 @@ mod destructure_tests {
 			..Default::default()
 		};
 		let mut network = multi_output_into_add_network(node, [1, 2]);
-		Preprocessor::new().preprocess(&mut network, &|_| None).expect("Preprocessing should succeed");
+		Preprocessor::new().preprocess(&mut network, &Default::default()).expect("Preprocessing should succeed");
 		assert_execution_result(network, TaggedValue::Numbers(vec![5., 7., 9.]));
 	}
 
@@ -891,7 +931,7 @@ mod tests {
 			..Default::default()
 		};
 
-		Preprocessor::new().preprocess(&mut network, &|_| None).expect("the network preprocesses");
+		Preprocessor::new().preprocess(&mut network, &Default::default()).expect("the network preprocesses");
 
 		let inputs = &network.nodes[&NodeId(0)].inputs;
 		assert!(inputs.iter().all(|input| input.as_value().is_some_and(|value| *value != TaggedValue::None)), "{inputs:?}");
@@ -1069,21 +1109,9 @@ mod tests {
 			implementation: DocumentNodeImplementation::ProtoNode(graphene_std::raster_nodes::adjustments::color_lookup::IDENTIFIER),
 			..Default::default()
 		};
-		// Stub of the "editor-api" scope injection, which preprocessing requires and `wrap_network_in_scope` normally provides
-		let editor_api = DocumentNode {
-			inputs: vec![NodeInput::value(TaggedValue::EditorApi(std::sync::Arc::default()), false)],
-			implementation: DocumentNodeImplementation::ProtoNode(ops::passthrough::IDENTIFIER),
-			..Default::default()
-		};
-		let mut network = NodeNetwork {
-			exports: vec![NodeInput::node(NodeId(0), 0)],
-			nodes: [(NodeId(0), color_lookup), (NodeId(1), editor_api)].into_iter().collect(),
-			scope_injections: [("editor-api".to_string(), (NodeId(1), concrete!(&graph_craft::application_io::PlatformEditorApi)))]
-				.into_iter()
-				.collect(),
-			..Default::default()
-		};
-		Preprocessor::new().preprocess(&mut network, &|_| None).unwrap();
+
+		let mut network = mock_scopes(vec![NodeInput::node(NodeId(0), 0)], [(NodeId(0), color_lookup)]);
+		Preprocessor::new().preprocess(&mut network, &Default::default()).unwrap();
 
 		let proto_network = Compiler {}.compile_single(network).unwrap().network;
 		let mut executor = DynamicExecutor::default();

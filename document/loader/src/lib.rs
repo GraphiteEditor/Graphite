@@ -74,7 +74,7 @@ pub async fn open_document(path: &Path) -> Result<LoadedDocument, Box<dyn Error>
 
 	let gsd = open_gsd(&bytes).await?;
 	let declarations = gsd.declarations(&gsd).await;
-	let (network, nodes, networks) = gsd.registry().to_runtime_with_full_metadata(&declarations, gsd.blobs())?;
+	let (network, nodes, networks, _) = gsd.registry().to_runtime_with_full_metadata(&declarations, gsd.blobs())?;
 	let layers = document_format::layers::layer_paths(&network, &nodes);
 	Ok(LoadedDocument {
 		network,

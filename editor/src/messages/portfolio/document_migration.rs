@@ -22,6 +22,7 @@ use graphene_std::transform::ScaleType;
 use graphene_std::uuid::NodeId;
 use graphene_std::vector::graphic_types;
 use graphene_std::vector::style::{GradientForm, GradientRamp, GradientSpread, PaintOrder, StrokeAlign};
+use preprocessor::LegacyPreprocessorEnvironment;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::ops::Range;
@@ -4770,8 +4771,11 @@ fn resolved_output_type(document: &DocumentMessageHandler, preprocessor: &prepro
 	let mut network = document.network_interface.document_network().clone();
 	network.inline_definitions().ok()?;
 
-	let resources = &document.resources.registry;
-	preprocessor.type_of_input(&network, network_path.to_vec(), input.clone(), &|resource_id| resources.hash(&resource_id))
+	let environment = LegacyPreprocessorEnvironment {
+		resolve_resource: &|resource_id| document.resources.registry.hash(&resource_id),
+		resolve_variable: &|variable_id| document.network_interface.variables().get_value(variable_id),
+	};
+	preprocessor.type_of_input(&network, network_path.to_vec(), input.clone(), &environment)
 }
 
 /// Rebuilds a removed Copy to Points node as a Repeat on Points, then Vary Rotations and Vary Scales, ending at the original node to keep its downstream wires.

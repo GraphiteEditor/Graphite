@@ -7,6 +7,7 @@ use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NetworkId as RuntimeNetworkId, NetworkLocation, NodeInput as GraphCraftNodeInput, NodeNetwork};
 use graph_craft::{ProtoNodeIdentifier, Type, concrete};
 use rustc_hash::{FxHashMap, FxHashSet};
+use variable_types::VariableValues;
 
 use crate::attr::*;
 use crate::blob::{BlobBytes, decode_blob};
@@ -42,7 +43,7 @@ impl Registry {
 	/// Returns the network plus one metadata entry per node, since every node carries an identity to
 	/// restore even when it has no `ui::*` attribute.
 	pub fn to_runtime_with_metadata(&self, declarations: &Declarations, blobs: &BlobBytes) -> Result<(NodeNetwork, Vec<NodeMetadataEntry>), ConversionError> {
-		let (network, node_entries, _) = self.to_runtime_with_full_metadata(declarations, blobs)?;
+		let (network, node_entries, _, _) = self.to_runtime_with_full_metadata(declarations, blobs)?;
 		Ok((network, node_entries))
 	}
 
@@ -51,7 +52,11 @@ impl Registry {
 	///
 	/// Every network the root reaches becomes an entry in the root's definitions table under its storage ID.
 	/// The nodes that implement it name it by that ID.
-	pub fn to_runtime_with_full_metadata(&self, declarations: &Declarations, blobs: &BlobBytes) -> Result<(NodeNetwork, Vec<NodeMetadataEntry>, Vec<NetworkMetadataEntry>), ConversionError> {
+	pub fn to_runtime_with_full_metadata(
+		&self,
+		declarations: &Declarations,
+		blobs: &BlobBytes,
+	) -> Result<(NodeNetwork, Vec<NodeMetadataEntry>, Vec<NetworkMetadataEntry>, VariableValues), ConversionError> {
 		let mut node_metadata = Vec::new();
 		let mut network_metadata = Vec::new();
 
@@ -66,7 +71,8 @@ impl Registry {
 			network.definitions.insert(runtime_network_id(network_id), definition);
 		}
 
-		Ok((network, node_metadata, network_metadata))
+		let variables = self.to_variable_values()?;
+		Ok((network, node_metadata, network_metadata, variables))
 	}
 
 	/// Rebuild the runtime [`ResourceRegistry`](graphene_resource::ResourceRegistry) from the stored
@@ -88,6 +94,16 @@ impl Registry {
 		}
 
 		Ok(registry)
+	}
+
+	pub fn to_variable_values(&self) -> Result<variable_types::VariableValues, ConversionError> {
+		let variables = self
+			.variables
+			.iter()
+			.map(|(&id, entry)| convert_variable_entry(entry).map(|entry| (convert_variable_id(id), entry)))
+			.collect::<Result<_, _>>()?;
+		let palettes = self.variable_palettes.iter().map(|(&id, entry)| (convert_palette_id(id), convert_palette_entry(entry))).collect();
+		Ok(variable_types::VariableValues { variables, palettes })
 	}
 }
 
@@ -497,4 +513,30 @@ fn convert_implementation(context: &ConversionContext, implementation: &Implemen
 		}
 		Implementation::Network(network_id) => DocumentNodeImplementation::Definition(runtime_network_id(*network_id)),
 	})
+}
+
+fn convert_variable_id(id: crate::VariableId) -> variable_types::VariableId {
+	variable_types::VariableId(id.0)
+}
+
+fn convert_palette_id(id: crate::PaletteId) -> variable_types::PaletteId {
+	variable_types::PaletteId(id.0)
+}
+
+fn convert_variable_entry(entry: &crate::VariableEntry) -> Result<variable_types::VariableEntry, ConversionError> {
+	Ok(variable_types::VariableEntry {
+		value: from_value(&entry.value).map_err(|e| ConversionError::DeserializationError(format!("TaggedValue: {e:?}")))?,
+		name: entry.attributes.get_typed(variable::NAME),
+		position: entry.attributes.get_typed(variable::POSITION),
+		palette: entry.attributes.get_typed(variable::PALETTE),
+	})
+}
+
+fn convert_palette_entry(entry: &crate::VariablePaletteEntry) -> variable_types::PaletteEntry {
+	variable_types::PaletteEntry {
+		name: entry.attributes.get_typed(variable_palette::NAME),
+		description: entry.attributes.get_typed(variable_palette::DESCRIPTION),
+		columns: entry.attributes.get_typed(variable_palette::COLUMNS),
+		position: entry.attributes.get_typed(variable_palette::POSITION),
+	}
 }

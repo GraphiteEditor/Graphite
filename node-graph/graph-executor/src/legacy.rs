@@ -9,7 +9,7 @@ use graph_craft::proto::GraphErrors;
 use graph_craft::runtime_delta::RuntimeDelta;
 use interpreted_executor::dynamic_executor::{BorrowTree, DynamicExecutor, OutputHandle, ResolvedDocumentNodeTypesDelta};
 use interpreted_executor::util::{wrap_network_in_scope, wrap_network_with_render_node_in_scope};
-use preprocessor::Preprocessor;
+use preprocessor::{LegacyPreprocessorEnvironment, Preprocessor};
 use std::error::Error;
 use std::sync::Arc;
 
@@ -73,12 +73,14 @@ impl GraphExecutor for LegacyGraphExecutor {
 
 		let document = network.clone();
 		let mut network = match state.wrapping {
-			Wrapping::Render => wrap_network_with_render_node_in_scope(network, host.editor_api.clone(), host.runtime.clone()),
-			Wrapping::Raw => wrap_network_in_scope(network, host.editor_api.clone(), host.runtime.clone()),
+			Wrapping::Render => wrap_network_with_render_node_in_scope(network, host.editor_api.clone(), host.runtime.clone(), host.variables.clone()),
+			Wrapping::Raw => wrap_network_in_scope(network, host.editor_api.clone(), host.runtime.clone(), host.variables.clone()),
 		};
-		self.preprocessor
-			.preprocess(&mut network, &|resource_id| host.resources.hash(resource_id))
-			.map_err(|error| CompileError::Message(error.to_string()))?;
+		let environment = LegacyPreprocessorEnvironment {
+			resolve_resource: &|resource_id| host.resources.hash(resource_id),
+			resolve_variable: &|variable_id| host.variables.get_untyped(variable_id).ok().and_then(|any| TaggedValue::try_from_std_any_ref(&**any).ok()),
+		};
+		self.preprocessor.preprocess(&mut network, &environment).map_err(|error| CompileError::Message(error.to_string()))?;
 
 		let CompiledNetwork { network, warnings } = Compiler {}.compile_single(network)?;
 		state.current = Some(self.executor.insert(network).map_err(CompileError::Graph)?);

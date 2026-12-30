@@ -288,6 +288,14 @@ impl MessageHandler<WorkspaceMessage, WorkspaceMessageContext> for WorkspaceMess
 				let panel_type = PanelType::Data;
 				self.toggle_dockable_panel(panel_type, has_active_document, has_no_documents, responses);
 			}
+			WorkspaceMessage::TogglePalettePanelOpen => {
+				if self.panel_layout.focus_document {
+					return;
+				}
+
+				let panel_type = PanelType::Palette;
+				self.toggle_dockable_panel(panel_type, has_active_document, has_no_documents, responses);
+			}
 			WorkspaceMessage::ToggleCollaborationPanelOpen => {
 				if self.panel_layout.focus_document {
 					return;
@@ -420,6 +428,7 @@ impl WorkspaceMessageHandler {
 			PanelType::Layers => &[LayoutTarget::LayersPanelControlLeftBar, LayoutTarget::LayersPanelBottomLeftBar, LayoutTarget::LayersPanelBottomRightBar],
 			PanelType::Data => &[LayoutTarget::DataPanel, LayoutTarget::DataPanelContext, LayoutTarget::DataPanelPath],
 			PanelType::Collaboration => &[LayoutTarget::CollaborationPanel],
+			PanelType::Palette => &[LayoutTarget::Palette, LayoutTarget::PalettePanelBottomLeftBar, LayoutTarget::PalettePanelBottomRightBar],
 			PanelType::Document | PanelType::Welcome | PanelType::History => return,
 		};
 
@@ -445,6 +454,9 @@ impl WorkspaceMessageHandler {
 			}
 			PanelType::Data => {
 				// The Data panel's content is populated automatically as a side effect of the graph run completing, so there's nothing to do here
+			}
+			PanelType::Palette => {
+				responses.add(PaletteMessage::Refresh);
 			}
 			PanelType::Collaboration => {
 				responses.add(SyncMessage::RefreshPanel);

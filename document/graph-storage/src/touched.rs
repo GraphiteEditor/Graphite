@@ -15,6 +15,8 @@ pub struct Touched {
 	pub networks: BTreeSet<NetworkId>,
 	/// Some resource entry changed. Resources are mirrored as one registry rather than per entity.
 	pub resources: bool,
+	pub variables: bool,
+	pub variable_palettes: bool,
 }
 
 impl Touched {
@@ -56,6 +58,8 @@ impl Touched {
 			RegistryDelta::AddResource { .. } | RegistryDelta::SetResourceHash { .. } | RegistryDelta::RemoveResource { .. } | RegistryDelta::AddSource { .. } | RegistryDelta::RemoveSource { .. } => {
 				self.resources = true;
 			}
+			RegistryDelta::AddVariable { .. } | RegistryDelta::SetVariableValue { .. } | RegistryDelta::ChangeVariableAttribute { .. } | RegistryDelta::RemoveVariable { .. } => self.variables = true,
+			RegistryDelta::AddVariablePalette { .. } | RegistryDelta::ChangeVariablePaletteAttribute { .. } | RegistryDelta::RemoveVariablePalette { .. } => self.variable_palettes = true,
 			RegistryDelta::RegisterPeer { .. } | RegistryDelta::ChangeDocumentAttribute { .. } | RegistryDelta::Merge { .. } | RegistryDelta::Meta | RegistryDelta::Other(_) => {}
 		}
 	}
@@ -64,10 +68,12 @@ impl Touched {
 		self.nodes.extend(other.nodes);
 		self.networks.extend(other.networks);
 		self.resources |= other.resources;
+		self.variables |= other.variables;
+		self.variable_palettes |= other.variable_palettes;
 	}
 
 	pub fn is_empty(&self) -> bool {
-		self.nodes.is_empty() && self.networks.is_empty() && !self.resources
+		self.nodes.is_empty() && self.networks.is_empty() && !self.resources && !self.variables && !self.variable_palettes
 	}
 
 	fn reference_inputs<'a>(&mut self, inputs: impl IntoIterator<Item = &'a NodeInput>) {
@@ -82,7 +88,7 @@ impl Touched {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::{AttributeDelta, Network, Node};
+	use crate::{AttributeDelta, Network, Node, VariableId};
 
 	#[test]
 	fn an_input_write_touches_the_node_it_references_as_well_as_its_target() {
@@ -96,6 +102,8 @@ mod tests {
 		assert_eq!(touched.nodes, BTreeSet::from([NodeId(1), NodeId(2)]));
 		assert!(touched.networks.is_empty());
 		assert!(!touched.resources);
+		assert!(!touched.variables);
+		assert!(!touched.variable_palettes);
 	}
 
 	#[test]
@@ -125,6 +133,23 @@ mod tests {
 			hash: None,
 		});
 		assert!(touched.resources);
+		assert!(touched.nodes.is_empty());
+	}
+
+	#[test]
+	fn touching_variables_sets_flag() {
+		let mut touched = Touched::default();
+		touched.record(&RegistryDelta::ChangeDocumentAttribute {
+			delta: AttributeDelta { key: "key".into(), value: None },
+		});
+		touched.record(&RegistryDelta::Merge { extra_parents: Vec::new() });
+		assert!(touched.is_empty());
+
+		touched.record(&RegistryDelta::AddVariable {
+			id: VariableId(3),
+			entry: Default::default(),
+		});
+		assert!(touched.variables);
 		assert!(touched.nodes.is_empty());
 	}
 

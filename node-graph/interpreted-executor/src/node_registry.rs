@@ -23,6 +23,7 @@ use graphene_std::text::{Font, TextAlign};
 use graphene_std::text_nodes::{StringCapitalization, TextDenomination};
 use graphene_std::transfer_curve::TransferCurve;
 use graphene_std::transform::{ReferencePoint, ScaleType};
+use graphene_std::variable_types::{ResolveVariableNode, ResolvedVariables, VariableId};
 use graphene_std::vector::misc::{
 	ArcType, BooleanOperation, BoxCorners, CentroidType, ExtrudeJoiningAlgorithm, GridTopology, GridType, InterpolationDistribution, PlanarCellsMode, PointSpacingType, RowsOrColumns, SpiralType,
 	UnweldMethod, WeldMethod,
@@ -582,6 +583,39 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		transform_list_node!(element: Generator),
 	];
 	node_types.extend(transform_list_rows);
+
+	// ==================
+	// VARIABLE READING NODES
+	// ==================
+
+	macro_rules! variable_read_node {
+		(element: $element:ty) => {{
+			let identifier = ProtoNodeIdentifier::new(concat!["variable_nodes::ResolveVariableNode<", stringify!($element), ">"]);
+			let constructor: NodeConstructor = |mut args| {
+				let variables = graphene_std::any::downcast_node::<Context, Item<ResolvedVariables>>(args.pop().unwrap());
+				let variable_id = graphene_std::any::downcast_node::<Context, Item<VariableId>>(args.pop().unwrap());
+				let phantom = graphene_std::value::ClonedNode::new(std::marker::PhantomData::<$element>);
+				let node = ResolveVariableNode::new(variable_id, phantom, variables);
+				let any: DynAnyNode<Context, _, _> = DynAnyNode::new(node);
+				Box::new(any) as TypeErasedBox<'_>
+			};
+			let node = ResolveVariableNode::new(
+				graphene_std::any::PanicNode::<Context, Item<VariableId>>::new(),
+				graphene_std::value::ClonedNode::new(std::marker::PhantomData::<$element>),
+				graphene_std::any::PanicNode::<Context, Item<ResolvedVariables>>::new(),
+			);
+			let params = vec![fn_type!(Context, Item<VariableId>), fn_type!(Context, Item<ResolvedVariables>)];
+			let node_io = NodeIO::<Context>::to_node_io(&node, params);
+			(identifier, constructor, node_io)
+		}};
+		($($element:ty),* $(,)?) => {[$(variable_read_node!(element: $element),)*]}
+	}
+
+	node_types.extend(variable_read_node!(
+		Vector, Image, Graphic, Color, Gradient, Generator, String, f64, DVec2, DAffine2, bool, NodeIdPath, Artboard,
+	));
+	node_types.extend(ranked_value_types!(variable_read_node));
+
 	let mut map: HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeConstructor>> = HashMap::new();
 
 	// Rank normalization at this merge is the single convergence point for structurally-built and name-encoded `List` types,

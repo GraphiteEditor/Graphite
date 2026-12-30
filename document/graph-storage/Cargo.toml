@@ -22,6 +22,7 @@ default = ["conversion"]
 graph-craft = { workspace = true, optional = true }
 core-types = { workspace = true, optional = true }
 graphene-resource = { workspace = true }
+variable-types = { workspace = true }
 
 thiserror = { workspace = true }
 serde = { workspace = true }
