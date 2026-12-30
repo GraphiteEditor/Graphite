@@ -17,8 +17,20 @@ const RESOURCES_PATH: &str = "Contents/Resources";
 #[cfg(feature = "cef")]
 const CEF_FRAMEWORK: &str = "Chromium Embedded Framework.framework";
 const GRAPHITE_DOCUMENT_TYPE: &str = "art.graphite.document";
-const GRAPHITE_FILE_EXTENSION: &str = "graphite";
-const GRAPHITE_MIME_TYPE: &str = "application/graphite+json";
+const GRAPHITE_FILE_EXTENSIONS: &[&str] = &["gsd", "graphite"];
+const IMAGE_TYPES: &[&str] = &[
+	"public.png",
+	"public.jpeg",
+	"com.compuserve.gif",
+	"org.webmproject.webp",
+	"com.microsoft.bmp",
+	"public.tiff",
+	"com.microsoft.ico",
+	"com.truevision.tga-image",
+	"public.radiance",
+	"com.ilm.openexr-image",
+];
+const GRAPHITE_MIME_TYPE: &str = "application/vnd.graphite.document";
 
 pub fn main() -> Result<(), Box<dyn Error>> {
 	let app_bin = build_bin("graphite-desktop-platform-mac", None, Some("main"))?;
@@ -113,7 +125,7 @@ fn document_types() -> Vec<DocumentType> {
 		DocumentType {
 			cf_bundle_type_name: "Graphite Document".to_string(),
 			cf_bundle_type_role: "Editor".to_string(),
-			cf_bundle_type_extensions: Some(vec![GRAPHITE_FILE_EXTENSION.to_string()]),
+			cf_bundle_type_extensions: Some(graphite_file_extensions()),
 			cf_bundle_type_icon_file: Some(DOCUMENT_ICON.to_string()),
 			ls_handler_rank: Some("Owner".to_string()),
 			ls_item_content_types: vec![GRAPHITE_DOCUMENT_TYPE.to_string()],
@@ -132,9 +144,13 @@ fn document_types() -> Vec<DocumentType> {
 			cf_bundle_type_extensions: None,
 			cf_bundle_type_icon_file: None,
 			ls_handler_rank: Some("Alternate".to_string()),
-			ls_item_content_types: vec!["public.image".to_string()],
+			ls_item_content_types: IMAGE_TYPES.iter().map(|image_type| image_type.to_string()).collect(),
 		},
 	]
+}
+
+fn graphite_file_extensions() -> Vec<String> {
+	GRAPHITE_FILE_EXTENSIONS.iter().map(|extension| extension.to_string()).collect()
 }
 
 fn exported_type_declarations() -> Vec<ExportedTypeDeclaration> {
@@ -142,9 +158,9 @@ fn exported_type_declarations() -> Vec<ExportedTypeDeclaration> {
 		ut_type_identifier: GRAPHITE_DOCUMENT_TYPE.to_string(),
 		ut_type_description: "Graphite Document".to_string(),
 		ut_type_icon_file: DOCUMENT_ICON.to_string(),
-		ut_type_conforms_to: vec!["public.json".to_string()],
+		ut_type_conforms_to: vec!["public.data".to_string(), "public.content".to_string()],
 		ut_type_tag_specification: TypeTagSpecification {
-			public_filename_extension: vec![GRAPHITE_FILE_EXTENSION.to_string()],
+			public_filename_extension: graphite_file_extensions(),
 			public_mime_type: GRAPHITE_MIME_TYPE.to_string(),
 		},
 	}]
