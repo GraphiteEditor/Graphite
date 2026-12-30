@@ -7,6 +7,8 @@ pub struct ExportConfig {
 	pub name: String,
 	pub file_type: FileType,
 	pub scale_factor: f64,
+	/// How many of the document's pixels span an inch of paper, for a file type with pages.
+	pub page_resolution: Option<f64>,
 	pub bounds: ExportBounds,
 	/// Exports text as the outlines of its glyphs, rather than as text that stays editable with its fonts embedded.
 	pub text_as_outlines: bool,

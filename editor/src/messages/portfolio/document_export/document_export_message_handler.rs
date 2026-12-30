@@ -448,6 +448,7 @@ fn sized_render_config(document: &DocumentMessageHandler, config: &ExportConfig,
 			title: config.name.clone(),
 			artboard_names: document.artboards_with_given_names().filter_map(|(layer, name)| Some((layer.to_node(), name?))).collect(),
 			area: Some(bounds),
+			pixels_per_inch: config.page_resolution,
 		}),
 		..Default::default()
 	})
@@ -471,10 +472,10 @@ fn fixed_artboard_bounds(network_interface: &NodeNetworkInterface, artboard: Lay
 
 	let root = network_interface.root_node(&[])?;
 	let keeps_bounds = |node_id: &NodeId| network_interface.is_artboard(node_id, &[]) || network_interface.is_redirect_dot(node_id, &[]);
-	let first_other = network_interface
+	let reached = network_interface
 		.upstream_flow_back_from_nodes(vec![root.node_id], &[], FlowType::PrimaryFlow)
 		.find(|node_id| *node_id == artboard.to_node() || !keeps_bounds(node_id));
-	if first_other != Some(artboard.to_node()) {
+	if reached != Some(artboard.to_node()) {
 		return None;
 	}
 
