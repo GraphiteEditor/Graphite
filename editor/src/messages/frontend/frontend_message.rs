@@ -90,6 +90,18 @@ pub enum FrontendMessage {
 		filters: Vec<FileFilter>,
 		content: serde_bytes::ByteBuf,
 	},
+	/// Asks the desktop app's user to pick a folder, then makes a new folder with this name in it for the export's frames.
+	TriggerChooseExportFolder {
+		export_id: u64,
+		name: String,
+		folder: Option<PathBuf>,
+	},
+	/// Writes an exported frame to its file on desktop.
+	TriggerWriteExportFrame {
+		export_id: u64,
+		path: PathBuf,
+		content: serde_bytes::ByteBuf,
+	},
 	/// Turns the name on a document's tab into a text field, as double-clicking it does.
 	TriggerDocumentTabRename {
 		#[serde(rename = "documentId")]

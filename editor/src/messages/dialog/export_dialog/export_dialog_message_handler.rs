@@ -1,6 +1,7 @@
 use crate::messages::frontend::utility_types::{ExportBounds, FileType};
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
+use crate::messages::portfolio::document_export::utility_types::{ExportConfig, ExportFrames};
 use crate::messages::prelude::*;
 use graphene_std::renderer::pdf::DEFERRED_IMAGE_DPI;
 
@@ -22,8 +23,12 @@ pub struct ExportDialogMessageHandler {
 	pub bounds_chosen: bool,
 	/// Exports text as the outlines of its glyphs, rather than as text that stays editable with its fonts embedded.
 	pub text_as_outlines: bool,
-	/// The moment of the animation to export, in seconds from its start.
-	pub animation_time: f64,
+	/// The moment of the animation to export from, in seconds from its start.
+	pub start_time: f64,
+	/// How many seconds of the animation to export, where zero exports only the moment it starts from.
+	pub duration: f64,
+	/// How many frames to export for each second of the duration.
+	pub frame_rate: f64,
 	/// Whether the advanced options are shown.
 	pub advanced_expanded: bool,
 	/// Each artboard with its name, from the top of the Layers panel down.
@@ -40,7 +45,9 @@ impl Default for ExportDialogMessageHandler {
 			bounds: Default::default(),
 			bounds_chosen: false,
 			text_as_outlines: false,
-			animation_time: 0.,
+			start_time: 0.,
+			duration: 0.,
+			frame_rate: 30.,
 			advanced_expanded: false,
 			artboards: Default::default(),
 			has_selection: false,
@@ -67,7 +74,9 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 				self.bounds_chosen = true;
 			}
 			ExportDialogMessage::TextAsOutlines { outlines } => self.text_as_outlines = outlines,
-			ExportDialogMessage::AnimationTime { seconds } => self.animation_time = seconds,
+			ExportDialogMessage::StartTime { seconds } => self.start_time = seconds,
+			ExportDialogMessage::Duration { seconds } => self.duration = seconds,
+			ExportDialogMessage::FrameRate { frames_per_second } => self.frame_rate = frames_per_second,
 			ExportDialogMessage::ToggleAdvanced => self.advanced_expanded = !self.advanced_expanded,
 
 			ExportDialogMessage::Submit => {
@@ -80,7 +89,7 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 
 				// The dialog closes before the export runs, so a dialog reporting that the export failed stays open
 				responses.add(DialogMessage::Close);
-				responses.add(PortfolioMessage::SubmitDocumentExport {
+				let config = ExportConfig {
 					name: portfolio.active_document().map(|document| document.name.clone()).unwrap_or_default(),
 					file_type: self.file_type,
 					scale_factor: match self.file_type {
@@ -90,11 +99,12 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 					},
 					bounds,
 					text_as_outlines: self.text_as_outlines,
-					animation_time: self.animation_time,
+					frames: self.frames(),
 					artboard_name,
 					// Counting the artboards that aren't offered too, so which are hidden doesn't change the file's name
 					artboard_count: portfolio.active_document().map_or(0, |document| document.artboard_names().len()),
-				});
+				};
+				responses.add(DocumentExportMessage::Submit { config });
 				return;
 			}
 		}
@@ -110,6 +120,10 @@ impl ExportDialogMessageHandler {
 	/// The bounds a file type starts with: each artboard as its own page for a PDF, or otherwise all the artwork.
 	pub fn default_bounds(&self) -> ExportBounds {
 		if self.file_type == FileType::Pdf { ExportBounds::AllArtboards } else { ExportBounds::AllArtwork }
+	}
+
+	fn frames(&self) -> ExportFrames {
+		ExportFrames::sequence(self.start_time, self.duration, self.frame_rate)
 	}
 
 	/// The chosen bounds, falling back to the default and then "All Artwork" in place of a choice that isn't currently available.
@@ -310,22 +324,22 @@ impl LayoutHolder for ExportDialogMessageHandler {
 				.widget_instance(),
 		];
 
-		let time_description = "The moment of the animation to export, counted from its start. This only matters for artwork that changes as the animation plays.";
-		let time = vec![
-			TextLabel::new("Time")
-				.tooltip_label("Time")
-				.tooltip_description(time_description)
+		let start_time_description = "The moment of the animation to export from, counted from its start. This only matters for artwork that changes as the animation plays.";
+		let start_time = vec![
+			TextLabel::new("Start Time")
+				.tooltip_label("Start Time")
+				.tooltip_description(start_time_description)
 				.table_align(true)
 				.sizing(WidgetSizing::fixed(100))
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-			NumberInput::new(Some(self.animation_time))
+			NumberInput::new(Some(self.start_time))
 				.unit(" s")
 				.min(0.)
-				.tooltip_label("Time")
-				.tooltip_description(time_description)
+				.tooltip_label("Start Time")
+				.tooltip_description(start_time_description)
 				.on_update(|number_input: &NumberInput| {
-					ExportDialogMessage::AnimationTime {
+					ExportDialogMessage::StartTime {
 						seconds: number_input.value.unwrap_or_default(),
 					}
 					.into()
@@ -334,10 +348,84 @@ impl LayoutHolder for ExportDialogMessageHandler {
 				.widget_instance(),
 		];
 
+		let duration_description = "Length of the animation to export as an image sequence, rounded to whole frames.";
+		let duration = vec![
+			TextLabel::new("Duration")
+				.tooltip_label("Duration")
+				.tooltip_description(duration_description)
+				.table_align(true)
+				.sizing(WidgetSizing::fixed(100))
+				.widget_instance(),
+			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+			NumberInput::new(Some(self.duration))
+				.unit(" s")
+				.min(0.)
+				.max(86_400.)
+				.tooltip_label("Duration")
+				.tooltip_description(duration_description)
+				.on_update(|number_input: &NumberInput| {
+					ExportDialogMessage::Duration {
+						seconds: number_input.value.unwrap_or_default(),
+					}
+					.into()
+				})
+				.sizing(WidgetSizing::default().min_width(200))
+				.widget_instance(),
+		];
+
+		let frame_rate_description = "How many frames to export for each second of the duration.";
+		let frame_rate = vec![
+			TextLabel::new("Frame Rate")
+				.tooltip_label("Frame Rate")
+				.tooltip_description(frame_rate_description)
+				.table_align(true)
+				.sizing(WidgetSizing::fixed(100))
+				.widget_instance(),
+			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+			NumberInput::new(Some(self.frame_rate))
+				.unit(" FPS")
+				.min(0.01)
+				.max(1000.)
+				.display_decimal_places(3)
+				.disabled(self.duration <= 0.)
+				.tooltip_label("Frame Rate")
+				.tooltip_description(frame_rate_description)
+				.on_update(|number_input: &NumberInput| {
+					ExportDialogMessage::FrameRate {
+						frames_per_second: number_input.value.unwrap_or_default(),
+					}
+					.into()
+				})
+				.sizing(WidgetSizing::default().min_width(200))
+				.widget_instance(),
+		];
+
+		let frames_description =
+			"The number of frames to export and the moment of the animation the last one shows. The end of the duration itself is left out, so an animation that loops doesn't repeat a frame.";
+		let last_time = (self.frames().last_time() * 1000.).round() / 1000.;
+		let exports_still = self.frames().count() == 1;
+		let frames = vec![
+			TextLabel::new("Total Frames")
+				.tooltip_label("Total Frames")
+				.tooltip_description(frames_description)
+				.table_align(true)
+				.sizing(WidgetSizing::fixed(100))
+				.widget_instance(),
+			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+			TextLabel::new(format!("{} (Final at {last_time} s)", self.frames().count()))
+				.disabled(exports_still)
+				.tooltip_label("Total Frames")
+				.tooltip_description(frames_description)
+				.widget_instance(),
+		];
+
 		let mut rows = vec![LayoutGroup::row(export_type), LayoutGroup::row(resolution), LayoutGroup::row(export_area), LayoutGroup::row(advanced)];
 		if self.advanced_expanded {
 			rows.push(LayoutGroup::row(outline_text));
-			rows.push(LayoutGroup::row(time));
+			rows.extend([start_time, duration, frame_rate, frames].map(LayoutGroup::row));
+		} else if !exports_still {
+			// A sequence isn't exported without saying so
+			rows.push(LayoutGroup::row(frames));
 		}
 
 		Layout(rows)
@@ -362,7 +450,7 @@ mod tests {
 				dialog.process_message(message, &mut responses, ExportDialogMessageContext { portfolio });
 			}
 			responses.into_iter().find_map(|message| match message {
-				Message::Portfolio(PortfolioMessage::SubmitDocumentExport { scale_factor, .. }) => Some(scale_factor),
+				Message::Portfolio(PortfolioMessage::DocumentExport(DocumentExportMessage::Submit { config })) => Some(config.scale_factor),
 				_ => None,
 			})
 		};
@@ -374,24 +462,30 @@ mod tests {
 	}
 
 	#[test]
-	fn an_export_is_of_the_start_of_the_animation_unless_a_time_is_chosen() {
+	fn an_export_is_one_frame_at_the_start_of_the_animation_unless_times_are_chosen() {
 		let editor = EditorTestUtils::create();
 		let portfolio = editor.portfolio_message_handler();
 		let mut dialog = ExportDialogMessageHandler::default();
 
-		let mut exported_time = |messages: Vec<ExportDialogMessage>| {
+		let mut exported_frames = |messages: Vec<ExportDialogMessage>| {
 			let mut responses = VecDeque::new();
 			for message in messages.into_iter().chain([ExportDialogMessage::Submit]) {
 				dialog.process_message(message, &mut responses, ExportDialogMessageContext { portfolio });
 			}
 			responses.into_iter().find_map(|message| match message {
-				Message::Portfolio(PortfolioMessage::SubmitDocumentExport { animation_time, .. }) => Some(animation_time),
+				Message::Portfolio(PortfolioMessage::DocumentExport(DocumentExportMessage::Submit { config })) => Some((config.frames.count(), config.frames.time(0), config.frames.last_time())),
 				_ => None,
 			})
 		};
 
-		assert_eq!(exported_time(vec![]), Some(0.));
-		assert_eq!(exported_time(vec![ExportDialogMessage::AnimationTime { seconds: 2.5 }]), Some(2.5));
+		assert_eq!(exported_frames(vec![]), Some((1, 0., 0.)));
+		assert_eq!(exported_frames(vec![ExportDialogMessage::StartTime { seconds: 2.5 }]), Some((1, 2.5, 2.5)));
+
+		// The end of the duration is left out, and the duration is the nearest it can be in whole frames
+		let frame_rate = ExportDialogMessage::FrameRate { frames_per_second: 4. };
+		assert_eq!(exported_frames(vec![ExportDialogMessage::Duration { seconds: 2. }, frame_rate]), Some((8, 2.5, 4.25)));
+		assert_eq!(exported_frames(vec![ExportDialogMessage::Duration { seconds: 0.6 }]), Some((2, 2.5, 2.75)));
+		assert_eq!(exported_frames(vec![ExportDialogMessage::Duration { seconds: 0.01 }]), Some((1, 2.5, 2.5)));
 	}
 
 	#[test]

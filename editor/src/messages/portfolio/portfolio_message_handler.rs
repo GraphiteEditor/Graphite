@@ -25,7 +25,7 @@ use crate::messages::resource_storage::ResourcesHandle;
 use crate::messages::tool::common_functionality::edit_target::EditTarget;
 use crate::messages::tool::utility_types::{HintData, ToolType};
 use crate::messages::viewport::ToPhysical;
-use crate::node_graph_executor::{ExportConfig, NodeGraphExecutor};
+use crate::node_graph_executor::NodeGraphExecutor;
 use document_container::AnyContainer;
 use document_format::GsdV1;
 use document_graph_storage::Declarations;
@@ -56,6 +56,7 @@ pub struct PortfolioMessageHandler {
 	loading_documents: HashMap<DocumentId, DocumentInfo>,
 	document_ids: VecDeque<DocumentId>,
 	pub(crate) active_document_id: Option<DocumentId>,
+	pub(super) document_export: DocumentExportMessageHandler,
 	failed_documents: FailedDocumentsMessageHandler,
 	persistent_state: PersistentStateMessageHandler,
 	pub fonts: FontsMessageHandler,
@@ -162,6 +163,15 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 				let context = PersistentStateMessageContext { persisted_state };
 				self.persistent_state.process_message(message, responses, context);
+			}
+			PortfolioMessage::DocumentExport(message) => {
+				let active_document = self.active_document_id.and_then(|document_id| Some((document_id, self.documents.get(&document_id)?)));
+				let context = DocumentExportMessageContext {
+					active_document,
+					executor: &mut self.executor,
+					environment,
+				};
+				self.document_export.process_message(message, responses, context);
 			}
 			PortfolioMessage::FailedDocuments(message) => {
 				let context = FailedDocumentsMessageContext { document_store: &self.document_store };
@@ -456,7 +466,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 			}
 			PortfolioMessage::DeleteDocument { document_id } => {
-				self.executor.drop_measurements(document_id);
+				responses.add(DocumentExportMessage::DocumentClosed { document_id });
 
 				// A context menu still open may act on the document being removed
 				responses.add(ContextMenuMessage::Close);
@@ -502,6 +512,10 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			PortfolioMessage::DestroyAllDocuments => {
 				if let Some(document) = self.active_document_mut() {
 					document.node_graph_handler.cancel_placing_node(responses);
+				}
+
+				for document_id in self.document_ids() {
+					responses.add(DocumentExportMessage::DocumentClosed { document_id });
 				}
 
 				// Empty the list of internal document data
@@ -1235,7 +1249,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			}
 			PortfolioMessage::RequestStatusBarInfoLayout => {
 				let active_document = self.active_document_id.and_then(|document_id| Some((document_id, self.documents.get(&document_id)?)));
-				self.status_bar_info.update(active_document, &self.executor, ipp.time, responses);
+				self.status_bar_info.update(active_document, &self.executor, self.document_export.progress(), ipp.time, responses);
 			}
 			PortfolioMessage::ShowCrashedDocumentDialog { document_id } => {
 				let Some(details) = self.document_details(document_id) else { return };
@@ -1383,38 +1397,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					document_id,
 					message: DocumentMessage::RenameDocument { new_name },
 				});
-			}
-			PortfolioMessage::SubmitDocumentExport {
-				name,
-				file_type,
-				scale_factor,
-				bounds,
-				text_as_outlines,
-				animation_time,
-				artboard_name,
-				artboard_count,
-			} => {
-				// Another window may have closed the document while the dialog was open
-				let Some(document_id) = self.active_document_id else { return };
-				let Some(document) = self.documents.get(&document_id) else { return };
-				let export_config = ExportConfig {
-					name,
-					file_type,
-					scale_factor,
-					bounds,
-					text_as_outlines,
-					animation_time,
-					artboard_name,
-					artboard_count,
-				};
-				let result = self.executor.submit_document_export(document, document_id, export_config);
-
-				if let Err(description) = result {
-					responses.add(DialogMessage::DisplayDialogError {
-						title: "Unable to export document".to_string(),
-						description,
-					});
-				}
 			}
 			PortfolioMessage::RenderOverlays { context } => {
 				self.executor.submit_overlays(context);
@@ -1615,6 +1597,7 @@ impl PortfolioMessageHandler {
 			loading_documents: Default::default(),
 			document_ids: Default::default(),
 			active_document_id: Default::default(),
+			document_export: Default::default(),
 			failed_documents: Default::default(),
 			persistent_state: Default::default(),
 			fonts: Default::default(),

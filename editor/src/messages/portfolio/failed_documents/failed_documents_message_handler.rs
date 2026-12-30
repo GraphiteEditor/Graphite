@@ -3,6 +3,7 @@ use crate::messages::dialog::simple_dialogs;
 use crate::messages::frontend::utility_types::{DocumentInfo, FileFilter};
 use crate::messages::layout::utility_types::layout_widget::DialogLayoutHolder;
 use crate::messages::portfolio::document_storage_io::{DocumentStoreHandle, document_key, legacy_path, remove_stored_document};
+use crate::messages::portfolio::file_bundle::{sanitize_filename_stem, zip_file, zip_file_filter};
 use crate::messages::prelude::*;
 use document_container::AsyncContainer;
 
@@ -138,15 +139,11 @@ fn recovery_download(files: Vec<(String, Vec<u8>)>) -> Message {
 		.into();
 	}
 
-	match build_recovery_zip(&files) {
+	match zip_file(files) {
 		Ok(zip_bytes) => FrontendMessage::TriggerSaveFile {
 			name: format!("{FOLDER_NAME}.zip"),
 			folder: None,
-			filters: vec![FileFilter {
-				name: "Zip Archive".into(),
-				extensions: vec!["zip".into()],
-				mime_types: Vec::new(),
-			}],
+			filters: vec![zip_file_filter()],
 			content: serde_bytes::ByteBuf::from(zip_bytes),
 		}
 		.into(),
@@ -159,81 +156,6 @@ fn recovery_download(files: Vec<(String, Vec<u8>)>) -> Message {
 			.into()
 		}
 	}
-}
-
-/// Returns `None` if the name has no safe filename characters left or matches a Windows reserved device name, so callers fall back to an ID-based stem.
-fn sanitize_filename_stem(name: &str) -> Option<String> {
-	let replaced: String = name
-		.chars()
-		.map(|c| {
-			if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
-				'_'
-			} else {
-				c
-			}
-		})
-		.collect();
-
-	// Trim dots to avoid `.` / `..` resolving against the parent directory, and to dodge Windows' trailing-dot/space quirks
-	let trimmed = replaced.trim().trim_matches('.').trim();
-	if trimmed.is_empty() {
-		return None;
-	}
-
-	// Windows rejects these regardless of extension; superscript digits are normalized equivalently by some path APIs
-	let first_segment = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
-	if matches!(
-		first_segment.as_str(),
-		"CON"
-			| "PRN"
-			| "AUX"
-			| "NUL"
-			| "COM1"
-			| "COM2"
-			| "COM3"
-			| "COM4"
-			| "COM5"
-			| "COM6"
-			| "COM7"
-			| "COM8"
-			| "COM9"
-			| "COM¹"
-			| "COM²"
-			| "COM³"
-			| "LPT1"
-			| "LPT2"
-			| "LPT3"
-			| "LPT4"
-			| "LPT5"
-			| "LPT6"
-			| "LPT7"
-			| "LPT8"
-			| "LPT9"
-			| "LPT¹"
-			| "LPT²"
-			| "LPT³"
-	) {
-		return None;
-	}
-
-	Some(trimmed.to_string())
-}
-
-fn build_recovery_zip(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
-	use std::io::{Cursor, Write};
-	use zip::write::{SimpleFileOptions, ZipWriter};
-
-	let mut buffer = Cursor::new(Vec::<u8>::new());
-	let mut writer = ZipWriter::new(&mut buffer);
-	let options: SimpleFileOptions = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).unix_permissions(0o644);
-
-	for (filename, content) in entries {
-		writer.start_file(filename, options).map_err(|e| format!("start_file: {e}"))?;
-		writer.write_all(content).map_err(|e| format!("write_all: {e}"))?;
-	}
-
-	writer.finish().map_err(|e| format!("finish: {e}"))?;
-	Ok(buffer.into_inner())
 }
 
 #[cfg(test)]

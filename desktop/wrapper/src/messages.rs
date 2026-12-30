@@ -28,6 +28,18 @@ pub enum DesktopFrontendMessage {
 		filters: Vec<FileFilter>,
 		context: SaveFileDialogContext,
 	},
+	/// Asks for a folder, then makes a new folder with this name in it.
+	ChooseExportFolder {
+		export_id: u64,
+		title: String,
+		name: String,
+		default_folder: Option<PathBuf>,
+	},
+	WriteExportFrame {
+		export_id: u64,
+		path: PathBuf,
+		content: Vec<u8>,
+	},
 	WriteFile {
 		path: PathBuf,
 		content: Vec<u8>,
@@ -82,6 +94,8 @@ pub enum DesktopWrapperMessage {
 	Ingest { content: DataTransfer, action: IngestAction },
 	DropOnWidget { layout_target: LayoutTarget, widget_id: WidgetId, file: DroppedFile },
 	SaveFileDialogResult { path: Option<PathBuf>, context: SaveFileDialogContext },
+	ExportFolderCreated { export_id: u64, result: Result<Option<PathBuf>, String> },
+	ExportFrameWriteFailed { export_id: u64, error: String },
 	DocumentWriteResult { document_id: DocumentId, result: Result<PathBuf, String> },
 	UpdateMaximized { maximized: bool },
 	UpdateFullscreen { fullscreen: bool },
