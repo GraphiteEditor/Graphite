@@ -1,13 +1,15 @@
 use crate::app::App;
 use crate::cli::Cli;
 use crate::consts::APP_LOCK_FILE_NAME;
+use crate::data_transfer::TransferTarget;
 use crate::event::{AppEvent, CreateAppEventSchedulerEventLoopExt};
 use clap::Parser;
 use std::io::Write;
 use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
-use ui::{Ui, UiBackend, UiEvent};
+use ui::{Ui, UiEvent};
 use winit::event_loop::EventLoop;
+use wrapper::messages::DesktopWrapperMessage;
 
 pub(crate) use graphite_desktop_wrapper as wrapper;
 
@@ -32,11 +34,6 @@ pub(crate) mod consts;
 
 pub fn start() -> ExitCode {
 	tracing_subscriber::fmt().with_env_filter(EnvFilter::from_default_env()).init();
-
-	#[cfg(not(feature = "ui_egui"))]
-	if let Some(code) = ui::setup() {
-		return code;
-	}
 
 	let cli = Cli::parse();
 
@@ -92,7 +89,7 @@ pub fn start() -> ExitCode {
 
 	let prefs = preferences::DesktopPreferences::from(&preferences::read());
 
-	let ui = match Ui::start(&wgpu_context) {
+	let ui = match Ui::new(&wgpu_context.device, &wgpu_context.queue) {
 		Ok(ui) => ui,
 		Err(error) => {
 			drop((socket_handle, lock));
@@ -111,10 +108,10 @@ pub fn start() -> ExitCode {
 					UiEvent::Frame(texture) => scheduler.schedule(AppEvent::UiUpdate(texture)),
 					UiEvent::Cursor(cursor) => scheduler.schedule(AppEvent::CursorChange(cursor)),
 					UiEvent::TextFieldFocus { focused, answered_presses } => scheduler.schedule(AppEvent::TextFieldFocus { focused, answered_presses }),
-					UiEvent::DropTarget(target) => scheduler.schedule(AppEvent::DropTargetChange(target)),
+					UiEvent::DropTarget(target) => scheduler.schedule(AppEvent::DropTargetChange(target.map(TransferTarget::from))),
 					UiEvent::KeptAreas(areas) => scheduler.schedule(AppEvent::KeptAreasChange(areas)),
 					UiEvent::TextCaret { area, interrupted } => scheduler.schedule(AppEvent::TextCaretChange { area, interrupted }),
-					UiEvent::Message(message) => scheduler.schedule(AppEvent::DesktopWrapperMessage(message)),
+					UiEvent::Message(message) => scheduler.schedule(AppEvent::DesktopWrapperMessage(DesktopWrapperMessage::FromUi(message))),
 					UiEvent::Crashed => scheduler.schedule(AppEvent::UiCrashed),
 				}
 			}

@@ -1,27 +1,25 @@
 use crate::EDITOR_HAS_CRASHED;
 use crate::EDITOR_WRAPPER;
 use crate::editor_wrapper::EditorWrapper;
-#[cfg(feature = "editor")]
 use editor::messages::input_mapper::utility_types::keyboard::Key;
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 use editor::messages::prelude::*;
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 use editor::task::{Spawn, Task};
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 use graphene_std::runtime::Instant;
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 use js_sys::Reflect;
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 use web_sys::window;
 
 /// Helper function for calling JS's `requestAnimationFrame` with the given closure
-#[cfg(not(feature = "native"))]
 pub(crate) fn request_animation_frame(f: &Closure<dyn FnMut(f64)>) {
 	web_sys::window()
 		.expect("No global `window` exists")
@@ -56,7 +54,6 @@ pub(crate) fn wrapper(callback: impl FnOnce(&mut EditorWrapper)) {
 	});
 }
 
-#[cfg(not(feature = "native"))]
 pub(crate) async fn run_node_runtime(update: bool) {
 	// Process no further messages after a crash to avoid spamming the console
 	if EDITOR_HAS_CRASHED.load(Ordering::SeqCst) {
@@ -71,9 +68,9 @@ pub(crate) async fn run_node_runtime(update: bool) {
 	runtime.run().await;
 }
 
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 pub(crate) struct WasmSpawner;
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 impl Spawn for WasmSpawner {
 	fn spawn(&self, task: Task) {
 		wasm_bindgen_futures::spawn_local(task);
@@ -81,14 +78,14 @@ impl Spawn for WasmSpawner {
 }
 
 /// Web editor wake: queues a microtask that dispatches [`Message::Wake`].
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 pub(crate) fn wake_editor() {
 	wasm_bindgen_futures::spawn_local(async {
 		wrapper(|wrapper| wrapper.dispatch(Message::Wake));
 	});
 }
 
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 thread_local! {
 	static IDLE_RUN_QUEUED: Cell<bool> = const { Cell::new(false) };
 	static IDLE_PERIOD: RefCell<Option<(web_sys::IdleDeadline, Instant)>> = const { RefCell::new(None) };
@@ -101,7 +98,7 @@ thread_local! {
 
 /// Web runtime wake: runs the node runtime in the time left before the next frame, so it can't hold up the browser's painting
 /// Within an idle period it runs again at once if the time the last run took still fits.
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 pub(crate) fn wake_runtime() {
 	let fits = IDLE_PERIOD.with_borrow_mut(|period| {
 		period.as_mut().is_some_and(|(deadline, run_start)| {
@@ -127,7 +124,6 @@ pub(crate) fn wake_runtime() {
 }
 
 /// Translate a keyboard key from its JS name to its Rust `Key` enum
-#[cfg(feature = "editor")]
 pub(crate) fn translate_key(name: &str) -> Key {
 	use Key::*;
 

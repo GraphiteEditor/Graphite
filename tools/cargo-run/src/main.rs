@@ -23,9 +23,7 @@ fn usage() {
 	println!("  help         Show this message");
 	println!("<target>:");
 	println!("  [web]        Web app (default)");
-	println!("  desktop      Desktop app, same as desktop-egui");
-	println!("  desktop-egui Desktop app with the egui frontend");
-	println!("  desktop-cef  Desktop app with the CEF frontend");
+	println!("  desktop      Desktop app");
 	println!("  cli          Graphene CLI");
 	println!("<profile>:");
 	println!("  [debug]      Optimizations disabled (default for run)");
@@ -34,7 +32,6 @@ fn usage() {
 	println!("MORE EXAMPLES:");
 	println!("  cargo run build desktop");
 	println!("  cargo run desktop release");
-	println!("  cargo run desktop-cef");
 	println!("  cargo run cli -- --help");
 	println!()
 }
@@ -93,7 +90,7 @@ fn drive(task: &Task) -> ExitCode {
 			return ExitCode::FAILURE;
 		}
 
-		if let Err(e) = frontend::build_wasm(false, false) {
+		if let Err(e) = frontend::build_wasm(false) {
 			eprintln!("Error: {e}");
 			return ExitCode::FAILURE;
 		}
@@ -147,41 +144,16 @@ fn run_task(task: &Task) -> Result<(), Error> {
 		(Action::Run, Target::Web, Profile::Release) => frontend::watch(true)?,
 
 		(Action::Build, Target::Web, Profile::Debug) => {
-			frontend::build_wasm(false, false)?;
+			frontend::build_wasm(false)?;
 			frontend::vite().args(["build", "--mode", "dev"]).run()?;
 		}
 		(Action::Build, Target::Web, Profile::Release | Profile::Default) => {
-			frontend::build_wasm(true, false)?;
+			frontend::build_wasm(true)?;
 			frontend::vite().args(["build"]).run()?;
 		}
 
-		(action, Target::DesktopCef, mut profile) => {
-			if matches!(profile, Profile::Default) {
-				profile = match action {
-					Action::Run => &Profile::Debug,
-					Action::Build => &Profile::Release,
-					Action::Explore(_) | Action::Drive | Action::Migration | Action::Regression => unreachable!(),
-				}
-			}
-
-			// Build the editor's Wasm module with the `native` feature, then bundle the frontend with Vite
-			frontend::build_wasm(matches!(profile, Profile::Release), true)?;
-			frontend::vite().args(["build", "--mode", "native"]).run()?;
-
-			cmd!("cargo", "run", "-p", "third-party-licenses", "--features", "desktop").run()?;
-
-			let cargo_profile = match profile {
-				Profile::Debug => "dev",
-				Profile::Release => "release",
-				Profile::Default => unreachable!(),
-			};
-			cmd!("cargo", "run", "--profile", cargo_profile, "-p", "graphite-desktop-bundle", "--features", "cef")
-				.args_if(matches!(action, Action::Run), ["--", "open"].into_iter().chain(task.args.iter().map(String::as_str)))
-				.run()?;
-		}
-
-		(action, Target::DesktopEgui, profile) => {
-			cmd!("cargo", "run", "-p", "third-party-licenses", "--no-default-features", "--features", "desktop-egui").run()?;
+		(action, Target::Desktop, profile) => {
+			cmd!("cargo", "run", "-p", "third-party-licenses", "--no-default-features", "--features", "desktop").run()?;
 
 			let run = matches!(action, Action::Run);
 			let release = match profile {

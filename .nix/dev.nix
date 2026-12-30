@@ -18,6 +18,12 @@ let
       packages = graphite.nativeBuildInputs ++ [
         pkgs.git
 
+        # Web frontend
+        # NOTICE: keep wasm-bindgen-cli in sync with the `wasm-bindgen` crate in `Cargo.toml`
+        pkgs.nodejs
+        pkgs.binaryen
+        pkgs.wasm-bindgen-cli_0_2_129
+
         pkgs.cargo-nextest
         pkgs.cargo-expand
 
@@ -44,7 +50,6 @@ let
         packages = graphite.buildInputs;
         libs = map (p: p.lib or p.out) graphite.buildInputs;
         env = {
-          inherit (graphite) CEF_PATH;
           XDG_DATA_DIRS = "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS";
         };
       }

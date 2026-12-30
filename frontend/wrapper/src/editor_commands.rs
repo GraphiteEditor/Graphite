@@ -1,12 +1,11 @@
 //! Commands that JS can call on the editor. Each function maps its arguments to a `Message`. On web the generated
-//! stub dispatches it directly, on native the arguments are sent as an `EditorCommand` and the same body runs in
-//! the editor process.
+//! stub dispatches it directly, and in the desktop app the same body converts an `EditorCommand` into it.
 
 #![allow(clippy::too_many_arguments)]
 #[cfg(target_family = "wasm")]
 use crate::editor_wrapper::EditorWrapper;
 use graphite_proc_macros::editor_commands;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 #[cfg(target_family = "wasm")]
 use tsify::Ts;
 use tsify::Tsify;
@@ -16,15 +15,20 @@ use wasm_bindgen::prelude::*;
 #[editor_commands]
 mod editor_commands {
 	use crate::helpers::translate_key;
+	use editor::messages::context_menu::ContextMenuArea;
 	use editor::messages::input_mapper::utility_types::keyboard::ModifierKeys;
 	use editor::messages::input_mapper::utility_types::pointer::{EditorPointerState, ScrollDelta};
+	use editor::messages::layout::utility_types::layout_widget::LayoutTarget;
+	use editor::messages::portfolio::document::rulers::RulerPart;
 	use editor::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 	use editor::messages::portfolio::document::utility_types::network_interface::NetworkConnectorKey;
-	use editor::messages::portfolio::ingest::utility_types::DataTransferItem;
-	use editor::messages::portfolio::utility_types::PanelGroupId;
+	use editor::messages::portfolio::ingest::utility_types::{DataTransferItem, IngestAction};
+	use editor::messages::portfolio::utility_types::{DockingSplitDirection, PanelGroupId, PanelType};
 	use editor::messages::prelude::*;
+	use editor::messages::tool::common_functionality::text_editing::CaretKey;
 	use editor::messages::tool::tool_messages::tool_prelude::{DroppedFile, WidgetId};
 	use graph_craft::document::NodeId;
+	use graphene_std::color::SRGBA8;
 	use graphene_std::raster::color::Color;
 	use graphene_std::vector::style::FillChoice;
 	use std::path::PathBuf;
@@ -930,43 +934,17 @@ mod editor_commands {
 	}
 }
 
-#[cfg(feature = "editor")]
-#[derive(Debug, Clone, Serialize, Deserialize, Tsify)]
+#[derive(Debug, Clone, Deserialize, Tsify)]
 pub struct FillChoiceSRGBA8(
 	/// Concrete wasm boundary form of the generic [`FillChoice`], since a `#[wasm_bindgen]` argument's TS declaration names its type without the generic's argument.
 	#[tsify(type = "FillChoice<SRGBA8>")]
 	pub graphene_std::vector::style::FillChoice<graphene_std::color::SRGBA8>,
 );
-#[cfg(not(feature = "editor"))]
-pub type FillChoiceSRGBA8 = Any;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Tsify)]
+#[derive(Debug, Clone, Deserialize, Tsify)]
 pub struct Any(#[tsify(type = "any")] serde_json::Value);
 impl Any {
-	#[cfg(feature = "editor")]
 	pub(crate) fn cast<T: for<'de> Deserialize<'de>>(&self) -> T {
 		serde_json::from_value(self.0.clone()).unwrap()
 	}
-}
-
-macro_rules! editor_proxy_types {
-	($($name:ident = $real:ty;)*) => {
-		$(
-			#[cfg(feature = "editor")]
-			pub type $name = $real;
-			#[cfg(not(feature = "editor"))]
-			pub type $name = Any;
-		)*
-	};
-}
-
-editor_proxy_types! {
-	CaretKey = editor::messages::tool::common_functionality::text_editing::CaretKey;
-	ContextMenuArea = editor::messages::context_menu::ContextMenuArea;
-	IngestAction = editor::messages::portfolio::ingest::utility_types::IngestAction;
-	LayoutTarget = editor::messages::layout::utility_types::layout_widget::LayoutTarget;
-	DockingSplitDirection = editor::messages::portfolio::utility_types::DockingSplitDirection;
-	PanelType = editor::messages::portfolio::utility_types::PanelType;
-	RulerPart = editor::messages::portfolio::document::rulers::RulerPart;
-	SRGBA8 = graphene_std::color::SRGBA8;
 }

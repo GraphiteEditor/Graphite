@@ -1,3 +1,4 @@
+use graphite_desktop_ui_egui::DropTarget;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -12,11 +13,19 @@ use crate::wrapper::messages::{DataTransfer, DataTransferItem, DataType, Desktop
 pub(crate) enum TransferTarget {
 	Ingest(IngestAction),
 	/// A widget that takes a dropped file.
-	#[cfg_attr(not(feature = "ui_egui"), allow(dead_code))]
 	Widget {
 		layout_target: LayoutTarget,
 		widget_id: WidgetId,
 	},
+}
+
+impl From<DropTarget> for TransferTarget {
+	fn from(target: DropTarget) -> Self {
+		match target {
+			DropTarget::Ingest(action) => Self::Ingest(action),
+			DropTarget::Widget { layout_target, widget_id } => Self::Widget { layout_target, widget_id },
+		}
+	}
 }
 
 impl TransferTarget {

@@ -38,7 +38,7 @@ This is where we define global CSS style rules, construct all stores and manager
 
 ## Global type augmentations: `global.d.ts`
 
-Extends built-in browser type definitions using TypeScript's interface merging. This includes Graphite's custom properties on the `window` object, custom events like `pointerlockmove`, and experimental browser APIs not yet in TypeScript's standard library. New custom events or non-standard browser APIs used by the frontend should be declared here.
+Extends built-in browser type definitions using TypeScript's interface merging. This includes Graphite's custom properties on the `window` object and experimental browser APIs not yet in TypeScript's standard library. New custom events or non-standard browser APIs used by the frontend should be declared here.
 
 ## JS bundle entry point: `main.ts`
 

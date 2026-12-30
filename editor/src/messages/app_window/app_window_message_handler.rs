@@ -15,7 +15,10 @@ impl MessageHandler<AppWindowMessage, ()> for AppWindowMessageHandler {
 				responses.add(FrontendMessage::WindowPointerLock);
 			}
 			AppWindowMessage::PointerLockMove { x, y } => {
+				#[cfg(not(target_family = "wasm"))]
 				responses.add(FrontendMessage::WindowPointerLockMove { position: (x, y) });
+				#[cfg(target_family = "wasm")]
+				let _ = (x, y);
 			}
 			AppWindowMessage::DirectInput { enabled } => {
 				#[cfg(not(target_family = "wasm"))]
@@ -76,7 +79,6 @@ impl MessageHandler<AppWindowMessage, ()> for AppWindowMessageHandler {
 	);
 }
 
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[derive(PartialEq, Eq, Clone, Copy, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub enum AppWindowPlatform {
 	#[default]

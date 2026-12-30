@@ -50,10 +50,6 @@ import SwapHorizontal from "/../branding/ui-icons/12x12-ui-general/swap-horizont
 import SwapVertical from "/../branding/ui-icons/12x12-ui-general/swap-vertical.svg";
 import VerticalEllipsis from "/../branding/ui-icons/12x12-ui-general/vertical-ellipsis.svg";
 import Warning from "/../branding/ui-icons/12x12-ui-general/warning.svg";
-import WindowButtonWinClose from "/../branding/ui-icons/12x12-ui-general/window-button-win-close.svg";
-import WindowButtonWinMaximize from "/../branding/ui-icons/12x12-ui-general/window-button-win-maximize.svg";
-import WindowButtonWinMinimize from "/../branding/ui-icons/12x12-ui-general/window-button-win-minimize.svg";
-import WindowButtonWinRestoreDown from "/../branding/ui-icons/12x12-ui-general/window-button-win-restore-down.svg";
 import WorkingColors from "/../branding/ui-icons/12x12-ui-general/working-colors.svg";
 
 const ICON_12X12_UI_GENERAL = {
@@ -104,10 +100,6 @@ const ICON_12X12_UI_GENERAL = {
 	SwapVertical: { svg: SwapVertical, size: 12 },
 	VerticalEllipsis: { svg: VerticalEllipsis, size: 12 },
 	Warning: { svg: Warning, size: 12 },
-	WindowButtonWinClose: { svg: WindowButtonWinClose, size: 12 },
-	WindowButtonWinMaximize: { svg: WindowButtonWinMaximize, size: 12 },
-	WindowButtonWinMinimize: { svg: WindowButtonWinMinimize, size: 12 },
-	WindowButtonWinRestoreDown: { svg: WindowButtonWinRestoreDown, size: 12 },
 	WorkingColors: { svg: WorkingColors, size: 12 },
 } as const;
 

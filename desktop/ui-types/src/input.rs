@@ -2,7 +2,7 @@ use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, Ime, KeyEvent};
 use winit::keyboard::{Key, KeyLocation, ModifiersState, PhysicalKey, SmolStr};
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug)]
 pub struct InputEvent {
 	pub kind: InputEventKind,
 	pub modifiers: Modifiers,
@@ -61,7 +61,7 @@ impl InputEvent {
 	}
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseButton {
 	Left,
 	Right,
@@ -243,7 +243,7 @@ impl OptionalPosition for PhysicalPosition<f64> {
 	}
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug)]
 pub enum InputEventKind {
 	Pointer {
 		position: Option<PhysicalPosition<f64>>,
@@ -269,7 +269,7 @@ pub enum InputEventKind {
 }
 
 /// How a tablet's pen is held, as far as the tablet can tell.
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pen {
 	pub pressure: Option<f64>,
 	pub tilt: Option<(f64, f64)>,
@@ -278,7 +278,7 @@ pub struct Pen {
 	pub eraser: bool,
 }
 
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug)]
 pub enum PointerAction {
 	Move,
 	Enter,
@@ -306,20 +306,20 @@ pub enum PointerAction {
 	ScrollCanvas,
 }
 
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug)]
 pub enum DragAction {
 	Over { position: PhysicalPosition<f64>, has_files: bool },
 	End,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyAction {
 	Press,
 	Repeat,
 	Release,
 }
 
-#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Modifiers {
 	pub shift: bool,
 	pub control: bool,

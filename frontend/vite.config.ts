@@ -9,33 +9,17 @@ import type { PluginOption } from "vite";
 const projectRootDir = path.resolve(__dirname);
 
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => {
-	return {
-		plugins: [
-			svelteGlobalStyles(),
-			webkitUserSelectPrefix(),
-			svelte(),
-			wasmEditorReload(),
-			loadingScreen(),
-			staticAssets(),
-			mode !== "native" && thirdPartyLicenses(),
-			mode !== "native" && wasmSize(),
-			mode !== "native" && wasmSplitting(),
-			mode !== "native" && serviceWorker(),
-		],
-		// Default for builds that exclude the `wasmSplitting` plugin, which overrides this when active
-		define: { __WASM_SIZE__: "0", __WASM_PART_COUNT__: "1" },
-		resolve: {
-			alias: [
-				...(mode === "native" ? [{ find: /^\/wrapper\/pkg\//, replacement: "/wrapper/pkg-native/" }] : []),
-				{ find: /\/..\/branding\/(.*\.svg)/, replacement: path.resolve(projectRootDir, "../branding", "$1?raw") },
-			],
-		},
-		server: {
-			port: 8080,
-			host: "0.0.0.0",
-		},
-	};
+export default defineConfig({
+	plugins: [svelteGlobalStyles(), webkitUserSelectPrefix(), svelte(), wasmEditorReload(), loadingScreen(), staticAssets(), thirdPartyLicenses(), wasmSize(), wasmSplitting(), serviceWorker()],
+	// Default for the dev server, where the `wasmSize` plugin doesn't override this
+	define: { __WASM_SIZE__: "0" },
+	resolve: {
+		alias: [{ find: /\/..\/branding\/(.*\.svg)/, replacement: path.resolve(projectRootDir, "../branding", "$1?raw") }],
+	},
+	server: {
+		port: 8080,
+		host: "0.0.0.0",
+	},
 });
 
 // Wraps the content of every `<style lang="scss">...</style>` block in Svelte components with `:global { ... }` to work around Svelte's unwanted scoped styles

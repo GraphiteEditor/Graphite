@@ -11,12 +11,12 @@ pub fn frontend_dir() -> PathBuf {
 	workspace_dir().join("frontend")
 }
 
-fn pkg_dir(native: bool) -> PathBuf {
-	frontend_dir().join("wrapper").join(if native { "pkg-native" } else { "pkg" })
+fn pkg_dir() -> PathBuf {
+	frontend_dir().join("wrapper").join("pkg")
 }
 
-fn wasm_glue_path(native: bool) -> PathBuf {
-	pkg_dir(native).join(format!("{OUT_NAME}.js"))
+fn wasm_glue_path() -> PathBuf {
+	pkg_dir().join(format!("{OUT_NAME}.js"))
 }
 
 pub fn setup() -> Result<(), Error> {
@@ -107,24 +107,23 @@ fn best_effort_remove_dir_all(dir: &Path) {
 	let _ = std::fs::remove_dir(dir);
 }
 
-pub fn build_wasm(release: bool, native: bool) -> Result<(), Error> {
-	if !sequence(build_wasm_steps(release, native)).wait() {
+pub fn build_wasm(release: bool) -> Result<(), Error> {
+	if !sequence(build_wasm_steps(release)).wait() {
 		return Err(Error::WasmBuild);
 	}
 	Ok(())
 }
 
-pub fn build_wasm_steps(release: bool, native: bool) -> Vec<Expression> {
+pub fn build_wasm_steps(release: bool) -> Vec<Expression> {
 	let wasm_artifact = target_dir().join(WASM_TARGET).join(if release { "release" } else { "debug" }).join(format!("{OUT_NAME}.wasm"));
-	let pkg_dir = pkg_dir(native);
+	let pkg_dir = pkg_dir();
 
 	let mut steps = vec![
 		cmd!("cargo", "build", "--lib", "--package", WRAPPER_CRATE, "--target", WASM_TARGET)
 			.arg_if(release, "--release")
-			.args_if(native, ["--no-default-features", "--features", "native"])
 			.dir(workspace_dir())
-			.before_spawn(move |_| {
-				if is_build_corrupted(wasm_glue_path(native)) {
+			.before_spawn(|_| {
+				if is_build_corrupted(wasm_glue_path()) {
 					clean_wasm();
 				}
 				Ok(())
@@ -171,7 +170,7 @@ pub fn watch(release: bool) -> Result<(), Error> {
 	use crate::cmd::prelude::*;
 
 	// Serve even after a failed build, since fixing the code then rebuilds it
-	if let Err(e) = build_wasm(release, false) {
+	if let Err(e) = build_wasm(release) {
 		eprintln!("Error: {e}");
 	}
 

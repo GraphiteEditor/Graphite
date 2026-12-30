@@ -15,14 +15,15 @@
 
 let
   branding = self.packages.${system}.graphite-branding;
+  assets = self.packages.${system}.graphite-ui-egui-assets;
   libs = [
     pkgs.wayland
     pkgs.vulkan-loader
     pkgs.libGL
     pkgs.openssl
     pkgs.libraw
-    self.packages.${system}.graphite-cef
     pkgs.libxkbcommon
+    pkgs.fontconfig
   ]
   ++ lib.optionals x11 [
     pkgs.libXcursor
@@ -60,7 +61,6 @@ let
         pkgs.pkg-config
         pkgs.lld
       ];
-      env.CEF_PATH = "${self.packages.${system}.graphite-cef}/lib";
       buildPhase =
         let
           profile = if dev then "dev" else "release";
@@ -69,14 +69,11 @@ let
           cargo check --profile ${profile} --locked -p graphite-desktop-platform-linux
           cargo build --profile ${profile} --locked -p graphite-desktop-platform-linux
 
-          cargo check --profile ${profile} --target wasm32-unknown-unknown --locked -p graphite-wasm-wrapper --no-default-features --features native
-          cargo build --profile ${profile} --target wasm32-unknown-unknown --locked -p graphite-wasm-wrapper --no-default-features --features native
+          cargo check --locked -p third-party-licenses --no-default-features --features desktop
+          cargo build --locked -p third-party-licenses --no-default-features --features desktop
 
-          cargo check --locked -p third-party-licenses --features desktop
-          cargo build --locked -p third-party-licenses --features desktop
-
-          cargo check --profile ${profile} --locked -p graphite-desktop-bundle --features cef
-          cargo build --profile ${profile} --locked -p graphite-desktop-bundle --features cef
+          cargo check --profile ${profile} --locked -p graphite-desktop-bundle
+          cargo build --profile ${profile} --locked -p graphite-desktop-bundle
         '';
     }
   );
@@ -91,36 +88,25 @@ deps.crane.lib.buildPackage (
     nativeBuildInputs = [
       pkgs.pkg-config
       pkgs.lld
-      pkgs.nodejs
-      pkgs.binaryen
-      pkgs.wasm-bindgen-cli_0_2_129
       deps.cargoAbout
       pkgs.removeReferencesTo
-      pkgs.importNpmLock.npmConfigHook
     ];
-
-    npmDeps = pkgs.importNpmLock {
-      npmRoot = "${info.src}/frontend";
-    };
-    npmRoot = "frontend";
-    makeCacheWritable = true;
 
     env = {
       GRAPHITE_GIT_COMMIT_HASH = self.rev or "unknown";
       GRAPHITE_GIT_COMMIT_DATE = self.lastModified or "unknown";
-      CEF_PATH = "${self.packages.${system}.graphite-cef}/lib";
     };
 
     postPatch = ''
       mkdir branding
       cp -r ${branding}/* branding
       cp ${info.src}/.branding branding/.branding
+      mkdir desktop/ui-egui/assets
+      cp -r ${assets}/* desktop/ui-egui/assets
+      cp ${info.src}/desktop/ui-egui/.assets desktop/ui-egui/assets/.assets
     '';
 
     preBuild = ''
-      # Prevent `cargo-run`'s frontend setup from trying to update npm dependencies
-      touch -r frontend/package-lock.json -d '+1 year' frontend/node_modules/.install-timestamp
-
       export HOME="$TMPDIR"
     ''
     + (
@@ -132,7 +118,7 @@ deps.crane.lib.buildPackage (
         ""
     );
 
-    buildPhaseCargoCommand = "cargo run build desktop-cef${if dev then " debug" else ""}";
+    buildPhaseCargoCommand = "cargo run build desktop${if dev then " debug" else ""}";
 
     doNotPostBuildInstallCargoBinaries = true;
 
@@ -160,8 +146,6 @@ deps.crane.lib.buildPackage (
 
       patchelf \
         --set-rpath "${pkgs.lib.makeLibraryPath libs}" \
-        --add-needed libGL.so \
-        --add-needed libEGL.so \
         $out/bin/graphite
     '';
 

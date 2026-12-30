@@ -17,14 +17,14 @@ workspace = true
 [dependencies]
 graphite-desktop-ui-types = { path = "../ui-types" }
 graphite-editor = { workspace = true }
-graphite-wasm-wrapper = { path = "../../frontend/wrapper", default-features = false, features = ["editor"] }
+graphite-wasm-wrapper = { path = "../../frontend/wrapper", default-features = false }
 graph-craft = { workspace = true }
 graph-ui-icons = { workspace = true }
 graphene-std = { workspace = true }
 wgpu-sync = { workspace = true }
 
 wgpu = { workspace = true }
-winit = { workspace = true, features = ["serde"] }
+winit = { workspace = true }
 tracing = { workspace = true }
 bytemuck = { workspace = true }
 usvg = { workspace = true }

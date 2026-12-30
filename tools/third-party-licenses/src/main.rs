@@ -6,16 +6,12 @@ use std::process::ExitCode;
 
 mod cargo;
 #[cfg(feature = "desktop")]
-mod cef;
-#[cfg(feature = "desktop-egui")]
 mod fonts;
 #[cfg(feature = "npm")]
 mod npm;
 
 use crate::cargo::CargoLicenseSource;
 #[cfg(feature = "desktop")]
-use crate::cef::CefLicenseSource;
-#[cfg(feature = "desktop-egui")]
 use crate::fonts::FontLicenseSource;
 #[cfg(feature = "npm")]
 use crate::npm::NpmLicenseSource;
@@ -35,10 +31,6 @@ pub enum Error {
 	Command(String),
 
 	#[cfg(feature = "desktop")]
-	#[error("Could not find CREDITS.html or CREDITS.html.xz in {0}")]
-	CefCreditsNotFound(PathBuf),
-
-	#[cfg(feature = "desktop-egui")]
 	#[error("`FONT_PACKAGES` lists no license for the fonts from {0}")]
 	UnknownFontPackage(String),
 }
@@ -66,8 +58,6 @@ struct Run<'a> {
 	#[cfg(feature = "npm")]
 	npm: &'a NpmLicenseSource,
 	#[cfg(feature = "desktop")]
-	cef: &'a CefLicenseSource,
-	#[cfg(feature = "desktop-egui")]
 	fonts: &'a FontLicenseSource,
 }
 
@@ -83,22 +73,20 @@ fn run() -> Result<(), Error> {
 	let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 	let workspace_dir = PathBuf::from(env!("CARGO_WORKSPACE_DIR"));
 
-	#[cfg(any(feature = "desktop", feature = "desktop-egui"))]
+	#[cfg(feature = "desktop")]
 	let output_path = workspace_dir.join("desktop/third-party-licenses.txt.xz");
-	#[cfg(not(any(feature = "desktop", feature = "desktop-egui")))]
+	#[cfg(not(feature = "desktop"))]
 	let output_path = workspace_dir.join("frontend/third-party-licenses.txt");
 
-	#[cfg(any(feature = "desktop", feature = "desktop-egui"))]
+	#[cfg(feature = "desktop")]
 	let current_hash_path = manifest_dir.join("desktop.hash");
-	#[cfg(not(any(feature = "desktop", feature = "desktop-egui")))]
+	#[cfg(not(feature = "desktop"))]
 	let current_hash_path = manifest_dir.join("web.hash");
 
 	let cargo_source = CargoLicenseSource::new();
 	#[cfg(feature = "npm")]
 	let npm_source = NpmLicenseSource::new(workspace_dir.join("frontend"));
 	#[cfg(feature = "desktop")]
-	let cef_source = CefLicenseSource::new();
-	#[cfg(feature = "desktop-egui")]
 	let font_source = FontLicenseSource::new(workspace_dir.join("desktop/ui-egui"));
 
 	let mut run = Run {
@@ -106,8 +94,6 @@ fn run() -> Result<(), Error> {
 		#[cfg(feature = "npm")]
 		npm: &npm_source,
 		#[cfg(feature = "desktop")]
-		cef: &cef_source,
-		#[cfg(feature = "desktop-egui")]
 		fonts: &font_source,
 		output: &fs::read(&output_path).unwrap_or_default(),
 	};
@@ -126,15 +112,13 @@ fn run() -> Result<(), Error> {
 		#[cfg(feature = "npm")]
 		npm_source.licenses()?,
 		#[cfg(feature = "desktop")]
-		cef_source.licenses()?,
-		#[cfg(feature = "desktop-egui")]
 		font_source.licenses()?,
 	]);
 	let formatted = format_credits(&licenses);
 
-	#[cfg(any(feature = "desktop", feature = "desktop-egui"))]
+	#[cfg(feature = "desktop")]
 	let output = compress(&formatted)?;
-	#[cfg(not(any(feature = "desktop", feature = "desktop-egui")))]
+	#[cfg(not(feature = "desktop"))]
 	let output = formatted.as_bytes().to_vec();
 	if let Some(parent) = output_path.parent() {
 		fs::create_dir_all(parent).map_err(|e| Error::Io(e, format!("Failed to create directory {}", parent.display())))?;
@@ -251,7 +235,7 @@ fn dedup_by_licence_text(vec: Vec<LicenseEntry>) -> Vec<LicenseEntry> {
 	map.into_values().collect()
 }
 
-#[cfg(any(feature = "desktop", feature = "desktop-egui"))]
+#[cfg(feature = "desktop")]
 fn compress(content: &str) -> Result<Vec<u8>, Error> {
 	use std::io::Write;
 	let mut buf = Vec::new();

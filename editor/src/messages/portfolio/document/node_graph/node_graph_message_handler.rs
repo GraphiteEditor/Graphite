@@ -4018,7 +4018,6 @@ struct LeftPress {
 impl LeftPress {
 	/// Whether a press made at this time and place is the second of a double-click begun by this press.
 	fn continued_by(&self, time: f64, position: DVec2) -> bool {
-		// Desktop times presses that pass through the browser on another clock, so a negative gap counts as too long
 		let soon_after = (0. ..=DOUBLE_CLICK_MILLISECONDS as f64).contains(&(time - self.time));
 		self.is_click && !self.is_double && soon_after && self.position.distance(position) <= DOUBLE_CLICK_ALLOWED_TRAVEL
 	}

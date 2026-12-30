@@ -7,7 +7,6 @@
 	import { createLocalizationManager, destroyLocalizationManager } from "/src/managers/localization";
 	import { createPanicManager, destroyPanicManager } from "/src/managers/panic";
 	import { createPersistenceManager, destroyPersistenceManager } from "/src/managers/persistence";
-	import { createAppWindowStore, destroyAppWindowStore } from "/src/stores/app-window";
 	import { createColorPickerStore, destroyColorPickerStore } from "/src/stores/color-picker";
 	import { createDialogStore, destroyDialogStore } from "/src/stores/dialog";
 	import { createDocumentStore, destroyDocumentStore } from "/src/stores/document";
@@ -35,7 +34,6 @@
 		nodeGraph: createNodeGraphStore(subscriptions),
 		history: createHistoryStore(subscriptions),
 		portfolio: createPortfolioStore(subscriptions, editor),
-		appWindow: createAppWindowStore(subscriptions),
 		colorPicker: createColorPickerStore(subscriptions),
 		mathExpression: createMathExpressionStore(subscriptions),
 		menuSearch: createMenuSearchStore(subscriptions),
@@ -48,7 +46,7 @@
 		createLocalizationManager(subscriptions, editor);
 		createPanicManager(subscriptions);
 		createPersistenceManager(subscriptions, editor, stores.portfolio);
-		createInputManager(subscriptions, editor, stores.dialog, stores.portfolio, stores.document);
+		createInputManager(editor, stores.dialog, stores.portfolio, stores.document);
 
 		// Initialize certain setup tasks required by the editor backend to be ready for the user now that the frontend is ready.
 		// The backend handles idempotency, so this is safe to call again during HMR re-mounts.
@@ -67,7 +65,6 @@
 		destroyNodeGraphStore();
 		destroyHistoryStore();
 		destroyPortfolioStore();
-		destroyAppWindowStore();
 		destroyColorPickerStore();
 		destroyMathExpressionStore();
 		destroyMenuSearchStore();
@@ -217,12 +214,6 @@
 
 	body.cursor-hidden * {
 		cursor: none !important;
-	}
-
-	// Needed for the viewport hole punch on desktop
-	html:has(body > .viewport-hole-punch),
-	body:has(> .viewport-hole-punch) {
-		background: none;
 	}
 
 	// The default value of `auto` from the CSS spec is a footgun with flexbox layouts:

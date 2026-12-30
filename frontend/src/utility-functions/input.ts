@@ -25,7 +25,6 @@ let latestPointerPosition = { x: 0, y: 0 };
 let inPointerLock = false;
 let lastShakeTime = -Infinity;
 const shakeSamples: { x: number; y: number; time: number }[] = [];
-const openFloatingMenus = new Set<string>();
 const INPUT_METHOD_KEY_CODE = 229;
 
 // Keyboard events
@@ -41,10 +40,8 @@ export async function shouldRedirectKeyboardEventToBackend(e: KeyboardEvent, dia
 	// TODO: Switch to a system where everything is sent to the backend, then the input preprocessor makes decisions and kicks some inputs back to the frontend
 	const accelKey = operatingSystem() === "Mac" ? e.metaKey : e.ctrlKey;
 
-	// Cut, copy, and paste is handled in the backend on desktop
-	if (import.meta.env.MODE === "native" && accelKey && ["KeyX", "KeyC", "KeyV"].includes(key)) return true;
-	// But on web, we want to not redirect paste
-	if (import.meta.env.MODE !== "native" && key === "KeyV" && accelKey) return false;
+	// Don't redirect paste, so the browser sends its `paste` event
+	if (key === "KeyV" && accelKey) return false;
 
 	// Don't redirect user input from text entry into HTML elements, except the keys that end the Text tool's editing in the backend
 	const endsTextToolEditing = e.target === canvasTextField && !isForInputMethod(e) && (key === "Escape" || (accelKey && ["Enter", "NumpadEnter"].includes(key)));
@@ -53,23 +50,20 @@ export async function shouldRedirectKeyboardEventToBackend(e: KeyboardEvent, dia
 	// Don't redirect if a MenuList is open
 	if (window.document.querySelector("[data-floating-menu-content]")) return false;
 
-	// Web-only keyboard shortcuts
-	if (import.meta.env.MODE !== "native") {
-		// Don't redirect a fullscreen request, but process it immediately instead
-		if (((operatingSystem() !== "Mac" && key === "F11") || (operatingSystem() === "Mac" && e.ctrlKey && e.metaKey && key === "KeyF")) && e.type === "keydown" && !e.repeat) {
-			e.preventDefault();
-			toggleFullscreen();
-			return false;
-		}
-
-		// Don't redirect a reload request
-		if (key === "F5") return false;
-		if (key === "KeyR" && accelKey) return false;
-
-		// Don't redirect debugging tools
-		if (["F12", "F8"].includes(key)) return false;
-		if (["KeyC", "KeyI", "KeyJ"].includes(key) && accelKey && e.shiftKey) return false;
+	// Don't redirect a fullscreen request, but process it immediately instead
+	if (((operatingSystem() !== "Mac" && key === "F11") || (operatingSystem() === "Mac" && e.ctrlKey && e.metaKey && key === "KeyF")) && e.type === "keydown" && !e.repeat) {
+		e.preventDefault();
+		toggleFullscreen();
+		return false;
 	}
+
+	// Don't redirect a reload request
+	if (key === "F5") return false;
+	if (key === "KeyR" && accelKey) return false;
+
+	// Don't redirect debugging tools
+	if (["F12", "F8"].includes(key)) return false;
+	if (["KeyC", "KeyI", "KeyJ"].includes(key) && accelKey && e.shiftKey) return false;
 
 	// Redirect to the backend
 	return true;
@@ -78,11 +72,6 @@ export async function shouldRedirectKeyboardEventToBackend(e: KeyboardEvent, dia
 /// Whether an input method takes the key. Safari ends a composition ahead of the key that ended it, which only this key code then tells apart.
 export function isForInputMethod(e: KeyboardEvent): boolean {
 	return e.isComposing || e.keyCode === INPUT_METHOD_KEY_CODE;
-}
-
-// On desktop, viewport pointer events reach the editor natively, timed on another clock, so key events are left untimed
-function keyEventTime(e: KeyboardEvent): number | undefined {
-	return import.meta.env.MODE === "native" ? undefined : e.timeStamp;
 }
 
 export async function onKeyDown(e: KeyboardEvent, editor: EditorWrapper, dialogStore: DialogStore) {
@@ -100,7 +89,7 @@ export async function onKeyDown(e: KeyboardEvent, editor: EditorWrapper, dialogS
 	if (await shouldRedirectKeyboardEventToBackend(e, dialogStore)) {
 		e.preventDefault();
 		const modifiers = makeKeyboardModifiersBitfield(e);
-		editor.onKeyDown(key, modifiers, e.repeat, keyEventTime(e));
+		editor.onKeyDown(key, modifiers, e.repeat, e.timeStamp);
 		return;
 	}
 
@@ -118,24 +107,17 @@ export async function onKeyUp(e: KeyboardEvent, editor: EditorWrapper, dialogSto
 	if (await shouldRedirectKeyboardEventToBackend(e, dialogStore)) {
 		e.preventDefault();
 		const modifiers = makeKeyboardModifiersBitfield(e);
-		editor.onKeyUp(key, modifiers, e.repeat, keyEventTime(e));
+		editor.onKeyUp(key, modifiers, e.repeat, e.timeStamp);
 	}
 }
 
 // Pointer events
-
-// On desktop, num lock marks events as observe-only, do not redirect them to the editor.
-export function isObserveOnly(e: MouseEvent): boolean {
-	return import.meta.env.MODE === "native" && e.getModifierState("NumLock");
-}
 
 // While any pointer button is already down, additional button down events are not reported, but they are sent as `pointermove` events and these are handled in the backend
 export function onPointerMove(e: PointerEvent, editor: EditorWrapper) {
 	if (e.isPrimary) latestPointerPosition = { x: e.clientX, y: e.clientY };
 
 	if (!e.buttons) viewportPointerInteractionOngoing = false;
-
-	if (isObserveOnly(e)) return;
 
 	// Don't redirect pointer movement to the backend if there's no ongoing interaction and it's over a floating menu on top of the canvas
 	// TODO: A better approach is to pass along a boolean to the backend's input preprocessor so it can know if it's being occluded by the GUI.
@@ -161,7 +143,7 @@ export function onPointerDownCapture(e: PointerEvent, editor: EditorWrapper) {
 	settleCanvasTextField?.();
 
 	const onCanvas = e.target instanceof Element && e.target.closest("[data-viewport], [data-viewport-container], [data-node-graph]") && !e.target.closest("[data-floating-menu-content]");
-	if (onCanvas || isObserveOnly(e)) return;
+	if (onCanvas) return;
 
 	editor.leaveCanvas();
 
@@ -173,8 +155,6 @@ export function onPointerDownCapture(e: PointerEvent, editor: EditorWrapper) {
 
 export function onPointerDown(e: PointerEvent, editor: EditorWrapper, dialogStore: DialogStore) {
 	potentiallyClearTextSelection(e);
-
-	if (isObserveOnly(e)) return;
 
 	const inFloatingMenu = e.target instanceof Element && e.target.closest("[data-floating-menu-content]");
 	// A left press on a ruler, or the square where they meet, drags out a guide or the zero coordinate of the rulers
@@ -236,8 +216,6 @@ export function onPointerUp(e: PointerEvent, editor: EditorWrapper) {
 
 	if (!e.buttons) viewportPointerInteractionOngoing = false;
 
-	if (isObserveOnly(e)) return;
-
 	const modifiers = makeKeyboardModifiersBitfield(e);
 	editor.onMouseUp(e.clientX, e.clientY, e.buttons, modifiers, ...pointerAttributes(e));
 }
@@ -245,7 +223,7 @@ export function onPointerUp(e: PointerEvent, editor: EditorWrapper) {
 // Mouse events
 
 export function onPotentialDoubleClick(e: MouseEvent, editor: EditorWrapper) {
-	if (isObserveOnly(e) || canvasTextField || inPointerLock) return;
+	if (canvasTextField || inPointerLock) return;
 
 	// Allow only events within the viewport or node graph boundaries, but not in a text field laid over them
 	const isTargetingCanvas = e.target instanceof Element && e.target.closest("[data-viewport], [data-viewport-container], [data-node-graph]");
@@ -528,20 +506,4 @@ function potentiallyClearTextSelection(e: PointerEvent) {
 	}
 
 	window.getSelection()?.removeAllRanges();
-}
-
-// Direct input (desktop only)
-
-// Desktop may route viewport pointer input directly to the editor if no floating menus are open
-export function updateDirectInput(editor: EditorWrapper) {
-	if (import.meta.env.MODE !== "native") return;
-
-	editor.appWindowDirectInput(openFloatingMenus.size === 0);
-}
-
-export function onFloatingMenuOpenChange(menuId: string, open: boolean, editor: EditorWrapper) {
-	if (open) openFloatingMenus.add(menuId);
-	else openFloatingMenus.delete(menuId);
-
-	updateDirectInput(editor);
 }

@@ -228,6 +228,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(PersistentStateMessage::ReadState);
 
 				// Initialize the frontend with environment information
+				#[cfg(not(target_family = "wasm"))]
 				responses.add(FrontendMessage::UpdatePlatform { platform: environment.into() });
 
 				// Before loading any documents, initially prepare the welcome screen buttons layout

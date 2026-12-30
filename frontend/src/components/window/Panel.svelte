@@ -535,7 +535,6 @@
 			position: relative;
 			height: 28px;
 			min-height: auto;
-			background: var(--color-1-nearblack); // Needed for the viewport hole punch on desktop
 			flex-shrink: 0;
 
 			&.min-widths .tab-group .tab {
@@ -764,11 +763,5 @@
 				height: calc(100% - 12px);
 			}
 		}
-	}
-
-	// Needed for the viewport hole punch on desktop
-	.viewport-hole-punch .panel.document-panel,
-	.viewport-hole-punch .panel.document-panel .panel-body:not(:has(.welcome-panel)) {
-		background: none;
 	}
 </style>

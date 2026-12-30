@@ -8,15 +8,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-const EXCLUDED_DIRECTORIES: &[&str] = &[
-	"target",
-	".git",
-	"frontend/node_modules",
-	"frontend/dist",
-	"frontend/wrapper/pkg",
-	"frontend/wrapper/pkg-native",
-	"tools",
-];
+const EXCLUDED_DIRECTORIES: &[&str] = &["target", ".git", "frontend/node_modules", "frontend/dist", "frontend/wrapper/pkg", "tools"];
 const INCLUDED_EXTENSIONS: &[&str] = &["rs"];
 
 const DEBOUNCE: Duration = Duration::from_millis(500);
@@ -24,7 +16,7 @@ const DEBOUNCE: Duration = Duration::from_millis(500);
 fn main() -> ExitCode {
 	let release = std::env::args().nth(1).as_deref() == Some("release");
 
-	let _guard = match watch(cargo_run::frontend::build_wasm_steps(release, false)) {
+	let _guard = match watch(cargo_run::frontend::build_wasm_steps(release)) {
 		Ok(guard) => guard,
 		Err(e) => {
 			eprintln!("Error setting up file watcher: {e}");

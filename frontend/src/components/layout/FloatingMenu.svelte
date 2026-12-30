@@ -17,12 +17,11 @@
 </script>
 
 <script lang="ts">
-	import { getContext, onMount, onDestroy, afterUpdate, createEventDispatcher, tick } from "svelte";
+	import { onMount, onDestroy, afterUpdate, createEventDispatcher, tick } from "svelte";
 	import LayoutCol from "/src/components/layout/LayoutCol.svelte";
-	import { onFloatingMenuOpenChange } from "/src/utility-functions/input";
 	import { APPROACH_MOVES, isApproachingMenu } from "/src/utility-functions/menu-approach";
 	import { browserVersion } from "/src/utility-functions/platform";
-	import type { EditorWrapper, MenuDirection } from "/wrapper/pkg/graphite_wasm_wrapper";
+	import type { MenuDirection } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	const BUTTON_LEFT = 0;
 	const POINTER_STRAY_DISTANCE = 100;
@@ -61,9 +60,6 @@
 	// This applies only where the pointer may be crossing the neighbor on a diagonal path into this menu.
 	export let hoverTransferDelay = 0;
 
-	const editor = getContext<EditorWrapper>("editor");
-	const menuId = String(Math.random()).substring(2);
-
 	let tailElement: HTMLDivElement | undefined;
 	let self: HTMLDivElement | undefined;
 	let floatingMenuContainer: HTMLDivElement | undefined;
@@ -100,8 +96,6 @@
 	let slidTop: number | undefined = undefined;
 
 	$: watchOpenChange(open);
-
-	$: onFloatingMenuOpenChange(menuId, open && type !== "Tooltip" && type !== "Cursor", editor);
 
 	$: minWidthStyleValue = measuringOngoing ? "0" : `${Math.max(minWidth, minWidthParentWidth)}px`;
 	$: displayTail = open && type === "Popover" && tail;
@@ -207,7 +201,6 @@
 	});
 
 	onDestroy(() => {
-		onFloatingMenuOpenChange(menuId, false, editor);
 		cancelPendingTransfer();
 		containerResizeObserver.disconnect();
 		contentResizeObserver.disconnect();

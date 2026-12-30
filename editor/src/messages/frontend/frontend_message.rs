@@ -1,5 +1,6 @@
 use super::IconName;
 use super::utility_types::{JoiningDocument, MouseCursorIcon, PersistedState, RenderStatus};
+#[cfg(not(target_family = "wasm"))]
 use crate::messages::app_window::app_window_message_handler::AppWindowPlatform;
 use crate::messages::frontend::utility_types::{DocumentInfo, EyedropperPreviewImage, FileDialogOptions, FileFilter};
 use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
@@ -295,12 +296,15 @@ pub enum FrontendMessage {
 		#[serde(rename = "loadingDocuments")]
 		loading_documents: Vec<DocumentId>,
 	},
+	#[cfg(not(target_family = "wasm"))]
 	UpdatePlatform {
 		platform: AppWindowPlatform,
 	},
+	#[cfg(not(target_family = "wasm"))]
 	UpdateMaximized {
 		maximized: bool,
 	},
+	#[cfg(not(target_family = "wasm"))]
 	UpdateFullscreen {
 		fullscreen: bool,
 	},
@@ -311,6 +315,7 @@ pub enum FrontendMessage {
 		width: f64,
 		height: f64,
 	},
+	#[cfg(not(target_family = "wasm"))]
 	UpdateUIScale {
 		scale: f64,
 	},
@@ -322,6 +327,7 @@ pub enum FrontendMessage {
 	// Window prefix: cause the application window to do something
 	#[cfg(not(target_family = "wasm"))]
 	WindowPointerLock,
+	#[cfg(not(target_family = "wasm"))]
 	WindowPointerLockMove {
 		position: (f64, f64),
 	},

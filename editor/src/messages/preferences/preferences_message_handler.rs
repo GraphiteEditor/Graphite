@@ -91,6 +91,7 @@ impl MessageHandler<PreferencesMessage, PreferencesMessageContext<'_>> for Prefe
 				responses.add(PreferencesMessage::ModifyLayout {
 					zoom_with_scroll: self.zoom_with_scroll,
 				});
+				#[cfg(not(target_family = "wasm"))]
 				responses.add(FrontendMessage::UpdateUIScale { scale: self.ui_scale });
 				responses.add(ToolMessage::RefreshToolShelf);
 				responses.add(PortfolioMessage::UseNewCompiler { enabled: self.new_compiler });
@@ -138,6 +139,7 @@ impl MessageHandler<PreferencesMessage, PreferencesMessageContext<'_>> for Prefe
 			}
 			PreferencesMessage::UIScale { scale } => {
 				self.ui_scale = scale;
+				#[cfg(not(target_family = "wasm"))]
 				responses.add(FrontendMessage::UpdateUIScale { scale: self.ui_scale });
 			}
 			PreferencesMessage::SaveWithHistory { enabled } => {

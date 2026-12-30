@@ -26,9 +26,6 @@ on:
       debug:
         description: "Debug build"
         type: boolean
-      cef:
-        description: "Desktop with the CEF frontend"
-        type: boolean
   workflow_call:
     inputs:
       web:
@@ -42,8 +39,6 @@ on:
       flatpak:
         type: boolean
       debug:
-        type: boolean
-      cef:
         type: boolean
       checkout_repo:
         type: string
@@ -70,7 +65,7 @@ jobs:
       SCCACHE_GHA_ENABLED: "true"
       # Only master pushes write to the compilation cache, so unmerged code can't plant entries that later master builds reuse
       SCCACHE_GHA_RW_MODE: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/master') && 'READ_WRITE' || 'READ_ONLY' }}
-      # NOTICE: keep these tool versions in sync with the other jobs in this file, `check.yml` (sccache), `.devcontainer/devcontainer.json`, `.nix/pkgs/graphite.nix` (wasm-bindgen-cli), `tools/cargo-run/src/requirements.rs` (wasm-bindgen-cli, cargo-about), `tools/cargo-run/src/requirements/wasm_opt.rs` (Binaryen), and the `wasm-bindgen` crate in `Cargo.toml`
+      # NOTICE: keep these tool versions in sync with the other jobs in this file, `check.yml` (sccache), `.devcontainer/devcontainer.json`, `.nix/dev.nix` (wasm-bindgen-cli), `tools/cargo-run/src/requirements.rs` (wasm-bindgen-cli, cargo-about), `tools/cargo-run/src/requirements/wasm_opt.rs` (Binaryen), and the `wasm-bindgen` crate in `Cargo.toml`
       SCCACHE_VERSION: "v0.19.0"
       WASM_BINDGEN_CLI_VERSION: "0.2.129"
       BINARYEN_VERSION: "130"
@@ -327,13 +322,9 @@ jobs:
       pull-requests: write
 
     env:
-      # NOTICE: keep these tool versions in sync with the other jobs in this file, `.devcontainer/devcontainer.json`, `.nix/pkgs/graphite.nix` (wasm-bindgen-cli), `tools/cargo-run/src/requirements.rs` (wasm-bindgen-cli, cargo-about), `tools/cargo-run/src/requirements/wasm_opt.rs` (Binaryen), and the `wasm-bindgen` crate in `Cargo.toml`
-      WASM_BINDGEN_CLI_VERSION: "0.2.129"
-      BINARYEN_VERSION: "130"
+      # NOTICE: keep these tool versions in sync with the other jobs in this file, `.devcontainer/devcontainer.json`, and `tools/cargo-run/src/requirements.rs`
       CARGO_ABOUT_VERSION: "0.9.2"
       CARGO_BINSTALL_VERSION: "1.23.0"
-      CMAKE_VERSION: "4.4.4"
-      NINJA_VERSION: "1.13.2"
 
     steps:
       - name: 📥 Clone repository
@@ -350,7 +341,6 @@ jobs:
           override: true
           cache: false
           rustflags: ""
-          target: wasm32-unknown-unknown
 
       - &restore-desktop-cargo-cache
         name: 💾 Restore Cargo cache
@@ -371,10 +361,6 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            frontend/package-lock.json
 
       - name: 📦 Install Cargo-binstall
         uses: cargo-bins/cargo-binstall@b874e25ea559687bec77e281e9b271aa1367b624 # v1.23.0
@@ -390,25 +376,7 @@ jobs:
           # Stop at the first failed download rather than leaving a missing tool for the build to trip over later
           $PSNativeCommandUseErrorActionPreference = $true
 
-          # CMake and Ninja build CEF's C++ wrapper, and are downloaded since not every provider's runner image includes them or winget
-          # Windows' own `tar.exe` unzips them, since Git's GNU `tar` can't read zips and `Expand-Archive` takes minutes
-          $Unzip = "$env:SystemRoot\System32\tar.exe"
-
-          curl.exe -sSfL -o "$env:RUNNER_TEMP\cmake.zip" "https://github.com/Kitware/CMake/releases/download/v$env:CMAKE_VERSION/cmake-$env:CMAKE_VERSION-windows-x86_64.zip"
-          & $Unzip -xf "$env:RUNNER_TEMP\cmake.zip" -C $env:RUNNER_TEMP
-          "$env:RUNNER_TEMP\cmake-$env:CMAKE_VERSION-windows-x86_64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-
-          curl.exe -sSfL -o "$env:RUNNER_TEMP\ninja.zip" "https://github.com/ninja-build/ninja/releases/download/v$env:NINJA_VERSION/ninja-win.zip"
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\ninja" | Out-Null
-          & $Unzip -xf "$env:RUNNER_TEMP\ninja.zip" -C "$env:RUNNER_TEMP\ninja"
-          "$env:RUNNER_TEMP\ninja" | Out-File -FilePath $env:GITHUB_PATH -Append
-
-          curl.exe -sSfL -o "$env:RUNNER_TEMP\binaryen.tar.gz" "https://github.com/WebAssembly/binaryen/releases/download/version_$env:BINARYEN_VERSION/binaryen-version_$env:BINARYEN_VERSION-x86_64-windows.tar.gz"
-          tar -xzf "$env:RUNNER_TEMP\binaryen.tar.gz" -C $env:RUNNER_TEMP
-          "$env:RUNNER_TEMP\binaryen-version_$env:BINARYEN_VERSION\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-
           cargo binstall --no-confirm --force "cargo-about@$env:CARGO_ABOUT_VERSION"
-          cargo binstall --no-confirm --force "wasm-bindgen-cli@$env:WASM_BINDGEN_CLI_VERSION"
 
       - &restore-workspace-timestamps
         name: 🕒 Restore timestamps for unchanged workspace files
@@ -451,7 +419,7 @@ jobs:
         shell: bash
         env:
           CARGO_TERM_COLOR: always
-        run: cargo run build desktop-${{ inputs.cef && 'cef' || 'egui' }}${{ inputs.debug && ' debug' || '' }}
+        run: cargo run build desktop${{ inputs.debug && ' debug' || '' }}
 
       - &save-desktop-cargo-cache
         name: 💾 Save Cargo cache
@@ -635,9 +603,7 @@ jobs:
       pull-requests: write
 
     env:
-      # NOTICE: keep these tool versions in sync with the other jobs in this file, `.devcontainer/devcontainer.json`, `.nix/pkgs/graphite.nix` (wasm-bindgen-cli), `tools/cargo-run/src/requirements.rs` (wasm-bindgen-cli, cargo-about), `tools/cargo-run/src/requirements/wasm_opt.rs` (Binaryen), and the `wasm-bindgen` crate in `Cargo.toml`
-      WASM_BINDGEN_CLI_VERSION: "0.2.129"
-      BINARYEN_VERSION: "130"
+      # NOTICE: keep these tool versions in sync with the other jobs in this file, `.devcontainer/devcontainer.json`, and `tools/cargo-run/src/requirements.rs`
       CARGO_ABOUT_VERSION: "0.9.2"
       CARGO_BINSTALL_VERSION: "1.23.0"
 
@@ -656,7 +622,6 @@ jobs:
           override: true
           cache: false
           rustflags: ""
-          target: wasm32-unknown-unknown
 
       - *restore-desktop-cargo-cache
 
@@ -664,10 +629,6 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            frontend/package-lock.json
 
       - name: 📦 Install Cargo-binstall
         uses: cargo-bins/cargo-binstall@b874e25ea559687bec77e281e9b271aa1367b624 # v1.23.0
@@ -689,22 +650,14 @@ jobs:
           echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig" >> $GITHUB_ENV
           echo "$(brew --prefix llvm)/bin" >> $GITHUB_PATH
 
-          BINARYEN_DIR="$HOME/.cache/binaryen-version_$BINARYEN_VERSION"
-          if [ ! -x "$BINARYEN_DIR/bin/wasm-opt" ]; then
-            mkdir -p "$BINARYEN_DIR"
-            curl -sSfL "https://github.com/WebAssembly/binaryen/releases/download/version_$BINARYEN_VERSION/binaryen-version_$BINARYEN_VERSION-arm64-macos.tar.gz" | tar xz -C "$BINARYEN_DIR" --strip-components=1
-          fi
-          echo "$BINARYEN_DIR/bin" >> "$GITHUB_PATH"
-
           cargo binstall --no-confirm --force "cargo-about@${CARGO_ABOUT_VERSION}"
-          cargo binstall --no-confirm --force "wasm-bindgen-cli@${WASM_BINDGEN_CLI_VERSION}"
 
       - *restore-workspace-timestamps
 
       - name: 🏗 Build Mac bundle
         env:
           CARGO_TERM_COLOR: always
-        run: cargo run build desktop-${{ inputs.cef && 'cef' || 'egui' }}${{ inputs.debug && ' debug' || '' }}
+        run: cargo run build desktop${{ inputs.debug && ' debug' || '' }}
 
       - *save-desktop-cargo-cache
 
@@ -759,23 +712,6 @@ jobs:
           security import .sign/certificate.p12 -k .sign/main.keychain -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productsign
           security set-key-partition-list -S apple-tool:,apple: -s -k "" .sign/main.keychain
 
-          cat > .sign/entitlements.plist <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-              <key>com.apple.security.cs.allow-jit</key>
-              <true/>
-              <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-              <true/>
-              <key>com.apple.security.cs.disable-executable-page-protection</key>
-              <true/>
-              <key>com.apple.security.cs.disable-library-validation</key>
-              <true/>
-          </dict>
-          </plist>
-          EOF
-
       - name: 🔏 Sign and notarize
         if: github.event_name == 'push'
         env:
@@ -785,11 +721,10 @@ jobs:
           APPLE_CERT_NAME: ${{ secrets.APPLE_CERT_NAME }}
         run: |
           CERTIFICATE="$APPLE_CERT_NAME"
-          ENTITLEMENTS=".sign/entitlements.plist"
           APP_PATH="target/artifacts/Graphite.app"
           ZIP_PATH=".sign/Graphite.zip"
 
-          codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$CERTIFICATE" "$APP_PATH" --deep
+          codesign --force --options runtime --sign "$CERTIFICATE" "$APP_PATH" --deep
 
           codesign --verify --deep --strict --verbose=4 "$APP_PATH"
 
@@ -840,7 +775,7 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
 
       - name: 📦 Build Nix package
-        run: nix build .#graphite${{ inputs.debug && '-dev' || '' }}${{ !inputs.cef && '-ui-egui' || '' }} --no-link --print-out-paths --print-build-logs
+        run: nix build .#graphite${{ inputs.debug && '-dev' || '' }} --no-link --print-out-paths --print-build-logs
 
       - name: 📤 Push to Nix cache
         # Only master pushes write to the Nix caches, since `!build` runs build unmerged PR code and would otherwise be handed the cache tokens
@@ -850,7 +785,7 @@ jobs:
           NIX_CACHE_NAME: graphite
         run: |
           nix run nixpkgs#cachix -- authtoken $NIX_CACHE_AUTH_TOKEN
-          nix build .#graphite${{ !inputs.cef && '-ui-egui' || '' }} --no-link --print-out-paths | nix run nixpkgs#cachix -- push $NIX_CACHE_NAME
+          nix build .#graphite --no-link --print-out-paths | nix run nixpkgs#cachix -- push $NIX_CACHE_NAME
 
       - name: 📤 Push Dependencies to dev Nix cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
@@ -859,10 +794,10 @@ jobs:
           NIX_CACHE_NAME: graphite-dev
         run: |
           nix run nixpkgs#cachix -- authtoken $NIX_CACHE_AUTH_TOKEN
-          nix build .#graphite${{ !inputs.cef && '-ui-egui' || '' }}.deps --no-link --print-out-paths | nix run nixpkgs#cachix -- push $NIX_CACHE_NAME
+          nix build .#graphite.deps --no-link --print-out-paths | nix run nixpkgs#cachix -- push $NIX_CACHE_NAME
 
       - name: 🏗 Build Linux bundle
-        run: nix build .#graphite-bundle${{ inputs.debug && '-dev' || '' }}${{ !inputs.cef && '-ui-egui' || '' }}.tar.xz && cp ./result ./graphite-linux-bundle.tar.xz
+        run: nix build .#graphite-bundle${{ inputs.debug && '-dev' || '' }}.tar.xz && cp ./result ./graphite-linux-bundle.tar.xz
 
       - name: 📦 Upload Linux bundle
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -902,7 +837,7 @@ jobs:
       - name: 🏗 Build Flatpak
         if: github.event_name == 'push' || inputs.flatpak
         run: |
-          nix build .#graphite-flatpak-manifest${{ inputs.debug && '-dev' || '' }}${{ !inputs.cef && '-ui-egui' || '' }}
+          nix build .#graphite-flatpak-manifest${{ inputs.debug && '-dev' || '' }}
 
           rm -rf .flatpak
           mkdir -p .flatpak

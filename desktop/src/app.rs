@@ -26,7 +26,7 @@ use crate::persist;
 use crate::preferences;
 use crate::render::{RenderError, RenderState, ViewportBounds};
 use crate::spawner::TokioSpawner;
-use crate::ui::{InputEvent, Ui, UiBackend, UiCommand};
+use crate::ui::{InputEvent, Ui, UiCommand};
 use crate::window::Window;
 use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, FrontendMessage, IngestAction, InputMessage};
 use crate::wrapper::{DesktopWrapper, FolderStore, MmapResourceStorage, WgpuContext, WgpuExecutor, WgpuFeatures};
@@ -652,11 +652,11 @@ impl App {
 				event_loop.exit();
 			}
 			AppEvent::UiCrashed if self.ui_initialized => {
-				tracing::error!("UI process crashed, restarting it.");
+				tracing::error!("UI thread crashed, restarting it.");
 				self.restart_ui();
 			}
 			AppEvent::UiCrashed => {
-				tracing::error!("UI process crashed, exiting.");
+				tracing::error!("UI thread crashed, exiting.");
 				self.exit(Some(ExitReason::Shutdown));
 			}
 			AppEvent::Focus => {

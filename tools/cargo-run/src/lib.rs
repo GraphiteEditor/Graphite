@@ -18,8 +18,7 @@ pub enum Action {
 
 pub enum Target {
 	Web,
-	DesktopCef,
-	DesktopEgui,
+	Desktop,
 	Cli,
 }
 
@@ -81,8 +80,7 @@ impl Task {
 		};
 
 		let (target, args) = match args.first() {
-			Some(&"desktop" | &"desktop-egui") => (Target::DesktopEgui, &args[1..]),
-			Some(&"desktop-cef") => (Target::DesktopCef, &args[1..]),
+			Some(&"desktop") => (Target::Desktop, &args[1..]),
 			Some(&"web") => (Target::Web, &args[1..]),
 			Some(&"cli") => (Target::Cli, &args[1..]),
 			_ => (Target::Web, args),

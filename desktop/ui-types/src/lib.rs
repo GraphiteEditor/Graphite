@@ -20,7 +20,7 @@ impl WindowArea {
 	}
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Cursor {
 	Icon(winit::cursor::CursorIcon),
 	Custom { rgba: Vec<u8>, width: u16, height: u16, hotspot_x: u16, hotspot_y: u16 },

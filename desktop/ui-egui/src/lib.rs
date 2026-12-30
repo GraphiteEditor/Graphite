@@ -1,6 +1,4 @@
 use graphite_desktop_ui_types::{Cursor, InputEvent, WindowArea};
-use std::path::PathBuf;
-use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -18,68 +16,6 @@ mod utility_functions;
 pub use graphite_editor::messages::frontend::FrontendMessage;
 pub use graphite_editor::messages::prelude::Message;
 pub use managers::file_drop::DropTarget;
-
-pub struct UiContext<S: Stage = Started> {
-	_stage: std::marker::PhantomData<S>,
-}
-
-impl UiContext<Setup> {
-	pub fn setup() -> UiSetupResult {
-		UiSetupResult::Ready(UiContext { _stage: std::marker::PhantomData })
-	}
-
-	pub fn start(self, _config: UiConfig) -> Result<UiContext<Started>, UiError> {
-		Ok(UiContext { _stage: std::marker::PhantomData })
-	}
-}
-
-#[must_use]
-pub enum UiSetupResult {
-	Ready(UiContext<Setup>),
-	Failed,
-	Helper(ExitCode),
-}
-
-impl UiContext<Started> {
-	pub fn instance(&self, device: &wgpu::Device, queue: &wgpu_sync::Queue) -> Result<UiInstance, UiError> {
-		UiInstance::new(device, queue)
-	}
-}
-
-impl Clone for UiContext<Started> {
-	fn clone(&self) -> Self {
-		UiContext { _stage: std::marker::PhantomData }
-	}
-}
-
-pub enum Setup {}
-pub enum Started {}
-
-#[expect(private_bounds)]
-pub trait Stage: Sealed {}
-impl Stage for Setup {}
-impl Stage for Started {}
-trait Sealed {}
-impl Sealed for Setup {}
-impl Sealed for Started {}
-
-pub fn temp_dir_root() -> PathBuf {
-	std::env::temp_dir().join("graphite-ui-egui")
-}
-
-pub fn run_helper() -> ExitCode {
-	ExitCode::SUCCESS
-}
-
-pub struct UiConfig {
-	pub acceleration: Acceleration,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Acceleration {
-	Auto,
-	Disabled,
-}
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -168,6 +104,5 @@ pub enum UiEvent {
 		interrupted: bool,
 	},
 	Message(Box<Message>),
-	Failure(String),
 	Crashed,
 }

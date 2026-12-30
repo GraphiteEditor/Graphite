@@ -129,19 +129,11 @@ pub fn editor_commands_impl(attr: TokenStream, module: ItemMod) -> syn::Result<T
 		});
 		stubs.extend(quote_spanned! {span=>
 			#(#docs)*
-			#[cfg(not(feature = "native"))]
 			#[wasm_bindgen(js_name = #js_name)]
 			pub fn #fn_name(&self, #(#param_names: #param_types,)*) {
 				#(#unwrapping_tsify)*
 				fn #fn_name(#(#param_names: #tsify_free_param_types,)*) #return_type #body
 				self.dispatch(#fn_name(#(#param_names,)*))
-			}
-			#(#docs)*
-			#[cfg(feature = "native")]
-			#[wasm_bindgen(js_name = #js_name)]
-			pub fn #fn_name(&self, #(#param_names: #param_types,)*) {
-				#(#unwrapping_tsify)*
-				self.send(EditorCommand::#variant { #(#param_names,)* })
 			}
 		});
 		arms.extend(quote_spanned! {span=>
@@ -150,18 +142,14 @@ pub fn editor_commands_impl(attr: TokenStream, module: ItemMod) -> syn::Result<T
 	}
 
 	Ok(quote! {
-		#(
-			#[cfg(feature = "editor")]
-			#imports
-		)*
+		#(#imports)*
 
-		#[cfg(any(feature = "native", not(target_family = "wasm")))]
-		#[derive(serde::Serialize, serde::Deserialize)]
+		#[cfg(not(target_family = "wasm"))]
 		pub enum EditorCommand {
 			#variants
 		}
 
-		#[cfg(all(feature = "editor", any(feature = "native", not(target_family = "wasm"))))]
+		#[cfg(not(target_family = "wasm"))]
 		impl From<EditorCommand> for Message {
 			fn from(command: EditorCommand) -> Self {
 				match command {

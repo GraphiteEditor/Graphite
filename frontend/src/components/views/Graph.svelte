@@ -8,7 +8,6 @@
 	import type { NodeGraphStore } from "/src/stores/node-graph";
 	import { retargetTooltip } from "/src/stores/tooltip";
 	import type { SubscriptionsRouter } from "/src/subscriptions-router";
-	import { onFloatingMenuOpenChange } from "/src/utility-functions/input";
 	import { operatingSystem } from "/src/utility-functions/platform";
 	import type { EditorWrapper, GraphNameField } from "/wrapper/pkg/graphite_wasm_wrapper";
 
@@ -33,7 +32,6 @@
 
 		nameField = undefined;
 		editor.endGraphNameEdit(name);
-		onFloatingMenuOpenChange("graph-name-field", false, editor);
 	}
 
 	function onNameFieldKeyDown(e: KeyboardEvent) {
@@ -77,8 +75,6 @@
 	onMount(() => {
 		subscriptions.subscribeFrontendMessage("UpdateGraphNameField", async (data) => {
 			nameField = data.field;
-			// Counted as an open floating menu, so on desktop the presses in the field stay in it rather than going straight to the editor
-			onFloatingMenuOpenChange("graph-name-field", nameField !== undefined, editor);
 			if (!data.field || !data.opens) return;
 
 			nameFieldText = data.field.name;
@@ -102,7 +98,6 @@
 		subscriptions.unsubscribeFrontendMessage("UpdateGraphNameField");
 		subscriptions.unsubscribeFrontendMessage("UpdateGraphTooltip");
 		subscriptions.unsubscribeFrontendMessage("EditImportExportDescription");
-		onFloatingMenuOpenChange("graph-name-field", false, editor);
 	});
 </script>
 

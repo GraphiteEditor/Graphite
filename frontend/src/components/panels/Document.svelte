@@ -57,8 +57,7 @@
 	// Rendered SVG viewport data
 	let artworkSvg = "";
 
-	// Web-only "Initializing Renderer…" overlay shown until the first Vello-rendered artwork arrives
-	const isWeb = import.meta.env.MODE !== "native";
+	// "Initializing Renderer…" overlay shown until the first Vello-rendered artwork arrives
 	let firstArtworkReceived = hasFirstArtworkBeenReceived();
 	$: activeDocumentId = $portfolio.documents[$portfolio.activeDocumentIndex]?.id;
 	$: activeDocumentLoading = $portfolio.loadingDocuments.has(activeDocumentId);
@@ -558,8 +557,7 @@
 						/>
 					</div>
 					<div
-						class:viewport={isWeb}
-						class:viewport-transparent={!isWeb}
+						class="viewport"
 						on:pointerdown={(e) => canvasPointerDown(e)}
 						on:pointermove={updateRulerCursorPosition}
 						on:pointerleave={() => (rulerCursorPosition = undefined)}
@@ -569,18 +567,16 @@
 						{#each $remoteCursors as cursor}
 							<RemoteCursor {cursor} />
 						{/each}
-						{#if isWeb}
-							<svg
-								class="artboards"
-								style:width={canvasWidthCSS}
-								style:height={canvasHeightCSS}
-								style:transform={heldFrameOffset && `translate(${heldFrameOffset.x}px, ${heldFrameOffset.y}px)`}
-							>
-								{@html artworkSvg}
-							</svg>
-						{/if}
+						<svg
+							class="artboards"
+							style:width={canvasWidthCSS}
+							style:height={canvasHeightCSS}
+							style:transform={heldFrameOffset && `translate(${heldFrameOffset.x}px, ${heldFrameOffset.y}px)`}
+						>
+							{@html artworkSvg}
+						</svg>
 						<CanvasTextField />
-						{#if isWeb && (overlayOpaque || !["Error", "Panic"].includes($document.renderStatus))}
+						{#if overlayOpaque || !["Error", "Panic"].includes($document.renderStatus)}
 							<div class="loading-overlay" class:show={overlayOpaque || !firstArtworkReceived} class:opaque={overlayOpaque}>
 								<TextLabel italic={true}>{overlayText}</TextLabel>
 								{#if overlayDetail}
@@ -656,8 +652,7 @@
 		.control-bar {
 			height: 32px;
 			flex: 0 0 auto;
-			padding: 0 4px; // Padding (instead of margin) is needed for the viewport hole punch on desktop
-			background: var(--color-3-darkgray); // Needed for the viewport hole punch on desktop
+			padding: 0 4px;
 
 			.spacer {
 				min-width: 40px;
@@ -701,7 +696,6 @@
 			.tool-shelf {
 				flex: 0 0 auto;
 				justify-content: space-between;
-				background: var(--color-3-darkgray); // Needed for the viewport hole punch on desktop
 
 				.tools {
 					flex: 0 1 auto;
@@ -763,7 +757,6 @@
 
 				.ruler-or-scrollbar {
 					flex: 0 0 auto;
-					background: var(--color-3-darkgray); // Needed for the viewport hole punch on desktop
 				}
 
 				// Exactly as wide as the left ruler, its 16px of marks and its 1px border, so the top ruler starts where the viewport does
@@ -821,10 +814,6 @@
 
 					.viewport {
 						background: var(--color-2-mildblack);
-					}
-
-					.viewport,
-					.viewport-transparent {
 						width: 100%;
 						height: 100%;
 						// Allows the SVG to be placed at explicit integer values of width and height to prevent non-pixel-perfect SVG scaling

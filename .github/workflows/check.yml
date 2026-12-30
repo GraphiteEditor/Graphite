@@ -201,18 +201,15 @@ jobs:
           WGPU_BACKEND: vulkan
           # Tests in `node-docs` and `editor-message-tree` write the website's generated files here, reusing this build of the editor
           WEBSITE_GENERATED_DIRECTORY: ${{ github.workspace }}/website/generated
-        # `--all-features` brings in CEF for the excluded desktop crates and `third-party-licenses`, so the desktop app is checked and the latter tested without it
+        # The desktop app is only checked, since linking it would take a while
         # The desktop app embeds a generated list of licenses, for which an empty file will do when only checking
         run: >-
           cargo test --workspace --all-features
           --exclude graphite-desktop
           --exclude graphite-desktop-bundle
           --exclude 'graphite-desktop-platform-*'
-          --exclude graphite-desktop-ui-cef
-          --exclude third-party-licenses
-          && cargo test --package third-party-licenses
           && touch desktop/third-party-licenses.txt.xz
-          && cargo check --tests --package graphite-desktop --no-default-features --features ui_egui
+          && cargo check --tests --package graphite-desktop
 
       # The website's builds download these from master's latest run, rather than compiling the editor themselves
       - name: 📤 Upload the website's generated files

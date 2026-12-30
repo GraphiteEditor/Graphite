@@ -7,7 +7,7 @@
 	import { operatingSystem } from "/src/utility-functions/platform";
 	import { registerServiceWorker } from "/src/utility-functions/service-worker";
 	import { initWasm } from "/src/utility-functions/wasm-loader";
-	import { EditorWrapper, receiveNativeMessage } from "/wrapper/pkg/graphite_wasm_wrapper";
+	import { EditorWrapper } from "/wrapper/pkg/graphite_wasm_wrapper";
 	import type { FrontendMessage } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	let subscriptions: SubscriptionsRouter | undefined = undefined;
@@ -20,15 +20,14 @@
 			// Initialize the editor wrapper
 			const wrapper = await initWasm();
 
-			// Register the service worker, except in dev mode and native builds
-			if (!import.meta.env.DEV && import.meta.env.MODE !== "native" && "serviceWorker" in navigator) registerServiceWorker();
+			// Register the service worker, except in dev mode
+			if (!import.meta.env.DEV && "serviceWorker" in navigator) registerServiceWorker();
 
 			for (const [name, f] of Object.entries(wrapper)) {
 				if (name.startsWith("__node_registry") || name.startsWith("__migration_registry")) f();
 			}
 			// The Wasm module outlives a remount, along with the canvases it already registered
 			window.imageCanvases ||= {};
-			window.receiveNativeMessage = receiveNativeMessage;
 
 			// Create the editor and subscriptions router
 			const randomSeed = BigInt(Math.floor(Math.random() * Number.MAX_SAFE_INTEGER));

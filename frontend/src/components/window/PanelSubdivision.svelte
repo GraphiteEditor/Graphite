@@ -202,7 +202,6 @@
 	{@const group = subdivision.PanelGroup}
 	{#if isDocumentGroup(group.state)}
 		<Panel
-			class="document-panel"
 			bind:this={documentPanel}
 			panelId={String(group.id)}
 			panelTypes={$portfolio.documents.length > 0 ? $portfolio.documents.map(() => "Document") : ["Welcome"]}
@@ -290,15 +289,5 @@
 			flex-grow: 0;
 			height: 0;
 		}
-	}
-
-	// Needed for the viewport hole punch on desktop
-	.viewport-hole-punch .workspace-grid-subdivision:has(> .panel.document-panel)::after {
-		content: "";
-		position: absolute;
-		z-index: -1;
-		inset: 6px;
-		border-radius: 6px;
-		box-shadow: 0 0 0 calc(100vw + 100vh) var(--color-2-mildblack);
 	}
 </style>
