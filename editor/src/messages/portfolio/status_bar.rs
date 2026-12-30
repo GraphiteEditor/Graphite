@@ -1,6 +1,7 @@
 use crate::consts::{RENDER_STATUS_DELAY_MILLISECONDS, RENDER_STATUS_NAME_MAX_WIDTH};
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::utility_types::IncompleteCause;
+use crate::messages::portfolio::document_export::utility_types::ExportProgress;
 use crate::messages::prelude::*;
 use crate::node_graph_executor::NodeGraphExecutor;
 
@@ -14,7 +15,14 @@ pub struct StatusBarInfo {
 }
 
 impl StatusBarInfo {
-	pub fn update(&mut self, active_document: Option<(DocumentId, &DocumentMessageHandler)>, executor: &NodeGraphExecutor, time: u64, responses: &mut VecDeque<Message>) {
+	pub fn update(
+		&mut self,
+		active_document: Option<(DocumentId, &DocumentMessageHandler)>,
+		executor: &NodeGraphExecutor,
+		exports: impl Iterator<Item = ExportProgress>,
+		time: u64,
+		responses: &mut VecDeque<Message>,
+	) {
 		// Work that carries on from an earlier update keeps its start time
 		self.working_since = active_document
 			.filter(|&(document_id, _)| executor.is_work_in_progress(document_id))
@@ -22,21 +30,25 @@ impl StatusBarInfo {
 		let show_work = self.working_since.is_some_and(|(_, start)| time.saturating_sub(start) >= RENDER_STATUS_DELAY_MILLISECONDS);
 		self.await_delay(self.working_since.is_some() && !show_work, responses);
 
-		// A line sets the status apart from the hints, only while there's something to show
-		let mut widgets = Vec::new();
+		let mut statuses: Vec<_> = exports.map(export_widgets).collect();
 		if let Some((_, document)) = active_document {
 			if show_work {
-				widgets.push(Separator::new(SeparatorStyle::Section).widget_instance());
-				widgets.extend(work_widgets(document, executor));
+				statuses.push(work_widgets(document, executor));
 			}
 
 			let causes = [IncompleteCause::Stopped, IncompleteCause::Failed];
 			let counts: Vec<_> = causes.into_iter().filter_map(|cause| incomplete_nodes_widget(document, cause)).collect();
 			if !counts.is_empty() {
-				let separator = if show_work { SeparatorStyle::Unrelated } else { SeparatorStyle::Section };
-				widgets.push(Separator::new(separator).widget_instance());
-				widgets.extend(counts);
+				statuses.push(counts);
 			}
+		}
+
+		// A line sets the status apart from the hints, only while there's something to show
+		let mut widgets = Vec::new();
+		for status in statuses {
+			let separator = if widgets.is_empty() { SeparatorStyle::Section } else { SeparatorStyle::Unrelated };
+			widgets.push(Separator::new(separator).widget_instance());
+			widgets.extend(status);
 		}
 
 		#[cfg(not(target_family = "wasm"))]
@@ -86,6 +98,23 @@ fn incomplete_nodes_widget(document: &DocumentMessageHandler, cause: IncompleteC
 	};
 	let button = button.flush(true).narrow(true).on_update(move |_| DocumentMessage::ShowIncompleteNodesInGraph { cause }.into());
 	Some(button.widget_instance())
+}
+
+/// The export in progress, which can be stopped early.
+fn export_widgets(export: ExportProgress) -> Vec<WidgetInstance> {
+	let ExportProgress { id, name, label, fraction } = export;
+
+	vec![
+		TextLabel::new(label).disabled(true).tooltip_label(name).widget_instance(),
+		Separator::new(SeparatorStyle::Related).widget_instance(),
+		IconButton::new("CloseX", 16)
+			.tooltip_label("Stop Early")
+			.tooltip_description("Stop exporting the animation, keeping the frames rendered so far.")
+			.on_update(move |_| DocumentExportMessage::StopEarly { id }.into())
+			.widget_instance(),
+		Separator::new(SeparatorStyle::Related).widget_instance(),
+		ProgressBar::new(Some(fraction)).widget_instance(),
+	]
 }
 
 /// The work in progress, which can be stopped if a node reports how far along it is.

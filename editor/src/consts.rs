@@ -238,6 +238,8 @@ pub const FONT_CATALOG_RETRY_DELAY_MILLISECONDS: u64 = 10_000;
 pub const RENDER_STATUS_DELAY_MILLISECONDS: u64 = 500;
 /// The widest the name of the node doing the work gets in the status bar, in pixels, so a long one leaves room for the hints.
 pub const RENDER_STATUS_NAME_MAX_WIDTH: u32 = 160;
+/// The most bytes that the frames of the animations being exported can add up to in memory, leaving room in Wasm for the zip archive made of them.
+pub const MAX_EXPORT_SIZE_IN_MEMORY: usize = 1 << 30;
 pub const UI_SCALE_DEFAULT: f64 = 1.;
 pub const UI_SCALE_MIN: f64 = 0.5;
 pub const UI_SCALE_MAX: f64 = 3.;

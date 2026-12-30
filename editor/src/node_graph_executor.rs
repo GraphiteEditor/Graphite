@@ -1,4 +1,4 @@
-use crate::messages::frontend::utility_types::{ExportBounds, EyedropperPreviewImage, FileType, RenderStatus};
+use crate::messages::frontend::utility_types::{EyedropperPreviewImage, RenderStatus};
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::document::node_graph::utility_types::{IncompleteCause, NodeEvaluationError};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
@@ -20,15 +20,13 @@ use graphene_std::bounds::RenderBoundingBox;
 use graphene_std::color::SRGBA8;
 use graphene_std::list::{Item, List};
 use graphene_std::math::quad::Quad;
-use graphene_std::registry::NODE_METADATA;
 use graphene_std::renderer::{RenderMetadata, graphic_list_bounding_box};
 use graphene_std::transform::Footprint;
 use graphene_std::vector::{Vector, VectorGeometry, graphic_types, no_paths, path, paths_from_list_row_attributes};
-use graphene_std::{ATTR_TRANSFORM, Artboard, ContextFeature, ContextOverrides, Graphic, NodeParameter, WorkStopped};
+use graphene_std::{ATTR_TRANSFORM, Artboard, ContextOverrides, Graphic, NodeParameter, WorkStopped};
 use interpreted_executor::dynamic_executor::ResolvedDocumentNodeTypesDelta;
 use interpreted_executor::layer_paths::layer_content;
 use std::any::Any;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -190,13 +188,11 @@ struct SentGraph {
 	hidden_text: Option<NodeId>,
 }
 
-#[derive(Debug)]
+/// Who receives the renders of a compiled export.
+#[derive(Clone, Copy, Debug)]
 enum ExportTarget {
-	/// Saved to a file, starting in the folder of the document's own file if it has one.
-	File(ExportConfig, Option<PathBuf>),
+	Document,
 	Clipboard(u64),
-	/// The document as it was when exported, evaluated to find how large the export has to be.
-	Measurement(DocumentId, Box<DocumentMessageHandler>, ExportConfig),
 }
 
 #[derive(Debug, Clone)]
@@ -288,20 +284,34 @@ impl NodeGraphExecutor {
 		self.sender.send(GraphRuntimeRequest::Cancel(node_path)).expect("Failed to send the cancellation");
 	}
 
-	fn queue_export(&mut self, network: NodeNetwork, overlay: DocumentOverlay, resources: ResourceRegistry, render_config: RenderConfig, target: ExportTarget) -> Result<(), String> {
+	/// Compiles a snapshot of the document to render any number of times, giving its ID, until it's released.
+	pub fn compile_document_export(&mut self, document: &DocumentMessageHandler) -> Result<u64, String> {
+		let interface = &document.network_interface;
+		let overlay = document_overlay(&interface.previewed_nodes(), &interface.layer_paths());
+		self.compile_export(interface.document_network().clone(), overlay, document.resources.registry.clone(), ExportTarget::Document)
+	}
+
+	fn compile_export(&mut self, network: NodeNetwork, overlay: DocumentOverlay, resources: ResourceRegistry, target: ExportTarget) -> Result<u64, String> {
 		let id = self.current_export_id;
 		self.current_export_id += 1;
-		let request = GraphRuntimeRequest::Export {
-			id,
-			render_config,
-			network,
-			overlay,
-			resources,
-		};
+		let request = GraphRuntimeRequest::CompileExport { id, network, overlay, resources };
 		self.sender.send(request).map_err(|e| e.to_string())?;
 		self.exports.insert(id, target);
 
-		Ok(())
+		Ok(id)
+	}
+
+	/// Asks for one render of a compiled export.
+	pub fn render_export(&self, id: u64, render_config: RenderConfig) -> Result<(), String> {
+		self.sender.send(GraphRuntimeRequest::RenderExport { id, render_config }).map_err(|e| e.to_string())
+	}
+
+	/// Lets go of a compiled export, giving up on any render of it that hasn't arrived.
+	pub fn release_export(&mut self, id: u64) {
+		self.exports.remove(&id);
+		if let Err(error) = self.sender.send(GraphRuntimeRequest::ReleaseExport(id)) {
+			log::error!("Failed to release the export: {error}");
+		}
 	}
 
 	pub fn use_new_compiler(&mut self, enabled: bool) -> bool {
@@ -366,7 +376,10 @@ impl NodeGraphExecutor {
 		let nested_previews: Vec<_> = interface.previewed_nodes().into_iter().filter(|(network_path, _)| !network_path.is_empty()).collect();
 		let overlay = document_overlay(&nested_previews, &interface.layer_paths());
 
-		match self.queue_export(network, overlay, document.resources.registry.clone(), render_config, ExportTarget::Clipboard(id)) {
+		let submitted = self
+			.compile_export(network, overlay, document.resources.registry.clone(), ExportTarget::Clipboard(id))
+			.and_then(|export_id| self.render_export(export_id, render_config));
+		match submitted {
 			Ok(()) => Message::NoOp,
 			Err(_) => no_svg,
 		}
@@ -531,99 +544,6 @@ impl NodeGraphExecutor {
 	) -> Result<Message, String> {
 		self.update_node_graph(document, document_id, node_to_inspect, ignore_hash)?;
 		self.submit_current_node_graph_evaluation(document, document_id, viewport_resolution, viewport_scale, time, pointer, graph_ui_config)
-	}
-
-	/// Exports the document, sized to fit what it shows at the moment being exported.
-	/// The canvas may show another moment, so artwork that changes is evaluated once to be measured before it's evaluated for the export.
-	pub fn submit_document_export(&mut self, document: &DocumentMessageHandler, document_id: DocumentId, export_config: ExportConfig) -> Result<(), String> {
-		let interface = &document.network_interface;
-		if !changes_over_time(interface.document_network()) {
-			return self.submit_sized_export(document, export_config);
-		}
-
-		// The bounds of the layers don't depend on how many pixels are rendered
-		let viewport = Footprint {
-			resolution: UVec2::ONE,
-			transform: DAffine2::IDENTITY,
-			..Default::default()
-		};
-		let render_config = RenderConfig {
-			viewport,
-			scale: 1.,
-			time: export_config.time(),
-			export_format: ExportFormat::Raster,
-			for_export: true,
-			..Default::default()
-		};
-		let network = interface.document_network().clone();
-		let overlay = document_overlay(&interface.previewed_nodes(), &interface.layer_paths());
-		let target = ExportTarget::Measurement(document_id, Box::new(document.clone()), export_config);
-		self.queue_export(network, overlay, document.resources.registry.clone(), render_config, target)
-	}
-
-	/// Gives up on the exports of a closed document that are still being measured, each of which holds a copy of it.
-	pub fn drop_measurements(&mut self, document_id: DocumentId) {
-		self.exports.retain(|_, target| !matches!(target, ExportTarget::Measurement(id, ..) if *id == document_id));
-	}
-
-	/// Exports the document, sized to fit the bounds its layers are known to have.
-	fn submit_sized_export(&mut self, document: &DocumentMessageHandler, export_config: ExportConfig) -> Result<(), String> {
-		let network = document.network_interface.document_network().clone();
-
-		let export_format = match export_config.file_type {
-			FileType::Svg => graphene_std::application_io::ExportFormat::Svg,
-			FileType::Pdf => graphene_std::application_io::ExportFormat::Pdf {
-				artboards_as_pages: export_config.bounds == ExportBounds::AllArtboards,
-			},
-			_ => graphene_std::application_io::ExportFormat::Raster,
-		};
-
-		// Calculate the bounding box of the region to be exported (artboard bounds always contribute).
-		// `AllArtwork` and `Selection` expand layer bounds by the rendered stroke width and effects reach so strokes
-		// and shadows drawn at render-time (without a `Solidify Stroke`) aren't clipped at the export canvas edge.
-		let bounds = match export_config.bounds {
-			ExportBounds::AllArtwork | ExportBounds::AllArtboards => document.network_interface.document_bounds_document_space_with_stroke_and_effects(true),
-			ExportBounds::Selection => document.network_interface.selected_bounds_document_space_with_stroke_and_effects(true, &[]),
-			ExportBounds::Artboard(id) => document.metadata().bounding_box_document(id),
-		}
-		.ok_or_else(|| "No bounding box".to_string())?;
-
-		// The render divides by the scale, so it can't be zero
-		let scale = export_config.scale_factor.max(f64::EPSILON);
-
-		let resolution_in_document_space = bounds[1] - bounds[0];
-		let export_resolution = resolution_in_document_space * scale;
-		// At least one pixel each way, since an empty image can't be encoded
-		let resolution = export_resolution.round().max(DVec2::ONE).as_uvec2();
-		let transform = DAffine2::from_translation(bounds[0]).inverse();
-		let viewport = Footprint {
-			resolution,
-			transform,
-			..Default::default()
-		};
-
-		let render_config = RenderConfig {
-			viewport,
-			scale,
-			time: export_config.time(),
-			pointer: DVec2::ZERO,
-			export_format,
-			render_mode: graphene_std::vector::style::RenderMode::Normal,
-			for_export: true,
-			text_as_outlines: export_config.text_as_outlines,
-			metadata: Some(graphene_std::application_io::ExportMetadata {
-				title: export_config.name.clone(),
-				artboard_names: document.artboards_with_given_names().filter_map(|(layer, name)| Some((layer.to_node(), name?))).collect(),
-				area: Some(bounds),
-			}),
-		};
-
-		let interface = &document.network_interface;
-		let overlay = document_overlay(&interface.previewed_nodes(), &interface.layer_paths());
-
-		let folder = document.path.as_ref().and_then(|path| path.parent()).map(|parent| parent.to_path_buf());
-
-		self.queue_export(network, overlay, document.resources.registry.clone(), render_config, ExportTarget::File(export_config, folder))
 	}
 
 	pub(crate) fn last_rendered_document(&self) -> Option<DocumentId> {
@@ -1199,117 +1119,44 @@ impl NodeGraphExecutor {
 		responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Rendering });
 	}
 
-	fn receive_export(&mut self, export_id: u64, result: ExecutionResult, responses: &mut VecDeque<Message>) {
-		let Some(target) = self.exports.remove(&export_id) else { return };
+	fn receive_export(&mut self, id: u64, result: ExecutionResult, responses: &mut VecDeque<Message>) {
+		let Some(target) = self.exports.get(&id).copied() else { return };
 
-		let failure = match (result, &target) {
-			(ExecutionResult::Value(value) | ExecutionResult::Fallback(value, _), _) => {
-				return match target {
-					ExportTarget::File(export_config, folder) => self.process_export(value, export_config, folder, responses),
-					ExportTarget::Clipboard(id) => {
-						let svg = match value {
-							TaggedValue::RenderOutput(RenderOutput {
-								data: RenderOutputType::Svg { svg, .. },
-								..
-							}) => Some(svg),
-							_ => None,
-						};
-						responses.add(ClipboardMessage::Rendered { id, svg });
-					}
-					ExportTarget::Measurement(_, mut measured, export_config) => {
-						let sized = match value {
-							TaggedValue::RenderOutput(RenderOutput { metadata, .. }) => {
-								measured.network_interface.load_bounds_from_document_render(metadata);
-								self.submit_sized_export(&measured, export_config)
-							}
-							_ => Err("The artwork could not be measured.".to_string()),
-						};
-						if let Err(description) = sized {
-							let title = "Unable to export document".to_string();
-							responses.add(DialogMessage::DisplayDialogError { title, description });
-						}
-					}
-				};
-			}
-			(ExecutionResult::Error(errors), _) => Some(errors.to_string()),
-			(ExecutionResult::Panic(payload), _) => Some(format!("Panicked: {}", runtime::panic_message(payload.as_ref()))),
-			(ExecutionResult::Pending | ExecutionResult::Partial(_) | ExecutionResult::Uncompiled, _) => None,
+		// A failure without a description is one the graph's compile already reported
+		let output = match result {
+			ExecutionResult::Value(TaggedValue::RenderOutput(output)) | ExecutionResult::Fallback(TaggedValue::RenderOutput(output), _) => Ok(output),
+			ExecutionResult::Value(value) | ExecutionResult::Fallback(value, _) => Err(Some(format!("The node graph gave no render: {value}"))),
+			ExecutionResult::Error(errors) => Err(Some(errors.to_string())),
+			ExecutionResult::Panic(payload) => Err(Some(format!("Panicked: {}", runtime::panic_message(payload.as_ref())))),
+			ExecutionResult::Pending | ExecutionResult::Partial(_) | ExecutionResult::Uncompiled => Err(None),
 		};
-		if let Some(message) = &failure {
+		if let Err(Some(message)) = &output {
 			log::error!("Node graph evaluation failed:\n{message}");
 		}
 
 		match target {
-			ExportTarget::File(..) | ExportTarget::Measurement(..) => responses.add(DialogMessage::DisplayDialogError {
-				title: "Unable to export document".to_string(),
-				description: failure.unwrap_or_else(|| "The node graph has errors that prevent it from rendering.".to_string()),
-			}),
-			ExportTarget::Clipboard(id) => {
-				responses.add(ClipboardMessage::Rendered { id, svg: None });
+			ExportTarget::Document => {
+				let output = output
+					.map(Box::new)
+					.map_err(|failure| failure.unwrap_or_else(|| "The node graph has errors that prevent it from rendering.".to_string()));
+				responses.add(DocumentExportMessage::FrameRendered { id, output });
+			}
+			ExportTarget::Clipboard(copy_id) => {
+				self.release_export(id);
+
+				let (svg, failure) = match output {
+					Ok(RenderOutput {
+						data: RenderOutputType::Svg { svg, .. },
+						..
+					}) => (Some(svg), None),
+					Ok(_) => (None, None),
+					Err(failure) => (None, failure),
+				};
+				responses.add(ClipboardMessage::Rendered { id: copy_id, svg });
 				if let Some(description) = failure {
 					let title = "Unable to copy as SVG".to_string();
 					responses.add(DialogMessage::DisplayDialogError { title, description });
 				}
-			}
-		}
-	}
-
-	fn process_export(&self, node_graph_output: TaggedValue, export_config: ExportConfig, folder: Option<PathBuf>, responses: &mut VecDeque<Message>) {
-		let ExportConfig {
-			file_type,
-			name,
-			artboard_name,
-			artboard_count,
-			..
-		} = export_config;
-
-		let base_name = match (artboard_name, artboard_count) {
-			(Some(artboard_name), count) if count > 1 => format!("{name} - {artboard_name}"),
-			_ => name,
-		};
-		let name = format!("{base_name}.{}", file_type.extension());
-		let filters = vec![file_type.file_filter()];
-
-		match node_graph_output {
-			TaggedValue::RenderOutput(RenderOutput {
-				data: RenderOutputType::Svg { svg, .. },
-				..
-			}) if file_type == FileType::Svg => {
-				responses.add(FrontendMessage::TriggerSaveFile {
-					name,
-					folder,
-					filters,
-					content: svg.into_bytes().into(),
-				});
-			}
-			TaggedValue::RenderOutput(RenderOutput {
-				data: RenderOutputType::Pdf { data }, ..
-			}) if file_type == FileType::Pdf => {
-				responses.add(FrontendMessage::TriggerSaveFile {
-					name,
-					folder,
-					filters,
-					content: data.into(),
-				});
-			}
-			TaggedValue::RenderOutput(RenderOutput {
-				data: RenderOutputType::Buffer { data, width, height },
-				..
-			}) if !file_type.is_vector() => {
-				let content = match file_type.encode(width, height, data) {
-					Ok(content) => content.into(),
-					Err(description) => {
-						responses.add(DialogMessage::DisplayDialogError {
-							title: "Unable to export document".to_string(),
-							description,
-						});
-						return;
-					}
-				};
-				responses.add(FrontendMessage::TriggerSaveFile { name, folder, filters, content });
-			}
-			_ => {
-				log::error!("Incorrect render type for exporting to {file_type:?}: {node_graph_output}");
 			}
 		}
 	}
@@ -1393,22 +1240,6 @@ fn thumbnail_sources(network: &NodeNetwork, layers: &[Vec<NodeId>]) -> Vec<(Node
 	let source = |layer: &Vec<NodeId>| Some((*layer.last()?, layer_content(layer, network)?.source(network)?));
 
 	layers.iter().filter_map(source).collect()
-}
-
-/// Whether the network reads the time or the pointer's position, which differ between the canvas and an export.
-fn changes_over_time(network: &NodeNetwork) -> bool {
-	let node_metadata = NODE_METADATA.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-	let reads_change = |feature: &ContextFeature| matches!(feature, ContextFeature::ExtractRealTime | ContextFeature::ExtractAnimationTime | ContextFeature::ExtractPointerPosition);
-
-	network.recursive_nodes().any(|(_, node, _)| {
-		// Compiling the network puts a node that reads the time ahead of each input with an animation curve
-		let is_animated = node.inputs.iter().any(|input| matches!(input.as_value(), Some(TaggedValue::AnimationCurve(_))));
-		let reads_change = match &node.implementation {
-			DocumentNodeImplementation::ProtoNode(identifier) => node_metadata.get(identifier).is_some_and(|metadata| metadata.context_features.iter().any(reads_change)),
-			_ => false,
-		};
-		is_animated || reads_change
-	})
 }
 
 fn copied_layers(interface: &NodeNetworkInterface, layers: &[LayerNodeIdentifier]) -> Option<(NodeNetwork, [DVec2; 2])> {

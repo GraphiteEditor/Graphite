@@ -59,6 +59,8 @@ pub struct ExportMetadata {
 	pub artboard_names: Vec<(NodeId, String)>,
 	/// The export's area in the document, which a PDF's page spans whatever the scale its images are rendered at.
 	pub area: Option<[DVec2; 2]>,
+	/// How many of the document's pixels span an inch of paper, which sizes a PDF's pages, or `None` for the usual number.
+	pub pixels_per_inch: Option<f64>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, DynAny, CacheHash)]

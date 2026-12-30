@@ -54,6 +54,18 @@ pub(super) fn intercept_frontend_message(dispatcher: &mut DesktopWrapperMessageD
 				context: SaveFileDialogContext::File { content },
 			});
 		}
+		FrontendMessage::TriggerChooseExportFolder { export_id, name, folder } => {
+			dispatcher.respond(DesktopFrontendMessage::ChooseExportFolder {
+				export_id,
+				title: format!("Choose Where to Save the \"{name}\" Folder"),
+				name,
+				default_folder: folder,
+			});
+		}
+		FrontendMessage::TriggerWriteExportFrame { export_id, path, content } => {
+			let content = content.into_vec();
+			dispatcher.respond(DesktopFrontendMessage::WriteExportFrame { export_id, path, content });
+		}
 		FrontendMessage::TriggerVisitLink { url } => {
 			dispatcher.respond(DesktopFrontendMessage::OpenUrl(url));
 		}

@@ -184,7 +184,8 @@ fn render(
 			}
 
 			// The page spans the export's area in the document, which the footprint holds only rounded to whole pixels at the export's scale
-			let area = render_params.export_metadata.as_ref().and_then(|metadata| metadata.area);
+			let metadata = render_params.export_metadata.as_ref();
+			let area = metadata.and_then(|metadata| metadata.area);
 			let (size, transform) = match area {
 				Some([min, max]) => (max - min, glam::DAffine2::from_translation(-min)),
 				None => (
@@ -192,7 +193,10 @@ fn render(
 					glam::DAffine2::from_scale(glam::DVec2::splat(1. / render_params.scale)) * footprint.transform,
 				),
 			};
-			let page = rendering::pdf::PdfPage::new(size, transform, render_params.scale);
+			let pixels_per_inch = metadata
+				.and_then(|metadata| metadata.pixels_per_inch)
+				.filter(|pixels_per_inch| pixels_per_inch.is_finite() && *pixels_per_inch > 0.);
+			let page = rendering::pdf::PdfPage::new(size, transform, render_params.scale, pixels_per_inch.unwrap_or(rendering::pdf::DEFAULT_PIXELS_PER_INCH));
 
 			let executor = executor.eval(&Context::default()).value().map(Item::into_element);
 			readback.poll_pdf(content, page, render_params.clone(), executor, runtime.element(), *source.element())

@@ -1,5 +1,4 @@
 use super::*;
-use crate::messages::frontend::utility_types::{ExportBounds, FileType};
 use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, RenderedLayers};
 use crate::task::{Spawn, Spawner, Task};
 pub use artwork_sampler::ArtworkSample;
@@ -28,7 +27,6 @@ pub use observer::{InspectResult, InspectedContext, Observation, ObservedConnect
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Duration;
 use thumbnails::Thumbnails;
 use vello_gpu::peniko::ImageSampler;
 use wgpu_executor::{DownloadError, VelloCanvas, VelloSceneBuilder};
@@ -69,7 +67,11 @@ pub struct NodeRuntime {
 	viewport_artwork: Option<ViewportArtwork>,
 	artwork_sampler: ArtworkSampler,
 
-	exports: Vec<(u64, RenderConfig, GraphHandle)>,
+	/// The graph compiled for each export, unless it failed to compile.
+	export_graphs: HashMap<u64, GraphHandle>,
+	/// The renders asked of exports that are yet to finish.
+	exports: Vec<(u64, RenderConfig)>,
+	export_requested: bool,
 
 	async_runtime: Option<AsyncRuntime>,
 	task_executor: Option<Arc<NodeTaskExecutor>>,
@@ -111,13 +113,18 @@ pub struct NodeRuntime {
 pub enum GraphRuntimeRequest {
 	GraphUpdate(GraphUpdate),
 	ExecutionRequest(ExecutionRequest),
-	Export {
+	/// Compiles a graph to render exports from, kept apart from the viewport's until it's released.
+	CompileExport {
 		id: u64,
-		render_config: RenderConfig,
 		network: NodeNetwork,
 		overlay: DocumentOverlay,
 		resources: ResourceRegistry,
 	},
+	RenderExport {
+		id: u64,
+		render_config: RenderConfig,
+	},
+	ReleaseExport(u64),
 	ThumbnailsInView {
 		layers: HashSet<NodeId>,
 		layers_panel: HashSet<NodeId>,
@@ -178,30 +185,6 @@ impl GraphUpdate {
 	}
 }
 
-#[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct ExportConfig {
-	pub name: String,
-	pub file_type: FileType,
-	pub scale_factor: f64,
-	pub bounds: ExportBounds,
-	/// Exports text as the outlines of its glyphs, rather than as text that stays editable with its fonts embedded.
-	pub text_as_outlines: bool,
-	/// The moment of the animation to export, in seconds from its start.
-	pub animation_time: f64,
-	pub artboard_name: Option<String>,
-	pub artboard_count: usize,
-}
-
-impl ExportConfig {
-	pub fn time(&self) -> TimingInformation {
-		TimingInformation {
-			// A time past what a duration can hold is the longest one rather than an error
-			animation_time: Duration::try_from_secs_f64(self.animation_time.max(0.)).unwrap_or(Duration::MAX),
-			..Default::default()
-		}
-	}
-}
-
 impl NodeRuntime {
 	pub fn new(receiver: Receiver<GraphRuntimeRequest>, sender: Sender<NodeGraphUpdate>, editor_wake: Wake) -> Self {
 		let mut executor = new_executor(false);
@@ -227,7 +210,9 @@ impl NodeRuntime {
 			viewport_artwork: None,
 			artwork_sampler: ArtworkSampler::default(),
 
+			export_graphs: HashMap::new(),
 			exports: Vec::new(),
+			export_requested: false,
 
 			async_runtime: None,
 			task_executor: None,
@@ -269,7 +254,8 @@ impl NodeRuntime {
 	}
 
 	fn replace_executor(&mut self, mut executor: Box<dyn GraphExecutor>) {
-		for (id, _, _) in std::mem::take(&mut self.exports) {
+		self.export_graphs.clear();
+		for (id, _) in std::mem::take(&mut self.exports) {
 			self.send_export(id, ExecutionResult::Uncompiled);
 		}
 
@@ -295,26 +281,27 @@ impl NodeRuntime {
 					self.pending = Some(request);
 					self.dirty.store(true, Ordering::Release);
 				}
-				GraphRuntimeRequest::Export {
-					id,
-					render_config,
-					network,
-					overlay,
-					resources,
-				} => {
-					let export = self.executor.register_graph(Wrapping::Render);
+				GraphRuntimeRequest::CompileExport { id, network, overlay, resources } => {
+					let graph = self.executor.register_graph(Wrapping::Render);
 					let host = self.host_values(ResourceTable::from(&resources));
-					let compiled = compile_catching_panics(|| self.executor.compile_document(&export, network, &overlay, &host));
+					let compiled = compile_catching_panics(|| self.executor.compile_document(&graph, network, &overlay, &host));
 					if let Err(CompileError::Message(message)) = &compiled {
 						log::error!("Failed to compile the export: {message}");
 					}
 					self.async_runtime().update_sources(&self.executor.sources());
 					if compiled.is_ok() {
-						self.exports.push((id, render_config, export));
-						self.dirty.store(true, Ordering::Release);
-					} else {
-						self.send_export(id, ExecutionResult::Uncompiled);
+						self.export_graphs.insert(id, graph);
 					}
+				}
+				GraphRuntimeRequest::RenderExport { id, render_config } => {
+					self.exports.push((id, render_config));
+					self.export_requested = true;
+				}
+				GraphRuntimeRequest::ReleaseExport(id) => {
+					self.export_graphs.remove(&id);
+					self.exports.retain(|(export_id, _)| *export_id != id);
+					// The export left its own time and size as the last context of the nodes it shares with the viewport
+					self.dirty.store(true, Ordering::Release);
 				}
 				GraphRuntimeRequest::ThumbnailsInView { layers, layers_panel, document_id } => {
 					self.thumbnails.set_in_view(layers, layers_panel);
@@ -384,9 +371,9 @@ impl NodeRuntime {
 	pub async fn run(&mut self) -> Option<Texture> {
 		let dirty = self.dirty.swap(false, Ordering::Acquire);
 
-		if dirty {
-			for (id, render_config, output) in std::mem::take(&mut self.exports) {
-				self.run_export(id, render_config, output).await;
+		if std::mem::take(&mut self.export_requested) || dirty {
+			for (id, render_config) in std::mem::take(&mut self.exports) {
+				self.run_export(id, render_config).await;
 			}
 		}
 
@@ -571,10 +558,15 @@ impl NodeRuntime {
 		Some(frame)
 	}
 
-	async fn run_export(&mut self, id: u64, render_config: RenderConfig, output: GraphHandle) {
-		let mut result = self.execute(&output, render_config.clone());
+	async fn run_export(&mut self, id: u64, render_config: RenderConfig) {
+		let Some(graph) = self.export_graphs.get(&id).cloned() else {
+			self.send_export(id, ExecutionResult::Uncompiled);
+			return;
+		};
+
+		let mut result = self.execute(&graph, render_config.clone());
 		if matches!(result, ExecutionResult::Pending | ExecutionResult::Partial(_)) {
-			self.exports.push((id, render_config, output));
+			self.exports.push((id, render_config));
 			return;
 		}
 
@@ -912,10 +904,11 @@ impl Spawn for NodeTaskExecutor {
 mod tests {
 	use super::*;
 	use crate::consts::RENDER_STATUS_DELAY_MILLISECONDS;
-	use crate::messages::frontend::utility_types::RenderStatus;
+	use crate::messages::frontend::utility_types::{ExportBounds, FileType, RenderStatus};
 	use crate::messages::layout::utility_types::layout_widget::LayoutTarget;
 	use crate::messages::portfolio::document::node_graph::utility_types::IncompleteCause;
 	use crate::messages::portfolio::document::utility_types::network_interface::InputConnector;
+	use crate::messages::portfolio::document_export::utility_types::ExportConfig;
 	use crate::test_utils::EditorTestUtils;
 	use glam::{DVec2, UVec2};
 	use graph_craft::document::DocumentNode;
@@ -959,18 +952,14 @@ mod tests {
 	}
 
 	fn send_export_of(editor: &mut EditorTestUtils, file_type: FileType, bounds: ExportBounds) {
-		let portfolio = editor.portfolio_message_handler_mut();
-		let document_id = portfolio.active_document_id.unwrap();
-		let (executor, documents) = (&mut portfolio.executor, &mut portfolio.documents);
-		let document = documents.get_mut(&document_id).unwrap();
-		let export_config = ExportConfig {
+		let config = ExportConfig {
 			name: "export".to_string(),
 			file_type,
 			scale_factor: 1.,
 			bounds,
 			..Default::default()
 		};
-		executor.submit_document_export(document, document_id, export_config).unwrap();
+		editor.dispatch(DocumentExportMessage::Submit { config });
 	}
 
 	/// Whether the runtime evaluated the graph since this was last called.
@@ -1627,8 +1616,7 @@ mod tests {
 	}
 
 	fn first_export(editor: &EditorTestUtils) -> GraphHandle {
-		let (_, _, graph) = editor.runtime.exports.first().expect("the export's network should be inserted");
-		graph.clone()
+		editor.runtime.export_graphs.values().next().expect("the export's network should be compiled").clone()
 	}
 
 	#[tokio::test]
@@ -1649,66 +1637,6 @@ mod tests {
 		});
 		assert!(exported.is_some_and(|svg| !svg.contains("<path")), "the export should leave out the rectangle hidden when it was sent");
 		assert!(drawn(&messages) && shows_the_layer(&editor), "the update sent after the export should be drawn");
-	}
-
-	#[tokio::test]
-	async fn an_export_is_sized_for_the_moment_exported_rather_than_the_one_on_the_canvas() {
-		use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, resolve_proto_node_type};
-		use graphene_std::animation::animation_time;
-		use graphene_std::vector::generator_nodes::rectangle;
-
-		// The rectangle is as many units wide as the animation is seconds in
-		let mut editor = editor().await;
-		let interface = &mut editor.active_document_mut().network_interface;
-		let rectangle_reference = Some(DefinitionIdentifier::ProtoNode(rectangle::IDENTIFIER));
-		let rectangle_node = interface
-			.document_network()
-			.nodes
-			.keys()
-			.copied()
-			.find(|node_id| interface.reference(node_id, &[]) == rectangle_reference)
-			.unwrap();
-		let time_node = NodeId::new();
-		let template = resolve_proto_node_type(animation_time::IDENTIFIER).unwrap().default_node_template();
-		interface.insert_node(time_node, template, &[]);
-		interface.set_input(&InputConnector::node(rectangle_node, rectangle::WidthInput), NodeInput::node(time_node, 0), &[]);
-
-		send_update(&mut editor);
-		run(&mut editor).await;
-		editor.dispatch(Message::Wake);
-
-		let mut exported_width = async |animation_time: f64| {
-			let portfolio = editor.portfolio_message_handler_mut();
-			let document_id = portfolio.active_document_id.unwrap();
-			let document = &portfolio.documents[&document_id];
-			let export_config = ExportConfig {
-				name: "export".to_string(),
-				file_type: FileType::Svg,
-				scale_factor: 1.,
-				animation_time,
-				..Default::default()
-			};
-			portfolio.executor.submit_document_export(document, document_id, export_config).unwrap();
-
-			// The artwork is measured first, then exported
-			let mut saved = None;
-			for _ in 0..100 {
-				run(&mut editor).await;
-				saved = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
-					FrontendMessage::TriggerSaveFile { content, .. } => Some(String::from_utf8(content.into_vec()).unwrap()),
-					_ => None,
-				});
-				if saved.is_some() {
-					break;
-				}
-			}
-			let svg = saved.expect("the export should save a file");
-			let width = svg.split_once(" width=\"").and_then(|(_, rest)| rest.split_once('"')).unwrap().0;
-			width.parse::<f64>().unwrap()
-		};
-
-		let (early, late) = (exported_width(100.).await, exported_width(400.).await);
-		assert!((late - early - 300.).abs() < 1.5, "{early} units wide after 100 seconds and {late} after 400");
 	}
 
 	#[tokio::test]

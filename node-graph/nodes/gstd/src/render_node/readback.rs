@@ -367,6 +367,7 @@ mod tests {
 	use glam::{DAffine2, DVec2, UVec2};
 	use graphic_types::raster_types::{Image, PixelGrid};
 	use graphic_types::{Adjustment, Effect, EffectOperation, stamp_effect};
+	use rendering::pdf::DEFAULT_PIXELS_PER_INCH;
 	use rendering::{Render, RenderParams, SvgRender};
 
 	/// Holds the tasks the runtime spawns until a test runs them.
@@ -622,7 +623,7 @@ mod tests {
 		stamp_effect(&mut item, Effect::new(&shadow));
 		let content: Arc<dyn Render + Send + Sync> = Arc::new(List::new_from_item(item));
 
-		let page = PdfPage::new(DVec2::splat(32.), DAffine2::IDENTITY, 1.);
+		let page = PdfPage::new(DVec2::splat(32.), DAffine2::IDENTITY, 1., DEFAULT_PIXELS_PER_INCH);
 		let poll = || slot.poll_pdf(content.clone(), page, RenderParams::default(), Some(executor.clone()), &runtime.handle(), SourceId(1));
 		let embeds_image = |pdf: &[u8]| pdf.windows(b"/Subtype/Image".len()).any(|window| window == b"/Subtype/Image");
 
@@ -668,7 +669,7 @@ mod tests {
 				textures: Vec::new(),
 				failure: None,
 			};
-			let page = PdfPage::new(DVec2::splat(20.), DAffine2::IDENTITY, 1.);
+			let page = PdfPage::new(DVec2::splat(20.), DAffine2::IDENTITY, 1., DEFAULT_PIXELS_PER_INCH);
 			render_pdf_document(&content, &page, &RenderParams::default(), &mut rendered).expect("the PDF is written");
 
 			let middles: Vec<[u8; 4]> = (rendered.textures.into_iter())
@@ -712,7 +713,7 @@ mod tests {
 			stamp_effect(&mut item, Effect::new(&shadow));
 			Arc::new(List::new_from_item(item))
 		};
-		let page = PdfPage::new(DVec2::splat(32.), DAffine2::IDENTITY, 1.);
+		let page = PdfPage::new(DVec2::splat(32.), DAffine2::IDENTITY, 1., DEFAULT_PIXELS_PER_INCH);
 		let poll = |content: &Arc<dyn Render + Send + Sync>| slot.poll_pdf(content.clone(), page, RenderParams::default(), Some(executor.clone()), &runtime.handle(), SourceId(1));
 
 		let black = shadowed(Color::BLACK);

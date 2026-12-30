@@ -41,12 +41,12 @@ use bounded_path::clipped_to_bounds;
 use layer_change::{bleed_colors, layer_change};
 use ramp::{Contours, Ramp};
 
-/// The resolution, in pixels per inch, of the images the GPU renders of content the PDF can't draw itself, at an export scale of 1.
+/// The resolution, in pixels per inch of paper, of the images the GPU renders of content the PDF can't draw itself, at an export scale of 1.
 pub const DEFERRED_IMAGE_DPI: f64 = 300.;
 
 const POINTS_PER_INCH: f64 = 72.;
-/// How many of the document's pixels span an inch of paper, as in CSS.
-const PIXELS_PER_INCH: f64 = 96.;
+/// How many of the document's pixels span an inch of paper unless told otherwise, as in CSS.
+pub const DEFAULT_PIXELS_PER_INCH: f64 = 96.;
 
 /// How far from the page's corner, in points, paths are cut off, unless the page itself reaches farther.
 const MAX_PATH_REACH: f64 = 1e4;
@@ -60,16 +60,19 @@ pub struct PdfPage {
 	pub transform: DAffine2,
 	/// The pixels per point of the images the GPU renders of content the PDF can't draw itself, like effects.
 	pub raster_scale: f64,
+	/// How many of the document's pixels span an inch of the page.
+	pub pixels_per_inch: f64,
 }
 
 impl PdfPage {
-	/// A page of `size` document pixels with `transform` placing the document on them, whose images of content the PDF can't draw itself have [`DEFERRED_IMAGE_DPI`] times `export_scale` pixels per inch.
-	pub fn new(size: DVec2, transform: DAffine2, export_scale: f64) -> Self {
-		let points_per_pixel = POINTS_PER_INCH / PIXELS_PER_INCH;
+	/// A page of `size` document pixels, `pixels_per_inch` of which span an inch of paper, with `transform` placing the document on them, whose images of content the PDF can't draw itself have [`DEFERRED_IMAGE_DPI`] times `export_scale` pixels per inch.
+	pub fn new(size: DVec2, transform: DAffine2, export_scale: f64, pixels_per_inch: f64) -> Self {
+		let points_per_pixel = POINTS_PER_INCH / pixels_per_inch;
 		Self {
 			size: size * points_per_pixel,
 			transform: DAffine2::from_scale(DVec2::splat(points_per_pixel)) * transform,
 			raster_scale: export_scale * DEFERRED_IMAGE_DPI / POINTS_PER_INCH,
+			pixels_per_inch,
 		}
 	}
 
@@ -112,7 +115,7 @@ pub fn render_pdf_document(content: &(impl Render + ?Sized), page: &PdfPage, ren
 				let corner = location.min(location + dimensions);
 				let artboard_page = PdfPage {
 					raster_scale: page.raster_scale,
-					..PdfPage::new(dimensions.abs(), DAffine2::from_translation(-corner), 1.)
+					..PdfPage::new(dimensions.abs(), DAffine2::from_translation(-corner), 1., page.pixels_per_inch)
 				};
 				(artboard_page, Some(index))
 			})
@@ -955,7 +958,7 @@ mod tests {
 	}
 
 	fn render(content: &(impl Render + ?Sized), size: DVec2, render_params: &RenderParams) -> Vec<u8> {
-		let page = PdfPage::new(size, DAffine2::IDENTITY, 1.);
+		let page = PdfPage::new(size, DAffine2::IDENTITY, 1., DEFAULT_PIXELS_PER_INCH);
 		render_pdf_document(content, &page, render_params, &mut ()).expect("the PDF is written")
 	}
 
@@ -1016,7 +1019,7 @@ mod tests {
 		line.move_to((0., 60.));
 		line.line_to((f64::INFINITY, 60.));
 
-		let page = PdfPage::new(DVec2::splat(100.), DAffine2::IDENTITY, 1.);
+		let page = PdfPage::new(DVec2::splat(100.), DAffine2::IDENTITY, 1., DEFAULT_PIXELS_PER_INCH);
 		let mut images = ();
 		let pdf = draw_on_page(&page, &mut images, &mut |backend| {
 			backend.fill(&band, DAffine2::IDENTITY, &Paint::Solid(Color::BLACK));
@@ -1114,6 +1117,26 @@ mod tests {
 	}
 
 	#[test]
+	fn pages_print_at_the_size_their_pixels_per_inch_give_them() {
+		let artboard = Item::new_from_element(Artboard::new(List::new())).with_attribute(ATTR_DIMENSIONS, DVec2::new(600., 300.));
+		let artboards = List::new_from_item(artboard);
+
+		// Two inches by one, on one page of all the content or on the artboard's own
+		let page = PdfPage::new(DVec2::new(600., 300.), DAffine2::IDENTITY, 1., 300.);
+		for artboards_as_pages in [false, true] {
+			let render_params = RenderParams {
+				artboards_as_pages,
+				..Default::default()
+			};
+			let pdf = render_pdf_document(&artboards, &page, &render_params, &mut ()).expect("the PDF is written");
+			assert_eq!(count(&pdf, b"/MediaBox[0 0 144 72]"), 1, "artboards as pages: {artboards_as_pages}");
+		}
+
+		let usual_page = PdfPage::new(DVec2::new(600., 300.), DAffine2::IDENTITY, 1., DEFAULT_PIXELS_PER_INCH);
+		assert_eq!(page.raster_scale, usual_page.raster_scale, "images keep their resolution on paper");
+	}
+
+	#[test]
 	fn pages_are_bookmarked_only_if_every_artboard_is_named() {
 		// The layer of each page's artboard, or `None` for one made by a node without a layer
 		let bookmarks = |layers: &[Option<u64>], names: &[(u64, &str)]| {
@@ -1166,7 +1189,7 @@ mod tests {
 			}
 
 			let mut images = SolidImages::default();
-			let page = PdfPage::new(DVec2::splat(96.), DAffine2::IDENTITY, 1.);
+			let page = PdfPage::new(DVec2::splat(96.), DAffine2::IDENTITY, 1., DEFAULT_PIXELS_PER_INCH);
 			let pdf = render_pdf_document(&content, &page, &RenderParams::default(), &mut images).expect("the PDF is written");
 			assert!(pdf.starts_with(b"%PDF-"));
 			images.0
@@ -1200,7 +1223,7 @@ mod tests {
 		stamp_coverage(&mut text, Coverage::new_stroke(&stroke), Graphic::Gradient(gradient), CoverPlacement::Above);
 
 		let mut images = SolidImages::default();
-		let page = PdfPage::new(DVec2::splat(400.), DAffine2::IDENTITY, 1.);
+		let page = PdfPage::new(DVec2::splat(400.), DAffine2::IDENTITY, 1., DEFAULT_PIXELS_PER_INCH);
 		let content = List::new_from_element(Graphic::Text(text));
 		render_pdf_document(&content, &page, &keeping_text(), &mut images).expect("the PDF is written");
 
@@ -1244,7 +1267,7 @@ mod tests {
 		let content = List::new_from_item(vector_graphic(filled_vector(Rect::new(0., 0., 50., 50.), Graphic::Gradient(gradient))));
 
 		let mut images = SolidImages::default();
-		let page = PdfPage::new(DVec2::splat(100.), DAffine2::IDENTITY, 1.);
+		let page = PdfPage::new(DVec2::splat(100.), DAffine2::IDENTITY, 1., DEFAULT_PIXELS_PER_INCH);
 		let pdf = render_pdf_document(&content, &page, &RenderParams::default(), &mut images).expect("the PDF is written");
 		assert!(images.0.is_empty(), "the GPU renders no image");
 		assert!(count(&pdf, b"/ShadingType 3") > 0, "the circles are a shading");
@@ -1266,7 +1289,7 @@ mod tests {
 		graphic_types::stamp_effect(&mut square, graphic_types::Effect::new(&shadow));
 
 		let mut images = SolidImages::default();
-		let page = PdfPage::new(DVec2::splat(72.), DAffine2::IDENTITY, 1.);
+		let page = PdfPage::new(DVec2::splat(72.), DAffine2::IDENTITY, 1., DEFAULT_PIXELS_PER_INCH);
 		let pdf = render_pdf_document(&List::new_from_item(vector_graphic(square)), &page, &RenderParams::default(), &mut images).expect("the PDF is written");
 
 		assert_eq!(images.0.len(), 1, "the square with its shadow is one image");

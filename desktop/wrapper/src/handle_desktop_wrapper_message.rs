@@ -40,6 +40,12 @@ pub(super) fn handle_desktop_wrapper_message(dispatcher: &mut DesktopWrapperMess
 			}
 			(None, SaveFileDialogContext::File { .. }) => {}
 		},
+		DesktopWrapperMessage::ExportFolderCreated { export_id, result } => {
+			dispatcher.queue_editor_message(DocumentExportMessage::FolderCreated { id: export_id, result });
+		}
+		DesktopWrapperMessage::ExportFrameWriteFailed { export_id, error } => {
+			dispatcher.queue_editor_message(DocumentExportMessage::FrameWriteFailed { id: export_id, error });
+		}
 		DesktopWrapperMessage::DocumentWriteResult { document_id, result } => {
 			let message = match result {
 				Ok(path) => DocumentMessage::SavedDocument { path: Some(path) },

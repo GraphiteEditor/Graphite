@@ -4,7 +4,7 @@ use rfd::AsyncFileDialog;
 use std::cell::Cell;
 use std::fs;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
@@ -391,6 +391,33 @@ impl App {
 					let message = DesktopWrapperMessage::SaveFileDialogResult { path, context };
 					app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(message));
 				});
+			}
+			DesktopFrontendMessage::ChooseExportFolder {
+				export_id,
+				title,
+				name,
+				default_folder,
+			} => {
+				let app_event_scheduler = self.app_event_scheduler.clone();
+				let (dialog, owner) = self.file_dialog();
+				let _ = thread::spawn(move || {
+					let _owner = owner;
+					let mut dialog = dialog.set_title(title);
+					if let Some(folder) = default_folder {
+						dialog = dialog.set_directory(folder);
+					}
+
+					let picked = futures::executor::block_on(dialog.pick_folder());
+					let result = picked.map(|parent| create_new_folder(parent.path(), &name)).transpose().map_err(|e| e.to_string());
+					let message = DesktopWrapperMessage::ExportFolderCreated { export_id, result };
+					app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(message));
+				});
+			}
+			DesktopFrontendMessage::WriteExportFrame { export_id, path, content } => {
+				if let Err(e) = fs::write(&path, content) {
+					tracing::error!("Failed to write file {}: {}", path.display(), e);
+					responses.push(DesktopWrapperMessage::ExportFrameWriteFailed { export_id, error: e.to_string() });
+				}
 			}
 			DesktopFrontendMessage::WriteFile { path, content, document_id } => {
 				let result = fs::write(&path, content);
@@ -1002,4 +1029,18 @@ fn print_graphics_info(event_loop: &dyn ActiveEventLoop, window: &Window, render
 	}
 
 	println!("{}", lines.join("\n"));
+}
+
+/// Makes a new folder with this name, numbered if the name is taken so nothing gets overwritten.
+fn create_new_folder(parent: &Path, name: &str) -> std::io::Result<PathBuf> {
+	let mut folder = parent.join(name);
+	let mut copy_number = 1;
+	while let Err(error) = fs::create_dir(&folder) {
+		if error.kind() != std::io::ErrorKind::AlreadyExists {
+			return Err(error);
+		}
+		folder = parent.join(format!("{name} ({copy_number})"));
+		copy_number += 1;
+	}
+	Ok(folder)
 }

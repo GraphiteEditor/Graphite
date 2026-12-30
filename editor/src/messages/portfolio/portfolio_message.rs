@@ -3,7 +3,7 @@ use super::document::utility_types::document_metadata::LayerNodeIdentifier;
 use super::history::HistoryMessage;
 use super::persistent_state::PersistentStateMessage;
 use super::sync::SyncMessage;
-use crate::messages::frontend::utility_types::{ExportBounds, FileType, PersistedState};
+use crate::messages::frontend::utility_types::PersistedState;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 use crate::messages::prelude::*;
 use crate::node_graph_executor::ArtworkSample;
@@ -17,6 +17,8 @@ pub enum PortfolioMessage {
 	// Sub-messages
 	#[child]
 	Document(DocumentMessage),
+	#[child]
+	DocumentExport(DocumentExportMessage),
 	#[child]
 	FailedDocuments(FailedDocumentsMessage),
 	#[child]
@@ -213,17 +215,6 @@ pub enum PortfolioMessage {
 	RenameDocument {
 		document_id: DocumentId,
 		new_name: String,
-	},
-	SubmitDocumentExport {
-		name: String,
-		file_type: FileType,
-		scale_factor: f64,
-		bounds: ExportBounds,
-		text_as_outlines: bool,
-		/// In seconds from the start of the animation.
-		animation_time: f64,
-		artboard_name: Option<String>,
-		artboard_count: usize,
 	},
 	SubmitActiveGraphRender,
 	UseNewCompiler {
