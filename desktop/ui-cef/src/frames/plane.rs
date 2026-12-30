@@ -4,9 +4,9 @@ mod linux;
 pub(crate) use linux::*;
 
 #[cfg(target_os = "windows")]
-mod win;
+mod windows;
 #[cfg(target_os = "windows")]
-pub(crate) use win::*;
+pub(crate) use windows::*;
 
 #[cfg(target_os = "macos")]
 mod mac;

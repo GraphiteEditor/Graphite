@@ -3196,7 +3196,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "graphite-desktop-platform-win"
+name = "graphite-desktop-platform-windows"
 version = "0.0.0"
 dependencies = [
  "graphite-desktop",

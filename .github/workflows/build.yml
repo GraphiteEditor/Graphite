@@ -426,7 +426,7 @@ jobs:
           let restored = 0;
 
           // Leave the build scripts that read Git metadata and the downloaded Windows icon fresh
-          const paths = execFileSync("git", ["ls-files", "-z", "--", ":!editor/build.rs", ":!document/peer-transport/build.rs", ":!desktop/platform/win/build.rs"], { encoding: "utf8" });
+          const paths = execFileSync("git", ["ls-files", "-z", "--", ":!editor/build.rs", ":!document/peer-transport/build.rs", ":!desktop/platform/windows/build.rs"], { encoding: "utf8" });
           for (const path of paths.split("\0").filter(Boolean)) {
             const stats = fs.lstatSync(path);
             if (!stats.isFile()) continue;
