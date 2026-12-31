@@ -3,8 +3,6 @@ use crate::messages::portfolio::document::overlays::utility_types::{OverlayConte
 use crate::task::{Spawn, Spawner, Task};
 pub use artwork_sampler::ArtworkSample;
 use artwork_sampler::{ArtworkSampler, QueuedSample, SampledRegion, ViewportArtwork, center_pixel, sampled_color, transparent_preview};
-use graph_craft::application_io::resource::ResourceRegistry;
-use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
 use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
 use graph_craft::document::{NodeId, NodeNetwork};
@@ -76,7 +74,6 @@ pub struct NodeRuntime {
 	async_runtime: Option<AsyncRuntime>,
 	task_executor: Option<Arc<NodeTaskExecutor>>,
 	editor_api: Arc<PlatformEditorApi>,
-	resources: ResourceRegistry,
 
 	node_graph_errors: GraphErrors,
 	node_graph_warnings: GraphErrors,
@@ -118,7 +115,6 @@ pub enum GraphRuntimeRequest {
 		id: u64,
 		network: NodeNetwork,
 		overlay: DocumentOverlay,
-		resources: ResourceRegistry,
 	},
 	RenderExport {
 		id: u64,
@@ -160,7 +156,6 @@ pub enum GraphSource {
 pub struct GraphUpdate {
 	pub(super) source: GraphSource,
 	pub(super) overlay: DocumentOverlay,
-	pub(super) resources: ResourceRegistry,
 	pub(super) thumbnails: Vec<(NodeId, Vec<NodeId>)>,
 	/// The connectors whose values are sent back after each evaluation, replacing those observed before.
 	pub(super) observations: HashMap<ObservationKey, Observation>,
@@ -224,7 +219,6 @@ impl NodeRuntime {
 				application_io: Some(PlatformApplicationIo::default().into()),
 			}
 			.into(),
-			resources: ResourceRegistry::default(),
 
 			node_graph_errors: Vec::new(),
 			node_graph_warnings: Vec::new(),
@@ -281,9 +275,9 @@ impl NodeRuntime {
 					self.pending = Some(request);
 					self.dirty.store(true, Ordering::Release);
 				}
-				GraphRuntimeRequest::CompileExport { id, network, overlay, resources } => {
+				GraphRuntimeRequest::CompileExport { id, network, overlay } => {
 					let graph = self.executor.register_graph(Wrapping::Render);
-					let host = self.host_values(ResourceTable::from(&resources));
+					let host = self.host_values();
 					let compiled = compile_catching_panics(|| self.executor.compile_document(&graph, network, &overlay, &host));
 					if let Err(CompileError::Message(message)) = &compiled {
 						log::error!("Failed to compile the export: {message}");
@@ -334,18 +328,9 @@ impl NodeRuntime {
 			}
 		}
 
-		let Some(GraphUpdate {
-			source,
-			overlay,
-			resources,
-			thumbnails,
-			..
-		}) = graph_update
-		else {
+		let Some(GraphUpdate { source, overlay, thumbnails, .. }) = graph_update else {
 			return;
 		};
-
-		self.resources = resources;
 
 		self.node_graph_errors.clear();
 		self.node_graph_warnings.clear();
@@ -486,7 +471,7 @@ impl NodeRuntime {
 		let graph_ui_network = graph_ui::network(&scene, &config, &thumbnails);
 		let hash = graph_ui_network.current_hash();
 		if self.graph_ui_network_hash != Some(hash) {
-			let host = self.host_values(ResourceTable::default());
+			let host = self.host_values();
 			self.graph_ui_network_hash = Some(hash);
 			if let Err(error) = compile_catching_panics(|| self.executor.compile(&self.graph_ui, graph_ui_network, &host)) {
 				log::error!("Failed to compile the node graph: {error}");
@@ -747,16 +732,15 @@ impl NodeRuntime {
 			.collect()
 	}
 
-	fn host_values(&self, resources: ResourceTable) -> HostValues {
+	fn host_values(&self) -> HostValues {
 		HostValues {
 			editor_api: self.editor_api.clone(),
 			runtime: self.async_runtime().handle(),
-			resources,
 		}
 	}
 
 	fn update_network(&mut self, source: GraphSource, overlay: &DocumentOverlay) -> Result<(), String> {
-		let host = self.host_values(ResourceTable::from(&self.resources));
+		let host = self.host_values();
 		let compiled = match source {
 			GraphSource::Network(network) => compile_catching_panics(|| self.executor.compile_document(&self.viewport, network, overlay, &host)),
 			GraphSource::Deltas(deltas) => {
@@ -2081,6 +2065,7 @@ mod tests {
 				},
 			)],
 			&[],
+			&ResourceRegistry::default(),
 		)
 		.prepare(&mut network);
 
