@@ -37,7 +37,7 @@ Run `cargo run drive help` for every command. Those that act on the editor print
 
 Points are in CSS pixels from the page's top left corner, or from the document viewport's top left corner with `--in viewport`, and land on whole device pixels as a real pointer's do. Relative file paths are written to the `output` directory.
 
-The `--keys` of a `click` or `drag` are held from before the button goes down, and `--hold` keeps them held along with the button. To press a key partway through a drag, use `drag --hold`, then `key down`, then `move`, then `up`. Combinations such as `Control+KeyZ` work with `key press`.
+The `--keys` of a `click` or `drag` are held from before the button goes down, and `--hold` keeps them held along with the button. To press a key partway through a drag, use `drag --hold`, then `key down`, then `move`, then `up`. Combinations such as `ControlOrMeta+KeyZ` work with `key press`, where `ControlOrMeta` is Control on Windows and Linux and Command on macOS.
 
 The session runs in the background and listens on a local socket, only accepting connections that open with the secret token in `.session/session.json`.
 

@@ -3,7 +3,7 @@
 { "type": "resize", "size": [1600, 1000] }
 
 // Open a new document
-{ "type": "press", "key": "Control+KeyN" }
+{ "type": "press", "key": "ControlOrMeta+KeyN" }
 { "type": "waitIdle" }
 { "type": "click", "at": [802, 588] }
 { "type": "waitIdle" }
