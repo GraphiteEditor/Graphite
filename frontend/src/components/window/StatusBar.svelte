@@ -82,6 +82,8 @@
 		}
 
 		.info {
+			// Stays at the right without any hints
+			margin-left: auto;
 			margin-right: 4px;
 			--row-height: 24px;
 			justify-content: flex-end;

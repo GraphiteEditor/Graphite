@@ -1,5 +1,4 @@
-#[cfg(not(target_family = "wasm"))]
-use crate::application::desktop_version_name;
+use crate::application::version_name;
 use crate::consts::{RENDER_STATUS_DELAY_MILLISECONDS, RENDER_STATUS_NAME_MAX_WIDTH};
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::utility_types::IncompleteCause;
@@ -53,11 +52,8 @@ impl StatusBarInfo {
 			widgets.extend(status);
 		}
 
-		#[cfg(not(target_family = "wasm"))]
-		{
-			widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
-			widgets.push(TextLabel::new(desktop_version_name()).disabled(true).widget_instance());
-		}
+		widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
+		widgets.push(TextLabel::new(version_name()).disabled(true).widget_instance());
 
 		responses.add(LayoutMessage::SendLayout {
 			layout: Layout(vec![LayoutGroup::row(widgets)]),
