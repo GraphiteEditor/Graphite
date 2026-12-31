@@ -4,7 +4,6 @@ use core_types::registry::Any;
 use core_types::runtime::RuntimeHandle;
 use core_types::{Context, ContextFeatures, Poll, SourceId, Type};
 use graph_craft::application_io::PlatformEditorApi;
-use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId as DocumentNodeId, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
@@ -25,12 +24,11 @@ const HOST: DocumentId = DocumentId(0);
 pub struct HostValues {
 	pub editor_api: Arc<PlatformEditorApi>,
 	pub runtime: RuntimeHandle,
-	pub resources: ResourceTable,
 }
 
 impl HostValues {
 	fn same_as(&self, other: &Self) -> bool {
-		Arc::ptr_eq(&self.editor_api, &other.editor_api) && self.runtime == other.runtime && self.resources == other.resources
+		Arc::ptr_eq(&self.editor_api, &other.editor_api) && self.runtime == other.runtime
 	}
 }
 
@@ -147,11 +145,7 @@ impl GraphRuntime {
 		}
 		self.host = Some(host.clone());
 
-		let values = [
-			("editor-api", TaggedValue::EditorApi(host.editor_api)),
-			("runtime", TaggedValue::Runtime(host.runtime)),
-			("resources", TaggedValue::ResourceTable(host.resources)),
-		];
+		let values = [("editor-api", TaggedValue::EditorApi(host.editor_api)), ("runtime", TaggedValue::Runtime(host.runtime))];
 		self.workspace.edit_document(HOST, |sink| {
 			values
 				.into_iter()

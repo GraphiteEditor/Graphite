@@ -1,3 +1,4 @@
+use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::{NodeId, NodeInput, NodeNetwork};
 use graphene_compiler::ids::{NetworkLocation, NodeId as CompilerNodeId};
 use graphene_compiler_adapter::{LayerWriter, Overlay, network_location};
@@ -13,6 +14,7 @@ pub struct DocumentOverlay {
 	pub previews: Vec<(Vec<NodeId>, NodeInput)>,
 	/// Inputs that nodes of the document network are evaluated with in place of their own.
 	pub replaced_inputs: Vec<(NodeId, usize, NodeInput)>,
+	pub resources: ResourceTable,
 }
 
 impl DocumentOverlay {
@@ -79,6 +81,7 @@ impl DocumentOverlay {
 			writers,
 			previews,
 			replaced_inputs,
+			resources: self.resources.clone(),
 		}
 	}
 }

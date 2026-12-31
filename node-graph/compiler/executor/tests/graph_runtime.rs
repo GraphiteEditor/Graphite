@@ -1,6 +1,5 @@
 use core_types::runtime::{AsyncRuntime, Spawn, Task};
 use core_types::{Context, OwnedContextImpl, Poll, ProtoNodeIdentifier};
-use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeInput, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
@@ -29,7 +28,6 @@ fn graph_runtime() -> GraphRuntime {
 	let host = HostValues {
 		editor_api: Arc::default(),
 		runtime: AsyncRuntime::new(Arc::new(NoSpawner)).handle(),
-		resources: ResourceTable::default(),
 	};
 	GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject")
 }

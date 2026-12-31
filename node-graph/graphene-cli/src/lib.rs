@@ -11,7 +11,7 @@ use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NetworkLocation, NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::Compiler;
 use graph_craft::proto::ProtoNetwork;
-use graph_executor::{GraphExecutor, GraphHandle, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor, Wrapping};
+use graph_executor::{DocumentOverlay, GraphExecutor, GraphHandle, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor, Wrapping};
 use graphene_std::application_io::ApplicationIo;
 use graphene_std::runtime::{AsyncRuntime, RuntimeHandle, Spawn, Task};
 use graphene_std::{Context, Poll};
@@ -154,19 +154,24 @@ pub async fn compile_proto_network(document: OpenedDocument) -> Result<ProtoNetw
 pub fn compile_into(
 	executor: &mut dyn GraphExecutor,
 	graph: &GraphHandle,
-	mut network: NodeNetwork,
+	network: NodeNetwork,
 	layers: &[Vec<NodeId>],
 	gsd: Option<&GsdV1>,
 	editor_api: Arc<PlatformEditorApi>,
 	runtime: RuntimeHandle,
 ) -> Result<(), Box<dyn Error>> {
-	write_layer_paths(&mut network, layers);
 	let resources = gsd
 		.into_iter()
 		.flat_map(|gsd| gsd.registry().resources.iter().filter_map(|(&id, resource)| Some((id, resource.hash?))))
 		.collect();
 
-	let warnings = executor.compile(graph, network, &HostValues { editor_api, runtime, resources })?;
+	let overlay = DocumentOverlay {
+		layers: layers.to_vec(),
+		resources,
+		..Default::default()
+	};
+
+	let warnings = executor.compile_document(graph, network, &overlay, &HostValues { editor_api, runtime })?;
 	for warning in &warnings {
 		eprintln!("{warning:?}");
 	}

@@ -1,6 +1,5 @@
 use core_types::Poll;
 use core_types::runtime::{AsyncRuntime, Spawn, Task};
-use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
 use graph_craft::document::{DocumentNodeImplementation, NodeId, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
@@ -21,7 +20,6 @@ fn host() -> HostValues {
 	HostValues {
 		editor_api: Arc::default(),
 		runtime: AsyncRuntime::new(Arc::new(NoSpawner)).handle(),
-		resources: ResourceTable::default(),
 	}
 }
 
