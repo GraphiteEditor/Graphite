@@ -20,6 +20,7 @@ pub(crate) struct RenderState {
 	ui_texture: Option<wgpu::Texture>,
 	bind_group: Option<wgpu::BindGroup>,
 	surface_outdated: bool,
+	interface_presented: bool,
 }
 
 impl RenderState {
@@ -165,6 +166,7 @@ impl RenderState {
 			ui_texture: None,
 			bind_group: None,
 			surface_outdated: true,
+			interface_presented: false,
 		}
 	}
 
@@ -195,6 +197,11 @@ impl RenderState {
 		}
 		self.ui_texture = Some(ui_texture);
 		self.update_bindgroup();
+	}
+
+	/// Whether the window has shown the interface since the app started.
+	pub(crate) fn interface_presented(&self) -> bool {
+		self.interface_presented
 	}
 
 	pub(crate) fn set_viewport_bounds(&mut self, bounds: ViewportBounds) {
@@ -290,6 +297,7 @@ impl RenderState {
 		surface_texture.queue.submit(std::iter::once(encoder.finish()));
 		window.pre_present_notify();
 		surface_texture.present();
+		self.interface_presented |= self.bind_group.is_some() && self.ui_texture.is_some();
 
 		if suboptimal {
 			self.surface.configure(&self.executor.context().device, &self.config);

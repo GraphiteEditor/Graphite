@@ -96,6 +96,8 @@ pub struct PortfolioMessageHandler {
 	tabs: Option<TabRoom>,
 	/// Documents opened here that the other windows learn about once their storage is attached.
 	unannounced: HashSet<DocumentId>,
+	/// Documents whose storage failed to open, so their autosaves don't outlive the app.
+	kept_in_memory: HashSet<DocumentId>,
 	/// Closed documents, which a window that has not heard of the close yet may still list.
 	closed: HashSet<DocumentId>,
 	/// The saved flag of each tab as the other windows know it, so only a change is sent to them.
@@ -320,6 +322,29 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(PortfolioMessage::GarbageCollectResources);
 				}
 			}
+			PortfolioMessage::AutoSaveAllDocumentsThenRestart => {
+				if typing_text {
+					return finish_typing_before(PortfolioMessage::AutoSaveAllDocumentsThenRestart, responses);
+				}
+				responses.add(PortfolioMessage::AutoSaveAllDocuments);
+				responses.add(PortfolioMessage::RestartIfAutoSaved);
+			}
+			PortfolioMessage::RestartIfAutoSaved => {
+				let kept_in_memory = &self.kept_in_memory;
+				let would_lose_changes = self.documents.iter_mut().any(|(document_id, document)| {
+					let is_auto_saved = |document: &DocumentMessageHandler| document.is_auto_saved() && !kept_in_memory.contains(document_id);
+					document.with_current_state(|document| !is_auto_saved(document) && !document.is_saved())
+				});
+				if would_lose_changes {
+					responses.add(DialogMessage::RequestAutosaveNotWorkingDialog {
+						description: "Save your documents before restarting, or their unsaved changes will be lost.".to_string(),
+					});
+					return;
+				}
+
+				#[cfg(not(target_family = "wasm"))]
+				responses.add(FrontendMessage::WindowRestart);
+			}
 			message @ (PortfolioMessage::AutoSaveDocument { document_id } | PortfolioMessage::AutoSaveDocumentBeforeUnload { document_id }) => {
 				// There's no later chance to keep the text being typed
 				if matches!(message, PortfolioMessage::AutoSaveDocumentBeforeUnload { .. }) && self.active_document_id == Some(document_id) && typing_text {
@@ -347,8 +372,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 						Err(error) => {
 							document.set_auto_save_state(false);
 							log::error!("Autosave of {document_id:?} failed: {error}");
-							responses.add(DialogMessage::DisplayDialogError {
-								title: "Autosave is not working".to_string(),
+							responses.add(DialogMessage::RequestAutosaveNotWorkingDialog {
 								description: format!("Save your documents manually to avoid losing changes.\n\n{error}"),
 							});
 						}
@@ -1625,6 +1649,7 @@ impl PortfolioMessageHandler {
 			restoring_documents: Default::default(),
 			tabs: None,
 			unannounced: Default::default(),
+			kept_in_memory: Default::default(),
 			closed: Default::default(),
 			shared_saved_flags: Default::default(),
 			shared_session_tokens: Default::default(),
@@ -1987,6 +2012,7 @@ impl PortfolioMessageHandler {
 
 	/// Leaves a document the store couldn't hold out of other windows, which can't take it over, and says it won't be kept.
 	fn keep_document_in_memory(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
+		self.kept_in_memory.insert(document_id);
 		self.unannounced.remove(&document_id);
 
 		// When the stored documents couldn't be listed, the notice at startup already said documents won't be kept

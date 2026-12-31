@@ -185,6 +185,13 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx) {
 		.map(|(index, button)| atoms::natural_size(ui, button_container(button.icon, &button_style(ui, index, WidgetState::Inactive))).x)
 		.collect();
 
+	let update_span = SpanStyle {
+		row_height: rect.height(),
+		widget_height: SpanStyle::default().widget_height.min(rect.height()),
+		..Default::default()
+	};
+	let update_width = widget_layout::natural_row_width(ui, &cx.stores.title_bar_update_layout, update_span);
+
 	let mut menu_width = 0.;
 	if platform != AppWindowPlatform::Mac {
 		let span = SpanStyle {
@@ -194,7 +201,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx) {
 		};
 		let natural_width = widget_layout::natural_row_width(ui, &cx.stores.menu_bar_layout, span);
 		let buttons_width = atoms::natural_size(ui, window_buttons(&style.layout, rect.height(), &button_widths)).x;
-		let menus = rect.with_max_x((rect.max.x - buttons_width).max(rect.min.x));
+		let menus = rect.with_max_x((rect.max.x - buttons_width - update_width).max(rect.min.x));
 		menu_width = natural_width.min(menus.width());
 
 		// The menus scroll sideways in a window too narrow to fit them beside the window buttons
@@ -213,12 +220,18 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx) {
 	}
 
 	let custom = window_buttons(&style.layout, rect.height(), &button_widths).measure(ui, rect.size()).paint_at(ui, rect);
-	let buttons_start = custom.first().map_or(rect.max.x, |(_, button)| button.min.x);
+	let window_buttons_start = custom.first().map_or(rect.max.x, |(_, button)| button.min.x);
+	let buttons_start = window_buttons_start - update_width;
 
 	// There's no window to move in fullscreen, so the bar between the menus and the buttons is only background
 	let window_frame_start = if is_fullscreen { buttons_start } else { (rect.min.x + menu_width).min(buttons_start) };
 	let window_frame = rect.with_min_x(window_frame_start);
 	editor::frame(ui.ctx(), |frame| frame.window_frame = Some(window_frame));
+
+	cx.with_layout(
+		|stores| &mut stores.title_bar_update_layout,
+		|cx, layout| widget_layout::show_row_of_natural_width(ui, cx, pos2(buttons_start, rect.min.y), layout, LayoutTarget::TitleBarUpdate, update_span),
+	);
 
 	for (index, button) in buttons.into_iter().enumerate() {
 		let Some(button_rect) = atoms::custom_rect(&custom, IdSalt::new((BUTTON, index))) else {
@@ -257,6 +270,7 @@ mod tests {
 	use egui_kittest::Harness;
 	use graphite_editor::messages::layout::utility_types::layout_widget::{Layout, LayoutGroup};
 	use graphite_editor::messages::layout::utility_types::widgets::button_widgets::TextButton;
+	use graphite_editor::messages::layout::utility_types::widgets::label_widgets::{Separator, SeparatorStyle};
 	use graphite_editor::messages::prelude::Message;
 
 	#[test]
@@ -273,6 +287,27 @@ mod tests {
 	struct Bar {
 		stores: Stores,
 		commands: Vec<Message>,
+	}
+
+	fn harness<'a>(width: f32, bar: Bar) -> Harness<'a, Bar> {
+		Harness::builder()
+			.with_size(vec2(width, 100.))
+			.with_accessibility_check(false)
+			.with_context_setup(|ctx| {
+				ctx.set_fonts(theme::font_definitions());
+				theme::register(ctx);
+			})
+			.build_ui_state(
+				move |ui, bar: &mut Bar| {
+					let title_bar = Rect::from_min_size(Pos2::ZERO, vec2(width, HEIGHT));
+					let mut cx = Cx {
+						stores: &mut bar.stores,
+						commands: &mut bar.commands,
+					};
+					show(&mut ui.new_child(UiBuilder::new().max_rect(title_bar)), &mut cx);
+				},
+				bar,
+			)
 	}
 
 	/// The bounds of a menu's name and the area it's clipped to.
@@ -294,23 +329,7 @@ mod tests {
 		let menus = ["File", "Edit", "Layer", "Select", "View", "Window", "Help"].map(|name| TextButton::new(name).widget_instance());
 		bar.stores.menu_bar_layout = Layout(vec![LayoutGroup::row(menus.to_vec())]);
 
-		let mut harness = Harness::builder()
-			.with_size(vec2(WIDTH, 100.))
-			.with_context_setup(|ctx| {
-				ctx.set_fonts(theme::font_definitions());
-				theme::register(ctx);
-			})
-			.build_ui_state(
-				|ui, bar: &mut Bar| {
-					let title_bar = Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, HEIGHT));
-					let mut cx = Cx {
-						stores: &mut bar.stores,
-						commands: &mut bar.commands,
-					};
-					show(&mut ui.new_child(UiBuilder::new().max_rect(title_bar)), &mut cx);
-				},
-				bar,
-			);
+		let mut harness = harness(WIDTH, bar);
 		harness.run();
 
 		let buttons_start = WIDTH - 3. * (2. * 17. + icon_label::icon_size("WindowButtonWinClose"));
@@ -331,5 +350,38 @@ mod tests {
 		harness.run_steps(10);
 		let (help, _) = menu_name(&harness, "Help");
 		assert!(help.max.x < buttons_start, "the last menu is scrolled into view");
+	}
+
+	#[test]
+	fn an_update_is_offered_just_before_the_window_buttons_or_edge_with_a_gap() {
+		const WIDTH: f32 = 600.;
+		const LABEL: &str = "Restart to Update";
+		const BUTTON_PADDING: f32 = 8.;
+
+		for (platform, buttons_width, separator, gap) in [
+			(
+				AppWindowPlatform::Windows,
+				3. * (2. * 17. + icon_label::icon_size("WindowButtonWinClose")),
+				SeparatorStyle::Unrelated,
+				16.,
+			),
+			(AppWindowPlatform::Mac, 0., SeparatorStyle::Related, 4.),
+		] {
+			let mut bar = Bar::default();
+			bar.stores.app_window.platform = platform;
+			bar.stores.app_window.ui_scale = 1.;
+			bar.stores.title_bar_update_layout = Layout(vec![LayoutGroup::row(vec![
+				TextButton::new(LABEL).icon("Resync").flush(true).narrow(true).widget_instance(),
+				Separator::new(separator).widget_instance(),
+			])]);
+
+			let mut harness = harness(WIDTH, bar);
+			harness.run();
+
+			let (label, clip) = menu_name(&harness, LABEL);
+			let space = WIDTH - buttons_width - label.max.x;
+			assert!((space - BUTTON_PADDING - gap).abs() < 1.5, "{platform:?} leaves {space} after the button's label");
+			assert!(clip.contains_rect(label), "{platform:?} shows all of it");
+		}
 	}
 }

@@ -20,6 +20,7 @@ path = "src/main.rs"
 
 [dependencies]
 graphite-desktop = { path = "../.." }
+graphite-desktop-update = { path = "../../update" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-registry = "0.6"

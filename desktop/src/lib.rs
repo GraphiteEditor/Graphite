@@ -1,15 +1,16 @@
 use crate::app::App;
 use crate::cli::Cli;
-use crate::consts::APP_LOCK_FILE_NAME;
+use crate::consts::{APP_LOCK_FILE_NAME, APP_UPDATE_HISTORY_FILE_NAME};
 use crate::data_transfer::TransferTarget;
 use crate::event::{AppEvent, CreateAppEventSchedulerEventLoopExt};
 use clap::Parser;
+use graphite_desktop_update::{Commit, Install, Installation, Updater};
 use std::io::Write;
 use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
 use ui::{Ui, UiEvent};
 use winit::event_loop::EventLoop;
-use wrapper::messages::DesktopWrapperMessage;
+use wrapper::messages::{DesktopWrapperMessage, UpdateInstall};
 
 pub(crate) use graphite_desktop_wrapper as wrapper;
 
@@ -17,6 +18,8 @@ mod app;
 mod cli;
 mod crash_log;
 mod data_transfer;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod dirs;
 mod event;
 mod frame_clock;
@@ -33,9 +36,20 @@ mod window;
 pub(crate) mod consts;
 
 pub fn start() -> ExitCode {
+	start_registering(|| {})
+}
+
+/// Also registers the app's file types, once it's clear that it isn't only being asked for something like its version.
+pub fn start_registering(register_file_types: impl FnOnce()) -> ExitCode {
 	tracing_subscriber::fmt().with_env_filter(EnvFilter::from_default_env()).init();
 
 	let cli = Cli::parse();
+
+	register_file_types();
+	#[cfg(target_os = "windows")]
+	if cli.register_file_types {
+		return ExitCode::SUCCESS;
+	}
 
 	// Reading the preferences already generates an ID, so this can't wait for the editor to be created
 	wrapper::set_uuid_seed(rand::random());
@@ -70,6 +84,13 @@ pub fn start() -> ExitCode {
 		}
 	};
 
+	// Before anything that could fail, and leaving the crash log for the version that's launched instead
+	if let Some(installation) = Installation::swap_before_launch() {
+		drop(lock);
+		installation.launch(&cli.files);
+		return ExitCode::SUCCESS;
+	}
+
 	crash_log::start();
 
 	// Must be called before event loop initialization or native window integrations will break
@@ -81,6 +102,24 @@ pub fn start() -> ExitCode {
 
 	// Other instances can send their files from here on, so this comes before the GPU context, which can take seconds
 	let socket_handle = socket::start(app_event_scheduler.clone());
+
+	// Also before the GPU context, so a version that can't start can still be updated
+	let update_scheduler = app_event_scheduler.clone();
+	let commit = Commit {
+		hash: wrapper::GRAPHITE_GIT_COMMIT_HASH,
+		date: wrapper::GRAPHITE_GIT_COMMIT_DATE,
+	};
+	let mut updater = Updater::start(commit, dirs::app_data_dir().join(APP_UPDATE_HISTORY_FILE_NAME), move |version, install| {
+		let message = DesktopWrapperMessage::OfferUpdate {
+			version: version.to_string(),
+			install: match install {
+				Install::OnClose => UpdateInstall::OnClose,
+				Install::InHomeFolder => UpdateInstall::InHomeFolder,
+				Install::Manually { link } => UpdateInstall::Manually { link },
+			},
+		};
+		update_scheduler.schedule(AppEvent::DesktopWrapperMessage(message));
+	});
 
 	let Some(wgpu_context) = futures::executor::block_on(gpu_context::create_wgpu_context()) else {
 		drop((socket_handle, lock));
@@ -132,18 +171,16 @@ pub fn start() -> ExitCode {
 	ui.shutdown();
 	drop(socket_handle);
 
+	// The instance lock keeps the app from being launched partway through
+	let restarting = matches!(exit_reason, app::ExitReason::Restart { .. });
+	updater.install(matches!(exit_reason, app::ExitReason::Restart { update_in_home_folder: true }));
+
 	// Explicitly drop the instance lock
 	drop(lock);
 
-	if matches!(exit_reason, app::ExitReason::Restart) {
+	if restarting {
 		tracing::info!("Restarting application");
-		let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-		#[cfg(target_family = "unix")]
-		let _ = std::os::unix::process::CommandExt::exec(&mut command);
-		#[cfg(target_family = "unix")]
-		tracing::error!("Failed to restart application");
-		#[cfg(not(target_family = "unix"))]
-		let _ = command.spawn();
+		updater.launch();
 	}
 
 	ExitCode::SUCCESS

@@ -34,6 +34,7 @@ pub(crate) struct Stores {
 	/// Counts the layout updates, so what's derived from a layout can be kept until it may have changed.
 	pub layout_generation: u64,
 	pub menu_bar_layout: Layout,
+	pub title_bar_update_layout: Layout,
 	pub status_bar_hints_layout: Layout,
 	pub status_bar_info_layout: Layout,
 }
@@ -65,6 +66,7 @@ impl Stores {
 		let Err(diff) = self.context_menu.apply_layout(target, diff) else { return };
 		match target {
 			LayoutTarget::MenuBar => patch_layout(&mut self.menu_bar_layout, diff),
+			LayoutTarget::TitleBarUpdate => patch_layout(&mut self.title_bar_update_layout, diff),
 			LayoutTarget::StatusBarHints => patch_layout(&mut self.status_bar_hints_layout, diff),
 			LayoutTarget::StatusBarInfo => patch_layout(&mut self.status_bar_info_layout, diff),
 			_ => tracing::warn!("Received a layout update for {target:?} but nothing is showing it"),

@@ -4,8 +4,10 @@
 mod file_associations;
 
 fn main() -> std::process::ExitCode {
-	#[cfg(target_os = "windows")]
-	file_associations::write();
-
-	graphite_desktop::start()
+	graphite_desktop::start_registering(|| {
+		#[cfg(target_os = "windows")]
+		if graphite_desktop_update::is_installed() {
+			file_associations::write();
+		}
+	})
 }

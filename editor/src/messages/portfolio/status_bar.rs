@@ -1,3 +1,5 @@
+#[cfg(not(target_family = "wasm"))]
+use crate::application::desktop_version_name;
 use crate::consts::{RENDER_STATUS_DELAY_MILLISECONDS, RENDER_STATUS_NAME_MAX_WIDTH};
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::utility_types::IncompleteCause;
@@ -54,8 +56,7 @@ impl StatusBarInfo {
 		#[cfg(not(target_family = "wasm"))]
 		{
 			widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
-			// TODO: After the RCs, call this "Graphite (beta) x.y.z"
-			widgets.push(TextLabel::new("Graphite 1.0.0-RC6").disabled(true).widget_instance());
+			widgets.push(TextLabel::new(desktop_version_name()).disabled(true).widget_instance());
 		}
 
 		responses.add(LayoutMessage::SendLayout {

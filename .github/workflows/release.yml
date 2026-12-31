@@ -1,0 +1,162 @@
+# Builds, signs, and drafts a desktop release with the version that's typed in, which isn't recorded in the code
+# Publishing the draft puts its files online, and marking it as the latest release is what offers it to everyone's installed copies
+name: "Release"
+# NOTICE: the check below reads the versions already used from these names
+run-name: "Graphite ${{ inputs.version }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, like 1.2.3, that comes right after the last one"
+        type: string
+        required: true
+
+# The second of two runs with the same version waits, then finds it's used
+concurrency: release-${{ inputs.version }}
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      - name: 🔢 Check that the version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          # The parts are limited to what the update server counts, and Windows can hold
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}$ ]] || [ "$VERSION" = "0.0.0" ]; then
+            echo "::error::\"$VERSION\" isn't a version like 1.2.3"
+            exit 1
+          fi
+
+          gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref' > used-versions.txt
+          # Past runs still have the version of a release that was withdrawn and deleted
+          gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --status success --limit 1000 --json displayTitle --jq '.[].displayTitle' >> used-versions.txt
+
+          HIGHEST=$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+$' used-versions.txt | sort -V | tail -n 1)
+          if [ -n "$HIGHEST" ]; then
+            IFS=. read -r MAJOR MINOR PATCH <<< "$HIGHEST"
+            NEXT=("$MAJOR.$MINOR.$((PATCH + 1))" "$MAJOR.$((MINOR + 1)).0" "$((MAJOR + 1)).0.0")
+            if [[ " ${NEXT[*]} " != *" $VERSION "* ]]; then
+              echo "::error::After $HIGHEST, the version has to be one of: ${NEXT[*]}"
+              exit 1
+            fi
+          fi
+
+  build:
+    needs: check
+    uses: ./.github/workflows/build.yml
+    # The called workflow's jobs can only narrow these, so this grants the union of what they request
+    permissions:
+      contents: write
+      deployments: write
+      id-token: write
+      pull-requests: write
+    secrets: inherit
+    with:
+      windows: true
+      mac: true
+      version: ${{ inputs.version }}
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    # Holds the signing key and waits for a maintainer's approval
+    environment: release
+    permissions:
+      actions: read
+      contents: write
+
+    steps:
+      # It may have been withdrawn since, and re-running only this job skips the other check
+      - name: 🔢 Check that a re-run hasn't already drafted this version
+        if: github.run_attempt > 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in $(seq $((GITHUB_RUN_ATTEMPT - 1))); do
+            CONCLUSION=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$attempt" --jq '.conclusion')
+            if [ "$CONCLUSION" = "success" ]; then
+              echo "::error::This version was already drafted, so run the workflow again with a higher one"
+              exit 1
+            fi
+          done
+
+      - name: 📥 Clone repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: 🟢 Install Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: 📥 Download the signed builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir files
+          for artifact in release-windows release-mac release-linux; do
+            gh run download "$GITHUB_RUN_ID" --name "$artifact" --dir files
+          done
+
+          # The same app is offered as a portable download and as the update
+          zip -9 --junk-paths files/Graphite-Windows-Portable.zip files/Graphite.exe
+          tar -cJf files/update-windows-x86_64.tar.xz -C files Graphite.exe
+          rm files/Graphite.exe
+
+      - name: 🔏 Sign the update
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          VERSION: ${{ inputs.version }}
+        shell: node {0}
+        run: |
+          const { execFileSync } = require("node:child_process");
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          const { GITHUB_REPOSITORY, UPDATE_SIGNING_KEY, VERSION } = process.env;
+
+          // The secret holds an Ed25519 and an ML-DSA-87 key, one after the other
+          const seeds = Buffer.from(UPDATE_SIGNING_KEY, "base64");
+          if (seeds.length !== 64) throw new Error("UPDATE_SIGNING_KEY isn't a whole signing key");
+
+          // These aren't keys, but the standard PKCS #8 headers that tell Node.js which algorithm the key after them is for
+          const ED25519_HEADER = "302e020100300506032b657004220420";
+          const ML_DSA_87_HEADER = "3034020100300b060960864801650304031304228020";
+          const privateKey = (header, seed) => crypto.createPrivateKey({ key: Buffer.concat([Buffer.from(header, "hex"), seed]), format: "der", type: "pkcs8" });
+          const ed25519 = privateKey(ED25519_HEADER, seeds.subarray(0, 32));
+          const mlDsa87 = privateKey(ML_DSA_87_HEADER, seeds.subarray(32));
+          const sign = (text, key) => crypto.sign(null, Buffer.from(text), key).toString("base64");
+
+          // Tells development builds whether this release is newer
+          const commit_date = execFileSync("git", ["log", "-1", "--format=%cI"], { encoding: "utf8" }).trim();
+
+          // Opened by copies that can't install the update themselves
+          const download_page = "https://graphite.art/download/";
+
+          const archives = fs.readdirSync("files").filter((name) => /^update-.+\.tar\.xz$/.test(name));
+          if (archives.length === 0) throw new Error("There are no updates to sign");
+          archives.forEach((name) => {
+            const contents = fs.readFileSync(`files/${name}`);
+            const platform = name.slice("update-".length, -".tar.xz".length);
+            const url = `https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/${name}`;
+            const download = { urls: [url], size: contents.length, sha256: crypto.hash("sha256", contents) };
+
+            // Kept as text, since the signatures cover its exact bytes
+            const release = JSON.stringify({ version: VERSION, commit_date, platform, download, download_page });
+            const signatures = { ed25519: sign(release, ed25519), ml_dsa_87: sign(release, mlDsa87) };
+            fs.writeFileSync(`files/update-${platform}.json`, JSON.stringify({ release, signatures }));
+            console.log(`Signed ${VERSION} for ${platform}`);
+          });
+
+      # Only an admin can create tags, so the draft's tag is created when one publishes it
+      - name: 📝 Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: gh release create "v$VERSION" --draft --prerelease --target "$GITHUB_SHA" --title "Graphite $VERSION" --notes "" files/*

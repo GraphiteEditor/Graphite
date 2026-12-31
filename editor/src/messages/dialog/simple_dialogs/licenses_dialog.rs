@@ -62,8 +62,8 @@ impl LayoutHolder for LicensesDialog {
 			utors and is available under both the MIT and Apache 2.0\n\
 			licenses. See \"Source Code License\" for details.\n\
 			\n\
-			The Graphite logo, icons, and visual identity are copyright ©\n\
-			{year} Graphite Labs, LLC. See \"Branding License\" for details.\n\
+			The Graphite logo, icons, and visual identity are copyright\n\
+			© {year} Graphite Labs. See \"Branding License\" for details.\n\
 			\n\
 			Graphite is distributed with third-party open source code\n\
 			dependencies. See \"Dependency Licenses\" for details.

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 pub(crate) use graphite_editor::messages::prelude::Message as EditorMessage;
 
+pub use graphite_editor::messages::app_window::UpdateInstall;
 pub use graphite_editor::messages::frontend::utility_types::{DocumentInfo, FileDialogOptions, FileFilter, PersistedState};
 pub use graphite_editor::messages::input_mapper::utility_types::keyboard::{Key, ModifierKeys};
 pub use graphite_editor::messages::input_mapper::utility_types::pointer::{EditorPointerState, MouseKeys, ScrollDelta};
@@ -83,6 +84,7 @@ pub enum DesktopFrontendMessage {
 	WindowHideOthers,
 	WindowShowAll,
 	Restart,
+	AllowUpdateInHomeFolder,
 	LoadThirdPartyLicenses,
 }
 
@@ -104,6 +106,7 @@ pub enum DesktopWrapperMessage {
 	MenuEvent { id: String },
 	PointerLockMove { x: f64, y: f64 },
 	LoadThirdPartyLicenses { text: String },
+	OfferUpdate { version: String, install: UpdateInstall },
 }
 
 pub enum SaveFileDialogContext {

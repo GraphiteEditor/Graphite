@@ -714,3 +714,26 @@ async fn saving_includes_an_edit_that_was_not_autosaved_yet() {
 	assert_ne!(portfolio(&editor).active_document_id, Some(document_id));
 	assert_eq!(editor.active_document().network_interface.display_name(&layer, &[]), "Renamed");
 }
+
+#[tokio::test]
+async fn restarting_waits_until_no_changes_would_be_lost() {
+	async fn restarts(editor: &mut EditorTestUtils) -> bool {
+		let messages = editor.handle_message(AppWindowMessage::Restart).await;
+		let is_warned = messages
+			.iter()
+			.any(|message| matches!(message, FrontendMessage::DisplayDialog { title, .. } if title == "Autosave Not Working"));
+		let restarts = messages.iter().any(|message| matches!(message, FrontendMessage::WindowRestart));
+		assert_ne!(restarts, is_warned);
+		restarts
+	}
+
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	editor.draw_rect(0., 0., 100., 100.).await;
+	assert!(restarts(&mut editor).await, "the changes are autosaved first");
+
+	let mut editor = EditorTestUtils::create_with_store(Arc::new(UnavailableStore));
+	editor.new_document().await;
+	editor.draw_rect(0., 0., 100., 100.).await;
+	assert!(!restarts(&mut editor).await, "the changes can't be autosaved");
+}
