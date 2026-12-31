@@ -1,8 +1,9 @@
 use crate::import::lifted_network;
-use crate::inputs::input_description;
+use crate::inputs::{input_description, value_injection};
 use crate::types::type_handle;
 use core_types::list::NodeIdPath;
 use core_types::{Context, concrete};
+use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeImplementation, DocumentNodeMetadata, NodeId as DocumentNodeId, NodeInput, NodeNetwork};
 use graphene_compiler::content_hash::ContentHash;
@@ -18,6 +19,7 @@ pub struct Overlay {
 	pub previews: FxHashMap<NetworkLocation, NodeInput>,
 	/// Inputs that nodes are given in place of their own, by the node and the input's index.
 	pub replaced_inputs: FxHashMap<(NetworkLocation, NodeId, u32), NodeInput>,
+	pub resources: ResourceTable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +43,11 @@ pub(crate) struct Overlaying<'a, Sink: ?Sized> {
 }
 
 impl<Sink: GraphSink + ?Sized> Overlaying<'_, Sink> {
+	pub(crate) fn inject_resources(&mut self) -> Result<(), SinkError> {
+		let injection = value_injection(TaggedValue::ResourceTable(self.overlay.resources.clone()));
+		self.sink.set_scope_injection(NetworkLocation::Root, "resources".to_string(), Some(injection))
+	}
+
 	fn place(&mut self, location: NetworkLocation, node: NodeId, mut description: NodeDescription, new: bool) -> Result<(), SinkError> {
 		let key = (location, node);
 		if !self.overlay.replaced_inputs.is_empty() {

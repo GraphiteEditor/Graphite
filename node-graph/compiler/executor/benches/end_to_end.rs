@@ -4,7 +4,6 @@ mod demo_artwork;
 use core_types::runtime::{AsyncRuntime, RuntimeHandle, Spawn, Task};
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use demo_artwork::open_demo;
-use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId as DocumentNodeId, NodeInput, NodeNetwork};
 use graph_craft::graphene_compiler::Compiler;
@@ -136,7 +135,6 @@ fn graph_runtime(runtime: &RuntimeHandle) -> GraphRuntime {
 	let host = HostValues {
 		editor_api: Arc::default(),
 		runtime: runtime.clone(),
-		resources: ResourceTable::default(),
 	};
 	GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject")
 }

@@ -182,11 +182,7 @@ fn old_render(document: NodeNetwork, runtime: RuntimeHandle, preprocessor: &Prep
 }
 
 fn new_render(document: &NodeNetwork, runtime: RuntimeHandle) -> Option<Rendered> {
-	let host = HostValues {
-		editor_api: Arc::default(),
-		runtime,
-		resources: ResourceTable::default(),
-	};
+	let host = HostValues { editor_api: Arc::default(), runtime };
 	let mut graph = GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject");
 	let handle = graph.add_document(Wrapping::Render).expect("the render environment builds");
 	graph.replace_document(&handle, document).expect("the demo imports");
@@ -289,7 +285,6 @@ fn document_paths_inside_the_render_environment_find_the_nodes_of_the_raw_docume
 	let host = HostValues {
 		editor_api: Arc::default(),
 		runtime: AsyncRuntime::new(Arc::new(NoSpawner)).handle(),
-		resources: ResourceTable::default(),
 	};
 	let mut graph = GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject");
 	let rendered = graph.add_document(Wrapping::Render).expect("the render environment builds");
@@ -349,11 +344,7 @@ fn old_types(document: NodeNetwork, runtime: RuntimeHandle, preprocessor: &Prepr
 }
 
 fn new_types(document: &NodeNetwork, runtime: RuntimeHandle) -> BTreeMap<Vec<u64>, NodeTypes> {
-	let host = HostValues {
-		editor_api: Arc::default(),
-		runtime,
-		resources: ResourceTable::default(),
-	};
+	let host = HostValues { editor_api: Arc::default(), runtime };
 	let mut graph = GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject");
 	let handle = graph.add_document(Wrapping::Render).expect("the render environment builds");
 	graph.replace_document(&handle, document).expect("the demo imports");

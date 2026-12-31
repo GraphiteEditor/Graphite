@@ -7,7 +7,7 @@ use crate::messages::portfolio::document::utility_types::network_interface::{Inp
 use crate::messages::prelude::*;
 use crate::messages::tool::tool_messages::eyedropper_tool::EyedropperTarget;
 use glam::{DAffine2, DVec2, UVec2};
-use graph_craft::application_io::resource::ResourceRegistry;
+use graph_craft::application_io::resource::{ResourceRegistry, ResourceTable};
 use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
 use graph_craft::document::{DocumentNodeImplementation, NodeId, NodeInput, NodeNetwork};
 use graph_craft::list;
@@ -287,14 +287,14 @@ impl NodeGraphExecutor {
 	/// Compiles a snapshot of the document to render any number of times, giving its ID, until it's released.
 	pub fn compile_document_export(&mut self, document: &DocumentMessageHandler) -> Result<u64, String> {
 		let interface = &document.network_interface;
-		let overlay = document_overlay(&interface.previewed_nodes(), &interface.layer_paths());
-		self.compile_export(interface.document_network().clone(), overlay, document.resources.registry.clone(), ExportTarget::Document)
+		let overlay = document_overlay(&interface.previewed_nodes(), &interface.layer_paths(), &document.resources.registry);
+		self.compile_export(interface.document_network().clone(), overlay, ExportTarget::Document)
 	}
 
-	fn compile_export(&mut self, network: NodeNetwork, overlay: DocumentOverlay, resources: ResourceRegistry, target: ExportTarget) -> Result<u64, String> {
+	fn compile_export(&mut self, network: NodeNetwork, overlay: DocumentOverlay, target: ExportTarget) -> Result<u64, String> {
 		let id = self.current_export_id;
 		self.current_export_id += 1;
-		let request = GraphRuntimeRequest::CompileExport { id, network, overlay, resources };
+		let request = GraphRuntimeRequest::CompileExport { id, network, overlay };
 		self.sender.send(request).map_err(|e| e.to_string())?;
 		self.exports.insert(id, target);
 
@@ -374,10 +374,10 @@ impl NodeGraphExecutor {
 
 		let interface = &document.network_interface;
 		let nested_previews: Vec<_> = interface.previewed_nodes().into_iter().filter(|(network_path, _)| !network_path.is_empty()).collect();
-		let overlay = document_overlay(&nested_previews, &interface.layer_paths());
+		let overlay = document_overlay(&nested_previews, &interface.layer_paths(), &document.resources.registry);
 
 		let submitted = self
-			.compile_export(network, overlay, document.resources.registry.clone(), ExportTarget::Clipboard(id))
+			.compile_export(network, overlay, ExportTarget::Clipboard(id))
 			.and_then(|export_id| self.render_export(export_id, render_config));
 		match submitted {
 			Ok(()) => Message::NoOp,
@@ -417,7 +417,7 @@ impl NodeGraphExecutor {
 		if sent.is_none_or(|sent| sent.graph_hash != graph_hash || sent.hidden_text != self.hidden_text) || ignore_hash {
 			let interface = &mut document.network_interface;
 			let layers = interface.layer_paths();
-			let overlay = with_hidden_text(document_overlay(&interface.previewed_nodes(), &layers), self.hidden_text);
+			let overlay = with_hidden_text(document_overlay(&interface.previewed_nodes(), &layers, &document.resources.registry), self.hidden_text);
 			let thumbnails = match overlay.previews.is_empty() {
 				true => thumbnail_sources(interface.document_network(), &layers),
 				false => {
@@ -445,13 +445,10 @@ impl NodeGraphExecutor {
 				hidden_text: self.hidden_text,
 			});
 
-			let resources = document.resources.registry.clone();
-
 			self.sender
 				.send(GraphRuntimeRequest::GraphUpdate(GraphUpdate {
 					source,
 					overlay,
-					resources,
 					thumbnails,
 					observations: self.observations(&document.network_interface),
 				}))
@@ -930,10 +927,9 @@ impl NodeGraphExecutor {
 
 		let layers = document.network_interface.layer_paths();
 		let thumbnails = thumbnail_sources(&network, &layers);
-		let overlay = document_overlay(&[], &layers);
+		let overlay = document_overlay(&[], &layers, &document.resources.registry);
 		self.sent = None;
 
-		let resources = document.resources.registry.clone();
 		let fill_measurement = Observation {
 			node_path: full_path,
 			connector: ObservedConnector::Output,
@@ -944,7 +940,6 @@ impl NodeGraphExecutor {
 			.send(GraphRuntimeRequest::GraphUpdate(GraphUpdate {
 				source: GraphSource::Network(network),
 				overlay,
-				resources,
 				thumbnails,
 				observations: HashMap::from([(ObservationKey::FillMeasurement, fill_measurement)]),
 			}))
@@ -1215,13 +1210,14 @@ pub(crate) fn redirect_export_chain(network: &mut NodeNetwork, full_path: &[Node
 	}
 }
 
-pub(crate) fn document_overlay(previewed: &[(Vec<NodeId>, RootNode)], layers: &[Vec<NodeId>]) -> DocumentOverlay {
+pub(crate) fn document_overlay(previewed: &[(Vec<NodeId>, RootNode)], layers: &[Vec<NodeId>], resources: &ResourceRegistry) -> DocumentOverlay {
 	DocumentOverlay {
 		layers: layers.to_vec(),
 		previews: previewed
 			.iter()
 			.map(|(network_path, root)| (network_path.clone(), NodeInput::node(root.node_id, root.output_index)))
 			.collect(),
+		resources: ResourceTable::from(resources),
 		..Default::default()
 	}
 }
@@ -1365,15 +1361,12 @@ mod test {
 
 			let layers = document.network_interface.layer_paths();
 			let thumbnails = thumbnail_sources(&network, &layers);
-			let overlay = with_hidden_text(document_overlay(&[], &layers), self.hidden_text);
-
-			let resources = document.resources.registry.clone();
+			let overlay = with_hidden_text(document_overlay(&[], &layers, &document.resources.registry), self.hidden_text);
 
 			self.sender
 				.send(GraphRuntimeRequest::GraphUpdate(GraphUpdate {
 					source: GraphSource::Network(network),
 					overlay,
-					resources,
 					thumbnails,
 					observations: self.observations(&document.network_interface),
 				}))

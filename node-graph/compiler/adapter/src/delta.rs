@@ -31,13 +31,14 @@ impl ImportedDocument {
 				overlay: &overlay,
 				wrapped: &mut wrapped,
 			};
-			Importer::new(&mut overlaying).import(&network)
+			Importer::new(&mut overlaying).import(&network)?;
+			overlaying.inject_resources()
 		})?;
 
 		Ok(Self { network, overlay, wrapped })
 	}
 
-	/// Replaces the overlay, rewriting only the nodes whose layer writer or replaced input changed and the networks whose preview changed.
+	/// Replaces the overlay, rewriting only the nodes whose layer writer or replaced input changed, the networks whose preview changed, and the resources if they changed.
 	///
 	/// # Errors
 	/// The [`SinkError`] of the first sink call that fails.
@@ -88,6 +89,10 @@ impl ImportedDocument {
 					continue;
 				};
 				overlaying.set_export(location, 0, Some(input_description(export, ValueRole::Parameter)))?;
+			}
+
+			if previous.resources != overlay.resources {
+				overlaying.inject_resources()?;
 			}
 			Ok(())
 		})

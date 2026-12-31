@@ -1,6 +1,5 @@
 use core_types::runtime::{AsyncRuntime, Spawn, Task};
 use glam::DAffine2;
-use graph_craft::application_io::resource::ResourceTable;
 use graph_ui_types::GraphUiConfig;
 use graph_ui_types::animation::Glides;
 use graph_ui_types::highlights::Highlights;
@@ -32,7 +31,6 @@ fn the_node_graph_ui_compiles() {
 	let host = HostValues {
 		editor_api: Arc::default(),
 		runtime: AsyncRuntime::new(Arc::new(NoSpawner)).handle(),
-		resources: ResourceTable::default(),
 	};
 
 	let mut graph = GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject");
