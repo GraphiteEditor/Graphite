@@ -636,12 +636,18 @@ impl BoundingBoxManager {
 
 	/// Determine if these bounds are flat ([`TransformCageSizeCategory::Flat`]), which means that the width and/or height is essentially zero and the bounds are a line with effectively no area. This can happen on actual lines (axis-aligned, i.e. drawn horizontally or vertically) or when an element is scaled to zero in X or Y. A flat transform cage can still be rotated by a transformation, but its local space remains flat.
 	fn is_bounds_flat(&self) -> bool {
-		(self.bounds[0] - self.bounds[1]).abs().cmple(DVec2::splat(MAX_LENGTH_FOR_NO_WIDTH_OR_HEIGHT)).any()
+		let size = (self.bounds[0] - self.bounds[1]).abs();
+		let viewport_width = self.transform.transform_vector2(DVec2::new(size.x, 0.)).length();
+		let viewport_height = self.transform.transform_vector2(DVec2::new(0., size.y)).length();
+		viewport_width <= MAX_LENGTH_FOR_NO_WIDTH_OR_HEIGHT || viewport_height <= MAX_LENGTH_FOR_NO_WIDTH_OR_HEIGHT
 	}
 
 	/// Determine if these bounds are point ([`TransformCageSizeCategory::Point`]), which means that the width and height are essentially zero and the bounds are a point with no area. This can happen on points when an element is scaled to zero in both X and Y, or if an element is just a single anchor point. A point transform cage cannot be rotated by a transformation, and its local space remains a point.
 	fn is_bounds_point(&self) -> bool {
-		(self.bounds[0] - self.bounds[1]).abs().cmple(DVec2::splat(MAX_LENGTH_FOR_NO_WIDTH_OR_HEIGHT)).all()
+		let size = (self.bounds[0] - self.bounds[1]).abs();
+		let viewport_width = self.transform.transform_vector2(DVec2::new(size.x, 0.)).length();
+		let viewport_height = self.transform.transform_vector2(DVec2::new(0., size.y)).length();
+		viewport_width <= MAX_LENGTH_FOR_NO_WIDTH_OR_HEIGHT && viewport_height <= MAX_LENGTH_FOR_NO_WIDTH_OR_HEIGHT
 	}
 
 	/// Determine if the given point in viewport space falls within the bounds of `self`.

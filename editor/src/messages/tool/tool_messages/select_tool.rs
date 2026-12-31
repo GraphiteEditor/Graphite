@@ -1056,6 +1056,10 @@ impl Fsm for SelectToolFsmState {
 					transform.matrix2 += DMat2::IDENTITY * 1e-4; // TODO: Is this the cleanest way to handle this?
 					transform_tampered = true;
 				}
+				// Ensure the transform axes have unit scale (preserving rotation/skew) to avoid floating-point imprecision
+				let scale = DVec2::new(transform.matrix2.x_axis.length(), transform.matrix2.y_axis.length());
+				let inv_scale = DVec2::new(if scale.x > 0. { 1. / scale.x } else { 1. }, if scale.y > 0. { 1. / scale.y } else { 1. });
+				transform = transform * DAffine2::from_scale(inv_scale);
 
 				let bounds = document
 					.network_interface
