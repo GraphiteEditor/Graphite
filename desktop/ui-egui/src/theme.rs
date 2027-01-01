@@ -92,7 +92,6 @@ pub(crate) fn register(ctx: &Context) {
 	ctx.add_widget_theme(Css(title_bar::style));
 	ctx.add_widget_theme(Css(title_bar::window_button_style));
 	ctx.add_widget_theme(Css(main_window::style));
-	ctx.add_widget_theme(Css(main_window::release_candidate_expiry::style));
 	ctx.add_widget_theme(Css(welcome::style));
 	ctx.add_widget_theme(Css(scrollbar::style));
 	ctx.add_widget_theme(Css(layers::style));
