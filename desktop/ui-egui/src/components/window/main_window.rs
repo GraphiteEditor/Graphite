@@ -1,5 +1,3 @@
-pub(crate) mod release_candidate_expiry;
-
 use super::{panel_subdivision, status_bar, title_bar};
 use crate::components::editor::{self, Cx};
 use crate::components::floating_menus::{context_menu, dialog, tooltip};
@@ -95,7 +93,6 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx) {
 		dialog::show(ui, cx);
 	}
 	tooltip::show(ui, cx);
-	release_candidate_expiry::show(ui);
 }
 
 pub(crate) fn fill_around(rect: Rect, hole: Option<Rect>, color: Color32) -> Vec<Shape> {
