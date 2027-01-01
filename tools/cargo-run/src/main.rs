@@ -85,15 +85,13 @@ fn drive(task: &Task) -> ExitCode {
 	// Serving builds the editor's Wasm first, as `cargo run` does
 	let asking_for_help = task.args.iter().any(|argument| argument == "--help" || argument == "-h");
 	if task.args.first().map(String::as_str) == Some("serve") && !asking_for_help {
-		let prepared = requirements::check(task).and_then(|()| branding::setup()).and_then(|()| frontend::setup());
-		if let Err(e) = prepared {
+		if let Err(e) = requirements::check(task) {
 			eprintln!("Error: {e}");
 			return ExitCode::FAILURE;
 		}
 
-		// Unlike `frontend::build_wasm`, this stops at a failed build rather than going on to serve the previous one
-		if !sequence(frontend::build_wasm_steps(false, false)).wait() {
-			eprintln!("Error: The Wasm build failed");
+		if let Err(e) = frontend::build_wasm(false) {
+			eprintln!("Error: {e}");
 			return ExitCode::FAILURE;
 		}
 	}
@@ -141,48 +139,30 @@ fn run_task(task: &Task) -> Result<(), Error> {
 
 	requirements::check(task)?;
 
-	if !matches!(task.target, Target::Cli) {
-		branding::setup()?;
-	}
-
 	match (&task.action, &task.target, &task.profile) {
 		(Action::Run, Target::Web, Profile::Debug | Profile::Default) => frontend::watch(false)?,
 		(Action::Run, Target::Web, Profile::Release) => frontend::watch(true)?,
 
 		(Action::Build, Target::Web, Profile::Debug) => {
-			frontend::setup()?;
-			frontend::build_wasm(false, false)?;
+			frontend::build_wasm(false)?;
 			frontend::vite().args(["build", "--mode", "dev"]).run()?;
 		}
 		(Action::Build, Target::Web, Profile::Release | Profile::Default) => {
-			frontend::setup()?;
-			frontend::build_wasm(true, false)?;
+			frontend::build_wasm(true)?;
 			frontend::vite().args(["build"]).run()?;
 		}
 
-		(action, Target::Desktop, mut profile) => {
-			if matches!(profile, Profile::Default) {
-				profile = match action {
-					Action::Run => &Profile::Debug,
-					Action::Build => &Profile::Release,
-					Action::Explore(_) | Action::Drive | Action::Migration | Action::Regression => unreachable!(),
-				}
-			}
+		(action, Target::Desktop, profile) => {
+			cmd!("cargo", "run", "-p", "third-party-licenses", "--no-default-features", "--features", "desktop").run()?;
 
-			// Build the editor's Wasm module with the `native` feature, then bundle the frontend with Vite
-			frontend::setup()?;
-			frontend::build_wasm(matches!(profile, Profile::Release), true)?;
-			frontend::vite().args(["build", "--mode", "native"]).run()?;
-
-			cmd!("cargo", "run", "-p", "third-party-licenses", "--features", "desktop").run()?;
-
-			let cargo_profile = match profile {
-				Profile::Debug => "dev",
-				Profile::Release => "release",
-				Profile::Default => unreachable!(),
+			let run = matches!(action, Action::Run);
+			let release = match profile {
+				Profile::Debug => false,
+				Profile::Release => true,
+				Profile::Default => !run,
 			};
-			cmd!("cargo", "run", "--profile", cargo_profile, "-p", "graphite-desktop-bundle")
-				.args_if(matches!(action, Action::Run), ["--", "open"].into_iter().chain(task.args.iter().map(String::as_str)))
+			cmd!("cargo", "run", "--profile", if release { "release" } else { "dev" }, "-p", "graphite-desktop-bundle")
+				.args_if(run, ["--", "open"].into_iter().chain(task.args.iter().map(String::as_str)))
 				.run()?;
 		}
 

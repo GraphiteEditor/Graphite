@@ -2,20 +2,33 @@ use interprocess::local_socket::{GenericFilePath, GenericNamespaced, ListenerNon
 use std::io::{ErrorKind, Read, Write};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::consts::APP_SOCKET_FILE_NAME;
 use crate::event::{AppEvent, AppEventScheduler};
+
+#[cfg(target_os = "windows")]
+type Connection = interprocess::os::windows::named_pipe::DuplexPipeStream<interprocess::os::windows::named_pipe::pipe_mode::Bytes>;
+#[cfg(not(target_os = "windows"))]
+type Connection = interprocess::local_socket::Stream;
+
+/// How long to wait for an instance that's still starting to listen or is busy with others.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
 // TODO: Needs to be integrated/replaced with the action system.
 // TODO: At that point this should just wrap the action, meaning all actions bindable by the user can also be accessed via the socket.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) enum Message {
+	Focus,
 	OpenFiles(Vec<std::path::PathBuf>),
 }
 
 fn handle_message(message: Message, app_event_scheduler: &AppEventScheduler) {
+	app_event_scheduler.schedule(AppEvent::Focus);
+
 	match message {
+		Message::Focus => {}
 		Message::OpenFiles(paths) => {
 			app_event_scheduler.schedule(AppEvent::OpenFiles(paths));
 		}
@@ -24,8 +37,39 @@ fn handle_message(message: Message, app_event_scheduler: &AppEventScheduler) {
 
 pub(crate) fn send(message: Message) -> std::io::Result<()> {
 	let data = ron::ser::to_string(&message).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-	let mut connection = interprocess::local_socket::Stream::connect(socket_name())?;
-	connection.write_all(data.as_bytes())
+	let mut connection = connect()?;
+
+	// Lets that instance bring its window forward, which Windows only allows the app launched last to do
+	#[cfg(target_os = "windows")]
+	if let Ok(process_id) = connection.server_process_id() {
+		let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(process_id) };
+	}
+
+	connection.write_all(data.as_bytes())?;
+
+	// Windows drops whatever hasn't been read when this process exits, so this waits for the other instance to read it
+	connection.flush()
+}
+
+fn connect() -> std::io::Result<Connection> {
+	let deadline = Instant::now() + CONNECT_TIMEOUT;
+	loop {
+		match try_connect(deadline.saturating_duration_since(Instant::now())) {
+			Err(_) if Instant::now() < deadline => thread::sleep(CONNECT_RETRY_INTERVAL),
+			result => return result,
+		}
+	}
+}
+
+/// Connects through the named pipe itself, since a local socket's timeout and flush do nothing on Windows.
+#[cfg(target_os = "windows")]
+fn try_connect(timeout: Duration) -> std::io::Result<Connection> {
+	Connection::connect_by_path_with_wait_mode(format!(r"\\.\pipe\{}", pipe_name()), interprocess::ConnectWaitMode::Timeout(timeout))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn try_connect(_timeout: Duration) -> std::io::Result<Connection> {
+	Connection::connect(socket_name())
 }
 
 pub(crate) struct SocketHandle {
@@ -117,10 +161,13 @@ fn run(app_event_scheduler: AppEventScheduler, shutdown_receiver: mpsc::Receiver
 
 fn socket_name() -> Name<'static> {
 	if cfg!(target_os = "windows") {
-		let user = std::env::var("USERNAME").unwrap_or_default();
-		let name = format!("{user}-{app}-{APP_SOCKET_FILE_NAME}", app = crate::consts::APP_NAME);
-		name.to_ns_name::<GenericNamespaced>().expect("valid named pipe name")
+		pipe_name().to_ns_name::<GenericNamespaced>().expect("valid named pipe name")
 	} else {
 		crate::dirs::app_data_dir().join(APP_SOCKET_FILE_NAME).to_fs_name::<GenericFilePath>().expect("valid socket path")
 	}
+}
+
+fn pipe_name() -> String {
+	let user = std::env::var("USERNAME").unwrap_or_default();
+	format!("{user}-{app}-{APP_SOCKET_FILE_NAME}", app = crate::consts::APP_NAME)
 }

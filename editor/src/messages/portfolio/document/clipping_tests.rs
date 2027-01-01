@@ -176,8 +176,8 @@ async fn add_clipped_endless_layer(editor: &mut EditorTestUtils, endless: Endles
 	editor.handle_message(DocumentMessage::ClipLayer { id: layer.to_node() }).await;
 }
 
-/// Evaluates the document for a viewport of `size` as the app does, returning what the frontend is sent and the frame the runtime presents.
-async fn evaluate_viewport(editor: &mut EditorTestUtils, size: UVec2) -> (Vec<FrontendMessage>, Option<Texture>) {
+/// Evaluates the document for a viewport of `size` as the app does, returning the frame the runtime presents.
+async fn evaluate_viewport(editor: &mut EditorTestUtils, size: UVec2) -> Option<Texture> {
 	let portfolio = editor.portfolio_message_handler_mut();
 	let document_id = portfolio.active_document_id.expect("a document is open");
 	let (executor, documents) = (&mut portfolio.executor, &mut portfolio.documents);
@@ -186,12 +186,12 @@ async fn evaluate_viewport(editor: &mut EditorTestUtils, size: UVec2) -> (Vec<Fr
 		.submit_node_graph_evaluation(document, document_id, size, 1., Default::default(), Vec::new(), true, DVec2::ZERO, None)
 		.expect("the evaluation is submitted");
 
-	let mut messages = editor.dispatch(submitted);
+	editor.dispatch(submitted);
 	editor.runtime.update();
 	let frame = editor.runtime.run().await;
-	messages.extend(editor.dispatch(Message::Wake));
+	editor.dispatch(Message::Wake);
 
-	(messages, frame)
+	frame
 }
 
 #[tokio::test]
@@ -199,7 +199,7 @@ async fn endless_layers_clip_to_the_shape_beneath_them() {
 	let size = UVec2::new(256, 256);
 
 	let frame_pixels = async |editor: &mut EditorTestUtils| {
-		let (_, frame) = evaluate_viewport(editor, size).await;
+		let frame = evaluate_viewport(editor, size).await;
 		let frame = frame.expect("the viewport presents a frame");
 		gpu_executor().read_texture_pixels(&frame).expect("the frame reads back")
 	};
@@ -208,40 +208,27 @@ async fn endless_layers_clip_to_the_shape_beneath_them() {
 		[pixels[index], pixels[index + 1], pixels[index + 2], pixels[index + 3]]
 	};
 
-	for endless in [Endless::Color, Endless::Gradient, Endless::NoisePattern] {
-		// In the viewport's Vello render, the endless content covers the rectangle but leaves the canvas past it as the rectangle alone left it
-		let mut editor = document_with_a_rectangle(RenderMode::Normal).await;
-		let rectangle_alone = frame_pixels(&mut editor).await;
-		add_clipped_endless_layer(&mut editor, endless).await;
-		let clipped = frame_pixels(&mut editor).await;
+	for render_mode in [RenderMode::Normal, RenderMode::SvgPreview] {
+		for endless in [Endless::Color, Endless::Gradient, Endless::NoisePattern] {
+			// In the viewport, the endless content covers the rectangle but leaves the canvas past it as the rectangle alone left it
+			let mut editor = document_with_a_rectangle(render_mode).await;
+			let rectangle_alone = frame_pixels(&mut editor).await;
+			add_clipped_endless_layer(&mut editor, endless).await;
+			let clipped = frame_pixels(&mut editor).await;
 
-		assert_ne!(pixel(&clipped, 90, 90), pixel(&rectangle_alone, 90, 90), "{endless:?}: the content shows within the rectangle");
-		for (x, y) in [(20, 20), (200, 90), (90, 200), (230, 230)] {
-			assert_eq!(
-				pixel(&clipped, x, y),
-				pixel(&rectangle_alone, x, y),
-				"{endless:?}: the content is clipped away at ({x}, {y}), past the rectangle"
+			assert_ne!(
+				pixel(&clipped, 90, 90),
+				pixel(&rectangle_alone, 90, 90),
+				"{render_mode:?}, {endless:?}: the content shows within the rectangle"
 			);
+			for (x, y) in [(20, 20), (200, 90), (90, 200), (230, 230)] {
+				assert_eq!(
+					pixel(&clipped, x, y),
+					pixel(&rectangle_alone, x, y),
+					"{render_mode:?}, {endless:?}: the content is clipped away at ({x}, {y}), past the rectangle"
+				);
+			}
 		}
-
-		// In SVG Preview, the endless content is drawn only within the rectangle's mask
-		let mut editor = document_with_a_rectangle(RenderMode::SvgPreview).await;
-		add_clipped_endless_layer(&mut editor, endless).await;
-		let (messages, _) = evaluate_viewport(&mut editor, size).await;
-		let svg = messages
-			.into_iter()
-			.find_map(|message| match message {
-				FrontendMessage::UpdateDocumentArtwork { svg } => Some(svg),
-				_ => None,
-			})
-			.expect("the viewport's artwork is sent as SVG");
-
-		let (unmasked, masked) = svg.split_once(r#"mask="url(#mask-"#).unwrap_or_else(|| panic!("{endless:?}: the content is masked: {svg}"));
-		let draws_endless_content = |markup: &str| ["<polyline", "<foreignObject"].iter().any(|tag| markup.contains(tag));
-		assert!(
-			!draws_endless_content(unmasked) && draws_endless_content(masked),
-			"{endless:?}: the content is drawn within the mask: {svg}"
-		);
 	}
 }
 

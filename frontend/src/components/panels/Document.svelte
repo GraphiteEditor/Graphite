@@ -4,6 +4,7 @@
 	import EyedropperPreview from "/src/components/floating-menus/EyedropperPreview.svelte";
 	import LayoutCol from "/src/components/layout/LayoutCol.svelte";
 	import LayoutRow from "/src/components/layout/LayoutRow.svelte";
+	import CanvasTextField from "/src/components/views/CanvasTextField.svelte";
 	import Graph from "/src/components/views/Graph.svelte";
 	import RemoteCursor from "/src/components/views/RemoteCursor.svelte";
 	import RulerInput from "/src/components/widgets/inputs/RulerInput.svelte";
@@ -11,15 +12,11 @@
 	import ProgressBar from "/src/components/widgets/labels/ProgressBar.svelte";
 	import TextLabel from "/src/components/widgets/labels/TextLabel.svelte";
 	import WidgetLayout from "/src/components/widgets/WidgetLayout.svelte";
-	import type { AppWindowStore } from "/src/stores/app-window";
 	import type { DocumentStore } from "/src/stores/document";
 	import type { PortfolioStore } from "/src/stores/portfolio";
 	import type { TooltipStore } from "/src/stores/tooltip";
 	import type { SubscriptionsRouter } from "/src/subscriptions-router";
-	import type { MessageBody } from "/src/subscriptions-router";
 	import { fillChoiceColor, createSRgba8, sRgba8FromCSS } from "/src/utility-functions/colors";
-	import { cleanupInputField } from "/src/utility-functions/input";
-	import { textInputCleanup } from "/src/utility-functions/keyboard-entry";
 	import { setupViewportResizeObserver, hasFirstArtworkBeenReceived, markFirstArtworkReceived } from "/src/utility-functions/viewports";
 	import type { EditorWrapper, FrontendRuler, MenuDirection, MouseCursorIcon, SRGBA8 } from "/wrapper/pkg/graphite_wasm_wrapper";
 
@@ -30,16 +27,10 @@
 
 	const subscriptions = getContext<SubscriptionsRouter>("subscriptions");
 	const editor = getContext<EditorWrapper>("editor");
-	const appWindow = getContext<AppWindowStore>("appWindow");
 	const document = getContext<DocumentStore>("document");
 	const portfolio = getContext<PortfolioStore>("portfolio");
 	const tooltip = getContext<TooltipStore>("tooltip");
 	const remoteCursors = document.remoteCursorsStore;
-
-	// Interactive text editing
-	let textInput: undefined | HTMLDivElement = undefined;
-	let showTextInput: boolean;
-	let textInputMatrix: [number, number, number, number, number, number];
 
 	// Scrollbars
 	let scrollbarPos = { x: 0.5, y: 0.5 };
@@ -66,8 +57,7 @@
 	// Rendered SVG viewport data
 	let artworkSvg = "";
 
-	// Web-only "Initializing Renderer…" overlay shown until the first Vello-rendered artwork arrives
-	const isWeb = import.meta.env.MODE !== "native";
+	// "Initializing Renderer…" overlay shown until the first Vello-rendered artwork arrives
 	let firstArtworkReceived = hasFirstArtworkBeenReceived();
 	$: activeDocumentId = $portfolio.documents[$portfolio.activeDocumentIndex]?.id;
 	$: activeDocumentLoading = $portfolio.loadingDocuments.has(activeDocumentId);
@@ -91,7 +81,9 @@
 	let outsideArtboardsBackground: SRGBA8 | undefined = undefined;
 
 	// Cursor icon to display while hovering over the canvas
-	let canvasCursor = "default";
+	let toolCursor = "default";
+	let openHandCursor = false;
+	$: canvasCursor = openHandCursor ? "grab" : toolCursor;
 
 	// Cursor position for cursor floating menus like the Eyedropper tool zoom
 	let cursorLeft = 0;
@@ -113,7 +105,6 @@
 	let removeUpdatePixelRatio: (() => void) | undefined;
 	let viewportResizeObserver: ResizeObserver | undefined;
 	let cleanupViewportResizeObserver: (() => void) | undefined;
-	let addedFontFaces: FontFace[] = [];
 
 	// Dimension is rounded up to the nearest even number because resizing is centered, and dividing an odd number by 2 for centering causes antialiasing
 	$: canvasWidthRoundedToEven = canvasWidth && (canvasWidth % 2 === 1 ? canvasWidth + 1 : canvasWidth);
@@ -178,12 +169,11 @@
 	}
 
 	function canvasPointerDown(e: PointerEvent) {
-		const onEditbox = e.target instanceof HTMLDivElement && e.target.contentEditable;
+		viewport?.setPointerCapture(e.pointerId);
 
-		if (!onEditbox) viewport?.setPointerCapture(e.pointerId);
-		if (window.document.activeElement instanceof HTMLElement) {
-			window.document.activeElement.blur();
-		}
+		// Text being edited on the canvas keeps the focus, since the press may only move its caret
+		const focused = window.document.activeElement;
+		if (focused instanceof HTMLElement && !focused.hasAttribute("data-canvas-text-field")) focused.blur();
 	}
 
 	// Update rendered SVGs
@@ -206,7 +196,7 @@
 			const canvasName = placeholder.getAttribute("data-canvas-placeholder");
 			if (!canvasName) return;
 			// Get the canvas element from the global storage
-			let canvas = window.imageCanvases[canvasName];
+			const canvas = window.imageCanvases[canvasName];
 			if (!canvas) return;
 
 			// Get logical dimensions from foreignObject parent (set by backend)
@@ -221,19 +211,6 @@
 			const isViewport = placeholder.hasAttribute("data-is-viewport");
 			if (isViewport && canvas.isConnected && canvas.parentElement?.closest("[data-viewport]")) return;
 
-			// Clone canvas for repeated occurrences (layers that appear multiple times)
-			if (!isViewport && canvas.parentElement) {
-				const newCanvas = window.document.createElement("canvas");
-				const context = newCanvas.getContext("2d");
-
-				newCanvas.width = canvas.width;
-				newCanvas.height = canvas.height;
-
-				context?.drawImage(canvas, 0, 0);
-
-				canvas = newCanvas;
-			}
-
 			// Set CSS size to logical resolution (for correct display size)
 			canvas.style.width = `${logicalWidth}px`;
 			canvas.style.height = `${logicalHeight}px`;
@@ -242,10 +219,10 @@
 		});
 	}
 
-	export function updateEyedropperSamplingState(image: ImageData | undefined, mousePosition: [number, number] | undefined, colorPrimary: string, colorSecondary: string): SRGBA8 | undefined {
+	export function updateEyedropperSamplingState(image: ImageData | undefined, mousePosition: [number, number] | undefined, colorPrimary: string, colorSecondary: string, colorChoice: string) {
 		if (mousePosition === undefined || image === undefined) {
 			cursorEyedropper = false;
-			return undefined;
+			return;
 		}
 		cursorEyedropper = true;
 
@@ -253,28 +230,11 @@
 		cursorTop = mousePosition[1];
 
 		outsideArtboardsBackground ||= sRgba8FromCSS(getComputedStyle(window.document.documentElement).getPropertyValue("--color-2-mildblack"));
-		const preview = outsideArtboardsBackground ? withBackgroundColor(image, outsideArtboardsBackground) : image;
 
-		const centerPixel = (() => {
-			const { width, height, data } = preview;
-			const x = Math.floor(width / 2);
-			const y = Math.floor(height / 2);
-			const index = (y * width + x) * 4;
-			return {
-				r: data[index],
-				g: data[index + 1],
-				b: data[index + 2],
-			};
-		})();
-		const hex = [centerPixel.r, centerPixel.g, centerPixel.b].map((x) => x.toString(16).padStart(2, "0")).join("");
-		const sRgba8: SRGBA8 = { red: centerPixel.r, green: centerPixel.g, blue: centerPixel.b, alpha: 255 };
-
-		cursorEyedropperPreviewColorChoice = "#" + hex;
+		cursorEyedropperPreviewColorChoice = colorChoice;
 		cursorEyedropperPreviewColorPrimary = colorPrimary;
 		cursorEyedropperPreviewColorSecondary = colorSecondary;
-		cursorEyedropperPreviewImageData = preview;
-
-		return sRgba8;
+		cursorEyedropperPreviewImageData = outsideArtboardsBackground ? withBackgroundColor(image, outsideArtboardsBackground) : image;
 	}
 
 	// Puts a color behind an image's transparency, like the canvas a Vello render leaves transparent around artboards
@@ -351,84 +311,7 @@
 			cursorString = `url('data:image/svg+xml;utf8,${svg}') 8 8, alias`;
 		}
 
-		canvasCursor = cursorString;
-	}
-
-	function preventTextEditingScroll(e: Event) {
-		if (!(e.target instanceof HTMLElement)) return;
-		e.target.scrollTop = 0;
-		e.target.scrollLeft = 0;
-	}
-
-	// Text entry
-	export function triggerTextCommit() {
-		if (!textInput) return;
-		const textCleaned = textInputCleanup(textInput.innerText);
-		editor.onChangeText(textCleaned, false);
-	}
-
-	export async function displayEditableTextbox(data: MessageBody<"DisplayEditableTextbox">) {
-		showTextInput = true;
-
-		await tick();
-
-		if (!textInput) return;
-
-		// eslint-disable-next-line svelte/no-dom-manipulating
-		if (data.text === "") textInput.textContent = "";
-		// eslint-disable-next-line svelte/no-dom-manipulating
-		else textInput.textContent = `${data.text}\n`;
-
-		// Make it so `maxHeight` is a multiple of `lineHeight`
-		const lineHeight = data.lineHeightRatio * data.fontSize;
-		let height = data.maxHeight === undefined ? "auto" : `${Math.floor(data.maxHeight / lineHeight) * lineHeight}px`;
-
-		textInput.contentEditable = "true";
-		textInput.style.transformOrigin = "0 0";
-		textInput.style.width = data.maxWidth ? `${data.maxWidth}px` : "max-content";
-		textInput.style.height = height;
-		textInput.style.lineHeight = `${data.lineHeightRatio}`;
-		textInput.style.fontSize = `${data.fontSize}px`;
-		textInput.style.color = data.color;
-		textInput.style.textAlign = data.align;
-		textInput.style.textAlignLast = data.alignLast;
-
-		textInput.oninput = () => {
-			if (!textInput) return;
-			editor.updateBounds(textInputCleanup(textInput.innerText));
-		};
-
-		textInputMatrix = data.transform;
-
-		if (data.fontData.length > 0 && data.fontData.buffer instanceof ArrayBuffer) {
-			const fontView = new Uint8Array(data.fontData.buffer, data.fontData.byteOffset, data.fontData.byteLength);
-			const face = new FontFace("text-font", fontView);
-			window.document.fonts.add(face);
-			addedFontFaces.push(face);
-			textInput.style.fontFamily = "text-font";
-		}
-
-		// Necessary to select contenteditable: https://stackoverflow.com/questions/6139107/programmatically-select-text-in-a-contenteditable-html-element/6150060#6150060
-
-		const range = window.document.createRange();
-		range.selectNodeContents(textInput);
-
-		const selection = window.getSelection();
-		if (selection) {
-			selection.removeAllRanges();
-			selection.addRange(range);
-		}
-
-		textInput.focus();
-		textInput.click();
-
-		// Sends the text input element used for interactively editing with the text tool in a custom event
-		window.dispatchEvent(new CustomEvent("modifyinputfield", { detail: textInput }));
-	}
-
-	export function displayRemoveEditableTextbox() {
-		window.dispatchEvent(new CustomEvent("modifyinputfield", { detail: undefined }));
-		showTextInput = false;
+		toolCursor = cursorString;
 	}
 
 	function updateViewportInfo() {
@@ -501,14 +384,9 @@
 		subscriptions.subscribeFrontendMessage("UpdateEyedropperSamplingState", async (data) => {
 			await tick();
 
-			const { image, mousePosition, primaryColor, secondaryColor, setColorChoice } = data;
+			const { image, mousePosition, primaryColor, secondaryColor, colorChoice } = data;
 			const imageData = image !== undefined ? new ImageData(new Uint8ClampedArray(image.data), image.width, image.height) : undefined;
-			const sRgba8 = updateEyedropperSamplingState(imageData, mousePosition, primaryColor, secondaryColor);
-
-			if (setColorChoice && sRgba8) {
-				if (setColorChoice === "Primary") editor.updatePrimaryColor(sRgba8);
-				if (setColorChoice === "Secondary") editor.updateSecondaryColor(sRgba8);
-			}
+			updateEyedropperSamplingState(imageData, mousePosition, primaryColor, secondaryColor, colorChoice);
 		});
 
 		// Gradient stop color picker
@@ -528,39 +406,11 @@
 		});
 
 		// Update mouse cursor icon
+		subscriptions.subscribeFrontendMessage("UpdateOpenHandCursor", (data) => {
+			openHandCursor = data.shown;
+		});
 		subscriptions.subscribeFrontendMessage("UpdateMouseCursor", (data) => {
 			updateMouseCursor(data.cursor);
-		});
-
-		// Text entry
-		subscriptions.subscribeFrontendMessage("TriggerTextCommit", async () => {
-			await tick();
-
-			triggerTextCommit();
-		});
-		subscriptions.subscribeFrontendMessage("DisplayEditableTextbox", async (data) => {
-			await tick();
-
-			displayEditableTextbox(data);
-		});
-		subscriptions.subscribeFrontendMessage("DisplayEditableTextboxUpdateFontData", async (data) => {
-			await tick();
-
-			if (textInput && data.fontData.length > 0 && data.fontData.buffer instanceof ArrayBuffer) {
-				const fontView = new Uint8Array(data.fontData.buffer, data.fontData.byteOffset, data.fontData.byteLength);
-				const face = new FontFace("text-font", fontView);
-				window.document.fonts.add(face);
-				addedFontFaces.push(face);
-				textInput.style.fontFamily = "text-font";
-			}
-		});
-		subscriptions.subscribeFrontendMessage("DisplayEditableTextboxTransform", async (data) => {
-			textInputMatrix = data.transform;
-		});
-		subscriptions.subscribeFrontendMessage("DisplayRemoveEditableTextbox", async () => {
-			await tick();
-
-			displayRemoveEditableTextbox();
 		});
 
 		// Setup ResizeObserver for pixel-perfect viewport tracking with physical dimensions
@@ -583,8 +433,6 @@
 		viewportResizeObserver?.disconnect();
 		canvasRedrawObserver?.disconnect();
 		removeUpdatePixelRatio?.();
-		addedFontFaces.forEach((face) => window.document.fonts.delete(face));
-		cleanupInputField(editor);
 
 		subscriptions.unsubscribeFrontendMessage("UpdateDocumentArtwork");
 		subscriptions.unsubscribeFrontendMessage("UpdateEyedropperSamplingState");
@@ -592,11 +440,7 @@
 		subscriptions.unsubscribeFrontendMessage("UpdateDocumentScrollbars");
 		subscriptions.unsubscribeFrontendMessage("UpdateDocumentRulers");
 		subscriptions.unsubscribeFrontendMessage("UpdateMouseCursor");
-		subscriptions.unsubscribeFrontendMessage("TriggerTextCommit");
-		subscriptions.unsubscribeFrontendMessage("DisplayEditableTextbox");
-		subscriptions.unsubscribeFrontendMessage("DisplayEditableTextboxUpdateFontData");
-		subscriptions.unsubscribeFrontendMessage("DisplayEditableTextboxTransform");
-		subscriptions.unsubscribeFrontendMessage("DisplayRemoveEditableTextbox");
+		subscriptions.unsubscribeFrontendMessage("UpdateOpenHandCursor");
 	});
 </script>
 
@@ -674,7 +518,7 @@
 						/>
 					</LayoutCol>
 				{/if}
-				<LayoutCol class="viewport-container-inner-2" styles={{ cursor: canvasCursor }} data-viewport-container>
+				<LayoutCol class="viewport-container-inner-2" classes={{ "magnifier-shown": cursorEyedropper }} styles={{ cursor: canvasCursor }} data-viewport-container>
 					{#if cursorEyedropper}
 						<EyedropperPreview
 							colorChoice={cursorEyedropperPreviewColorChoice}
@@ -713,8 +557,7 @@
 						/>
 					</div>
 					<div
-						class:viewport={!$appWindow.viewportHolePunch}
-						class:viewport-transparent={$appWindow.viewportHolePunch}
+						class="viewport"
 						on:pointerdown={(e) => canvasPointerDown(e)}
 						on:pointermove={updateRulerCursorPosition}
 						on:pointerleave={() => (rulerCursorPosition = undefined)}
@@ -724,22 +567,16 @@
 						{#each $remoteCursors as cursor}
 							<RemoteCursor {cursor} />
 						{/each}
-						{#if !$appWindow.viewportHolePunch}
-							<svg
-								class="artboards"
-								style:width={canvasWidthCSS}
-								style:height={canvasHeightCSS}
-								style:transform={heldFrameOffset && `translate(${heldFrameOffset.x}px, ${heldFrameOffset.y}px)`}
-							>
-								{@html artworkSvg}
-							</svg>
-						{/if}
-						<div class="text-input" style:width={canvasWidthCSS} style:height={canvasHeightCSS} style:pointer-events={showTextInput ? "auto" : ""}>
-							{#if showTextInput}
-								<div bind:this={textInput} style:transform="matrix({textInputMatrix})" on:scroll={preventTextEditingScroll}></div>
-							{/if}
-						</div>
-						{#if isWeb && (overlayOpaque || !["Error", "Panic"].includes($document.renderStatus))}
+						<svg
+							class="artboards"
+							style:width={canvasWidthCSS}
+							style:height={canvasHeightCSS}
+							style:transform={heldFrameOffset && `translate(${heldFrameOffset.x}px, ${heldFrameOffset.y}px)`}
+						>
+							{@html artworkSvg}
+						</svg>
+						<CanvasTextField />
+						{#if overlayOpaque || !["Error", "Panic"].includes($document.renderStatus)}
 							<div class="loading-overlay" class:show={overlayOpaque || !firstArtworkReceived} class:opaque={overlayOpaque}>
 								<TextLabel italic={true}>{overlayText}</TextLabel>
 								{#if overlayDetail}
@@ -749,11 +586,6 @@
 									<ProgressBar fraction={receiving.received / receiving.total} label={`${megabytes(receiving.received)} / ${megabytes(receiving.total)} MB`} />
 								{/if}
 							</div>
-						{/if}
-						{#if $document.renderStatus === "Partial"}
-							<div class="render-status-outline"></div>
-						{:else if ["Fallback", "Error", "Panic"].includes($document.renderStatus)}
-							<div class="render-status-outline failed"></div>
 						{/if}
 						{#if $document.renderStatus === "Error" && !$document.graphViewOverlayOpen}
 							<LayoutCol class="render-status-overlay">
@@ -820,8 +652,7 @@
 		.control-bar {
 			height: 32px;
 			flex: 0 0 auto;
-			padding: 0 4px; // Padding (instead of margin) is needed for the viewport hole punch on desktop
-			background: var(--color-3-darkgray); // Needed for the viewport hole punch on desktop
+			padding: 0 4px;
 
 			.spacer {
 				min-width: 40px;
@@ -865,7 +696,6 @@
 			.tool-shelf {
 				flex: 0 0 auto;
 				justify-content: space-between;
-				background: var(--color-3-darkgray); // Needed for the viewport hole punch on desktop
 
 				.tools {
 					flex: 0 1 auto;
@@ -927,7 +757,6 @@
 
 				.ruler-or-scrollbar {
 					flex: 0 0 auto;
-					background: var(--color-3-darkgray); // Needed for the viewport hole punch on desktop
 				}
 
 				// Exactly as wide as the left ruler, its 16px of marks and its 1px border, so the top ruler starts where the viewport does
@@ -985,36 +814,11 @@
 
 					.viewport {
 						background: var(--color-2-mildblack);
-					}
-
-					.viewport,
-					.viewport-transparent {
 						width: 100%;
 						height: 100%;
 						// Allows the SVG to be placed at explicit integer values of width and height to prevent non-pixel-perfect SVG scaling
 						position: relative;
 						overflow: hidden;
-
-						.artwork,
-						.text-input {
-							position: absolute;
-							top: 0;
-							// Fallback values if JS hasn't set these to integers yet
-							width: 100%;
-							height: 100%;
-							// Allows dev tools to select the artwork without being blocked by the SVG containers
-							pointer-events: none;
-
-							// Prevent inheritance from reaching the child elements
-							> * {
-								pointer-events: auto;
-							}
-						}
-
-						.text-input {
-							word-break: break-all;
-							unicode-bidi: plaintext;
-						}
 
 						.loading-overlay {
 							position: absolute;
@@ -1061,19 +865,6 @@
 							}
 						}
 
-						.render-status-outline {
-							position: absolute;
-							inset: 0;
-							// Above the error overlays so the outline frames them too
-							z-index: 1;
-							box-shadow: inset 0 0 0 1px var(--color-warning-yellow);
-							pointer-events: none;
-
-							&.failed {
-								box-shadow: inset 0 0 0 1px var(--color-error-red);
-							}
-						}
-
 						.render-status-overlay {
 							position: absolute;
 							inset: 0;
@@ -1094,30 +885,6 @@
 
 							&.panic .text-label {
 								background: var(--color-error-red);
-							}
-						}
-
-						.text-input div {
-							cursor: text;
-							background: none;
-							border: none;
-							margin: 0;
-							padding: 0;
-							overflow-x: visible;
-							overflow-y: hidden;
-							overflow-wrap: anywhere;
-							white-space: pre-wrap;
-							word-break: normal;
-							unicode-bidi: plaintext;
-							display: inline-block;
-							// Workaround to force Chrome to display the flashing text entry cursor when text is empty
-							padding-left: 1px;
-							margin-left: -1px;
-
-							&:focus {
-								border: none;
-								outline: none; // Ok for contenteditable element
-								margin: -1px;
 							}
 						}
 					}

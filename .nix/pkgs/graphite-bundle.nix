@@ -1,6 +1,5 @@
 {
   pkgs,
-  deps,
   self,
   system,
   ...
@@ -26,19 +25,11 @@ let
           mkdir -p out/bin
           cp ${graphite}/bin/graphite out/bin/graphite
           chmod -v +w out/bin/graphite
-          patchelf \
-            --set-rpath '$ORIGIN/../lib:$ORIGIN/../lib/cef' \
-            --set-interpreter '/lib64/ld-linux-x86-64.so.2' \
-            --remove-needed libGL.so \
-            out/bin/graphite
           cp -r ${graphite}/share out/share
-          mkdir -p out/lib/cef
-          mkdir -p ./cef
-          tar -xvf ${self.packages.${system}.graphite-cef.src} -C ./cef --strip-components=1
-          cp -r ./cef/Release/* out/lib/cef/
-          cp -r ./cef/Resources/* out/lib/cef/
-          find "out/lib/cef/locales" -type f ! -name 'en-US*' -delete
-          ${pkgs.bintools}/bin/strip out/lib/cef/*.so*
+          patchelf \
+            --remove-rpath \
+            --set-interpreter '/lib64/ld-linux-x86-64.so.2' \
+            out/bin/graphite
         '';
         install =
           if tar then

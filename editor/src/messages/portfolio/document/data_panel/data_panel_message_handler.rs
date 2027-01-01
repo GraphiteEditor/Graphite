@@ -28,8 +28,8 @@ use graphene_std::transfer_curve::TransferCurve;
 use graphene_std::transform::Footprint;
 use graphene_std::transform::{ReferencePoint, ScaleType};
 use graphene_std::vector::misc::{
-	ArcType, BooleanOperation, BoxCorners, CentroidType, ExtrudeJoiningAlgorithm, GridTopology, GridType, InterpolationDistribution, PointSpacingType, RowsOrColumns, SpiralType, UnweldMethod,
-	WeldMethod,
+	ArcType, BooleanOperation, BoxCorners, CentroidType, ExtrudeJoiningAlgorithm, GridTopology, GridType, InterpolationDistribution, PlanarCellsMode, PointSpacingType, RowsOrColumns, SpiralType,
+	UnweldMethod, WeldMethod,
 };
 use graphene_std::vector::style::{
 	DashPattern, FillChoice, GradientForm, GradientHueDirection, GradientInterpolation, GradientModel, GradientRamp, GradientSettings, GradientSpace, GradientSpread, StrokeAlign, StrokeCap,
@@ -38,7 +38,7 @@ use graphene_std::vector::style::{
 use graphene_std::vector::{CurveType, Path, PointId, QRCodeErrorCorrectionLevel, SegmentId, Vector};
 use graphene_std::{
 	Appearance, Artboard, BevelDirection, BevelStyle, BevelTechnique, BlendIfChannel, Color, ContextFeatures, ContextOverrides, Cover, Coverage, Effect, EffectKind, Effects, GlowSource,
-	GlowTechnique, Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution,
+	GlowTechnique, Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution, Protection,
 };
 use graphene_std::{DisplaceMode, RadialBlurMethod, WaveType};
 use kurbo::BezPath;
@@ -62,6 +62,8 @@ pub struct DataPanelMessageHandler {
 	introspected_data: Option<Arc<dyn Any + Send + Sync>>,
 	context: InspectedContext,
 	element_path: Vec<PathStep>,
+	/// The node that was selected by way of the data in view. Its own data is shown from the root once it arrives.
+	awaited_reference: Option<NodeId>,
 	/// The rows of a long table that the frontend has in or near view, or `None` until it first says.
 	rows_in_view: Option<Range<usize>>,
 }
@@ -74,6 +76,13 @@ impl MessageHandler<DataPanelMessage, DataPanelMessageContext<'_>> for DataPanel
 	fn process_message(&mut self, message: DataPanelMessage, responses: &mut VecDeque<Message>, context: DataPanelMessageContext) {
 		match message {
 			DataPanelMessage::UpdateLayout { inspect_result } => {
+				if inspect_result.node_path != self.introspected_node_path
+					&& let Some(awaited) = self.awaited_reference.take()
+					&& inspect_result.node_path.last() == Some(&awaited)
+				{
+					self.element_path.clear();
+				}
+
 				self.introspected_data = inspect_result.data;
 				self.introspected_node_path = inspect_result.node_path;
 				self.context = inspect_result.context;
@@ -100,6 +109,16 @@ impl MessageHandler<DataPanelMessage, DataPanelMessageContext<'_>> for DataPanel
 			DataPanelMessage::TruncateElementPath { len } => {
 				self.element_path.truncate(len);
 				self.update_layout(responses, context);
+			}
+			DataPanelMessage::SelectReferencedNode { node_id } => {
+				if self.introspected_node_path.last() == Some(&node_id) {
+					self.element_path.clear();
+					self.update_layout(responses, context);
+				} else {
+					self.awaited_reference = Some(node_id);
+				}
+
+				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![node_id] });
 			}
 			DataPanelMessage::SetContextOverrides { overrides } => {
 				responses.add(PortfolioMessage::SubmitInspectContextOverrides { overrides });
@@ -438,6 +457,7 @@ macro_rules! inspectable_types {
 			List<ReferencePoint>,
 			List<CentroidType>,
 			List<BooleanOperation>,
+			List<PlanarCellsMode>,
 			List<NoiseType>,
 			List<FractalType>,
 			List<CellularDistanceFunction>,
@@ -501,6 +521,7 @@ macro_rules! inspectable_types {
 			Item<ReferencePoint>,
 			Item<CentroidType>,
 			Item<BooleanOperation>,
+			Item<PlanarCellsMode>,
 			Item<NoiseType>,
 			Item<FractalType>,
 			Item<CellularDistanceFunction>,
@@ -1289,6 +1310,7 @@ impl_table_item_layout_for_choice_enum!(
 	GlowSource,
 	MaskMode,
 	MinimumMaximumMode,
+	Protection,
 	GradientForm,
 	GradientModel,
 	GradientSpread,
@@ -1317,6 +1339,7 @@ impl_table_item_layout_for_choice_enum!(
 	ScaleType,
 	CentroidType,
 	BooleanOperation,
+	PlanarCellsMode,
 	NoiseType,
 	FractalType,
 	CellularDistanceFunction,
@@ -1415,13 +1438,7 @@ impl TableItemLayout for NodeId {
 			return vec![TextLabel::new(node_id_display_label(node_id, network_interface, &network_path)).widget_instance()];
 		}
 
-		// Selecting starts from the root of the newly selected node's data, since the current drill-down path means nothing there
-		let select = move || Message::Batched {
-			messages: Box::new([
-				DataPanelMessage::TruncateElementPath { len: 0 }.into(),
-				NodeGraphMessage::SelectedNodesSet { nodes: vec![node_id] }.into(),
-			]),
-		};
+		let select = move || DataPanelMessage::SelectReferencedNode { node_id }.into();
 		vec![node_reference_button(node_id, network_interface, &network_path, data.selection_network_path, select).widget_instance()]
 	}
 	fn value_page(&self, data: &mut LayoutData) -> Vec<LayoutGroup> {
@@ -1475,6 +1492,7 @@ macro_rules! known_item_types {
 			GlowSource,
 			MaskMode,
 			MinimumMaximumMode,
+			Protection,
 			BevelStyle,
 			BevelDirection,
 			BevelTechnique,
@@ -1516,6 +1534,7 @@ macro_rules! known_item_types {
 			ReferencePoint,
 			CentroidType,
 			BooleanOperation,
+			PlanarCellsMode,
 			NoiseType,
 			FractalType,
 			CellularDistanceFunction,
@@ -1681,4 +1700,55 @@ fn transform_widgets(transform: DAffine2) -> Vec<WidgetInstance> {
 
 fn format_dvec2(value: DVec2) -> String {
 	format!("({} px, {} px)", format_rounded(value.x, 3), format_rounded(value.y, 3))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::node_graph_executor::InspectResult;
+
+	#[test]
+	fn selecting_a_referenced_node_keeps_the_current_data_in_view_until_its_own_arrives() {
+		let path = vec![PathStep::Element(0)];
+		let mut handler = DataPanelMessageHandler {
+			introspected_node_path: vec![NodeId(1)],
+			element_path: path.clone(),
+			..Default::default()
+		};
+		let mut network_interface = NodeNetworkInterface::default();
+		let mut process = |handler: &mut DataPanelMessageHandler, message| {
+			let mut responses = VecDeque::new();
+			let context = DataPanelMessageContext {
+				network_interface: &mut network_interface,
+				selection_network_path: &[],
+				data_panel_open: true,
+			};
+			handler.process_message(message, &mut responses, context);
+			responses
+		};
+		let inspected = |id| DataPanelMessage::UpdateLayout {
+			inspect_result: Box::new(InspectResult {
+				data: None,
+				node_path: vec![NodeId(id)],
+				context: InspectedContext::default(),
+			}),
+		};
+
+		let responses = process(&mut handler, DataPanelMessage::SelectReferencedNode { node_id: NodeId(2) });
+		assert_eq!(responses, [NodeGraphMessage::SelectedNodesSet { nodes: vec![NodeId(2)] }.into()], "nothing is redrawn yet");
+
+		assert_eq!(handler.element_path, path);
+
+		process(&mut handler, inspected(2));
+		assert!(handler.element_path.is_empty(), "shown from its root");
+
+		// A selection made since then takes the place of the awaited one
+		handler.element_path = path.clone();
+		process(&mut handler, DataPanelMessage::SelectReferencedNode { node_id: NodeId(3) });
+		process(&mut handler, inspected(4));
+		assert_eq!(handler.element_path, path);
+		handler.element_path = path.clone();
+		process(&mut handler, inspected(3));
+		assert_eq!(handler.element_path, path, "no longer awaited");
+	}
 }

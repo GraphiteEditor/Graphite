@@ -1,4 +1,4 @@
-import { abandonPressInCanvas, continuePressInCanvas, isObserveOnly, onPointerMove as forwardPointerMove } from "/src/utility-functions/input";
+import { abandonPressInCanvas, continuePressInCanvas, onPointerMove as forwardPointerMove } from "/src/utility-functions/input";
 import type { EditorWrapper } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 const BUTTON_LEFT = 0;
@@ -11,7 +11,7 @@ export function dragOut(button: HTMLElement, options: { editor: EditorWrapper; s
 	let press: PointerEvent | undefined = undefined;
 
 	function onPointerDown(e: PointerEvent) {
-		if (e.button !== BUTTON_LEFT || !start || isObserveOnly(e)) return;
+		if (e.button !== BUTTON_LEFT || !start) return;
 
 		press = e;
 		window.addEventListener("pointermove", onPointerMove);

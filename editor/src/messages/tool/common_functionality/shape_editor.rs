@@ -1678,7 +1678,7 @@ impl ShapeState {
 					}
 					ManipulatorPointId::PrimaryHandle(_) | ManipulatorPointId::EndHandle(_) => {
 						let Some(handle) = point.as_handle() else { continue };
-						Self::retract_handle(handle, layer, &smooth_pairs, responses);
+						Self::retract_segment_handle(&vector, handle, layer, &smooth_pairs, responses);
 					}
 				}
 			}
@@ -1716,12 +1716,16 @@ impl ShapeState {
 					handle_position.and_then(|handle| relative_position.map(|relative| handle - relative)).unwrap_or_default()
 				});
 
+				// Without a handle on either side, the joined segment is a straight line
+				let straight = handle_start == DVec2::ZERO && handle_end == DVec2::ZERO;
+				let handles = if straight { [None; 2] } else { [Some(handle_start), Some(handle_end)] };
+
 				let segment = start.0.segment;
 
 				let modification_type = VectorModificationType::InsertSegment {
 					id: segment,
 					points: [start.1, end.1],
-					handles: [Some(handle_start), Some(handle_end)],
+					handles,
 				};
 
 				responses.add(GraphOperationMessage::Vector { layer, modification_type });
@@ -1893,7 +1897,7 @@ impl ShapeState {
 					}
 					ManipulatorPointId::PrimaryHandle(_) | ManipulatorPointId::EndHandle(_) => {
 						let Some(handle) = point.as_handle() else { continue };
-						Self::retract_handle(handle, layer, &smooth_pairs, responses);
+						Self::retract_segment_handle(&vector, handle, layer, &smooth_pairs, responses);
 					}
 				}
 			}
@@ -2048,6 +2052,15 @@ impl ShapeState {
 		let smooth_pairs = vector.smooth_pairs();
 
 		for (segment_id, mut segment, start, end) in vector.segment_iter() {
+			// Convert to linear if handles are on top of control points (should be done before calculating t)
+			let PathSegPoints { p0: _, p1, p2, p3: _ } = pathseg_points(segment);
+			if let (Some(p1), Some(p2)) = (p1, p2) {
+				let segment_points = pathseg_points(segment);
+				if p1.abs_diff_eq(segment_points.p0, f64::EPSILON * 100.) && p2.abs_diff_eq(segment_points.p3, f64::EPSILON * 100.) {
+					segment = PathSeg::Line(Line::new(segment.start(), segment.end()));
+				}
+			}
+
 			let t = segment.nearest(dvec2_to_point(layer_pos), DEFAULT_ACCURACY).t;
 			let layerspace = point_to_dvec2(segment.eval(t));
 
@@ -2056,15 +2069,6 @@ impl ShapeState {
 
 			if distance_squared < closest_distance_squared {
 				closest_distance_squared = distance_squared;
-
-				// Convert to linear if handles are on top of control points
-				let PathSegPoints { p0: _, p1, p2, p3: _ } = pathseg_points(segment);
-				if let (Some(p1), Some(p2)) = (p1, p2) {
-					let segment_points = pathseg_points(segment);
-					if p1.abs_diff_eq(segment_points.p0, f64::EPSILON * 100.) && p2.abs_diff_eq(segment_points.p3, f64::EPSILON * 100.) {
-						segment = PathSeg::Line(Line::new(segment.start(), segment.end()));
-					}
-				}
 
 				let primary_handle = smooth_pairs.iter().copied().find(|handles| handles.contains(&HandleId::primary(segment_id)));
 				let end_handle = smooth_pairs.iter().copied().find(|handles| handles.contains(&HandleId::end(segment_id)));

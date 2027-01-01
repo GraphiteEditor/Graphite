@@ -1,7 +1,7 @@
 use super::template::{NodeTemplate, NodeTemplateImplementation};
 use super::{InputConnector, OutputConnector, catalog};
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{network_node_identifiers, resolve_network_node_type};
-use crate::messages::portfolio::document::storage_tests::test_support::round_trip_through_gdd;
+use crate::messages::portfolio::document::storage_tests::test_support::round_trip_through_gsd;
 use crate::test_utils::test_prelude::*;
 use graph_craft::document::{DocumentNodeImplementation, NetworkId, NodeInput};
 use graphene_std::uuid::NodeId;
@@ -220,7 +220,7 @@ async fn a_saved_document_leaves_the_catalog_interface_to_the_catalog() {
 	assert!(view.export_descriptions(Some(shipped)).is_empty());
 
 	// The rebuild from storage, which undo and collaboration also go through, gives the interface back from the catalog
-	let reopened = round_trip_through_gdd(editor.active_document()).await.rebuilt;
+	let reopened = round_trip_through_gsd(editor.active_document()).await.rebuilt;
 	let expected = editor.active_document().network_interface.displayed_input_name_and_description(&blends[0], 0, &[]);
 	assert_eq!(reopened.displayed_input_name_and_description(&blends[0], 0, &[]), expected);
 	assert!(reopened.validate_invariants().is_empty());
@@ -253,7 +253,7 @@ async fn a_reopened_document_keeps_its_catalog_entries() {
 	let (editor, blends) = editor_with_blends(1).await;
 	let shipped = entry_of(&editor, blends[0]);
 
-	let mut reopened = round_trip_through_gdd(editor.active_document()).await.rebuilt;
+	let mut reopened = round_trip_through_gsd(editor.active_document()).await.rebuilt;
 	reopened.give_diverged_catalog_entries_new_ids();
 
 	assert!(reopened.document_network().definitions.contains_key(&shipped));

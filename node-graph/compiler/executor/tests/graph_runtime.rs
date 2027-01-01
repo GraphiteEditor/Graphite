@@ -1,6 +1,5 @@
 use core_types::runtime::{AsyncRuntime, Spawn, Task};
 use core_types::{Context, OwnedContextImpl, Poll, ProtoNodeIdentifier};
-use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeInput, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
@@ -29,7 +28,6 @@ fn graph_runtime() -> GraphRuntime {
 	let host = HostValues {
 		editor_api: Arc::default(),
 		runtime: AsyncRuntime::new(Arc::new(NoSpawner)).handle(),
-		resources: ResourceTable::default(),
 	};
 	GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject")
 }
@@ -787,6 +785,36 @@ fn node_with_defaults(identifier: ProtoNodeIdentifier) -> DocumentNode {
 		implementation: DocumentNodeImplementation::ProtoNode(identifier),
 		inputs: preprocessor::node_inputs(fields, &first_node_io),
 		..Default::default()
+	}
+}
+
+#[test]
+fn a_node_with_typed_parameters_resolves_with_nothing_connected() {
+	use graphene_std::math_nodes::{clamp, divide, exponent, logarithm, max, min, multiply, subtract};
+
+	for identifier in [
+		add::IDENTIFIER,
+		subtract::IDENTIFIER,
+		multiply::IDENTIFIER,
+		divide::IDENTIFIER,
+		exponent::IDENTIFIER,
+		logarithm::IDENTIFIER,
+		min::IDENTIFIER,
+		max::IDENTIFIER,
+		clamp::IDENTIFIER,
+	] {
+		let network = NodeNetwork {
+			exports: vec![NodeInput::node(DocumentNodeId(0), 0)],
+			nodes: [(DocumentNodeId(0), node_with_defaults(identifier.clone()))].into_iter().collect(),
+			..Default::default()
+		};
+		let mut graph = graph_runtime();
+		let document = graph.add_document(Wrapping::Raw).expect("the document is added");
+
+		graph.replace_document(&document, &network).expect("the network imports");
+		graph.update();
+
+		assert_eq!(graph.status(&document).map(|status| status.map(|_| ())), Some(Ok(())), "{identifier:?}");
 	}
 }
 

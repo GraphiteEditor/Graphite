@@ -23,6 +23,8 @@ pub struct InputPreprocessorMessageHandler {
 	passed_pointer_states: RefCell<Vec<PointerState>>,
 	/// Whether the latest key press is the keyboard repeating a held key.
 	pub key_repeat: bool,
+	/// Whether the canvas shows an open hand for a drag that would pan it.
+	shows_open_hand: bool,
 	pointer_down_time: f64,
 	/// Double-tap detection state, timed as one gesture from the first tap's key-down.
 	double_tap_state: DoubleTapState,
@@ -214,6 +216,12 @@ impl<'a> MessageHandler<InputPreprocessorMessage, InputPreprocessorMessageContex
 				responses.add(InputMapperMessage::WheelScroll);
 			}
 		};
+
+		let drag_would_pan = self.drag_would_pan();
+		if self.shows_open_hand != drag_would_pan {
+			self.shows_open_hand = drag_would_pan;
+			responses.add(FrontendMessage::UpdateOpenHandCursor { shown: drag_would_pan });
+		}
 	}
 
 	// Clean user input and if possible reconstruct it.
@@ -223,6 +231,13 @@ impl<'a> MessageHandler<InputPreprocessorMessage, InputPreprocessorMessageContex
 }
 
 impl InputPreprocessorMessageHandler {
+	/// Whether pressing the left mouse button would begin panning the canvas, which Space does except along with the modifiers that make it zoom or tilt,
+	/// or while a button is down already for another drag.
+	fn drag_would_pan(&self) -> bool {
+		let held = |key: Key| self.keyboard.get(key as usize);
+		held(Key::Space) && !held(Key::Control) && !held(Key::Alt) && self.mouse.mouse_keys.is_empty()
+	}
+
 	/// When the first of the pointer buttons now held was pressed, in milliseconds, timed by its pointer event or else, lacking a timestamp, the latest animation frame.
 	pub fn pointer_down_time(&self) -> f64 {
 		self.pointer_down_time
@@ -951,5 +966,37 @@ mod test {
 		responses.clear();
 		key_up(&mut input_preprocessor, Key::Space, &mut responses);
 		assert!(!responses.contains(&InputMapperMessage::DoubleTap(Key::Space).into()));
+	}
+
+	#[test]
+	fn an_open_hand_shows_while_space_is_held_whenever_a_drag_would_pan() {
+		let mut input_preprocessor = InputPreprocessorMessageHandler::default();
+		let shown = |input_preprocessor: &mut InputPreprocessorMessageHandler, message: InputPreprocessorMessage| {
+			let mut responses = VecDeque::new();
+			process_input(input_preprocessor, message, &mut responses);
+			responses.into_iter().rev().find_map(|message| match message {
+				Message::Frontend(FrontendMessage::UpdateOpenHandCursor { shown }) => Some(shown),
+				_ => None,
+			})
+		};
+		let pointer = |mouse_keys: MouseKeys| EditorPointerState { mouse_keys, ..Default::default() };
+		let pointer_down = InputPreprocessorMessage::PointerDown {
+			editor_mouse_state: pointer(MouseKeys::LEFT),
+			modifier_keys: ModifierKeys::empty(),
+		};
+		let pointer_up = InputPreprocessorMessage::PointerUp {
+			editor_mouse_state: pointer(MouseKeys::empty()),
+			modifier_keys: ModifierKeys::empty(),
+		};
+
+		assert_eq!(shown(&mut input_preprocessor, timed_key_event(Key::Space, true, ModifierKeys::empty(), 0.)), Some(true));
+		assert_eq!(shown(&mut input_preprocessor, pointer_down.clone()), Some(false), "the pan shows its own cursor");
+		assert_eq!(shown(&mut input_preprocessor, pointer_up.clone()), Some(true));
+		assert_eq!(shown(&mut input_preprocessor, timed_key_event(Key::Space, false, ModifierKeys::empty(), 1.)), Some(false));
+
+		// Pressed during another drag, it does what it does for that one
+		assert_eq!(shown(&mut input_preprocessor, pointer_down), None);
+		assert_eq!(shown(&mut input_preprocessor, timed_key_event(Key::Space, true, ModifierKeys::empty(), 2.)), None);
+		assert_eq!(shown(&mut input_preprocessor, pointer_up), Some(true));
 	}
 }

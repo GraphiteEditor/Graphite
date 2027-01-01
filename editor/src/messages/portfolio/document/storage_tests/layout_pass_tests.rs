@@ -5,19 +5,18 @@ use crate::messages::portfolio::document::utility_types::network_interface::Part
 use glam::DVec2;
 use graph_ui::geometry::WireEnd;
 use graph_ui::router::route;
-use graph_ui::wire::WireStyle;
 use graphene_std::uuid::NodeId;
 use std::time::Instant;
 
 const DEMOS: [&str; 8] = [
-	"changing-seasons.graphite",
-	"isometric-fountain.graphite",
-	"marbled-mandelbrot.graphite",
-	"painted-dreams.graphite",
-	"parametric-dunescape.graphite",
-	"procedural-string-lights.graphite",
-	"red-dress.graphite",
-	"valley-of-spires.graphite",
+	"changing-seasons.gsd",
+	"isometric-fountain.gsd",
+	"marbled-mandelbrot.gsd",
+	"painted-dreams.gsd",
+	"parametric-dunescape.gsd",
+	"procedural-string-lights.gsd",
+	"red-dress.gsd",
+	"valley-of-spires.gsd",
 ];
 const REPETITIONS: u32 = 200;
 
@@ -51,7 +50,7 @@ fn time_the_layout_click_targets_and_hit_tests() {
 		let start = Instant::now();
 		for _ in 0..REPETITIONS {
 			for input in &inputs {
-				std::hint::black_box(interface.vector_wire_from_input(input, WireStyle::default(), &[]));
+				std::hint::black_box(interface.vector_wire_from_input(input, &[]));
 			}
 		}
 		let all_wires = start.elapsed() / REPETITIONS;
@@ -79,11 +78,11 @@ fn time_the_layout_click_targets_and_hit_tests() {
 		let start = Instant::now();
 		for _ in 0..REPETITIONS {
 			for ends in &endpoints {
-				std::hint::black_box(route(*ends, WireStyle::default()));
+				std::hint::black_box(route(*ends));
 			}
 		}
 		let paths = start.elapsed() / REPETITIONS;
-		let built: Vec<_> = endpoints.iter().map(|ends| route(*ends, WireStyle::default())).collect();
+		let built: Vec<_> = endpoints.iter().map(|ends| route(*ends)).collect();
 		let start = Instant::now();
 		for _ in 0..REPETITIONS {
 			for path in &built {

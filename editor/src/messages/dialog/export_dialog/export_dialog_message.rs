@@ -6,9 +6,13 @@ use crate::messages::prelude::*;
 pub enum ExportDialogMessage {
 	FileType { file_type: FileType },
 	ScaleFactor { factor: f64 },
-	PdfResolution { dots_per_inch: f64 },
+	PageResolution { pixels_per_inch: f64 },
+	RasterResolution { pixels_per_inch: f64 },
 	ExportBounds { bounds: ExportBounds },
 	TextAsOutlines { outlines: bool },
+	StartTime { seconds: f64 },
+	Duration { seconds: f64 },
+	FrameRate { frames_per_second: f64 },
 	ToggleAdvanced,
 
 	Submit,

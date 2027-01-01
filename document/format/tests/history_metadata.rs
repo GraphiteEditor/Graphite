@@ -2,18 +2,18 @@
 
 use document_container::backends::memory::MemoryBackend;
 use document_container::{AnyContainer, AsyncContainer};
-use document_format::{GddV1, GddV1Layout, Layout};
+use document_format::{GsdV1, GsdV1Layout, Layout};
 use document_graph_storage::{Network, NetworkId, PeerId, RegistryDelta, Rev, Subject, TimeStamp, UserId, rev_attr, user_attr};
 
 const NOW_MS: f64 = 1_700_000_000_000.;
 
-fn document(peer: u64, user: u64) -> GddV1 {
-	GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(peer), UserId(user), 1, "editor".into(), "stdlib".into()).expect("create")
+fn document(peer: u64, user: u64) -> GsdV1 {
+	GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(peer), UserId(user), 1, "editor".into(), "stdlib".into()).expect("create")
 }
 
 /// Let the room settle through greetings, the sync handshake and whatever was broadcast.
 #[cfg(feature = "network")]
-fn settle(network: &mut peer_transport::mock::MockNetwork, peers: &mut [&mut GddV1]) {
+fn settle(network: &mut peer_transport::mock::MockNetwork, peers: &mut [&mut GsdV1]) {
 	for _ in 0..16 {
 		for peer in peers.iter_mut() {
 			peer.poll_peers();
@@ -28,23 +28,23 @@ fn settle(network: &mut peer_transport::mock::MockNetwork, peers: &mut [&mut Gdd
 #[test]
 fn a_recorded_name_survives_a_reopen() {
 	futures::executor::block_on(async {
-		let mut gdd = document(1, 10);
-		assert!(gdd.record(Subject::User(UserId(10)), user_attr::NAME, "Ada".into(), NOW_MS).expect("record"));
+		let mut gsd = document(1, 10);
+		assert!(gsd.record(Subject::User(UserId(10)), user_attr::NAME, "Ada".into(), NOW_MS).expect("record"));
 		assert!(
-			!gdd.record(Subject::User(UserId(10)), user_attr::NAME, "Ada".into(), NOW_MS + 1.).expect("record"),
+			!gsd.record(Subject::User(UserId(10)), user_attr::NAME, "Ada".into(), NOW_MS + 1.).expect("record"),
 			"the same name is no change"
 		);
 
 		let step = Rev::new(7).expect("non-zero");
-		assert!(gdd.record(Subject::Rev(step), rev_attr::LABEL, "Fixed the eye".into(), NOW_MS).expect("record"));
-		assert!(gdd.record(Subject::Rev(step), "tag:v1", true.into(), NOW_MS).expect("record"));
-		let (working, layout) = gdd.into_storage();
-		let mut reopened = GddV1::open_in(working, layout).await.expect("open");
+		assert!(gsd.record(Subject::Rev(step), rev_attr::LABEL, "Fixed the eye".into(), NOW_MS).expect("record"));
+		assert!(gsd.record(Subject::Rev(step), "tag:v1", true.into(), NOW_MS).expect("record"));
+		let (working, layout) = gsd.into_storage();
+		let mut reopened = GsdV1::open_in(working, layout).await.expect("open");
 		assert_eq!(reopened.metadata().user_name(UserId(10)), Some("Ada"));
 
 		reopened.record(Subject::User(UserId(11)), user_attr::NAME, "Bea".into(), NOW_MS).expect("record");
 		let (working, layout) = reopened.into_storage();
-		let reopened = GddV1::open_in(working, layout).await.expect("open");
+		let reopened = GsdV1::open_in(working, layout).await.expect("open");
 		assert_eq!(reopened.metadata().user_name(UserId(11)), Some("Bea"));
 		assert_eq!(reopened.metadata().rev_label(step), Some("Fixed the eye"), "a label appended after the name is folded back in");
 		assert_eq!(reopened.metadata().rev_tags(step), vec!["v1"]);
@@ -54,14 +54,14 @@ fn a_recorded_name_survives_a_reopen() {
 #[test]
 fn recording_an_unchanged_value_writes_nothing() {
 	futures::executor::block_on(async {
-		let mut gdd = document(1, 10);
-		gdd.record(Subject::User(UserId(10)), user_attr::NAME, "Ada".into(), NOW_MS).expect("record");
-		let metadata = gdd.metadata().clone();
-		let (working, layout) = gdd.into_storage();
+		let mut gsd = document(1, 10);
+		gsd.record(Subject::User(UserId(10)), user_attr::NAME, "Ada".into(), NOW_MS).expect("record");
+		let metadata = gsd.metadata().clone();
+		let (working, layout) = gsd.into_storage();
 		let path = document_format::io::path_for(layout.metadata_basename(), document_format::METADATA_CODEC);
 		let before = working.read(&path).await.expect("read").as_slice().to_vec();
 
-		let mut reopened = GddV1::open_in(working, layout).await.expect("open");
+		let mut reopened = GsdV1::open_in(working, layout).await.expect("open");
 		assert!(!reopened.record(Subject::User(UserId(10)), user_attr::NAME, "Ada".into(), NOW_MS + 1.).expect("record"));
 		assert_eq!(reopened.metadata(), &metadata);
 		let (working, _) = reopened.into_storage();
@@ -73,9 +73,9 @@ fn recording_an_unchanged_value_writes_nothing() {
 #[test]
 fn an_unreadable_metadata_line_is_skipped() {
 	futures::executor::block_on(async {
-		let mut gdd = document(1, 10);
-		gdd.record(Subject::User(UserId(10)), user_attr::NAME, "Ada".into(), NOW_MS).expect("record");
-		let (working, layout) = gdd.into_storage();
+		let mut gsd = document(1, 10);
+		gsd.record(Subject::User(UserId(10)), user_attr::NAME, "Ada".into(), NOW_MS).expect("record");
+		let (working, layout) = gsd.into_storage();
 		let path = document_format::io::path_for(layout.metadata_basename(), document_format::METADATA_CODEC);
 		working
 			.append_non_blocking(
@@ -84,7 +84,7 @@ fn an_unreadable_metadata_line_is_skipped() {
 			)
 			.expect("append");
 
-		let reopened = GddV1::open_in(working, layout).await.expect("open");
+		let reopened = GsdV1::open_in(working, layout).await.expect("open");
 		assert_eq!(reopened.metadata().user_name(UserId(10)), Some("Ada"));
 	});
 }
@@ -92,16 +92,16 @@ fn an_unreadable_metadata_line_is_skipped() {
 #[test]
 fn a_torn_tail_is_skipped_and_the_next_fact_is_not_joined_to_it() {
 	futures::executor::block_on(async {
-		let mut gdd = document(1, 10);
-		gdd.record(Subject::User(UserId(10)), user_attr::NAME, "Ada".into(), NOW_MS).expect("record");
-		let (working, layout) = gdd.into_storage();
+		let mut gsd = document(1, 10);
+		gsd.record(Subject::User(UserId(10)), user_attr::NAME, "Ada".into(), NOW_MS).expect("record");
+		let (working, layout) = gsd.into_storage();
 		let path = document_format::io::path_for(layout.metadata_basename(), document_format::METADATA_CODEC);
 		working.append_non_blocking(&path, b"{\"subject\":{\"User\":").expect("append");
 
-		let mut reopened = GddV1::open_in(working, layout).await.expect("open");
+		let mut reopened = GsdV1::open_in(working, layout).await.expect("open");
 		reopened.record(Subject::User(UserId(11)), user_attr::NAME, "Bea".into(), NOW_MS).expect("record");
 		let (working, layout) = reopened.into_storage();
-		let reopened = GddV1::open_in(working, layout).await.expect("open");
+		let reopened = GsdV1::open_in(working, layout).await.expect("open");
 		assert_eq!(reopened.metadata().user_name(UserId(10)), Some("Ada"));
 		assert_eq!(reopened.metadata().user_name(UserId(11)), Some("Bea"));
 	});
@@ -140,10 +140,10 @@ fn names_reach_the_room_with_the_sync_and_as_they_change() {
 #[test]
 fn a_retirement_records_when_it_happened() {
 	futures::executor::block_on(async {
-		let mut gdd = document(1, 10);
-		gdd.retire_due(NOW_MS, true).expect("tick");
+		let mut gsd = document(1, 10);
+		gsd.retire_due(NOW_MS, true).expect("tick");
 
-		gdd.stage_ops([RegistryDelta::AddNetwork {
+		gsd.stage_ops([RegistryDelta::AddNetwork {
 			id: NetworkId(9),
 			network: Network::default(),
 		}])
@@ -152,10 +152,10 @@ fn a_retirement_records_when_it_happened() {
 			counter: u64::MAX,
 			peer: PeerId(u64::MAX),
 		};
-		let revs = gdd.retire(everything).expect("retire");
+		let revs = gsd.retire(everything).expect("retire");
 		assert!(!revs.is_empty());
 		for rev in revs {
-			let delta = gdd.session().delta(rev).expect("retired delta");
+			let delta = gsd.session().delta(rev).expect("retired delta");
 			assert_eq!(delta.retired_at(), Some(NOW_MS as u64));
 		}
 	});
@@ -166,8 +166,8 @@ fn a_retirement_records_when_it_happened() {
 #[test]
 fn an_export_carries_the_metadata_only_with_the_history() {
 	futures::executor::block_on(async {
-		let mut gdd = document(1, 10);
-		gdd.record(Subject::User(UserId(10)), user_attr::NAME, "Ada".into(), NOW_MS).expect("record");
+		let mut gsd = document(1, 10);
+		gsd.record(Subject::User(UserId(10)), user_attr::NAME, "Ada".into(), NOW_MS).expect("record");
 
 		let byte_store = graph_craft::application_io::resource::HashMapResourceStorage::new();
 		for include_history in [true, false] {
@@ -175,8 +175,8 @@ fn an_export_carries_the_metadata_only_with_the_history() {
 				include_history,
 				..Default::default()
 			};
-			let archive = gdd.export_to_bytes(document_format::ExportFormat::Zip, options, &byte_store, None).await.expect("export");
-			let reopened = GddV1::open_from_archive(&archive, AnyContainer::Memory(MemoryBackend::new()), GddV1Layout).await.expect("open");
+			let archive = gsd.export_to_bytes(document_format::ExportFormat::Zip, options, &byte_store, None).await.expect("export");
+			let reopened = GsdV1::open_from_archive(&archive, AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout).await.expect("open");
 			let expected = include_history.then_some("Ada");
 			assert_eq!(reopened.metadata().user_name(UserId(10)), expected, "include_history: {include_history}");
 		}

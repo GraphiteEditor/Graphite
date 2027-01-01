@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { createEventDispatcher, onMount, onDestroy, getContext } from "svelte";
+	import { createEventDispatcher, onMount, onDestroy } from "svelte";
 	import { preventEscapeClosingParentFloatingMenu } from "/src/components/layout/FloatingMenu.svelte";
 	import FieldInput from "/src/components/widgets/inputs/FieldInput.svelte";
 	import { PRESS_REPEAT_DELAY_MS, PRESS_REPEAT_INTERVAL_MS } from "/src/managers/input";
@@ -7,7 +7,7 @@
 	import type { Decimal, Digit } from "/src/utility-functions/decimal";
 	import { roundAwayFloatNoise } from "/src/utility-functions/numbers";
 	import { browserVersion } from "/src/utility-functions/platform";
-	import type { ActionShortcut, EditorWrapper, NumberInputIncrementBehavior, NumberInputMode, WidgetSizing } from "/wrapper/pkg/graphite_wasm_wrapper";
+	import type { ActionShortcut, NumberInputIncrementBehavior, NumberInputMode, WidgetSizing } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	const BUTTONS_LEFT = 0b0000_0001;
 	const BUTTONS_RIGHT = 0b0000_0010;
@@ -22,8 +22,6 @@
 		startHistoryTransaction: undefined;
 		commitHistoryTransaction: undefined;
 	}>();
-
-	const editor = getContext<EditorWrapper>("editor");
 
 	// Content
 	/// When `value` is not provided (i.e. it's `undefined`), a dash is displayed.
@@ -104,8 +102,6 @@
 	let markDragMoved = false;
 	// Stores the total value change during the process of dragging the slider. Set to 0 when not dragging.
 	let cumulativeDragDelta = 0;
-	// Track whether the Shift key is currently held down.
-	let shiftKeyDown = false;
 	// Track whether the Ctrl key is currently held down.
 	let ctrlKeyDown = false;
 	// True between dispatching `startHistoryTransaction` and the matching `commitHistoryTransaction`, so we only commit
@@ -125,15 +121,14 @@
 	$: markedDigit = exact !== undefined && writtenDigits(text).length > 1 ? digitIndex(text, markDragDigit || steppingDigit || clampedDigit(text, digit)) : undefined;
 	$: sliderStepValue = isInteger ? (step === undefined ? 1 : step) : "any";
 
-	// Keep track of the Shift and Ctrl key being held down.
-	const trackShiftAndCtrl = (e: KeyboardEvent | MouseEvent) => {
-		shiftKeyDown = e.shiftKey;
+	// Keep track of the Ctrl key being held down.
+	const trackCtrl = (e: KeyboardEvent | MouseEvent) => {
 		ctrlKeyDown = e.ctrlKey;
 	};
 	onMount(() => {
-		addEventListener("keydown", trackShiftAndCtrl);
-		addEventListener("keyup", trackShiftAndCtrl);
-		addEventListener("mousemove", trackShiftAndCtrl);
+		addEventListener("keydown", trackCtrl);
+		addEventListener("keyup", trackCtrl);
+		addEventListener("mousemove", trackCtrl);
 	});
 	onDestroy(() => {
 		clearTimeout(repeatTimeout);
@@ -149,10 +144,10 @@
 		const isSafari = browserVersion().toLowerCase().includes("safari");
 		if (isSafari) document.body.classList.remove("cursor-hidden");
 
-		// Clean up any listeners related to tracking the Shift and Ctrl keys
-		removeEventListener("keydown", trackShiftAndCtrl);
-		removeEventListener("keyup", trackShiftAndCtrl);
-		removeEventListener("mousemove", trackShiftAndCtrl);
+		// Clean up any listeners related to tracking the Ctrl key
+		removeEventListener("keydown", trackCtrl);
+		removeEventListener("keyup", trackCtrl);
+		removeEventListener("mousemove", trackCtrl);
 
 		// Clean up any slider-related listeners that may be active
 		removeEventListener("mousedown", sliderAbortFromMousedown);
@@ -381,9 +376,10 @@
 		return `${number}`;
 	}
 
-	// Removes the trailing "s" from a unit if the quantity is 1.
+	// Removes the trailing "s" from a unit if the quantity is 1, unless it's an abbreviation like "s" or "ms" rather than a plural word.
 	function unPluralize(unit: string, quantity: number): string {
-		if (quantity !== 1 || !unit.endsWith("s")) return unit;
+		const isWord = /^[a-z]{4,}$/i.test(unit.trim());
+		if (quantity !== 1 || !isWord || !unit.endsWith("s")) return unit;
 		return unit.slice(0, -1);
 	}
 
@@ -603,13 +599,13 @@
 		const target = e.target || undefined;
 		if (!(target instanceof HTMLElement)) return;
 
-		// Default to using pointer lock except on unsupported platforms (Safari and the native desktop app).
+		// Default to using pointer lock except on Safari.
 		// Even though Safari supposedly supports the PointerLock API, it implements an old (2016) version of the spec that requires an "engagement
 		// gesture" (<https://www.w3.org/TR/2016/REC-pointerlock-20161027/#glossary>) to initiate pointer lock, which the newer spec doesn't require.
 		// Because "mousemove" (and similarly, the "pointermove" event we use) is defined as not being a user-initiated "engagement gesture" event,
 		// Safari never lets us to enter pointer lock while the mouse button is held down and we are awaiting movement to begin dragging the slider.
 		const isSafari = browserVersion().toLowerCase().includes("safari");
-		const usePointerLock = !isSafari && import.meta.env.MODE !== "native";
+		const usePointerLock = !isSafari;
 
 		// On Safari, we use a workaround involving an alternative strategy where we hide the cursor while it's within the web page
 		// (but we can't hide it when it ventures outside the page), taking advantage of a separate (helpful) Safari bug where it
@@ -622,9 +618,6 @@
 
 		// Enter dragging state
 		if (usePointerLock) target.requestPointerLock();
-		if (import.meta.env.MODE === "native") {
-			editor.appWindowPointerLock();
-		}
 		initialValueBeforeDragging = value;
 		initialExactBeforeDragging = exact;
 		if (exact !== undefined) steppingDigit = useShownDigit();
@@ -679,12 +672,6 @@
 			if (ignoredFirstMovement) dragUpdate(e.movementX, e.shiftKey, e.ctrlKey);
 			ignoredFirstMovement = true;
 		};
-		// On desktop we don't get `pointermove` events while in pointer lock (CEF doesn't support pointer lock).
-		// We have to listen for our custom `pointerlockmove` events instead.
-		const pointerLockMove = ({ detail }: WindowEventMap["pointerlockmove"]) => {
-			if (ignoredFirstMovement) dragUpdate(detail.x, shiftKeyDown, ctrlKeyDown);
-			ignoredFirstMovement = true;
-		};
 		const pointerLockChange = () => {
 			// Do nothing if we just entered, rather than exited, pointer lock.
 			if (usePointerLock && document.pointerLockElement) return;
@@ -711,12 +698,10 @@
 
 		addEventListener("pointerup", pointerUp);
 		addEventListener("pointermove", pointerMove);
-		addEventListener("pointerlockmove", pointerLockMove);
 		if (usePointerLock) document.addEventListener("pointerlockchange", pointerLockChange);
 		activeDragCleanup = () => {
 			removeEventListener("pointerup", pointerUp);
 			removeEventListener("pointermove", pointerMove);
-			removeEventListener("pointerlockmove", pointerLockMove);
 			if (usePointerLock) document.removeEventListener("pointerlockchange", pointerLockChange);
 			activeDragCleanup = undefined;
 		};

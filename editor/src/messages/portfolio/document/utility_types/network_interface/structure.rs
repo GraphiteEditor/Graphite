@@ -4,6 +4,7 @@ use crate::messages::portfolio::document::graph_operation::utility_types::Modify
 use crate::messages::portfolio::document::overlays::utility_types::LayerVectorSource;
 use crate::messages::portfolio::document::utility_types::document_metadata::{PlacedLayer, PlacementCorrection};
 use graphene_std::list::Item;
+use graphene_std::renderer::RenderMetadata;
 use graphene_std::vector::VectorGeometry;
 
 impl NodeNetworkInterface {
@@ -55,7 +56,7 @@ impl NodeNetworkInterface {
 			layer,
 			path_node: graph_layer.upstream_visible_node_id_from_name_in_layer(&DefinitionIdentifier::ProtoNode(graphene_std::vector::path::IDENTIFIER)),
 			local_transform_feeds,
-			layer_to_viewport: self.document_metadata.transform_to_viewport_including_local(layer, local_transform_feeds),
+			layer_to_viewport: self.document_metadata.transform_to_viewport_given_feeds(layer, local_transform_feeds, self),
 		}
 	}
 
@@ -234,6 +235,36 @@ impl NodeNetworkInterface {
 		self.document_metadata.mark_changed();
 		self.document_metadata.layer_effects_reach = new_layer_effects_reach;
 		self.document_metadata.layer_effects_frames = new_layer_effects_frames;
+	}
+
+	/// Gives a copied document, which starts without any layer metadata, the bounds of its layers from a render made in document space.
+	pub fn load_bounds_from_document_render(&mut self, render: RenderMetadata) {
+		self.load_structure();
+
+		let click_targets = self.keyed_by_layer(render.click_targets);
+		let group_layers = self.keyed_by_layer(render.group_layers.into_iter().map(|layer| (layer, ())).collect()).into_keys().collect();
+		let outlines = self.keyed_by_layer(render.outlines);
+		let vector_data = self.keyed_by_layer(render.vector_data);
+		let appearance_attributes = self.keyed_by_layer(render.appearance_attributes);
+		let effects_reach = self.keyed_by_layer(render.effects_reach);
+		let effects_frames = self.keyed_by_layer(render.effects_frames);
+
+		self.document_metadata.document_to_viewport = DAffine2::IDENTITY;
+		self.update_transforms(render.upstream_footprints, render.local_transforms, DAffine2::IDENTITY);
+		self.update_click_targets(click_targets, group_layers);
+		self.update_outlines(outlines);
+		self.update_vector_data(vector_data);
+		self.update_appearance_attributes(appearance_attributes);
+		self.update_effects_reach(effects_reach, effects_frames);
+	}
+
+	/// Keeps only the entries for the document's layers.
+	fn keyed_by_layer<T>(&self, entries: HashMap<NodeId, T>) -> HashMap<LayerNodeIdentifier, T> {
+		entries
+			.into_iter()
+			.filter(|(node_id, _)| self.document_network().nodes.contains_key(node_id) && self.is_layer(node_id, &[]))
+			.map(|(node_id, entry)| (LayerNodeIdentifier::new(node_id, self), entry))
+			.collect()
 	}
 }
 

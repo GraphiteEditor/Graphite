@@ -153,7 +153,7 @@ impl<'a> ModifyInputsContext<'a> {
 		path_id
 	}
 
-	pub fn insert_vector(&mut self, bezpath: BezPath, layer: LayerNodeIdentifier, include_transform: bool, include_fill: bool, include_stroke: bool) {
+	pub fn insert_vector(&mut self, bezpath: BezPath, layer: LayerNodeIdentifier, include_transform: bool, include_fill: bool, include_stroke: bool, stroke_below_fill: bool) {
 		// Build a VectorModification that reproduces the geometry (same format the Pen tool uses)
 		let (vector, paths) = Vector::from_bezpath(&bezpath);
 		let modification = Box::new(VectorModification::create_from_vector(&vector, &paths));
@@ -165,22 +165,15 @@ impl<'a> ModifyInputsContext<'a> {
 		self.network_interface.insert_node(shape_id, shape, &[]);
 		self.network_interface.move_node_to_chain_start(&shape_id, layer, &[], self.import);
 
-		if include_fill {
-			let fill = resolve_proto_node_type(graphene_std::vector_nodes::fill::IDENTIFIER)
-				.expect("Fill node does not exist")
-				.default_node_template();
-			let fill_id = NodeId::new();
-			self.network_interface.insert_node(fill_id, fill, &[]);
-			self.network_interface.move_node_to_chain_start(&fill_id, layer, &[], self.import);
-		}
-
-		if include_stroke {
-			let stroke = resolve_proto_node_type(graphene_std::vector_nodes::stroke::IDENTIFIER)
-				.expect("Stroke node does not exist")
-				.default_node_template();
-			let stroke_id = NodeId::new();
-			self.network_interface.insert_node(stroke_id, stroke, &[]);
-			self.network_interface.move_node_to_chain_start(&stroke_id, layer, &[], self.import);
+		// Each node lands downstream of the ones before it, and the downstream one of the Fill and Stroke paints on top
+		let fill = include_fill.then_some(graphene_std::vector_nodes::fill::IDENTIFIER);
+		let stroke = include_stroke.then_some(graphene_std::vector_nodes::stroke::IDENTIFIER);
+		let paint_nodes = if stroke_below_fill { [stroke, fill] } else { [fill, stroke] };
+		for identifier in paint_nodes.into_iter().flatten() {
+			let paint_node = resolve_proto_node_type(identifier).expect("Fill and Stroke nodes exist").default_node_template();
+			let paint_node_id = NodeId::new();
+			self.network_interface.insert_node(paint_node_id, paint_node, &[]);
+			self.network_interface.move_node_to_chain_start(&paint_node_id, layer, &[], self.import);
 		}
 
 		// Ensure the transform node occurs after the stroke node.
@@ -517,6 +510,46 @@ impl<'a> ModifyInputsContext<'a> {
 
 		if existing_fill_node_id.is_none() {
 			self.restore_default_stroke_order();
+		}
+	}
+
+	/// Paint the Stroke node with a gradient, as the Stroke node has no placement inputs of its own: a 'Gradient' node feeds its paint,
+	/// placed by a 'Transform' node and made radial by a 'Gradient Curvature' node when needed.
+	pub fn stroke_gradient_set(&mut self, gradient: Gradient, gradient_form: GradientForm, settings: GradientSettings, transform: DAffine2) {
+		let Some(stroke_node_id) = self.existing_chain_hosted_node_id(graphene_std::vector::stroke::IDENTIFIER, false) else {
+			return;
+		};
+		let paint_input = InputConnector::node(stroke_node_id, graphene_std::vector::stroke::PaintInput);
+
+		// The 'Gradient' node is placed one chain-width left of the Stroke node and a step below
+		let Some(gradient_definition) = resolve_proto_node_type(graphene_std::math_nodes::gradient::IDENTIFIER) else {
+			return;
+		};
+		let gradient_id = NodeId::new();
+		self.network_interface.insert_node(gradient_id, gradient_definition.default_node_template(), &[]);
+		self.network_interface.set_input(&paint_input, NodeInput::node(gradient_id, 0), &[]);
+		if let Some(stroke_position) = self.network_interface.position(&stroke_node_id, &[]) {
+			let node_position = self.network_interface.position(&gradient_id, &[]).unwrap_or_default();
+			let desired_position = stroke_position + IVec2::new(-crate::consts::NODE_CHAIN_WIDTH, 2);
+			self.network_interface.shift_node(&gradient_id, desired_position - node_position, &[]);
+		}
+
+		let ramp = GradientRamp::from(gradient).with_settings(settings);
+		let gradient_input = InputConnector::node(gradient_id, graphene_std::math_nodes::gradient::GradientInput);
+		self.set_input_with_refresh(gradient_input, NodeInput::value(TaggedValue::GradientRamp(ramp), false), true);
+
+		// Each is spliced in just upstream of the Stroke node, so the chain runs from the gradient through the curvature to the transform
+		if gradient_form != GradientForm::default()
+			&& let Some(curvature_id) = self.existing_proto_node_id_at(&paint_input, graphene_std::math_nodes::gradient_curvature::IDENTIFIER, true)
+		{
+			use graphene_std::math_nodes::gradient_curvature::{EndCurvatureInput, StartCurvatureInput};
+
+			let [start, end] = gradient_form.curvatures();
+			self.set_input_with_refresh(InputConnector::node(curvature_id, StartCurvatureInput), NodeInput::value(TaggedValue::Number(start), false), true);
+			self.set_input_with_refresh(InputConnector::node(curvature_id, EndCurvatureInput), NodeInput::value(TaggedValue::Number(end), false), true);
+		}
+		if let Some(transform_node_id) = self.existing_proto_node_id_at(&paint_input, graphene_std::transform_nodes::transform::IDENTIFIER, true) {
+			transform_utils::update_transform(self.network_interface, &transform_node_id, transform);
 		}
 	}
 

@@ -235,7 +235,7 @@ impl Fsm for FillToolFsmState {
 		}
 	}
 
-	fn update_hints(&self, responses: &mut VecDeque<Message>) {
+	fn update_hints(&self, _document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 		let hint_data = match self {
 			FillToolFsmState::Ready => HintData(vec![HintGroup(vec![
 				HintInfo::mouse(MouseMotion::Lmb, "Fill with Primary"),
@@ -372,7 +372,7 @@ mod test_fill {
 		editor.handle_message(DocumentMessage::SelectAllLayers).await;
 		editor
 			.handle_message(DocumentMessage::GroupSelectedLayers {
-				group_folder_type: GroupFolderType::BooleanOperation(BooleanOperation::Union),
+				group_folder_type: GroupFolderType::BooleanOperation(BooleanOperation::Unite),
 			})
 			.await;
 		editor.handle_message(DocumentMessage::DeselectAllLayers).await;

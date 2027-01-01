@@ -1,12 +1,20 @@
 import { createCrashDialog } from "/src/stores/dialog";
 import type { SubscriptionsRouter } from "/src/subscriptions-router";
-import { reportTrap } from "/wrapper/pkg/graphite_wasm_wrapper";
+import { resetWasmStack } from "/src/utility-functions/wasm-loader";
+import { reportTrap, reportUncaughtError } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 let subscriptionsRouter: SubscriptionsRouter | undefined = undefined;
 
 // Running out of memory traps without reaching Rust's panic hook
 function reportWasmTrap(error: unknown) {
-	if (!(error instanceof WebAssembly.RuntimeError) || !reportTrap()) return;
+	// Overflowing the call stack isn't a trap but an ordinary error, of a different kind in each browser
+	if (!(error instanceof WebAssembly.RuntimeError)) {
+		const stoppedGraph = reportUncaughtError(String(error));
+		if (stoppedGraph) resetWasmStack();
+		return;
+	}
+
+	if (!reportTrap()) return;
 
 	const details = `The editor stopped unexpectedly while running WebAssembly.\n\n${error.stack || error.message}`;
 

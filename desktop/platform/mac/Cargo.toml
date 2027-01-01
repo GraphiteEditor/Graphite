@@ -14,20 +14,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[features]
-main = ["dep:graphite-desktop"]
-helper = ["dep:graphite-desktop-ui-cef"]
-
 [[bin]]
 name = "graphite"
 path = "src/main.rs"
-required-features = ["main"]
-
-[[bin]]
-name = "helper"
-path = "src/helper.rs"
-required-features = ["helper"]
 
 [dependencies]
-graphite-desktop = { path = "../..", optional = true }
-graphite-desktop-ui-cef = { path = "../../ui-cef", optional = true }
+graphite-desktop = { path = "../.." }

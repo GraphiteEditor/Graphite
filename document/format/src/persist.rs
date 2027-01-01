@@ -1,4 +1,4 @@
-//! The per-edit persist path on the [`Gdd`] handle: stage/retire/commit, hot-log and history
+//! The per-edit persist path on the [`Gsd`] handle: stage/retire/commit, hot-log and history
 //! append, registry snapshots, session-state and manifest writes, plus view-settings setters.
 //! Synchronous and read-free (the manifest is cached on the handle); the container's `*_non_blocking`
 //! surface absorbs durability.
@@ -17,7 +17,7 @@ use crate::SessionState;
 use crate::error::Error;
 use crate::layout::Layout;
 use crate::manifest::Manifest;
-use crate::{Gdd, MANIFEST_CODEC, METADATA_CODEC, RemoteChanges, encode_facts, io};
+use crate::{Gsd, MANIFEST_CODEC, METADATA_CODEC, RemoteChanges, encode_facts, io};
 
 /// Written after every staged payload, so its presence means the whole rewrite is ready to move into place.
 const STAGING_COMMITTED: &str = "committed";
@@ -49,7 +49,7 @@ pub(crate) async fn finish_staged_rewrite<L: Layout>(working: &AnyContainer, lay
 	Ok(())
 }
 
-impl<L: Layout> Gdd<L> {
+impl<L: Layout> Gsd<L> {
 	/// Move the undo cursor back one commit (silent-zone reflog undo) and persist the new cursor. Returns
 	/// the undone `Rev`. The working registry is rewound in place by the reverse delta, so re-snapshot it
 	/// (alongside `head`) or a reopen would read a `registry.bin` inconsistent with the persisted cursor.

@@ -4,14 +4,14 @@
 pub mod dump;
 pub mod export;
 
-use document_format::GddV1;
+use document_format::GsdV1;
 use document_loader::{DocumentOrigin, LoadedDocument};
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NetworkLocation, NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::Compiler;
 use graph_craft::proto::ProtoNetwork;
-use graph_executor::{GraphExecutor, GraphHandle, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor, Wrapping};
+use graph_executor::{DocumentOverlay, GraphExecutor, GraphHandle, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor, Wrapping};
 use graphene_std::application_io::ApplicationIo;
 use graphene_std::runtime::{AsyncRuntime, RuntimeHandle, Spawn, Task};
 use graphene_std::{Context, Poll};
@@ -23,9 +23,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// A document as the CLI loads it: the runtime network, plus the `.gdd` it came from, if any.
+/// A document as the CLI loads it: the runtime network, plus the `.gsd` it came from, if any.
 pub struct OpenedDocument {
-	pub gdd: Option<GddV1>,
+	pub gsd: Option<GsdV1>,
 	pub network: NodeNetwork,
 	/// The path of every layer in `network`.
 	pub layers: Vec<Vec<NodeId>>,
@@ -37,18 +37,18 @@ pub struct OpenedDocument {
 pub async fn open_document(path: &Path, with_names: bool) -> Result<OpenedDocument, Box<dyn Error>> {
 	let LoadedDocument { network, layers, origin } = document_loader::open_document(path).await?;
 
-	let (gdd, names) = match origin {
+	let (gsd, names) = match origin {
 		DocumentOrigin::Legacy(document_string) => (None, with_names.then(|| dump::legacy_names(&document_string))),
-		DocumentOrigin::Gdd { gdd, nodes, networks } => {
+		DocumentOrigin::Gsd { gsd, nodes, networks } => {
 			let names = with_names.then(|| {
 				let references: HashMap<_, _> = networks.into_iter().filter_map(|network| Some((network.network, network.reference?))).collect();
 				let display_names: HashMap<_, _> = nodes.into_iter().filter_map(|node| Some(((node.network, node.local_id), node.display_name?))).collect();
 				instance_names(&network, &references, &display_names)
 			});
-			(Some(*gdd), names)
+			(Some(*gsd), names)
 		}
 	};
-	Ok(OpenedDocument { gdd, network, layers, names })
+	Ok(OpenedDocument { gsd, network, layers, names })
 }
 
 /// The name of each node, keyed by the path the dump visits it at.
@@ -108,11 +108,11 @@ pub struct CompiledDocument {
 	spawner: Arc<TokioSpawner>,
 }
 
-pub async fn editor_api(gdd: Option<&GddV1>) -> (Arc<PlatformApplicationIo>, Arc<PlatformEditorApi>) {
+pub async fn editor_api(gsd: Option<&GsdV1>) -> (Arc<PlatformApplicationIo>, Arc<PlatformEditorApi>) {
 	log::info!("Creating GPU context");
 	let mut application_io = PlatformApplicationIo::new().await;
-	if let Some(gdd) = gdd {
-		application_io.inject_resource_proxy(Box::new(gdd.resource_proxy()));
+	if let Some(gsd) = gsd {
+		application_io.inject_resource_proxy(Box::new(gsd.resource_proxy()));
 	}
 	let application_io = Arc::new(application_io);
 	if let Some(executor) = application_io.gpu_executor() {
@@ -127,13 +127,13 @@ pub async fn editor_api(gdd: Option<&GddV1>) -> (Arc<PlatformApplicationIo>, Arc
 }
 
 /// Compile `network`, writing the path of each of its `layers` onto what that layer renders.
-pub fn compile_graph(mut network: NodeNetwork, layers: &[Vec<NodeId>], editor_api: Arc<PlatformEditorApi>, gdd: Option<&GddV1>, runtime: RuntimeHandle) -> Result<ProtoNetwork, Box<dyn Error>> {
+pub fn compile_graph(mut network: NodeNetwork, layers: &[Vec<NodeId>], editor_api: Arc<PlatformEditorApi>, gsd: Option<&GsdV1>, runtime: RuntimeHandle) -> Result<ProtoNetwork, Box<dyn Error>> {
 	write_layer_paths(&mut network, layers);
 	let mut network = wrap_network_with_render_node_in_scope(network, editor_api, runtime);
 
 	let preprocessor = preprocessor::Preprocessor::new();
-	let preprocessed = match gdd {
-		Some(gdd) => preprocessor.preprocess(&mut network, &|resource_id| gdd.registry().resources.get(&resource_id).and_then(|resource| resource.hash)),
+	let preprocessed = match gsd {
+		Some(gsd) => preprocessor.preprocess(&mut network, &|resource_id| gsd.registry().resources.get(&resource_id).and_then(|resource| resource.hash)),
 		None => preprocessor.preprocess(&mut network, &|_| None),
 	};
 	preprocessed.map_err(|error| format!("Failed to expand network: {error:?}"))?;
@@ -146,27 +146,32 @@ pub fn compile_graph(mut network: NodeNetwork, layers: &[Vec<NodeId>], editor_ap
 }
 
 pub async fn compile_proto_network(document: OpenedDocument) -> Result<ProtoNetwork, Box<dyn Error>> {
-	let (_, editor_api) = editor_api(document.gdd.as_ref()).await;
+	let (_, editor_api) = editor_api(document.gsd.as_ref()).await;
 	let runtime = AsyncRuntime::new(Arc::new(TokioSpawner::default()));
-	compile_graph(document.network, &document.layers, editor_api, document.gdd.as_ref(), runtime.handle())
+	compile_graph(document.network, &document.layers, editor_api, document.gsd.as_ref(), runtime.handle())
 }
 
 pub fn compile_into(
 	executor: &mut dyn GraphExecutor,
 	graph: &GraphHandle,
-	mut network: NodeNetwork,
+	network: NodeNetwork,
 	layers: &[Vec<NodeId>],
-	gdd: Option<&GddV1>,
+	gsd: Option<&GsdV1>,
 	editor_api: Arc<PlatformEditorApi>,
 	runtime: RuntimeHandle,
 ) -> Result<(), Box<dyn Error>> {
-	write_layer_paths(&mut network, layers);
-	let resources = gdd
+	let resources = gsd
 		.into_iter()
-		.flat_map(|gdd| gdd.registry().resources.iter().filter_map(|(&id, resource)| Some((id, resource.hash?))))
+		.flat_map(|gsd| gsd.registry().resources.iter().filter_map(|(&id, resource)| Some((id, resource.hash?))))
 		.collect();
 
-	let warnings = executor.compile(graph, network, &HostValues { editor_api, runtime, resources })?;
+	let overlay = DocumentOverlay {
+		layers: layers.to_vec(),
+		resources,
+		..Default::default()
+	};
+
+	let warnings = executor.compile_document(graph, network, &overlay, &HostValues { editor_api, runtime })?;
 	for warning in &warnings {
 		eprintln!("{warning:?}");
 	}
@@ -174,13 +179,13 @@ pub fn compile_into(
 }
 
 pub async fn compile_document(document: OpenedDocument, compiler: GraphCompiler) -> Result<CompiledDocument, Box<dyn Error>> {
-	let (application_io, editor_api) = editor_api(document.gdd.as_ref()).await;
+	let (application_io, editor_api) = editor_api(document.gsd.as_ref()).await;
 	let spawner = Arc::new(TokioSpawner::default());
 	let runtime = AsyncRuntime::new(spawner.clone());
 
 	let mut executor = compiler.executor();
 	let graph = executor.register_graph(Wrapping::Render);
-	compile_into(executor.as_mut(), &graph, document.network, &document.layers, document.gdd.as_ref(), editor_api, runtime.handle())?;
+	compile_into(executor.as_mut(), &graph, document.network, &document.layers, document.gsd.as_ref(), editor_api, runtime.handle())?;
 
 	Ok(CompiledDocument {
 		executor,

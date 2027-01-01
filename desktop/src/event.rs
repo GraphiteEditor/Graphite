@@ -1,15 +1,33 @@
-use crate::ui::Cursor;
+use crate::data_transfer::TransferTarget;
+use crate::ui::{Cursor, WindowArea};
 use crate::wrapper::Texture;
-use crate::wrapper::messages::{DataTransfer, DesktopWrapperMessage};
+use crate::wrapper::messages::{DataTransfer, DesktopWrapperMessage, IngestAction};
 
 pub(crate) enum AppEvent {
 	UiUpdate(wgpu::Texture),
 	CursorChange(Cursor),
+	TextFieldFocus {
+		focused: bool,
+		answered_presses: usize,
+	},
+	DropTargetChange(Option<TransferTarget>),
+	KeptAreasChange(Vec<WindowArea>),
+	TextCaretChange {
+		area: Option<WindowArea>,
+		interrupted: bool,
+	},
 	UiInitialized,
 	DesktopWrapperMessage(DesktopWrapperMessage),
-	ViewportTexture(Option<Texture>),
-	ClipboardRead,
+	ViewportTexture {
+		texture: Option<Texture>,
+		updated: bool,
+	},
+	BeginFrame,
+	ClipboardRead(IngestAction),
+	Focus,
 	ClipboardWrite(DataTransfer),
+	#[cfg(target_os = "windows")]
+	AltCode(char),
 	Exit,
 	UiCrashed,
 	OpenFiles(Vec<std::path::PathBuf>),

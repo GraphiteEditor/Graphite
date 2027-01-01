@@ -72,7 +72,7 @@ fn noise_pattern(
 	/// How layers of the noise at ever finer scales are combined: Fractional Brownian Motion adds natural detail, Ridged forms sharp creases, and Ping Pong folds values into bands. The Domain Warp Only types layer the warp instead of the noise.
 	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_fractal_type")]
 	fractal_type: Item<FractalType>,
-	/// How many layers of noise at ever finer scales are combined, each adding smaller detail at the cost of render time. Unused when the fractal type is None.
+	/// How many layers at ever finer scales are combined, each adding smaller detail at the cost of render time. Unless the fractal type is a Domain Warp Only type, more layers also weaken the domain warp.
 	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_fractal_octaves")]
 	#[default(3)]
 	#[hard(1..10)]
@@ -81,11 +81,11 @@ fn noise_pattern(
 	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_fractal_lacunarity")]
 	#[default(2.)]
 	fractal_lacunarity: Item<f64>,
-	/// How strong each layer is compared to the one before, so lower values keep fine detail subtle and higher values make it rough.
+	/// How strong each layer is compared to the one before, so lower values keep fine detail subtle and higher values make it rough. Unless the fractal type is a Domain Warp Only type, higher values also weaken the domain warp.
 	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_fractal_gain")]
 	#[default(0.5)]
 	fractal_gain: Item<f64>,
-	/// How much each layer is weakened where the layer before it is dark, from 0 for detail spread evenly to 1 for detail mostly in the bright areas.
+	/// How much each layer is weakened where the layer before it is dark, from 0 for detail spread evenly to 1 for detail mostly in the bright areas. The Domain Warp Only fractal types ignore this.
 	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_fractal_weighted_strength")]
 	fractal_weighted_strength: Item<f64>,
 	/// How many times values fold back and forth with the Ping Pong fractal type, so higher values give more, thinner bands.

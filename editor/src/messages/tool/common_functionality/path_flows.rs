@@ -61,7 +61,7 @@ pub fn path_flows(vector: &VectorGeometry) -> Vec<PathFlow> {
 }
 
 /// The handles to give `InsertSegment` for a segment, each relative to the anchor it belongs to.
-fn relative_handles(segment: &PathSeg) -> [Option<DVec2>; 2] {
+pub fn relative_handles(segment: &PathSeg) -> [Option<DVec2>; 2] {
 	match *segment {
 		PathSeg::Line(_) => [None, None],
 		PathSeg::Quad(quad) => [Some(point_to_dvec2(quad.p1) - point_to_dvec2(quad.p0)), None],

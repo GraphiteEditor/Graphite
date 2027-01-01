@@ -2,7 +2,7 @@ use super::common_functionality::shape_editor::ShapeState;
 use super::common_functionality::shapes::shape_utility::ShapeType::{Ellipse, Line, Rectangle};
 use super::common_functionality::snap_session::SnapSession;
 use super::utility_types::{LayerSections, ToolActionMessageContext, ToolFsmState, tool_message_to_tool_type};
-use crate::application::generate_uuid;
+use crate::application::{Environment, generate_uuid};
 use crate::messages::layout::utility_types::menu_sections::*;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayProvider;
@@ -24,6 +24,8 @@ pub struct ToolMessageContext<'a> {
 	pub document: &'a mut DocumentMessageHandler,
 	pub input: &'a InputPreprocessorMessageHandler,
 	pub fonts: &'a FontsMessageHandler,
+	pub resource_storage: &'a ResourceStorageMessageHandler,
+	pub environment: Environment,
 	pub node_graph: &'a NodeGraphExecutor,
 	pub preferences: &'a PreferencesMessageHandler,
 	pub viewport: &'a ViewportMessageHandler,
@@ -46,6 +48,8 @@ pub struct ToolMessageHandler {
 impl ToolMessageHandler {
 	fn handle_message(&mut self, message: ToolMessage, responses: &mut VecDeque<Message>, context: ToolMessageContext) {
 		let ToolMessageContext {
+			resource_storage,
+			environment,
 			document_id,
 			document,
 			input,
@@ -147,6 +151,8 @@ impl ToolMessageHandler {
 				let mut send_abort_to_tool = |old_tool: ToolType, new_tool: ToolType, update_hints_and_cursor: bool| {
 					if let Some(tool) = tool_data.tools.get_mut(&new_tool) {
 						let mut data = ToolActionMessageContext {
+							resource_storage,
+							environment,
 							document,
 							document_id,
 							global_tool_data: &self.tool_state.document_tool_data,
@@ -159,13 +165,16 @@ impl ToolMessageHandler {
 							fonts,
 						};
 
-						if let Some(tool_abort_message) = tool.event_to_message_map().tool_abort {
+						// Text being typed is kept rather than discarded
+						if tool.uncommitted_text().is_some() {
+							tool.process_message(ToolMessage::Text(TextToolMessage::FinishEditing), responses, &mut data);
+						} else if let Some(tool_abort_message) = tool.event_to_message_map().tool_abort {
 							tool.process_message(tool_abort_message, responses, &mut data);
 						}
 
 						if update_hints_and_cursor {
 							if self.transform_layer_handler.is_transforming() {
-								self.transform_layer_handler.hints(responses);
+								self.transform_layer_handler.hints(data.document, responses);
 							} else {
 								tool.process_message(ToolMessage::UpdateHints, responses, &mut data);
 							}
@@ -191,6 +200,8 @@ impl ToolMessageHandler {
 					&& let Some(switched_message) = tool.event_to_message_map().switched_to_another_tool
 				{
 					let mut data = ToolActionMessageContext {
+						resource_storage,
+						environment,
 						document,
 						document_id,
 						global_tool_data: &self.tool_state.document_tool_data,
@@ -288,12 +299,14 @@ impl ToolMessageHandler {
 				tool_data.tools.get(active_tool).unwrap().refresh_options(responses);
 
 				// Notify the frontend about the initial active tool
-				tool_data.send_layout(responses, LayoutTarget::ToolShelf, preferences.brush_tool);
+				tool_data.send_layout(responses, LayoutTarget::ToolShelf, preferences.brush_tool_enabled());
 
 				// Notify the frontend about the initial working colors
 				document_data.update_working_colors(responses);
 
 				let mut data = ToolActionMessageContext {
+					resource_storage,
+					environment,
 					document,
 					document_id,
 					global_tool_data: &self.tool_state.document_tool_data,
@@ -328,7 +341,7 @@ impl ToolMessageHandler {
 			}
 			ToolMessage::RefreshToolShelf => {
 				let tool_data = &mut self.tool_state.tool_data;
-				tool_data.send_layout(responses, LayoutTarget::ToolShelf, preferences.brush_tool);
+				tool_data.send_layout(responses, LayoutTarget::ToolShelf, preferences.brush_tool_enabled());
 			}
 			ToolMessage::OpenContextMenu => {
 				if !self.tool_at_rest() {
@@ -338,6 +351,8 @@ impl ToolMessageHandler {
 				let tool_data = &mut self.tool_state.tool_data;
 				let Some(tool) = tool_data.tools.get_mut(&tool_data.active_tool_type) else { return };
 				let mut data = ToolActionMessageContext {
+					resource_storage,
+					environment,
 					document,
 					document_id,
 					global_tool_data: &self.tool_state.document_tool_data,
@@ -433,13 +448,17 @@ impl ToolMessageHandler {
 					ToolMessage::UpdateCursor | ToolMessage::UpdateHints => self.tool_state.tool_data.active_tool_type,
 					tool_message => tool_message_to_tool_type(tool_message),
 				};
+				// A released sample sets its color even if another tool became active before it was read back
+				let released_sample = matches!(&tool_message, ToolMessage::Eyedropper(EyedropperToolMessage::PreviewImage { set_color_choice: Some(_), .. }));
 				let tool_data = &mut self.tool_state.tool_data;
 
 				if let Some(tool) = tool_data.tools.get_mut(&tool_type) {
 					let graph_view_overlay_open = document.graph_view_overlay_open();
 
-					if tool_type == tool_data.active_tool_type {
+					if tool_type == tool_data.active_tool_type || released_sample {
 						let mut data = ToolActionMessageContext {
+							resource_storage,
+							environment,
 							document,
 							document_id,
 							global_tool_data: &self.tool_state.document_tool_data,
@@ -456,9 +475,9 @@ impl ToolMessageHandler {
 								// When graph view is open, forward the hint update to the node graph handler
 								responses.add(NodeGraphMessage::UpdateHints);
 							} else if self.transform_layer_handler.is_transforming() {
-								self.transform_layer_handler.hints(responses);
+								self.transform_layer_handler.hints(data.document, responses);
 							} else if self.guide_drag_handler.is_dragging() {
-								self.guide_drag_handler.hints(responses);
+								self.guide_drag_handler.hints(data.document, responses);
 							} else {
 								tool.process_message(ToolMessage::UpdateHints, responses, &mut data)
 							}
@@ -605,7 +624,7 @@ impl ToolMessageHandler {
 	pub fn actions_with_preferences(&self, preferences: &PreferencesMessageHandler) -> ActionList {
 		let mut list = self.actions();
 
-		if preferences.brush_tool && !self.guide_drag_handler.is_dragging() {
+		if preferences.brush_tool_enabled() && !self.guide_drag_handler.is_dragging() {
 			list.extend(actions!(ToolMessageDiscriminant;
 				ActivateToolBrush,
 			));

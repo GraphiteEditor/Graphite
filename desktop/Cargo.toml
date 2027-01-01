@@ -18,25 +18,15 @@ workspace = true
 name = "graphite"
 path = "src/main.rs"
 
-[features]
-default = ["recommended", "embedded_resources"]
-recommended = ["accelerated_paint"]
-embedded_resources = ["graphite-desktop-ui-cef/embedded_resources"]
-accelerated_paint = ["graphite-desktop-ui-cef/accelerated_paint"]
-
 [dependencies]
 # Local dependencies
 graphite-desktop-ui-types = { path = "ui-types" }
+graphite-desktop-update = { path = "update" }
 graphite-desktop-wrapper = { path = "wrapper" }
-graphite-desktop-ui-cef = { path = "ui-cef" }
-graphite-wasm-wrapper = { path = "../frontend/wrapper", default-features = false, features = ["editor"] }
+graphite-desktop-ui-egui = { path = "ui-egui" }
 
 wgpu = { workspace = true }
-winit = { workspace = true, features = [
-	"wayland-csd-adwaita-notitlebar",
-	"serde",
-] }
-thiserror = { workspace = true }
+winit = { workspace = true, features = ["wayland-csd-adwaita-notitlebar"] }
 futures = { workspace = true }
 tokio = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -57,24 +47,51 @@ interprocess = "2.4.2"
 fd-lock = "4.0.4"
 ctrlc = "3.5.1"
 
+# Linux-specific dependencies
+[target.'cfg(target_os = "linux")'.dependencies]
+image = { workspace = true }
+
 # Windows-specific dependencies
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62.2", features = [
 	"Win32_Foundation",
+	"Win32_Graphics_DirectManipulation",
 	"Win32_Graphics_Dwm",
 	"Win32_Graphics_Gdi",
 	"Win32_System_LibraryLoader",
 	"Win32_System_Com",
 	"Win32_System_Console",
+	"Win32_System_SystemServices",
 	"Win32_UI_Controls",
+	"Win32_UI_Input_Ime",
+	"Win32_UI_Input_KeyboardAndMouse",
+	"Win32_UI_Input_Pointer",
 	"Win32_UI_WindowsAndMessaging",
 	"Win32_UI_HiDpi",
 	"Win32_UI_Shell",
 ] }
+windows-core = "0.62.2" # Named by the code that `windows::core::implement` generates
 
 # macOS-specific dependencies
 [target.'cfg(target_os = "macos")'.dependencies]
+graph-ui-icons = { workspace = true }
+resvg = { workspace = true }
 objc2 = { version = "0.6.1", default-features = false }
-objc2-foundation = { version = "0.3.2", default-features = false }
-objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSEnumerator"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+	"NSBitmapImageRep",
+	"NSGraphics",
+	"NSImage",
+	"NSImageRep",
+	"NSMenu",
+	"NSMenuItem",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false }
+objc2-core-video = { version = "0.3.2", default-features = false, features = [
+	"std",
+	"CVBase",
+	"CVDisplayLink",
+	"CVReturn",
+	"objc2-core-graphics",
+] }
 muda = { git = "https://github.com/timon-schelling/muda.git", rev = "e5bc28bbd6781b18afbfc237981f9ef47eddf863", default-features = false }

@@ -8,7 +8,10 @@ pub struct DeferMessageContext<'a> {
 #[derive(Debug, Default, ExtractField)]
 pub struct DeferMessageHandler {
 	after_graph_run: HashMap<DocumentId, Vec<(u64, Message)>>,
-	after_viewport_resize: Vec<Message>,
+	/// Messages waiting for navigation to be ready in the document that was active when they were deferred.
+	after_navigation_ready: HashMap<DocumentId, Vec<Message>>,
+	/// Whether the viewport has been ready for navigation since the editor started.
+	navigation_ready: bool,
 	current_graph_submission_id: u64,
 }
 
@@ -23,20 +26,27 @@ impl MessageHandler<DeferMessage, DeferMessageContext<'_>> for DeferMessageHandl
 				responses.add(NodeGraphMessage::RunDocumentGraph);
 			}
 			DeferMessage::AfterNavigationReady { messages } => {
-				self.after_viewport_resize.extend_from_slice(&messages);
+				let Some(document_id) = context.portfolio.active_document_id else { return };
+				self.after_navigation_ready.entry(document_id).or_default().extend(messages);
 			}
 			DeferMessage::SetGraphSubmissionIndex { execution_id } => {
 				self.current_graph_submission_id = execution_id + 1;
 			}
 			DeferMessage::TriggerGraphRun { execution_id, document_id } => {
 				let active_document_id = context.portfolio.active_document_id;
-				self.after_graph_run.retain(|id, _| context.portfolio.documents.contains_key(id) || Some(*id) == active_document_id);
+				let is_open = |id: &DocumentId| context.portfolio.documents.contains_key(id) || Some(*id) == active_document_id;
+				self.after_graph_run.retain(|id, _| is_open(id));
+				self.after_navigation_ready.retain(|id, _| is_open(id));
 
 				if Some(document_id) != active_document_id {
 					return;
 				}
 				let after_graph_run = self.after_graph_run.entry(document_id).or_default();
 				if after_graph_run.is_empty() {
+					// A document opened in the background, like all but the last of several opened at once, gets its navigation once it's shown and rendered
+					if self.navigation_ready {
+						self.release_after_navigation_ready(document_id, responses);
+					}
 					return;
 				}
 				// Find the index of the last message we can process
@@ -50,15 +60,24 @@ impl MessageHandler<DeferMessage, DeferMessageContext<'_>> for DeferMessageHandl
 				}
 			}
 			DeferMessage::TriggerNavigationReady => {
-				for message in self.after_viewport_resize.drain(..).rev() {
-					responses.add_front(message);
-				}
+				self.navigation_ready = true;
+				let Some(document_id) = context.portfolio.active_document_id else { return };
+				self.release_after_navigation_ready(document_id, responses);
 			}
 		}
 	}
 
 	advertise_actions!(DeferMessageDiscriminant;
 	);
+}
+
+impl DeferMessageHandler {
+	fn release_after_navigation_ready(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
+		let Some(messages) = self.after_navigation_ready.remove(&document_id) else { return };
+		for message in messages.into_iter().rev() {
+			responses.add_front(message);
+		}
+	}
 }
 
 #[cfg(test)]
@@ -98,6 +117,25 @@ mod tests {
 			document_id: first,
 		});
 		assert!(shows_dialog(&responses), "the action never ran once its document rendered again");
+	}
+
+	#[tokio::test]
+	async fn navigation_deferred_by_a_background_document_waits_until_it_renders() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let first = editor.portfolio_message_handler().active_document_id().unwrap();
+		editor.dispatch(DeferMessage::AfterNavigationReady { messages: vec![deferred_dialog()] });
+		editor.new_document().await;
+
+		let responses = editor.dispatch(DeferMessage::TriggerNavigationReady);
+		assert!(!shows_dialog(&responses), "the first document's navigation ran on the second");
+
+		let mut responses = editor.dispatch(PortfolioMessage::SelectDocument { document_id: first });
+		responses.extend(editor.dispatch(DeferMessage::TriggerGraphRun {
+			execution_id: u64::MAX,
+			document_id: first,
+		}));
+		assert!(shows_dialog(&responses), "the first document's navigation never ran once it was shown");
 	}
 
 	#[tokio::test]

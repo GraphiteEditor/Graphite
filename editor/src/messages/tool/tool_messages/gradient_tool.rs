@@ -1187,7 +1187,11 @@ impl Fsm for GradientToolFsmState {
 						let start = transform.transform_point2(DVec2::ZERO);
 						let end = transform.transform_point2(DVec2::X);
 						let position = start.lerp(end, position).into();
-						responses.add(FrontendMessage::UpdateGradientStopColorPickerPosition { color: color.into(), position });
+						responses.add(FrontendMessage::UpdateGradientStopColorPickerPosition {
+							color: color.into(),
+							position,
+							opening: false,
+						});
 					}
 				}
 
@@ -1245,7 +1249,11 @@ impl Fsm for GradientToolFsmState {
 								let position = viewport_pos.into();
 								let color = selected_gradient.gradient.color(stop_index).unwrap_or(Color::BLACK);
 								tool_data.color_picker_editing_color_stop = Some(stop_index);
-								responses.add(FrontendMessage::UpdateGradientStopColorPickerPosition { color: color.into(), position });
+								responses.add(FrontendMessage::UpdateGradientStopColorPickerPosition {
+									color: color.into(),
+									position,
+									opening: true,
+								});
 							}
 						}
 						_ => {}
@@ -1764,7 +1772,7 @@ impl Fsm for GradientToolFsmState {
 		}
 	}
 
-	fn update_hints(&self, responses: &mut VecDeque<Message>) {
+	fn update_hints(&self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 		let hint_data = match self {
 			GradientToolFsmState::Ready { hovering, selected } => {
 				let mut groups = Vec::new();
@@ -1812,7 +1820,7 @@ impl Fsm for GradientToolFsmState {
 
 				// The approach snap is shown only where a press would not take hold of a handle
 				if matches!(hovering, GradientHoverTarget::None | GradientHoverTarget::InsertionPoint) {
-					groups.push(snapping_hints());
+					groups.push(snapping_hints(document));
 				}
 
 				HintData(groups)
@@ -1839,7 +1847,7 @@ impl Fsm for GradientToolFsmState {
 					_ => {}
 				}
 
-				groups.push(snapping_hints());
+				groups.push(snapping_hints(document));
 
 				HintData(groups)
 			}

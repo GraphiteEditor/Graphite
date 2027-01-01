@@ -15,14 +15,15 @@
 
 let
   branding = self.packages.${system}.graphite-branding;
+  assets = self.packages.${system}.graphite-ui-egui-assets;
   libs = [
     pkgs.wayland
     pkgs.vulkan-loader
     pkgs.libGL
     pkgs.openssl
     pkgs.libraw
-    self.packages.${system}.graphite-cef
     pkgs.libxkbcommon
+    pkgs.fontconfig
   ]
   ++ lib.optionals x11 [
     pkgs.libXcursor
@@ -38,7 +39,8 @@ let
         cargoLockList = [
           "${info.src}/Cargo.lock"
         ];
-        # FastNoise Lite's WGSL port sits outside its crate folder, so place it beside Cargo.toml like its publish workflow does
+
+        # TODO(Timon): Remove once fastnoise-lite is no longer pulled in via git
         overrideVendorGitCheckout =
           packages: checkout:
           if lib.any (package: package.name == "fastnoise-lite") packages then
@@ -59,7 +61,6 @@ let
         pkgs.pkg-config
         pkgs.lld
       ];
-      env.CEF_PATH = "${self.packages.${system}.graphite-cef}/lib";
       buildPhase =
         let
           profile = if dev then "dev" else "release";
@@ -68,11 +69,8 @@ let
           cargo check --profile ${profile} --locked -p graphite-desktop-platform-linux
           cargo build --profile ${profile} --locked -p graphite-desktop-platform-linux
 
-          cargo check --profile ${profile} --target wasm32-unknown-unknown --locked -p graphite-wasm-wrapper --no-default-features --features native
-          cargo build --profile ${profile} --target wasm32-unknown-unknown --locked -p graphite-wasm-wrapper --no-default-features --features native
-
-          cargo check --locked -p third-party-licenses --features desktop
-          cargo build --locked -p third-party-licenses --features desktop
+          cargo check --locked -p third-party-licenses --no-default-features --features desktop
+          cargo build --locked -p third-party-licenses --no-default-features --features desktop
 
           cargo check --profile ${profile} --locked -p graphite-desktop-bundle
           cargo build --profile ${profile} --locked -p graphite-desktop-bundle
@@ -90,40 +88,32 @@ deps.crane.lib.buildPackage (
     nativeBuildInputs = [
       pkgs.pkg-config
       pkgs.lld
-      pkgs.nodejs
-      pkgs.binaryen
-      pkgs.wasm-bindgen-cli_0_2_129
       deps.cargoAbout
       pkgs.removeReferencesTo
-      pkgs.importNpmLock.npmConfigHook
     ];
 
-    npmDeps = pkgs.importNpmLock {
-      npmRoot = "${info.src}/frontend";
-    };
-    npmRoot = "frontend";
-    makeCacheWritable = true;
-
     env = {
-      GRAPHITE_GIT_COMMIT_HASH = self.rev or "unknown";
+      # Setting a release's version leaves the tree dirty
+      GRAPHITE_GIT_COMMIT_HASH = self.rev or (lib.removeSuffix "-dirty" (self.dirtyRev or "unknown"));
       GRAPHITE_GIT_COMMIT_DATE = self.lastModified or "unknown";
-      CEF_PATH = "${self.packages.${system}.graphite-cef}/lib";
+      # A build of an exact commit says when there's a newer release, unlike one with a developer's own changes
+      GRAPHITE_DISTRIBUTION = lib.optionalString (self ? rev) "dev";
     };
 
     postPatch = ''
       mkdir branding
       cp -r ${branding}/* branding
       cp ${info.src}/.branding branding/.branding
+      mkdir desktop/ui-egui/assets
+      cp -r ${assets}/* desktop/ui-egui/assets
+      cp ${info.src}/desktop/ui-egui/.assets desktop/ui-egui/assets/.assets
     '';
 
     preBuild = ''
-      # Prevent `cargo-run`'s frontend setup from trying to update npm dependencies
-      touch -r frontend/package-lock.json -d '+1 year' frontend/node_modules/.install-timestamp
-
       export HOME="$TMPDIR"
     ''
     + (
-      if self ? rev then
+      if self ? lastModified then
         ''
           export GRAPHITE_GIT_COMMIT_DATE="$(date -u -d "@$GRAPHITE_GIT_COMMIT_DATE" +"%Y-%m-%dT%H:%M:%SZ")"
         ''
@@ -139,17 +129,19 @@ deps.crane.lib.buildPackage (
       mkdir -p $out/bin
       cp target/${if dev then "debug" else "release"}/graphite $out/bin/graphite
 
-      mkdir -p $out/share/applications
-      cp $src/desktop/assets/*.desktop $out/share/applications/
+      app_id=art.graphite.Graphite
+      icons="$out/share/icons/hicolor"
+      install -Dm644 "$src/desktop/assets/$app_id.desktop" "$out/share/applications/$app_id.desktop"
+      install -Dm644 "$src/desktop/assets/$app_id.xml" "$out/share/mime/packages/$app_id.xml"
+      install -Dm644 "${branding}/app-icons/graphite-linux.svg" "$icons/scalable/apps/$app_id.svg"
+      install -Dm644 "${branding}/file-icons/graphite-document.svg" "$icons/scalable/mimetypes/$app_id.document.svg"
 
-      mkdir -p $out/share/icons/hicolor/scalable/apps
-      cp ${branding}/app-icons/graphite.svg $out/share/icons/hicolor/scalable/apps/art.graphite.Graphite.svg
-      mkdir -p $out/share/icons/hicolor/512x512/apps
-      cp ${branding}/app-icons/graphite-512.png $out/share/icons/hicolor/512x512/apps/art.graphite.Graphite.png
-      mkdir -p $out/share/icons/hicolor/256x256/apps
-      cp ${branding}/app-icons/graphite-256.png $out/share/icons/hicolor/256x256/apps/art.graphite.Graphite.png
-      mkdir -p $out/share/icons/hicolor/128x128/apps
-      cp ${branding}/app-icons/graphite-128.png $out/share/icons/hicolor/128x128/apps/art.graphite.Graphite.png
+      for size in 16 22 24 32 48 64 96 128 256 512; do
+        install -Dm644 "${branding}/app-icons/graphite-$size.png" "$icons/''${size}x$size/apps/$app_id.png"
+      done
+      for size in 16 24 32 48 64 96 128 192 256 512; do
+        install -Dm644 "${branding}/file-icons/graphite-document-$size.png" "$icons/''${size}x$size/mimetypes/$app_id.document.png"
+      done
     '';
 
     postFixup = ''
@@ -157,8 +149,6 @@ deps.crane.lib.buildPackage (
 
       patchelf \
         --set-rpath "${pkgs.lib.makeLibraryPath libs}" \
-        --add-needed libGL.so \
-        --add-needed libEGL.so \
         $out/bin/graphite
     '';
 

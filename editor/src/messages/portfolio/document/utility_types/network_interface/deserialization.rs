@@ -215,13 +215,23 @@ pub fn deserialize_node_persistent_metadata<'de, D>(deserializer: D) -> Result<D
 where
 	D: serde::Deserializer<'de>,
 {
+	use graph_craft::document::value::deserialize_value_replacing_null_floats_with_zero as replacing_null_floats;
 	use serde::Deserialize;
 
 	let value = Value::deserialize(deserializer)?;
 
-	let versioned_document = serde_json::from_value::<DocumentNodePersistentMetadataVersioned>(value).map_err(serde::de::Error::custom)?;
+	let versioned_document = DocumentNodePersistentMetadataVersioned::deserialize(&value).or_else(|error| {
+		replacing_null_floats(&value)
+			.map(DocumentNodePersistentMetadataVersioned::Current)
+			.or_else(|_| replacing_null_floats(&value).map(DocumentNodePersistentMetadataVersioned::InstanceInterface))
+			.or_else(|_| replacing_null_floats(&value).map(DocumentNodePersistentMetadataVersioned::StringReference))
+			.or_else(|_| replacing_null_floats(&value).map(DocumentNodePersistentMetadataVersioned::HasPrimaryOutput))
+			.or_else(|_| replacing_null_floats(&value).map(DocumentNodePersistentMetadataVersioned::PropertiesRow))
+			.or_else(|_| replacing_null_floats(&value).map(DocumentNodePersistentMetadataVersioned::InputNames))
+			.map_err(|_| error)
+	});
 
-	let instance_interface: DocumentNodePersistentMetadataInstanceInterface = match versioned_document {
+	let instance_interface: DocumentNodePersistentMetadataInstanceInterface = match versioned_document.map_err(serde::de::Error::custom)? {
 		DocumentNodePersistentMetadataVersioned::Current(v) => return Ok(v),
 		DocumentNodePersistentMetadataVersioned::InstanceInterface(v) => v,
 		DocumentNodePersistentMetadataVersioned::StringReference(v) => v.into(),

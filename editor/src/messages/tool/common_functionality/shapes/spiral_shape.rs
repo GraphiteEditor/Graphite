@@ -1,3 +1,4 @@
+use super::shape_utility::ShapeToolModifierKey;
 use super::*;
 use crate::messages::frontend::utility_types::MouseCursorIcon;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, resolve_document_node_type};
@@ -8,7 +9,7 @@ use crate::messages::tool::common_functionality::gizmos::shape_gizmos::spiral_tu
 use crate::messages::tool::common_functionality::graph_modification_utils::{self, NodeGraphLayer};
 use crate::messages::tool::common_functionality::shape_editor::ShapeState;
 use crate::messages::tool::common_functionality::shapes::shape_utility::{ShapeGizmoHandler, extract_spiral_parameters};
-use crate::messages::tool::common_functionality::snap_session::{PointOptions, SnapSession, SnapView};
+use crate::messages::tool::common_functionality::snap_session::{SnapSession, SnapView};
 use crate::messages::tool::tool_messages::shape_tool::ShapeOptionsUpdate;
 use crate::messages::tool::tool_messages::tool_prelude::*;
 use glam::DAffine2;
@@ -17,6 +18,7 @@ use graph_craft::document::value::TaggedValue;
 use graphene_std::vector::algorithms::shapes::SpiralCurve;
 use graphene_std::vector::misc::SpiralType;
 use std::collections::VecDeque;
+use std::f64::consts::TAU;
 
 #[derive(Clone, Debug, Default)]
 pub struct SpiralGizmoHandler {
@@ -112,36 +114,40 @@ impl Spiral {
 		])
 	}
 
-	pub fn update_shape(view: SnapView, snap_session: &mut SnapSession, layer: LayerNodeIdentifier, shape_tool_data: &mut ShapeToolData, responses: &mut VecDeque<Message>) {
+	pub fn update_shape(
+		view: SnapView,
+		snap_session: &mut SnapSession,
+		layer: LayerNodeIdentifier,
+		shape_tool_data: &mut ShapeToolData,
+		modifier: ShapeToolModifierKey,
+		responses: &mut VecDeque<Message>,
+	) {
 		use graphene_std::vector::generator_nodes::spiral::*;
 
-		let SnapView { document, input: ipp, .. } = view;
-		let viewport_drag_start = shape_tool_data.data.viewport_drag_start(document);
-
-		let document_to_viewport = document.metadata().document_to_viewport;
-		let pointer = document_to_viewport.inverse().transform_point2(ipp.mouse.position);
-		let snapped_viewport_point = document_to_viewport.transform_point2(snap_session.snap_point(view, pointer, PointOptions::default()));
-
-		let dragged_distance = (viewport_drag_start - snapped_viewport_point).length() / viewport_zoom(document);
+		let document = view.document;
+		let [center, lock_ratio, _] = modifier;
 
 		let Some(node_id) = graph_modification_utils::get_spiral_id(layer, &document.network_interface) else {
 			return;
 		};
-
-		let Some(parameters) = NodeGraphLayer::new(layer, &document.network_interface).find_node_parameters(graphene_std::vector::generator_nodes::spiral::IDENTIFIER) else {
+		let Some((spiral_type, start_angle, inner_radius, _, turns, _)) = extract_spiral_parameters(layer, document) else {
 			return;
 		};
 
-		let Some(&TaggedValue::SpiralType(spiral_type)) = parameters.value(SpiralTypeInput) else {
+		// The spiral's outer end is the one point sure to reach the edge of the ellipse it winds out to
+		let end = SpiralCurve::new(spiral_type, inner_radius, 1., turns, start_angle.to_radians()).point(turns * TAU);
+		let Some([start, end]) = shape_tool_data.data.calculate_points(snap_session, view, center, lock_ratio, &[end]) else {
 			return;
 		};
 
+		let (radius, aspect) = radius_and_aspect((start - end).abs());
+		let radius = radius / viewport_zoom(document);
 		let new_radius = match spiral_type {
-			SpiralType::Archimedean => dragged_distance,
-			SpiralType::Logarithmic => (dragged_distance).max(0.1),
+			SpiralType::Archimedean => radius,
+			SpiralType::Logarithmic => radius.max(0.1),
 		};
 
-		responses.add(window_aligned_transform_set(document, layer, viewport_drag_start, DVec2::ONE));
+		responses.add(window_aligned_transform_set(document, layer, start.midpoint(end), aspect));
 
 		responses.add(NodeGraphMessage::SetInput {
 			input_connector: InputConnector::node(node_id, OuterRadiusInput),

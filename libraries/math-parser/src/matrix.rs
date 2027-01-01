@@ -11,7 +11,7 @@ pub struct Matrix {
 	/// Each row weights the input's parts into one output part, so the row `i` in the `x` slot passes the input's `x` through.
 	pub rows: [Quaternion; 4],
 	pub translation: Quaternion,
-	/// The parameter parts the map spans as a region, which `within` and `clamp` bound by `0..1` while holding the rest at 0: a range's
+	/// The parameter parts the map spans as a region, which `within` and `clamp` bound by `[0..1]` while holding the rest at 0: a range's
 	/// rung, a literal's count, a composition's inner map's, or every part a builtin touches.
 	pub axes: [bool; 4],
 }
@@ -48,8 +48,8 @@ impl Matrix {
 		Some(Self::from_rows(columns)?.transposed())
 	}
 
-	/// The range `a..b`: on each part of the corners' join rung, the map sending parameter `0` to `a` and `1` to `b`, so vector corners
-	/// make a box, with the other parts untouched. A part the corners share is flat, so `0..(i + k)` is the square where `j` is 0.
+	/// The range `[a..b]`: on each part of the corners' join rung, the map sending parameter `0` to `a` and `1` to `b`, so vector corners
+	/// make a box, with the other parts untouched. A part the corners share is flat, so `[0..i + k]` is the square where `j` is 0.
 	pub fn range(a: Quaternion, b: Quaternion) -> Self {
 		let axes = Self::range_axes(a, b);
 		let (a, b) = (a.parts(), b.parts());
@@ -70,7 +70,7 @@ impl Matrix {
 	}
 
 	/// The axes a range spans, its corners' join rung: the weight if either corner has one, and the vector parts up to the last either
-	/// has, with `0..0` a range of the weight.
+	/// has, with `[0..0]` a range of the weight.
 	fn range_axes(a: Quaternion, b: Quaternion) -> [bool; 4] {
 		let (a, b) = (a.parts(), b.parts());
 		let has_part = |axis: usize| a[axis] != 0. || b[axis] != 0.;

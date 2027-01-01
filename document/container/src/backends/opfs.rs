@@ -444,9 +444,19 @@ pub async fn remove_file_at(path: &str) -> Result<()> {
 	}
 }
 
+/// The origin private file system's root, or an error where the browser lacks the API (before Safari 15.2 and Firefox 111) or `navigator.storage` itself (in an insecure context).
 async fn opfs_root() -> std::result::Result<FileSystemDirectoryHandle, JsValue> {
-	let storage = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?.navigator().storage();
-	JsFuture::from(storage.get_directory()).await?.dyn_into()
+	let navigator = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?.navigator();
+
+	// Looked up by reflection, since a missing API called through its binding throws past every error handler
+	let storage = js_sys::Reflect::get(&navigator, &JsValue::from_str("storage"))?;
+	let get_directory = js_sys::Reflect::get(&storage, &JsValue::from_str("getDirectory"))
+		.ok()
+		.and_then(|get_directory| get_directory.dyn_into::<js_sys::Function>().ok())
+		.ok_or_else(|| JsValue::from_str("This browser has no origin private file system"))?;
+
+	let promise: js_sys::Promise = get_directory.call0(&storage)?.dyn_into()?;
+	JsFuture::from(promise).await?.dyn_into()
 }
 
 /// Descend the `/`-separated path against `root` and return the directory handle plus the final segment.

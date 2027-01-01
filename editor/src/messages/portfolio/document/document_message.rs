@@ -4,6 +4,7 @@ use std::sync::Arc;
 use super::utility_types::misc::{GroupFolderType, SnappingState};
 use crate::messages::input_mapper::utility_types::keyboard::Key;
 use crate::messages::portfolio::document::data_panel::DataPanelMessage;
+use crate::messages::portfolio::document::node_graph::utility_types::IncompleteCause;
 use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, OverlaysType};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::misc::{AlignAggregate, AlignAxis, FlipAxis, GridSnapping};
@@ -168,6 +169,11 @@ pub enum DocumentMessage {
 		/// can wrap it without a content Transform node. When false, place at the cursor or viewport center.
 		place_at_origin: bool,
 	},
+	/// Places and selects the layer made by [`Self::InsertSvg`], if its SVG parsed, then ends the transaction.
+	InsertedSvg {
+		layer: LayerNodeIdentifier,
+		parent_and_insert_index: Option<(LayerNodeIdentifier, usize)>,
+	},
 	Redo,
 	RenameDocument {
 		new_name: String,
@@ -176,8 +182,22 @@ pub enum DocumentMessage {
 	RenderScrollbars,
 	SaveDocument,
 	SaveDocumentAs,
+	/// Saves the document and then closes it, unless the save fails, the document is edited meanwhile, or someone else is in it.
+	/// It stays open on the web, where the download may still be canceled or blocked after it starts.
+	SaveDocumentThenClose,
+	/// The file of the save underway leaves part of the document out, so the document stays unsaved and open.
+	SaveLeftPartOut,
+	/// The save underway has written its file, or on the web, which gives no path, has started its download.
 	SavedDocument {
 		path: Option<PathBuf>,
+	},
+	/// The save underway has ended without its file, because of the error or else because the file dialog was canceled.
+	SaveEndedWithoutFile {
+		error: Option<String>,
+	},
+	/// The legacy file this document was opened from now has the current extension.
+	FileRenamed {
+		path: PathBuf,
 	},
 	MarkAsSaved,
 	SelectParentLayer,
@@ -273,6 +293,10 @@ pub enum DocumentMessage {
 	},
 	SetRenderMode {
 		render_mode: RenderMode,
+	},
+	/// Opens the graph on the nodes that failed or were stopped, or on those sharing a network with the first of them if they're spread across several.
+	ShowIncompleteNodesInGraph {
+		cause: IncompleteCause,
 	},
 	ShowNodeInGraph {
 		node_id: NodeId,

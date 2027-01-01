@@ -9,7 +9,7 @@ impl NodeNetworkInterface {
 	/// recorded keeps the two parallel trees written by one place, which is the property the store
 	/// exists for, without the echo.
 	pub(crate) fn apply(&mut self, delta: &EditorDelta) {
-		let recorded = self.deltas.len();
+		let recorded = self.deltas.seal();
 		self.mirror(delta);
 		self.deltas.truncate(recorded);
 	}

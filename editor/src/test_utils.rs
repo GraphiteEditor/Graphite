@@ -16,8 +16,8 @@ use crate::node_graph_executor::Instrumented;
 use crate::node_graph_executor::{EvaluationErrors, NodeRuntime};
 use crate::task::{Spawn, Task};
 use crate::test_utils::test_prelude::LayerNodeIdentifier;
-use document_container::AnyContainer;
 use document_container::store::{DocumentKey, DocumentStore, MemoryStore, StoreFuture};
+use document_container::{AnyContainer, ContainerError};
 use glam::{DVec2, UVec2};
 use graph_craft::application_io::resource::HashMapResourceStorage;
 use graph_craft::application_io::{ApplicationIo, PlatformApplicationIo};
@@ -62,7 +62,7 @@ impl EditorTestUtils {
 
 	/// An editor whose async work runs inline, over a document store other test editors may use too. Its locks are its own, so it
 	/// doesn't coordinate with them, which [`Self::create_window`] does.
-	pub fn create_with_store(document_store: Arc<MemoryStore>) -> Self {
+	pub fn create_with_store(document_store: Arc<dyn DocumentStore>) -> Self {
 		Self::create_with_store_and_spawner(document_store, BlockingSpawner)
 	}
 
@@ -817,6 +817,41 @@ impl DocumentStore for SteppedStore {
 	}
 }
 
+/// A document store whose every operation fails, like a browser that won't store files.
+pub struct UnavailableStore;
+
+impl UnavailableStore {
+	fn refuse<T: Send + 'static>() -> StoreFuture<'static, T> {
+		Box::pin(async { Err(ContainerError::Backend("unavailable".into())) })
+	}
+}
+
+impl DocumentStore for UnavailableStore {
+	fn list(&self) -> StoreFuture<'_, Vec<DocumentKey>> {
+		Self::refuse()
+	}
+
+	fn open(&self, _key: DocumentKey) -> StoreFuture<'_, AnyContainer> {
+		Self::refuse()
+	}
+
+	fn open_existing(&self, _key: DocumentKey) -> StoreFuture<'_, Option<AnyContainer>> {
+		Self::refuse()
+	}
+
+	fn begin_removal(&self, _key: DocumentKey) -> StoreFuture<'_, ()> {
+		Self::refuse()
+	}
+
+	fn remove(&self, _key: DocumentKey) -> StoreFuture<'_, ()> {
+		Self::refuse()
+	}
+
+	fn list_removing(&self) -> StoreFuture<'_, Vec<DocumentKey>> {
+		Self::refuse()
+	}
+}
+
 /// One window's locks, each claim waiting for one more poll like a browser's lock request does.
 pub struct SteppedLocks(pub MemoryLocks);
 
@@ -872,6 +907,17 @@ impl Future for YieldOnce {
 	}
 }
 
+/// What the hidden field of the text being edited on the canvas sends once it holds this text, with the caret at its end.
+#[cfg(test)]
+pub fn typed_text(text: &str) -> TextToolMessage {
+	let end = text.encode_utf16().count() as u32;
+	TextToolMessage::EditText {
+		text: text.into(),
+		selection: [end, end],
+		composition: None,
+	}
+}
+
 impl Spawn for QueuedSpawner {
 	fn spawn(&self, task: Task) {
 		let woken = Arc::new(WakeFlag(AtomicBool::new(true)));
@@ -892,7 +938,7 @@ pub mod test_prelude {
 	pub use crate::messages::tool::common_functionality::graph_modification_utils::{NodeGraphLayer, is_layer_fed_by_node_of_name};
 	pub use crate::messages::tool::utility_types::ToolType;
 	pub use crate::node_graph_executor::NodeRuntime;
-	pub use crate::test_utils::{EditorTestUtils, TestGraphError};
+	pub use crate::test_utils::{EditorTestUtils, TestGraphError, typed_text};
 	pub use core::f64;
 	pub use glam::{DVec2, IVec2};
 	pub use graph_craft::document::DocumentNode;

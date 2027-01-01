@@ -45,7 +45,7 @@ pub async fn run(mut live: LiveDocument) -> Result<(), Box<dyn Error>> {
 		dirty: false,
 		waiting: Vec::new(),
 	};
-	tokio::task::block_in_place(|| event_loop.run_app(viewer))?;
+	tokio::task::block_in_place(|| event_loop.run_app(Box::new(viewer)))?;
 	Ok(())
 }
 

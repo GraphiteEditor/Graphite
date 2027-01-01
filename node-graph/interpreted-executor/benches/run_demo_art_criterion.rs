@@ -6,7 +6,7 @@ use interpreted_executor::dynamic_executor::DynamicExecutor;
 use std::path::Path;
 
 fn update_executor<M: Measurement>(name: &str, c: &mut BenchmarkGroup<M>) {
-	let network = futures::executor::block_on(document_loader::open_document(Path::new(&format!("../../demo-artwork/{name}.graphite"))))
+	let network = futures::executor::block_on(document_loader::open_document(Path::new(&format!("../../demo-artwork/{name}.gsd"))))
 		.unwrap()
 		.network;
 	let proto_network = compile(network);
@@ -30,7 +30,7 @@ fn update_executor_demo(c: &mut Criterion) {
 }
 
 fn run_once<M: Measurement>(name: &str, c: &mut BenchmarkGroup<M>) {
-	let network = futures::executor::block_on(document_loader::open_document(Path::new(&format!("../../demo-artwork/{name}.graphite"))))
+	let network = futures::executor::block_on(document_loader::open_document(Path::new(&format!("../../demo-artwork/{name}.gsd"))))
 		.unwrap()
 		.network;
 	let proto_network = compile(network);

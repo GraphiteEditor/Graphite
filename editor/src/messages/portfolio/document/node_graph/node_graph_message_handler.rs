@@ -10,7 +10,7 @@ use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::document_message_handler::navigation_controls;
 use crate::messages::portfolio::document::graph_operation::utility_types::ModifyInputsContext;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, NodeInspectorContext, resolve_document_node_type};
-use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, FrontendGraphDataType, NodeEvaluationError};
+use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, FrontendGraphDataType, IncompleteCause, NodeEvaluationError};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::layers_in_view::LayersInView;
 use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
@@ -31,7 +31,6 @@ use ::graph_ui::animation::Glided;
 use ::graph_ui::geometry::WireEnd;
 use ::graph_ui::highlights::NodePart;
 use ::graph_ui::metrics::{INPUT_CONNECTOR_LEFT, OUTPUT_CONNECTOR_RIGHT};
-use ::graph_ui::wire::WireStyle;
 use glam::{DVec2, IVec2};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeImplementation, NodeId, NodeInput};
@@ -55,7 +54,6 @@ pub struct NodeGraphMessageContext<'a> {
 	pub graph_view_overlay_open: bool,
 	pub graph_fade_artwork_percentage: f64,
 	pub navigation_handler: &'a NavigationMessageHandler,
-	pub preferences: &'a PreferencesMessageHandler,
 	pub layers_panel_open: bool,
 	pub tool_edit_target: &'a EditTarget,
 	pub viewport: &'a ViewportMessageHandler,
@@ -163,7 +161,6 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			graph_view_overlay_open,
 			graph_fade_artwork_percentage,
 			navigation_handler,
-			preferences,
 			layers_panel_open,
 			tool_edit_target,
 			viewport,
@@ -181,7 +178,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 		match message {
 			// TODO: automatically remove broadcast messages.
 			NodeGraphMessage::AddNodes { nodes, new_ids } => {
-				let Some(new_layer_id) = new_ids.get(&NodeId(0)).cloned().or_else(|| nodes.first().map(|(node_id, _)| *node_id)) else {
+				let Some(new_layer_id) = new_ids.get(&NodeId(0)).or_else(|| new_ids.get(&nodes.first()?.0)).copied() else {
 					log::error!("No nodes to add in AddNodes");
 					return;
 				};
@@ -451,7 +448,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					responses.add(DocumentMessage::EndTransaction);
 				}
 			}
-			NodeGraphMessage::InsertPlacedNode => self.insert_placed_node(network_interface, preferences.graph_wire_style, responses),
+			NodeGraphMessage::InsertPlacedNode => self.insert_placed_node(network_interface, responses),
 			NodeGraphMessage::CancelPlacingNode => {
 				self.cancel_placing_node(responses);
 			}
@@ -758,9 +755,11 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				if selected_nodes.is_empty() {
 					return;
 				}
-				let new_ids = selected_nodes.iter().map(|id| (*id, *id)).collect::<HashMap<NodeId, NodeId>>();
+				let copy_ids = selected_nodes.iter().map(|id| (*id, *id)).collect::<HashMap<NodeId, NodeId>>();
 
-				let copied_nodes = network_interface.copy_nodes(&new_ids, breadcrumb_network_path).collect::<Vec<_>>();
+				let copied_nodes = network_interface.copy_nodes(&copy_ids, breadcrumb_network_path).collect::<Vec<_>>();
+				// Node IDs are unique across the document's networks, so undoing or removing this step can't confuse the merged nodes with their originals
+				let new_ids = copied_nodes.iter().map(|(node_id, _)| (*node_id, NodeId::new())).collect::<HashMap<_, _>>();
 				let selected_node_ids = copied_nodes.iter().map(|(node_id, _)| *node_id).collect::<HashSet<_>>();
 				let selected_node_ids_vec = copied_nodes.iter().map(|(node_id, _)| *node_id).collect::<Vec<_>>();
 				// Mapping of the encapsulating node inputs/outputs to where it needs to be connected
@@ -797,6 +796,8 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					}
 				}
 				for node_id in nodes_sorted_top_to_bottom {
+					let Some(&merged_node_id) = new_ids.get(&node_id) else { continue };
+
 					for input_index in 0..network_interface.number_of_inputs(&node_id, breadcrumb_network_path) {
 						let current_input_connector = InputConnector::node_at_index(node_id, input_index);
 						let Some(upstream_connector) = network_interface.upstream_output_connector(&current_input_connector, breadcrumb_network_path) else {
@@ -814,7 +815,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 							input_connections.push(upstream_connector);
 							input_connections.len() - 1
 						});
-						import_connections.push((current_input_connector, import_index));
+						import_connections.push((InputConnector::node_at_index(merged_node_id, input_index), import_index));
 					}
 					for output_index in 0..network_interface.number_of_outputs(&node_id, breadcrumb_network_path) {
 						let current_output_connector = OutputConnector::node(node_id, output_index);
@@ -837,7 +838,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						}
 						if !connect_output_to.is_empty() {
 							// Every output connected to some non selected node forms a new export
-							export_connections.push(current_output_connector);
+							export_connections.push(OutputConnector::node(merged_node_id, output_index));
 							output_connections.push(connect_output_to);
 						}
 					}
@@ -865,8 +866,9 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				for _ in 0..output_connections.len() {
 					responses.add(NodeGraphMessage::AddExport);
 				}
+				let merged_node_ids = new_ids.values().copied().collect();
 				responses.add(NodeGraphMessage::AddNodes { nodes: copied_nodes, new_ids });
-				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: selected_node_ids_vec.clone() });
+				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: merged_node_ids });
 
 				// Shift the nodes back to the origin
 				responses.add(NodeGraphMessage::ShiftSelectedNodesByAmount {
@@ -1394,7 +1396,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				// The second press of a double-click on a wire splits it with a redirect dot, which the press goes on to drag
 				if is_double_press
 					&& !read_only
-					&& let Some(input_connector) = Self::wire_at_point(node_graph_point, network_interface, preferences.graph_wire_style, selection_network_path)
+					&& let Some(input_connector) = Self::wire_at_point(node_graph_point, network_interface, selection_network_path)
 				{
 					let dot = NodeId::new();
 					let center = (node_graph_point / GRID_SIZE as f64).round().as_ivec2();
@@ -1412,8 +1414,8 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				}
 
 				if !read_only
-					&& let Some(wire) = Self::wire_at_point(node_graph_point, network_interface, preferences.graph_wire_style, selection_network_path)
-					&& network_interface.can_pick_up_wire_at(&wire, node_graph_point, preferences.graph_wire_style, selection_network_path)
+					&& let Some(wire) = Self::wire_at_point(node_graph_point, network_interface, selection_network_path)
+					&& network_interface.can_pick_up_wire_at(&wire, node_graph_point, selection_network_path)
 				{
 					self.pressed_wire = Some(wire);
 					return;
@@ -1791,7 +1793,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 
 					// Check if a single node was dragged onto a wire and that the node was dragged onto the wire
 					if !self.begin_dragging
-						&& let Some((selected_node_id, insert_node_input_index, overlapping_wire)) = Self::wire_to_insert_on(network_interface, preferences.graph_wire_style, selection_network_path)
+						&& let Some((selected_node_id, insert_node_input_index, overlapping_wire)) = Self::wire_to_insert_on(network_interface, selection_network_path)
 					{
 						responses.add(NodeGraphMessage::InsertNodeBetween {
 							node_id: selected_node_id,
@@ -1865,6 +1867,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				self.expand_wire_hovered_node_after_delay(ipp.time, ipp.mouse.position, network_interface, selection_network_path, responses);
 			}
 			NodeGraphMessage::AnimationTick => self.graph_ui.animation_tick(graph_view_overlay_open, responses),
+			NodeGraphMessage::StartReveal { waiting_since } => self.graph_ui.start_reveal(waiting_since),
 			NodeGraphMessage::ShakeNode => {
 				let Some((drag_start, _)) = &mut self.drag_start else {
 					log::error!("Drag start should be initialized when shaking a node");
@@ -2506,11 +2509,9 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			NodeGraphMessage::UpdateWireInsertionPreview => {
 				// Only a drag in progress inserts anything on drop, and one that hasn't started moving yet inserts nothing
 				let target = if let Some(placing_node) = &self.placing_node {
-					placing_node
-						.wire_to_insert_on(network_interface, preferences.graph_wire_style)
-						.map(|(_, input_connector)| input_connector)
+					placing_node.wire_to_insert_on(network_interface).map(|(_, input_connector)| input_connector)
 				} else if self.drag_start.is_some() && !self.begin_dragging {
-					Self::wire_to_insert_on(network_interface, preferences.graph_wire_style, selection_network_path).map(|(_, _, input_connector)| input_connector)
+					Self::wire_to_insert_on(network_interface, selection_network_path).map(|(_, _, input_connector)| input_connector)
 				} else {
 					None
 				};
@@ -2620,16 +2621,6 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					responses,
 				);
 			}
-			NodeGraphMessage::UpdateNewNodeGraph => {
-				let Some(selected_nodes) = network_interface.selected_nodes_mut(selection_network_path) else {
-					log::error!("Could not get selected nodes in NodeGraphMessage::UpdateNewNodeGraph");
-					return;
-				};
-				selected_nodes.clear_selected_nodes();
-				responses.add(EventMessage::SelectionChanged);
-
-				responses.add(NodeGraphMessage::SendGraph);
-			}
 			NodeGraphMessage::UpdateTypes {
 				resolved_types,
 				node_graph_errors,
@@ -2730,7 +2721,7 @@ impl NodeGraphMessageHandler {
 	}
 
 	/// The wire a press at the point (in node graph space) lands on, within a few pixels at the graph's zoom.
-	fn wire_at_point(point: DVec2, network_interface: &NodeNetworkInterface, wire_style: WireStyle, network_path: &[NodeId]) -> Option<InputConnector> {
+	fn wire_at_point(point: DVec2, network_interface: &NodeNetworkInterface, network_path: &[NodeId]) -> Option<InputConnector> {
 		let zoom = network_interface
 			.network_metadata(network_path)?
 			.persistent_metadata
@@ -2739,7 +2730,7 @@ impl NodeGraphMessageHandler {
 			.matrix2
 			.x_axis
 			.x;
-		network_interface.wire_input_from_point(point, 6. / zoom.max(f64::EPSILON), wire_style, network_path)
+		network_interface.wire_input_from_point(point, 6. / zoom.max(f64::EPSILON), network_path)
 	}
 
 	fn pick_up_wire(&mut self, wire: InputConnector, output_connector: OutputConnector, network_interface: &NodeNetworkInterface, network_path: &[NodeId]) {
@@ -3178,7 +3169,7 @@ impl NodeGraphMessageHandler {
 	/// The wire a single dragged node would be inserted onto if dropped where it is, with the node and the index of its input the wire would feed.
 	/// A node is only inserted when it's alone in the selection, has nothing wired out of its primary output, has a free first exposed input, and overlaps exactly one fitting wire.
 	// O(wires), since each wire's path is intersected with the node's bounds
-	pub(crate) fn wire_to_insert_on(network_interface: &mut NodeNetworkInterface, graph_wire_style: WireStyle, selection_network_path: &[NodeId]) -> Option<(NodeId, usize, InputConnector)> {
+	pub(crate) fn wire_to_insert_on(network_interface: &mut NodeNetworkInterface, selection_network_path: &[NodeId]) -> Option<(NodeId, usize, InputConnector)> {
 		let selected_nodes = network_interface.selected_nodes_in_nested_network(selection_network_path)?;
 		let [selected_node_id] = *selected_nodes.selected_nodes_ref().as_slice() else { return None };
 
@@ -3211,7 +3202,7 @@ impl NodeGraphMessageHandler {
 		}
 
 		let is_layer = network_interface.is_layer(&selected_node_id, selection_network_path);
-		let wire = Self::wire_beneath(network_interface, graph_wire_style, selection_network_path, node_bbox, is_layer, wires_to_check)?;
+		let wire = Self::wire_beneath(network_interface, selection_network_path, node_bbox, is_layer, wires_to_check)?;
 		Some((selected_node_id, insert_node_input_index, wire))
 	}
 
@@ -3222,14 +3213,7 @@ impl NodeGraphMessageHandler {
 	}
 
 	/// The one wire, of those given, that a node or layer with the given bounds overlaps and could be inserted onto.
-	pub(super) fn wire_beneath(
-		network_interface: &NodeNetworkInterface,
-		graph_wire_style: WireStyle,
-		network_path: &[NodeId],
-		[min, max]: [DVec2; 2],
-		is_layer: bool,
-		wires: HashSet<InputConnector>,
-	) -> Option<InputConnector> {
+	pub(super) fn wire_beneath(network_interface: &NodeNetworkInterface, network_path: &[NodeId], [min, max]: [DVec2; 2], is_layer: bool, wires: HashSet<InputConnector>) -> Option<InputConnector> {
 		let bounds = kurbo::Rect::new(min.x, min.y, max.x, max.y).to_path(DEFAULT_ACCURACY);
 
 		let overlapping_wires = wires.into_iter().filter_map(|input| {
@@ -3238,9 +3222,9 @@ impl NodeGraphMessageHandler {
 				return None;
 			}
 
-			let (wire, is_stack) = network_interface.vector_wire_from_input(&input, graph_wire_style, network_path)?;
+			let (wire, is_stack) = network_interface.vector_wire_from_input(&input, network_path)?;
 
-			let inside = bezpath_is_inside_bezpath(&wire, &bounds, None, None);
+			let inside = bezpath_is_inside_bezpath(&wire, &bounds, None);
 			let intersect = wire
 				.segments()
 				.any(|segment| bounds.segments().filter_map(|segment| segment.as_line()).any(|line| !segment.intersect_line(line).is_empty()));
@@ -3706,6 +3690,34 @@ impl NodeGraphMessageHandler {
 		errors.into_iter().map(|(node, text)| (fed(node), text)).filter(|(node, _)| shown.insert(*node)).collect()
 	}
 
+	/// The full paths from the root network of the nodes left without a complete result by this cause, wherever they are in the document.
+	// O(errors × nesting depth)
+	pub(crate) fn incomplete_node_paths(&self, cause: IncompleteCause, network_interface: &NodeNetworkInterface) -> Vec<Vec<NodeId>> {
+		// Evaluation errors come from the last graph that compiled, so a type error hides them
+		let graph_errors = &network_interface.resolved_types.node_graph_errors;
+		let error_paths: Vec<_> = match graph_errors.is_empty() {
+			true => self.evaluation_errors.iter().filter(|error| error.cause == cause).map(|error| &error.node_path).collect(),
+			false if cause == IncompleteCause::Failed => graph_errors.iter().map(|error| &error.node_path).collect(),
+			false => Vec::new(),
+		};
+
+		let mut found = HashSet::new();
+		error_paths
+			.into_iter()
+			.filter_map(|path| {
+				// An error within a node that isn't a subgraph in the document belongs to that node
+				let (node, network_path) = (1..=path.len()).rev().filter_map(|length| path[..length].split_last()).find(|(node, network_path)| {
+					let network = network_interface.view(network_path);
+					network.and_then(|network| network.node(node)).is_ok()
+				})?;
+				let shown_node = network_interface.fed_input(&InputConnector::primary_input(*node), network_path).node_id().unwrap_or(*node);
+
+				Some([network_path, &[shown_node]].concat())
+			})
+			.filter(|path| found.insert(path.clone()))
+			.collect()
+	}
+
 	/// Sends the Layers panel the details of the given layers, which it needs only for the rows it has in view.
 	// O(given layers × nesting depth), apart from what the active tool would edit in the selected layers
 	fn update_layer_panel(
@@ -3766,14 +3778,26 @@ impl NodeGraphMessageHandler {
 				let clippable = layer.can_be_clipped(network_interface.document_metadata()) && network_interface.layer_hosts_blending_nodes(&node_id, &[]);
 
 				let tool_target = tool_targets.get(&node_id);
-				let description_if_outlined = |node: NodeId| tool_target.filter(|target| target.outlined_node() == Some(node)).map(|target| target.tooltip_description().to_string());
+				let is_tool_target = |node: NodeId| tool_target.is_some_and(|target| target.outlined_node() == Some(node));
+
+				// How the active tool edits the node, followed by what the node does
+				let describe = |node_description: &str, target: Option<&ResolvedEditTarget>| {
+					let parts = [target.map(|target| target.tooltip_description()), Some(node_description)];
+					parts.into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
+				};
+				let describe_node = |node: NodeId| describe(network_interface.node_description(&node, &[]), tool_target.filter(|_| is_tool_target(node)));
+
 				let tool_target_insertion = match tool_target {
-					Some(target @ ResolvedEditTarget::Inserted { definition, index }) => Some(LayerPanelChainInsertion {
-						index: *index as u32,
-						icon: resolve_document_node_type(definition).and_then(|definition| definition.icon).unwrap_or("NodeIconFallback").to_string(),
-						name: definition.implementation_name_from_identifier(),
-						description: target.tooltip_description().to_string(),
-					}),
+					Some(target @ ResolvedEditTarget::Inserted { definition, index }) => {
+						let node_type = resolve_document_node_type(definition);
+
+						Some(LayerPanelChainInsertion {
+							index: *index as u32,
+							icon: node_type.and_then(|node_type| node_type.icon).unwrap_or("NodeIconFallback").to_string(),
+							name: definition.implementation_name_from_identifier(),
+							description: describe(node_type.map(|node_type| node_type.description.trim()).unwrap_or_default(), Some(target)),
+						})
+					}
 					_ => None,
 				};
 
@@ -3790,7 +3814,8 @@ impl NodeGraphMessageHandler {
 						selected: selected_nodes.contains(&chain_node_id),
 						reorderable: network_interface.has_primary_input(&chain_node_id, &[]),
 						visible: network_interface.is_visible(&chain_node_id, &[]),
-						tool_target_description: description_if_outlined(chain_node_id),
+						description: describe_node(chain_node_id),
+						tool_target: is_tool_target(chain_node_id),
 						edit_in_progress: edited_nodes.contains(&chain_node_id),
 					})
 					.collect::<Vec<_>>();
@@ -3801,7 +3826,8 @@ impl NodeGraphMessageHandler {
 					icon_name: network_interface.node_icon(&node_id, &[]).to_string(),
 					chain_nodes,
 					chain_expanded: expanded_chains.contains(&node_id),
-					tool_target_description: description_if_outlined(node_id),
+					description: describe_node(node_id),
+					tool_target: is_tool_target(node_id),
 					edit_in_progress: edited_nodes.contains(&node_id),
 					tool_target_insertion,
 					alias: network_interface.display_name(&node_id, &[]),
@@ -3980,7 +4006,6 @@ struct LeftPress {
 impl LeftPress {
 	/// Whether a press made at this time and place is the second of a double-click begun by this press.
 	fn continued_by(&self, time: f64, position: DVec2) -> bool {
-		// Desktop times presses that pass through the browser on another clock, so a negative gap counts as too long
 		let soon_after = (0. ..=DOUBLE_CLICK_MILLISECONDS as f64).contains(&(time - self.time));
 		self.is_click && !self.is_double && soon_after && self.position.distance(position) <= DOUBLE_CLICK_ALLOWED_TRAVEL
 	}

@@ -17,12 +17,11 @@
 </script>
 
 <script lang="ts">
-	import { getContext, onMount, onDestroy, afterUpdate, createEventDispatcher, tick } from "svelte";
+	import { onMount, onDestroy, afterUpdate, createEventDispatcher, tick } from "svelte";
 	import LayoutCol from "/src/components/layout/LayoutCol.svelte";
-	import { onFloatingMenuOpenChange } from "/src/utility-functions/input";
 	import { APPROACH_MOVES, isApproachingMenu } from "/src/utility-functions/menu-approach";
 	import { browserVersion } from "/src/utility-functions/platform";
-	import type { EditorWrapper, MenuDirection } from "/wrapper/pkg/graphite_wasm_wrapper";
+	import type { MenuDirection } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	const BUTTON_LEFT = 0;
 	const POINTER_STRAY_DISTANCE = 100;
@@ -43,6 +42,8 @@
 	export let minWidth = 0;
 	export let escapeCloses = true;
 	export let strayCloses = true;
+	// Whether pressing on the canvas closes the menu, like pressing anywhere else outside it does
+	export let canvasPressCloses = true;
 	// Whether a popover points at what it's anchored to with a tail, which it leaves room for
 	export let tail = true;
 	// Whether a menu opening up or down lines up with the start of what it's anchored to, as a dropdown does by default, or centers on it
@@ -58,9 +59,6 @@
 	// How long the pointer has to stay on a neighboring spawner before its menu takes over from this one, in milliseconds.
 	// This applies only where the pointer may be crossing the neighbor on a diagonal path into this menu.
 	export let hoverTransferDelay = 0;
-
-	const editor = getContext<EditorWrapper>("editor");
-	const menuId = String(Math.random()).substring(2);
 
 	let tailElement: HTMLDivElement | undefined;
 	let self: HTMLDivElement | undefined;
@@ -98,8 +96,6 @@
 	let slidTop: number | undefined = undefined;
 
 	$: watchOpenChange(open);
-
-	$: onFloatingMenuOpenChange(menuId, open && type !== "Tooltip" && type !== "Cursor", editor);
 
 	$: minWidthStyleValue = measuringOngoing ? "0" : `${Math.max(minWidth, minWidthParentWidth)}px`;
 	$: displayTail = open && type === "Popover" && tail;
@@ -205,7 +201,6 @@
 	});
 
 	onDestroy(() => {
-		onFloatingMenuOpenChange(menuId, false, editor);
 		cancelPendingTransfer();
 		containerResizeObserver.disconnect();
 		contentResizeObserver.disconnect();
@@ -474,7 +469,7 @@
 		// POINTER STRAY
 		// Close the floating menu if the pointer has strayed far enough from its bounds (and it's not hovering over its own spawner)
 		const notHoveringOverOwnSpawner = ownSpawner !== targetSpawner;
-		if (strayCloses && notHoveringOverOwnSpawner && isPointerEventOutsideFloatingMenu(e, POINTER_STRAY_DISTANCE)) {
+		if (strayCloses && !contains("data-stray-does-not-close") && notHoveringOverOwnSpawner && isPointerEventOutsideFloatingMenu(e, POINTER_STRAY_DISTANCE)) {
 			dispatch("open", false);
 		}
 
@@ -583,12 +578,20 @@
 		}
 	}
 
+	// Whether a menu nested within this one has the attribute, since this one closing would close it too
+	function contains(attribute: string): boolean {
+		return Boolean(floatingMenuContainer?.querySelector(`[data-floating-menu-content][${attribute}]`));
+	}
+
 	function pointerDownHandler(e: PointerEvent) {
 		// A click on the neighbor being hovered goes to its menu without waiting
 		if (pendingTransfer && e.button === BUTTON_LEFT && e.target instanceof Node && pendingTransfer.spawner.contains(e.target)) {
 			transferTo(pendingTransfer.spawner);
 			return;
 		}
+
+		const onCanvas = e.target instanceof Element && e.target.closest("[data-viewport], [data-viewport-container], [data-node-graph]");
+		if (onCanvas && (!canvasPressCloses || contains("data-canvas-press-does-not-close"))) return;
 
 		// Close the floating menu if the pointer clicked outside the floating menu (but within stray distance)
 		if (isPointerEventOutsideFloatingMenu(e)) {
@@ -664,7 +667,15 @@
 	{/if}
 	{#if displayContainer}
 		<div class="floating-menu-container" bind:this={floatingMenuContainer} on:wheel|stopPropagation>
-			<LayoutCol class="floating-menu-content" styles={{ "min-width": minWidthStyleValue }} {scrollableY} bind:this={floatingMenuContent} data-floating-menu-content>
+			<LayoutCol
+				class="floating-menu-content"
+				styles={{ "min-width": minWidthStyleValue }}
+				{scrollableY}
+				bind:this={floatingMenuContent}
+				data-floating-menu-content
+				data-stray-does-not-close={strayCloses ? undefined : ""}
+				data-canvas-press-does-not-close={canvasPressCloses ? undefined : ""}
+			>
 				<slot />
 			</LayoutCol>
 		</div>

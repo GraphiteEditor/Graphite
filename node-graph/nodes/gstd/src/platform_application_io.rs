@@ -17,7 +17,9 @@ use graphic_types::raster_types::{ImageError, PixelGrid};
 use graphic_types::vector_types::Vector;
 use graphic_types::vector_types::gradient::Gradient;
 use rendering::{Render, RenderParams, SvgRender, SvgRenderOutput};
-use std::sync::Arc;
+use resvg::usvg::FontdbResolver;
+use resvg::usvg::fontdb::Database;
+use std::sync::{Arc, LazyLock};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HttpRequestError {
@@ -277,8 +279,29 @@ fn svg_to_graphic(
 		return Ok(List::new());
 	}
 
-	svg_convert::convert(&svg, &svg_convert::Options::default())
+	let resolvers = svg_convert::Resolvers {
+		font: &*SVG_FONTS,
+		..Default::default()
+	};
+	svg_convert::convert(&svg, &svg_convert::Options::default(), &resolvers)
 }
+
+/// The fonts for SVG text, with the bundled fallback font standing in for every font family.
+/// Without a font to lay it out with, `<text>` would be left out.
+static SVG_FONTS: LazyLock<FontdbResolver> = LazyLock::new(|| {
+	FontdbResolver::new(|| {
+		let mut font_database = Database::new();
+		font_database.load_font_data(text_nodes::FALLBACK_FONT_RESOURCE.to_vec());
+
+		// Text with none of its own font families available falls back to the serif family
+		let fallback_family = font_database.faces().next().and_then(|face| face.families.first().cloned());
+		if let Some((family, _)) = fallback_family {
+			font_database.set_serif_family(family);
+		}
+
+		font_database
+	})
+});
 
 /// Converts the graphics within a rectangle to SVG markup, giving the text an `.svg` file would contain.
 ///
@@ -619,6 +642,14 @@ mod tests {
 			panic!("the markup should draw something with a size")
 		};
 		bounds
+	}
+
+	#[test]
+	fn svg_text_comes_in_as_shapes_whatever_font_it_names() {
+		let [start, end] =
+			converted_back_bounds(r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60"><text x="10" y="40" font-size="32" font-family="Arial">Hello</text></svg>"#.to_string());
+
+		assert!(start.x >= 10. && end.x > 50. && start.y < 25. && end.y > 38., "The text spans {start} to {end}");
 	}
 
 	#[tokio::test]

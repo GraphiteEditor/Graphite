@@ -9,8 +9,6 @@ pub enum DialogMessage {
 	ExportDialog(ExportDialogMessage),
 	#[child]
 	NewDocumentDialog(NewDocumentDialogMessage),
-	#[child]
-	PreferencesDialog(PreferencesDialogMessage),
 
 	// Messages
 	Display {
@@ -36,6 +34,9 @@ pub enum DialogMessage {
 		localized_commit_date: String,
 		localized_commit_year: String,
 	},
+	RequestAutosaveNotWorkingDialog {
+		description: String,
+	},
 	RequestDemoArtworkDialog,
 	RequestExportDialog,
 	RequestLicensesDialogWithLocalizedCommitDate {
@@ -46,9 +47,7 @@ pub enum DialogMessage {
 	},
 	RequestNewDocumentDialog,
 	RequestPreferencesDialog,
-	RequestConfirmRestartDialog {
-		preferences_requiring_restart: Vec<String>,
-	},
+	RequestInstallUpdateInHomeFolderDialog,
 	RequestUpdateAvailableDialog {
 		joining: bool,
 	},

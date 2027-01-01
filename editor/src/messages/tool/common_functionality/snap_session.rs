@@ -8,6 +8,7 @@ use crate::consts::{BIG_NUDGE_AMOUNT, DRAG_THRESHOLD, NUDGE_AMOUNT};
 use crate::messages::input_mapper::utility_types::keyboard::Key;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::prelude::*;
+use crate::messages::tool::common_functionality::tap_or_hold::TapOrHold;
 use crate::messages::tool::utility_types::{HintGroup, HintInfo};
 use glam::{DAffine2, DVec2};
 use graphene_std::vector::PointId;
@@ -23,6 +24,9 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub use snapping::{FeatureMap, Kind, Locus};
+
+/// Tapped to step on to the next snap within reach. Tools are free to give holding it another use, which starts once the pointer moves.
+const STEP_KEY: Key = Key::Space;
 
 /// How long the pointer must rest on a target to wake it while a gesture is under way, in milliseconds.
 const WAKE_DWELL_IN_GESTURE: u64 = 250;
@@ -45,11 +49,22 @@ pub struct SnapView<'a> {
 	pub document: &'a DocumentMessageHandler,
 	pub document_id: DocumentId,
 	pub input: &'a InputPreprocessorMessageHandler,
+	/// Whether text layers offer the boxes that their text is laid out in, rather than the bounds of their letters.
+	pub text_boxes: bool,
 }
 
 impl<'a> SnapView<'a> {
 	pub fn new(document: &'a DocumentMessageHandler, document_id: DocumentId, input: &'a InputPreprocessorMessageHandler) -> Self {
-		Self { document, document_id, input }
+		Self {
+			document,
+			document_id,
+			input,
+			text_boxes: false,
+		}
+	}
+
+	pub fn with_text_boxes(self) -> Self {
+		Self { text_boxes: true, ..self }
 	}
 }
 
@@ -91,6 +106,8 @@ pub struct PointOptions {
 	pub snapping: Option<usize>,
 	/// The features that make up a box being moved or stretched, which can then even out its gaps and match the sizes of the boxes beside it.
 	pub box_features: Option<BoxFeatures>,
+	/// A snap of the gesture's own, for the feature its key names.
+	pub offered: Option<Candidate>,
 	/// Whether the grid is left out, as for a turn, which the grid would otherwise step at odd angles.
 	pub ignores_grid: bool,
 }
@@ -172,8 +189,8 @@ struct Gesture {
 
 #[derive(Debug, Default)]
 pub struct SnapSession {
-	/// The document the scene mirrors, and the generation of its metadata that the scene was mirrored at.
-	mirrored: Option<(DocumentId, u64)>,
+	/// The document the scene mirrors, the generation of its metadata that the scene was mirrored at, and whether text layers were mirrored with their text boxes.
+	mirrored: Option<(DocumentId, u64, bool)>,
 	scene: Scene,
 	gesture: Option<Gesture>,
 	/// The targets woken by resting the pointer on them, from the one woken longest ago to the latest.
@@ -196,7 +213,7 @@ pub struct SnapSession {
 	landed_press: Option<(DVec2, DVec2)>,
 	/// Whether the latest attempt to snap held the feature the pointer carries where the press put it.
 	holding_press: bool,
-	cycle_key_was_held: bool,
+	step_tap_or_hold: TapOrHold,
 }
 
 impl SnapSession {
@@ -209,14 +226,19 @@ impl SnapSession {
 	///
 	/// The feature at index `lead` is the one the pointer carries. Positions are in document space.
 	pub fn snap_features(&mut self, view: SnapView, features: &[FeatureMap], lead: usize, free: DVec2, options: PointOptions) -> DVec2 {
-		let SnapView { document, document_id, input } = view;
+		let SnapView {
+			document,
+			document_id,
+			input,
+			text_boxes,
+		} = view;
 
 		// Held quiet, nothing is offered, so the scene can wait to be brought up to date
-		let silenced = !document.snapping_state.snapping_enabled || input.keyboard.key(Key::KeyQ);
+		let silenced = !document.snapping_state.snapping_enabled;
 		if silenced {
 			self.follow_document(document_id);
 		} else {
-			self.bring_up_to_date(document, document_id);
+			self.bring_up_to_date(document, document_id, text_boxes);
 		}
 
 		if self.features != features {
@@ -287,7 +309,7 @@ impl SnapSession {
 		}
 
 		// Where a box would even out its gaps to the boxes beside it, or come to the size of one of them
-		let mut particular = Vec::new();
+		let mut particular: Vec<Candidate> = options.offered.into_iter().filter(|_| !silenced).collect();
 		if let Some(spaced) = &spaced {
 			if document.snapping_state.bounding_box.distribute_evenly {
 				find_spacing(&context, spaced, &mut particular);
@@ -397,7 +419,7 @@ impl SnapSession {
 			self.forget();
 			return free;
 		}
-		self.bring_up_to_date(document, view.document_id);
+		self.bring_up_to_date(document, view.document_id, view.text_boxes);
 
 		// Only what lies near the guide, all along it across the view, can line up with it
 		let reach = Tunables::default().gathering_distance() / on_screen_per_unit;
@@ -494,6 +516,11 @@ impl SnapSession {
 	}
 
 	fn start_gesture(&mut self, view: SnapView, moving: Moving, follows_edits: bool) {
+		// Letting go of a key pressed before the gesture is no tap
+		if self.gesture.is_none() {
+			self.step_tap_or_hold.begin_drag(view.input.keyboard.key(STEP_KEY));
+		}
+
 		// A gesture begun again partway through keeps where it was pressed, unless a new press has landed
 		let landed = self.landed_press.take();
 		let (pressed, dragged, held) = match (self.gesture.take(), landed) {
@@ -502,7 +529,7 @@ impl SnapSession {
 			(None, None) => (view.input.mouse.position, false, None),
 		};
 		self.forget();
-		self.bring_up_to_date(view.document, view.document_id);
+		self.bring_up_to_date(view.document, view.document_id, view.text_boxes);
 
 		let metadata = view.document.metadata();
 		let mut exclusions = Exclusions::default();
@@ -579,9 +606,22 @@ impl SnapSession {
 		self.crossings.clear();
 		self.forget();
 
+		// Letting go of the key after the gesture is no tap
+		self.step_tap_or_hold.spend();
+
 		let woken_in_gesture = std::mem::take(&mut self.woken_in_gesture);
 		self.awake.retain(|target| !woken_in_gesture.contains(target));
 		self.forget_targets_gone_to_sleep();
+	}
+
+	/// Follows the step key for a tool that waits to learn whether it's being tapped or held, rather than snapping in the meantime.
+	pub fn follow_step_key(&mut self, input: &InputPreprocessorMessageHandler) {
+		self.step_tap_or_hold.update(input.keyboard.key(STEP_KEY), input.mouse.position);
+	}
+
+	/// Whether a gesture that snaps is under way.
+	pub fn in_gesture(&self) -> bool {
+		self.gesture.is_some()
 	}
 
 	/// Forgets what the pointer was last snapped to, as when the pointer is no longer placing anything.
@@ -681,7 +721,7 @@ impl SnapSession {
 		&self.awake
 	}
 
-	/// Whether this attempt is quiet, as with the master switch off, Q held, or the pointer not yet past the drag threshold, and how many candidates W steps on by.
+	/// Whether this attempt is quiet, as with the master switch off or the pointer not yet past the drag threshold, and how many candidates a tap of the step key steps on by.
 	fn steering(&mut self, view: SnapView) -> (bool, usize) {
 		let SnapView { document, input, .. } = view;
 
@@ -691,12 +731,10 @@ impl SnapSession {
 			!gesture.dragged
 		});
 
-		// A tap of the cycling key counts once, however long the key is held down
-		let cycle_key_held = input.keyboard.key(Key::KeyW);
-		let cycle = usize::from(cycle_key_held && !self.cycle_key_was_held);
-		self.cycle_key_was_held = cycle_key_held;
+		let tapped = self.step_tap_or_hold.update(input.keyboard.key(STEP_KEY), input.mouse.position);
+		let cycle = usize::from(tapped);
 
-		let quiet = !document.snapping_state.snapping_enabled || input.keyboard.key(Key::KeyQ) || within_threshold;
+		let quiet = !document.snapping_state.snapping_enabled || within_threshold;
 		(quiet, cycle)
 	}
 
@@ -780,23 +818,23 @@ impl SnapSession {
 
 	/// Starts afresh on a document other than the one the scene mirrors.
 	fn follow_document(&mut self, document_id: DocumentId) {
-		let same_document = self.mirrored.is_some_and(|(mirrored_id, _)| mirrored_id == document_id);
+		let same_document = self.mirrored.is_some_and(|(mirrored_id, ..)| mirrored_id == document_id);
 		if !same_document {
 			*self = Self::default();
 		}
 	}
 
 	/// Mirrors the document into the scene if a render has reported anything new since the last time.
-	fn bring_up_to_date(&mut self, document: &DocumentMessageHandler, document_id: DocumentId) {
+	fn bring_up_to_date(&mut self, document: &DocumentMessageHandler, document_id: DocumentId, text_boxes: bool) {
 		self.follow_document(document_id);
 
-		let now = (document_id, document.metadata().generation);
+		let now = (document_id, document.metadata().generation, text_boxes);
 		let scene_is_held = self.gesture.as_ref().is_some_and(|gesture| !gesture.follows_edits);
 		if scene_is_held || self.mirrored == Some(now) {
 			return;
 		}
 
-		let changed = scene_mirror::mirror(&mut self.scene, document);
+		let changed = scene_mirror::mirror(&mut self.scene, document, text_boxes);
 		self.mirrored = Some(now);
 		self.constructions = None;
 		self.crossings.clear();
@@ -863,8 +901,12 @@ fn evenly_spaced(zero: f64, spacing: f64) -> Option<Grid> {
 }
 
 /// The hints for the keys that steer snapping, shown wherever a tool snaps.
-pub fn snapping_hints() -> HintGroup {
-	HintGroup(vec![HintInfo::keys([Key::KeyQ], "Quiet Snapping"), HintInfo::keys([Key::KeyW], "Cycle Snap")])
+pub fn snapping_hints(document: &DocumentMessageHandler) -> HintGroup {
+	if !document.snapping_state.snapping_enabled {
+		return HintGroup(vec![HintInfo::keys([Key::Semicolon], "Enable Snapping")]);
+	}
+
+	HintGroup(vec![HintInfo::keys([Key::Semicolon], "Disable Snapping"), HintInfo::keys([STEP_KEY], "Next Snap")])
 }
 
 /// The box a gesture's features make up, with each feature where the parameters put it.
@@ -955,7 +997,7 @@ mod tests {
 		editor.draw_rect(100., 200., 300., 400.).await;
 
 		let mut session = SnapSession::default();
-		session.bring_up_to_date(editor.active_document(), DOCUMENT);
+		session.bring_up_to_date(editor.active_document(), DOCUMENT, false);
 
 		let layers: Vec<_> = session.scene.layers().map(|(_, layer)| layer).collect();
 		assert_eq!(layers.len(), 1);
@@ -982,7 +1024,7 @@ mod tests {
 		let spline = editor.get_selected_layer().await.expect("the spline should be selected");
 
 		let mut session = SnapSession::default();
-		session.bring_up_to_date(editor.active_document(), DOCUMENT);
+		session.bring_up_to_date(editor.active_document(), DOCUMENT, false);
 
 		// The path through its points is two straight lines, which the layer draws a smooth curve in place of
 		let layer = session.scene.layers().next().map(|(_, layer)| layer).expect("the spline should be mirrored");
@@ -1037,11 +1079,8 @@ mod tests {
 		let moving_layer = editor.get_selected_layer().await.expect("the rectangle should be selected");
 
 		let mut session = SnapSession::default();
-		let view = SnapView {
-			document: editor.active_document(),
-			document_id: DOCUMENT,
-			input: &InputPreprocessorMessageHandler::default(),
-		};
+		let input = InputPreprocessorMessageHandler::default();
+		let view = SnapView::new(editor.active_document(), DOCUMENT, &input);
 		let moving = Moving {
 			layers: vec![moving_layer],
 			..Default::default()
@@ -1094,7 +1133,7 @@ mod tests {
 		let rectangle = editor.get_selected_layer().await.expect("the rectangle should be selected");
 
 		let mut session = SnapSession::default();
-		session.bring_up_to_date(editor.active_document(), DOCUMENT);
+		session.bring_up_to_date(editor.active_document(), DOCUMENT, false);
 		let kinds = |session: &SnapSession| {
 			let mut kinds: Vec<LayerKind> = session.scene.layers().map(|(_, layer)| layer.kind).collect();
 			kinds.sort_by_key(|kind| *kind == LayerKind::Artwork);
@@ -1114,7 +1153,7 @@ mod tests {
 		editor.handle_message(hide).await;
 		editor.handle_message(NodeGraphMessage::RunDocumentGraph).await;
 
-		session.bring_up_to_date(editor.active_document(), DOCUMENT);
+		session.bring_up_to_date(editor.active_document(), DOCUMENT, false);
 		assert_eq!(kinds(&session), vec![LayerKind::Artboard]);
 	}
 
@@ -1972,16 +2011,11 @@ mod tests {
 	}
 
 	#[test]
-	fn holding_q_or_turning_snapping_off_leaves_a_value_where_it_is_asked_for() {
+	fn turning_snapping_off_leaves_a_value_where_it_is_asked_for() {
 		let mut document = DocumentMessageHandler::default();
-		let mut input = InputPreprocessorMessageHandler::default();
+		let input = InputPreprocessorMessageHandler::default();
 		let mut session = SnapSession::default();
 
-		input.keyboard.set(Key::KeyQ as usize);
-		assert_eq!(snap_angle(&mut session, &document, &input, 88., 2.), 88.);
-		assert!(!session.caught());
-
-		input.keyboard.unset(Key::KeyQ as usize);
 		document.snapping_state.snapping_enabled = false;
 		assert_eq!(snap_angle(&mut session, &document, &input, 88., 2.), 88.);
 		assert!(!session.caught());

@@ -43,17 +43,42 @@ mod u64_string {
 mod uuid_generation {
 	use rand_chacha::ChaCha20Rng;
 	use rand_chacha::rand_core::{Rng, SeedableRng};
-	use std::cell::{Cell, RefCell};
+	use std::cell::RefCell;
 	use std::sync::Mutex;
 
-	static RNG: Mutex<Option<ChaCha20Rng>> = Mutex::new(None);
+	static GENERATOR: Mutex<Generator> = Mutex::new(Generator::Unseeded(None));
 	thread_local! {
-		pub static UUID_SEED: Cell<Option<u64>> = const { Cell::new(None) };
 		static THREAD_RNG: RefCell<Option<ChaCha20Rng>> = const { RefCell::new(None) };
 	}
 
+	enum Generator {
+		/// Holds a generator with a fixed seed once a UUID is wanted ahead of a seed being set.
+		Unseeded(Option<ChaCha20Rng>),
+		Seeded(ChaCha20Rng),
+	}
+
+	impl Generator {
+		/// Keeps the first seed, since starting over on another could repeat UUIDs that are in use.
+		fn seed(&mut self, random_seed: u64) {
+			if let Self::Unseeded(_) = self {
+				*self = Self::Seeded(ChaCha20Rng::seed_from_u64(random_seed));
+			}
+		}
+
+		fn next(&mut self) -> u64 {
+			const FIXED_SEED: u64 = 42;
+
+			match self {
+				Self::Unseeded(rng) => rng.get_or_insert_with(|| ChaCha20Rng::seed_from_u64(FIXED_SEED)).next_u64(),
+				Self::Seeded(rng) => rng.next_u64(),
+			}
+		}
+	}
+
+	/// Seeds the UUIDs of every thread. Those generated earlier are the same for everyone, so this has to come before any that are saved.
 	pub fn set_uuid_seed(random_seed: u64) {
-		UUID_SEED.with(|seed| seed.set(Some(random_seed)))
+		let Ok(mut generator) = GENERATOR.lock() else { panic!("UUID mutex poisoned") };
+		generator.seed(random_seed);
 	}
 
 	/// Makes this thread generate UUIDs from its own generator seeded with `seed`, so they don't depend on other threads.
@@ -71,14 +96,26 @@ mod uuid_generation {
 			return uuid;
 		}
 
-		let Ok(mut lock) = RNG.lock() else { panic!("UUID mutex poisoned") };
-		if lock.is_none() {
-			UUID_SEED.with(|seed| {
-				let random_seed = seed.get().unwrap_or(42);
-				*lock = Some(ChaCha20Rng::seed_from_u64(random_seed));
-			})
+		let Ok(mut generator) = GENERATOR.lock() else { panic!("UUID mutex poisoned") };
+		generator.next()
+	}
+
+	#[cfg(test)]
+	mod tests {
+		use super::*;
+
+		#[test]
+		fn a_seed_set_after_the_first_uuid_still_takes_effect_and_a_second_one_does_not() {
+			let mut generator = Generator::Unseeded(None);
+			generator.next();
+
+			let mut expected = ChaCha20Rng::seed_from_u64(7);
+			generator.seed(7);
+			assert_eq!(generator.next(), expected.next_u64());
+
+			generator.seed(8);
+			assert_eq!(generator.next(), expected.next_u64());
 		}
-		lock.as_mut().map(ChaCha20Rng::next_u64).expect("UUID mutex poisoned")
 	}
 }
 

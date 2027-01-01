@@ -1,6 +1,6 @@
 use crate::backend::{EffectsGroup, GlyphPaintMode, GlyphRun, GradientPaint, GroupBounds, Paint, PixelSurface, RenderBackend, StrokedPath};
 use crate::deferred_image::{self, DeferredContent, DeferredImage, EffectMap};
-use crate::render_ext::{PaintTarget, RenderExt};
+use crate::render_ext::{PaintTarget, RenderExt, graphite_gradient_settings_attributes};
 use crate::svg_backdrop::{self, OpenGroup, OpenGroups};
 use crate::svg_blend_if;
 use crate::svg_layer_blend::{self, SvgLayerBlend};
@@ -626,11 +626,6 @@ impl ItemCompositing<'_> {
 		// The effects' drawn paints as markup in a run's effect space, where the content's placement places those following it.
 		// The markup of SVG's own masks lies in the document, where the maps and images of its own effects reach it, unlike markup a filter embeds as an image.
 		let paint_params = render_params.for_pattern();
-		let live_params = RenderParams {
-			inherited_appearance: None,
-			embeds_images: true,
-			..render_params.clone()
-		};
 		let in_document = !render_params.inside_pattern && !render.drawing_deferred_markup;
 		let user_to_document = render.transform;
 		let paints_in = |render: &mut SvgRender, rows: &Range<usize>, fading_rows: &Range<usize>, space: DAffine2, user_to_space: DAffine2| -> Vec<String> {
@@ -653,7 +648,7 @@ impl ItemCompositing<'_> {
 				let mut paint_render = SvgRender::new();
 				paint_render.transform = user_to_document;
 				paint_render.ancestors_reach = render.ancestors_reach + operation.reach() * space_to_document + read_after;
-				paint.render_svg(&mut paint_render, if live { &live_params } else { &paint_params });
+				paint.render_svg(&mut paint_render, if live { render_params } else { &paint_params });
 				if live {
 					render.take_gpu_images(&mut paint_render, render_params);
 				} else if paint_render.paint_needs_gpu {
@@ -705,7 +700,7 @@ impl ItemCompositing<'_> {
 				false => (EffectLayers::plan(&run, BlendMode::Normal, run_fill, false), 1.),
 			};
 
-			// The screen pixels a length in the filter's user space spans, by the canvas images' scale
+			// The screen pixels a length in the filter's user space spans, by the referenced images' scale
 			let space_to_document = if transformed { render.transform * *space } else { render.transform };
 			let pixels_per_length = render_params.canvas_image_scale * space_to_document.matrix2.determinant().abs().sqrt();
 
@@ -837,7 +832,6 @@ impl ItemCompositing<'_> {
 			layers,
 			spaces: transformed.then_some(spaces),
 			content_id,
-			draws_to_canvases: render_params.to_canvas(),
 			leading_mask,
 			trailing_mask,
 			layer_fade_mask,
@@ -862,8 +856,6 @@ struct SvgEffects {
 	spaces: Option<Vec<DAffine2>>,
 	/// The ID the content's markup takes for the other layers to reference, if there are others.
 	content_id: Option<String>,
-	/// Whether images draw to canvases, as in the viewport, where the image of deferred content draws to one too.
-	draws_to_canvases: bool,
 	/// The reference for the mask of a group wrapping the content's own markup, for the masks before the filters' effects.
 	leading_mask: Option<String>,
 	/// The reference for the layers' own `mask` attribute, which applies after their filters, for the masks after the filters' effects.
@@ -1241,8 +1233,7 @@ fn nested_effects_read_backdrop(graphic: &Graphic) -> bool {
 }
 
 /// Wraps an item's SVG `content` in its effects' groups, if it has effects SVG carries out: one for each layer the last run draws, applying the layer's filter, the item's opacity, and the layer's blend mode.
-/// The layers are siblings so each blends onto what lies beneath the item, with the content (inside the groups of the runs before the last) drawn once in its own layer's group and referenced by the others,
-/// or copied into them where it holds canvases standing in for images in the viewport, which a `<use>` copy leaves out.
+/// The layers are siblings so each blends onto what lies beneath the item, with the content (inside the groups of the runs before the last) drawn once in its own layer's group and referenced by the others.
 /// The leading masks wrap the content's markup itself, so every layer takes the masked content, and the trailing masks apply to each layer after its filter.
 /// What lies beneath, cut to the masked content, takes the other masks too, any fading the finished layer with the content.
 fn render_svg_through_filters(render: &mut SvgRender, effects: Option<SvgEffects>, opacity: f32, content: impl FnOnce(&mut SvgRender)) {
@@ -1251,7 +1242,6 @@ fn render_svg_through_filters(render: &mut SvgRender, effects: Option<SvgEffects
 		layers,
 		spaces,
 		content_id,
-		draws_to_canvases,
 		leading_mask,
 		trailing_mask,
 		layer_fade_mask,
@@ -1431,9 +1421,8 @@ fn render_svg_through_filters(render: &mut SvgRender, effects: Option<SvgEffects
 	}
 
 	let Some(markup) = content_markup else { return };
-	let draws_canvases = markup.contains("data-canvas-placeholder") || (draws_to_canvases && deferred_image::holds_image_markers(&markup));
 	if let (Some(id), Some(stand_in)) = (&content_id, &stand_in) {
-		let copy = if draws_canvases { markup.clone() } else { format!(r##"<use href="#{id}" />"##) };
+		let copy = format!(r##"<use href="#{id}" />"##);
 
 		// Content drawn inside may have wrapped what lies beneath it at outer levels, which only moves the stand-ins later
 		for segment in render.svg[layers_start..].iter_mut().filter(|segment| segment.as_str() == stand_in) {
@@ -1442,17 +1431,7 @@ fn render_svg_through_filters(render: &mut SvgRender, effects: Option<SvgEffects
 	}
 
 	if let Some(backdrop) = backdrop {
-		let markup = match draws_canvases {
-			true => {
-				let [min, max] = backdrop.content_bounds;
-				let rect = format!(r#"<rect x="{}" y="{}" width="{}" height="{}" />"#, min.x, min.y, max.x - min.x, max.y - min.y);
-				match &leading_mask {
-					Some(mask) => format!(r#"<g mask="{mask}">{rect}</g>"#),
-					None => rect,
-				}
-			}
-			false => cut_markup.unwrap_or(markup),
-		};
+		let markup = cut_markup.unwrap_or(markup);
 		write!(render.svg_defs, "{}{markup}</mask>", backdrop.mask_tag).unwrap();
 	}
 }
@@ -1588,22 +1567,10 @@ impl SvgRender {
 	pub(crate) fn take_gpu_images(&mut self, nested: &mut SvgRender, render_params: &RenderParams) {
 		self.effect_maps.append(&mut nested.effect_maps);
 		self.deferred_images.append(&mut nested.deferred_images);
+		self.image_data.extend(std::mem::take(&mut nested.image_data));
 		if nested.paint_needs_gpu {
 			self.leave_out_for_gpu(render_params);
 		}
-	}
-}
-
-/// The render parameters for content blending onto what's drawn beneath it by a mode CSS lacks, which in the viewport embed its images rather than draw them through canvases,
-/// since the masks blending it read their pixels.
-fn embedding_images_to_blend<'a>(render: &SvgRender, render_params: &'a RenderParams, compositing: &ItemCompositing) -> Cow<'a, RenderParams> {
-	let blends = || compositing.layered && compositing.effects.is_some() && (compositing.layer_reads_backdrop() || compositing.pieces_read_backdrop());
-	match render_params.to_canvas() && blends() && render.draws_beneath() {
-		true => Cow::Owned(RenderParams {
-			embeds_images: true,
-			..render_params.clone()
-		}),
-		false => Cow::Borrowed(render_params),
 	}
 }
 
@@ -1719,11 +1686,7 @@ fn finish_deferred_markup(render: &mut SvgRender, markup: Option<DeferredMarkup>
 				without_fill(&mut content);
 			}
 
-			let render_params = RenderParams {
-				embeds_images: true,
-				..render_params.clone()
-			};
-			(1., BlendMode::Normal, None, render_params)
+			(1., BlendMode::Normal, None, render_params.clone())
 		}
 		_ if blend_mode.reads_backdrop() => (opacity, BlendMode::Normal, mask, render_params.clone()),
 		_ => (opacity, blend_mode, mask, render_params.clone()),
@@ -2809,7 +2772,7 @@ pub struct SvgRender {
 	pub svg_defs: String,
 	/// Maps the user space of the content being rendered into the document's space.
 	pub transform: DAffine2,
-	/// The images drawn to canvases rather than embedded, by the canvas ID their placeholders name.
+	/// The images referenced rather than embedded, by the ID each `href` names.
 	pub image_data: HashMap<u64, CanvasImage>,
 	/// The maps of effects' coverages the filters take, for the GPU to render.
 	pub effect_maps: Vec<EffectMap>,
@@ -3015,20 +2978,16 @@ pub struct RenderParams {
 	/// Are we generating a mask for alignment? Used to prevent unnecessary transforms in masks
 	pub alignment_parent_transform: Option<DAffine2>,
 	pub aligned_strokes: bool,
-	/// Paint the stroke below the fill within the same SVG path element
-	pub stroke_below: bool,
 	/// Are we rendering for a pattern content
 	pub inside_pattern: bool,
-	/// Whether images are embedded in the markup instead of drawn to canvases, which don't paint within an SVG mask.
-	pub embeds_images: bool,
 	pub artboard_background: Option<Color>,
 	/// Viewport zoom level (document-space scale). Used to compute constant viewport-pixel stroke widths in Outline mode.
 	pub viewport_zoom: Option<f64>,
-	/// Screen pixels per document unit for sizing the images drawn to canvases, rounded up to a power of two so the render reruns only when it doubles or halves.
-	/// Zero sends them at full resolution.
+	/// Screen pixels per document unit for sizing the images referenced by ID, rounded up to a power of two so the render reruns only when it doubles or halves.
+	/// Zero keeps them at full resolution.
 	pub canvas_image_scale: f64,
-	/// The nearest ancestor's appearance, cascading to items that lack their own.
-	pub inherited_appearance: Option<Appearance>,
+	/// Images are named by their ID in `image_data` instead of embedded, for a renderer that resolves them itself, as SVG Preview's resvg does.
+	pub references_images: bool,
 	/// The frame in the document of the shape a paint fills, within which endless content painting it is seen and has its effects carried out.
 	pub paint_frame: Option<DAffine2>,
 }
@@ -3046,25 +3005,12 @@ impl RenderParams {
 	}
 
 	pub fn for_pattern(&self) -> Self {
-		// A paint subtree supplies its own styling, so the painted element's appearance must not cascade into it
-		Self {
-			inside_pattern: true,
-			inherited_appearance: None,
-			..self.clone()
-		}
+		Self { inside_pattern: true, ..self.clone() }
 	}
 
-	/// Params for rendering a child item, cascading this item's appearance to descendants lacking their own.
-	/// Callers only build these when the item carries a declared appearance, so an item without one clones nothing.
-	pub fn for_child_item(&self, item_appearance: &Appearance) -> Self {
-		Self {
-			inherited_appearance: Some(item_appearance.clone()),
-			..self.clone()
-		}
-	}
-
-	pub fn to_canvas(&self) -> bool {
-		!self.for_export && !self.for_mask && !self.inside_pattern && !self.embeds_images
+	/// Masks and patterns render nested, without passing their `image_data` up, so their images stay embedded.
+	pub fn images_by_reference(&self) -> bool {
+		self.references_images && !self.for_mask && !self.inside_pattern
 	}
 }
 
@@ -3245,11 +3191,7 @@ fn svg_paint_needs_the_gpu(paint: &Graphic, render: &SvgRender, content_transfor
 	let mut content = SvgRender::new();
 	content.transform = render.transform * content_transform;
 	content.ancestors_reach = render.ancestors_reach;
-	let paint_render_params = RenderParams {
-		inherited_appearance: None,
-		..render_params.clone()
-	};
-	paint.render_svg(&mut content, &paint_render_params);
+	paint.render_svg(&mut content, render_params);
 	!content.effect_maps.is_empty() || !content.deferred_images.is_empty()
 }
 
@@ -3265,7 +3207,7 @@ pub(crate) fn gradient_placement(transform: DAffine2, shape: GradientShape) -> D
 }
 
 /// The frame with the same gradient-space position along the gradient line as `transform` but no shear, as [`gradient_placement`] places a linear gradient.
-fn desheared_placement(transform: DAffine2) -> DAffine2 {
+pub(crate) fn desheared_placement(transform: DAffine2) -> DAffine2 {
 	let axis = transform.matrix2.x_axis;
 	let band_normal = transform.matrix2.y_axis.perp();
 	let line = axis.try_project_onto(band_normal).unwrap_or(axis);
@@ -3353,7 +3295,7 @@ fn unit_gradient_kind(gradient_form: GradientForm) -> peniko::GradientKind {
 const POINT_END_RADIUS: f64 = 1e-7;
 
 /// The color an end stop gives when painted alone, from a gradient's renderable `samples`, with no stops painting black.
-fn end_stop_color(samples: &[(f64, Color, Option<f64>)], end: RampEnd) -> Color {
+pub(crate) fn end_stop_color(samples: &[(f64, Color, Option<f64>)], end: RampEnd) -> Color {
 	let sample = match end {
 		RampEnd::First => samples.first(),
 		RampEnd::Last => samples.last(),
@@ -3363,7 +3305,7 @@ fn end_stop_color(samples: &[(f64, Color, Option<f64>)], end: RampEnd) -> Color 
 
 /// What one layer of a curved gradient paints, in gradient space.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum StandardPaint {
+pub(crate) enum StandardPaint {
 	/// The ramp read along the cone's circles.
 	Cone(Cone),
 	/// The ramp read along the gradient line.
@@ -3373,7 +3315,7 @@ enum StandardPaint {
 }
 
 /// The layers a curved gradient draws, from the bottom up, each hidden past the side of a line across the gradient line that it's kept to, if any.
-fn standard_layers(gradient: GradientStandard) -> Vec<(StandardPaint, Option<HalfPlane>)> {
+pub(crate) fn standard_layers(gradient: GradientStandard) -> Vec<(StandardPaint, Option<HalfPlane>)> {
 	let side = |at, keeps_before| Some(HalfPlane { at, keeps_before });
 
 	match gradient {
@@ -3918,19 +3860,18 @@ pub trait Render: BoundingBox {
 	}
 
 	/// The upstream click targets for each layer are collected during the render so that they do not have to be calculated for each click detection.
-	/// `inherited_appearance` is the nearest ancestor's appearance, cascading to items that lack their own, mirroring the render cascade.
-	fn add_upstream_click_targets(&self, _click_targets: &mut Vec<ClickTarget>, _inherited_appearance: Option<&Appearance>) {}
+	fn add_upstream_click_targets(&self, _click_targets: &mut Vec<ClickTarget>) {}
 
 	/// Like `add_upstream_click_targets` but for visual outlines. `List<Vector>` overrides this to ignore `editor:click_target` so outlines reflect the actual geometry.
-	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
-		self.add_upstream_click_targets(outlines, inherited_appearance);
+	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>) {
+		self.add_upstream_click_targets(outlines);
 	}
 
 	// TODO: Store all click targets in a vec which contains the AABB, click target, and path
 	// fn add_click_targets(&self, click_targets: &mut Vec<([DVec2; 2], ClickTarget, Vec<NodeId>)>, current_path: Option<NodeId>) {}
 
 	/// Recursively iterate over data in the render (including nested layer stacks upstream of a vector node, in the case of a boolean operation) to collect the footprints, click targets, and vector modify.
-	fn collect_metadata(&self, _metadata: &mut RenderMetadata, _footprint: Footprint, _element_id: Option<NodeId>, _inherited_appearance: Option<&Appearance>) {}
+	fn collect_metadata(&self, _metadata: &mut RenderMetadata, _footprint: Footprint, _element_id: Option<NodeId>) {}
 
 	fn contains_artboard(&self) -> bool {
 		false
@@ -4073,14 +4014,7 @@ fn render_graphic_item_svg(item: ItemRef<'_, Graphic>, next_clips: bool, mask_st
 	let Some(element) = item.element() else { return };
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let blend_mode: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
-	// This item's declared appearance (if any) cascades to descendants lacking their own
-	let child_render_params = item
-		.attribute::<Appearance>(ATTR_APPEARANCE)
-		.and_then(Appearance::declared)
-		.map(|appearance| render_params.for_child_item(appearance));
-	let render_params = child_render_params.as_ref().unwrap_or(render_params);
 	let compositing = item.compositing(render_params, transform).clipped(mask_state.is_some());
-	let render_params = &embedding_images_to_blend(render, render_params, &compositing);
 
 	let matrix = format_transform_matrix(transform);
 	let mut masked_by = None;
@@ -4088,11 +4022,7 @@ fn render_graphic_item_svg(item: ItemRef<'_, Graphic>, next_clips: bool, mask_st
 	if next_clips && mask_state.is_none() {
 		let uuid = generate_uuid();
 		let (base, nested) = clipping_base(element, transform, item.attribute::<Effects>(ATTR_EFFECTS));
-		let mask_type = if base.can_reduce_to_clip_path(render_params.inherited_appearance.as_ref()) {
-			MaskType::Clip
-		} else {
-			MaskType::Mask
-		};
+		let mask_type = if base.can_reduce_to_clip_path() { MaskType::Clip } else { MaskType::Mask };
 
 		// A base nested to take the item's effects carries the item's transform itself
 		let base_transform = if nested { DAffine2::IDENTITY } else { transform };
@@ -4248,12 +4178,6 @@ fn render_graphic_item_to_backend<'a>(
 	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let transform = parent_transform * item_transform;
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
-	// This item's declared appearance (if any) cascades to descendants lacking their own
-	let child_render_params = item
-		.attribute::<Appearance>(ATTR_APPEARANCE)
-		.and_then(Appearance::declared)
-		.map(|appearance| render_params.for_child_item(appearance));
-	let render_params = child_render_params.as_ref().unwrap_or(render_params);
 	let compositing = item.compositing(render_params, transform).clipped(mask_element_and_transform.is_some());
 
 	let blend_mode = match render_params.render_mode {
@@ -4358,12 +4282,10 @@ fn render_graphic_item_to_backend<'a>(
 	}
 }
 
-/// Recurses one item of graphic content for metadata, composing the item's transform into the footprint and cascading its appearance.
-fn collect_graphic_item_metadata(item: ItemRef<'_, Graphic>, metadata: &mut RenderMetadata, footprint: Footprint, inherited_appearance: Option<&Appearance>) {
+/// Recurses one item of graphic content for metadata, composing the item's transform into the footprint.
+fn collect_graphic_item_metadata(item: ItemRef<'_, Graphic>, metadata: &mut RenderMetadata, footprint: Footprint) {
 	let Some(element) = item.element() else { return };
 	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	// This item's appearance (if any) cascades to descendants lacking their own
-	let child_appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
 
 	let mut footprint = footprint;
 	footprint.transform *= item_transform;
@@ -4384,24 +4306,23 @@ fn collect_graphic_item_metadata(item: ItemRef<'_, Graphic>, metadata: &mut Rend
 	}
 
 	// An anonymous wrapper item (no layer tag) still recurses to reach nested content with "editor:layer_path" attributes
-	element.collect_metadata(metadata, footprint, item.layer(), child_appearance);
+	element.collect_metadata(metadata, footprint, item.layer());
 }
 
 /// Collects one graphic item's click and outline targets, baked through the item's transform.
-fn collect_graphic_item_targets(item: ItemRef<'_, Graphic>, inherited_appearance: Option<&Appearance>, click_targets: &mut Vec<ClickTarget>, outlines: &mut Vec<ClickTarget>) {
+fn collect_graphic_item_targets(item: ItemRef<'_, Graphic>, click_targets: &mut Vec<ClickTarget>, outlines: &mut Vec<ClickTarget>) {
 	let Some(element) = item.element() else { return };
 	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let child_appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
 
 	let mut new_click_targets = Vec::new();
-	element.add_upstream_click_targets(&mut new_click_targets, child_appearance);
+	element.add_upstream_click_targets(&mut new_click_targets);
 	for click_target in new_click_targets.iter_mut() {
 		click_target.apply_transform(item_transform)
 	}
 	click_targets.extend(new_click_targets);
 
 	let mut new_outlines = Vec::new();
-	element.add_upstream_outline_targets(&mut new_outlines, child_appearance);
+	element.add_upstream_outline_targets(&mut new_outlines);
 	for outline in new_outlines.iter_mut() {
 		outline.apply_transform(item_transform)
 	}
@@ -4409,15 +4330,9 @@ fn collect_graphic_item_targets(item: ItemRef<'_, Graphic>, inherited_appearance
 }
 
 /// The full metadata pass over a run of graphic items: per-item recursion, then the aggregated targets when an `element_id` names the run.
-fn collect_graphic_items_metadata<'a>(
-	items: impl Iterator<Item = ItemRef<'a, Graphic>> + Clone,
-	metadata: &mut RenderMetadata,
-	footprint: Footprint,
-	element_id: Option<NodeId>,
-	inherited_appearance: Option<&Appearance>,
-) {
+fn collect_graphic_items_metadata<'a>(items: impl Iterator<Item = ItemRef<'a, Graphic>> + Clone, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>) {
 	for item in items.clone() {
-		collect_graphic_item_metadata(item, metadata, footprint, inherited_appearance);
+		collect_graphic_item_metadata(item, metadata, footprint);
 	}
 
 	if let Some(element_id) = element_id {
@@ -4426,7 +4341,7 @@ fn collect_graphic_items_metadata<'a>(
 
 		// Tagged items are child layers with targets of their own, which the editor composes into the group when queried
 		for item in items.filter(|item| item.layer().is_none()) {
-			collect_graphic_item_targets(item, inherited_appearance, &mut own_click_targets, &mut own_outlines);
+			collect_graphic_item_targets(item, &mut own_click_targets, &mut own_outlines);
 		}
 
 		metadata.click_targets.insert(element_id, own_click_targets.into_iter().map(|x| x.into()).collect());
@@ -4436,13 +4351,12 @@ fn collect_graphic_items_metadata<'a>(
 }
 
 /// Collects one graphic item's click targets into the caller's list, baked through the item's transform.
-fn add_graphic_item_click_targets(item: ItemRef<'_, Graphic>, click_targets: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+fn add_graphic_item_click_targets(item: ItemRef<'_, Graphic>, click_targets: &mut Vec<ClickTarget>) {
 	let Some(element) = item.element() else { return };
 	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let child_appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
 	let mut new_click_targets = Vec::new();
 
-	element.add_upstream_click_targets(&mut new_click_targets, child_appearance);
+	element.add_upstream_click_targets(&mut new_click_targets);
 
 	for click_target in new_click_targets.iter_mut() {
 		click_target.apply_transform(item_transform)
@@ -4452,13 +4366,12 @@ fn add_graphic_item_click_targets(item: ItemRef<'_, Graphic>, click_targets: &mu
 }
 
 /// Collects one graphic item's outline targets into the caller's list, baked through the item's transform.
-fn add_graphic_item_outline_targets(item: ItemRef<'_, Graphic>, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+fn add_graphic_item_outline_targets(item: ItemRef<'_, Graphic>, outlines: &mut Vec<ClickTarget>) {
 	let Some(element) = item.element() else { return };
 	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let child_appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
 	let mut new_outlines = Vec::new();
 
-	element.add_upstream_outline_targets(&mut new_outlines, child_appearance);
+	element.add_upstream_outline_targets(&mut new_outlines);
 
 	for outline in new_outlines.iter_mut() {
 		outline.apply_transform(item_transform)
@@ -4517,14 +4430,7 @@ impl Render for Graphic {
 		match self {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
 			Graphic::Graphic(item) => render_graphic_item_to_backend(ItemRef::Item(item), false, &mut None, backend, transform, render_params),
-			Graphic::Vector(item) => {
-				// A paint subtree supplies its own styling, so an element's appearance must not cascade into it
-				let paint_render_params = RenderParams {
-					inherited_appearance: None,
-					..render_params.clone()
-				};
-				render_vector_item_to_backend(ItemRef::Item(item), false, &mut None, backend, transform, render_params, &paint_render_params);
-			}
+			Graphic::Vector(item) => render_vector_item_to_backend(ItemRef::Item(item), false, &mut None, backend, transform, render_params),
 			Graphic::Image(item) => render_image_item_to_backend(ItemRef::Item(item), backend, transform, render_params),
 			Graphic::Brushwork(item) => render_raster_gpu_item_to_backend(ItemRef::Item(item), backend, transform, render_params),
 			Graphic::Color(item) => render_color_item_to_backend(ItemRef::Item(item), backend, transform, render_params),
@@ -4543,7 +4449,7 @@ impl Render for Graphic {
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>, inherited_appearance: Option<&Appearance>) {
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>) {
 		if let Some(element_id) = element_id {
 			// The footprint always lands; the transform (and for vectors the source layer) comes from the first item when one exists
 			let first_item_inserts = |metadata: &mut RenderMetadata, transform: DAffine2| {
@@ -4637,69 +4543,69 @@ impl Render for Graphic {
 
 		match self {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
-			Graphic::Graphic(item) => collect_graphic_items_metadata(std::iter::once(ItemRef::Item(item.as_ref())), metadata, footprint, element_id, inherited_appearance),
-			Graphic::Vector(item) => collect_vector_items_metadata(std::iter::once(ItemRef::Item(item.as_ref())), metadata, footprint, element_id, inherited_appearance),
+			Graphic::Graphic(item) => collect_graphic_items_metadata(std::iter::once(ItemRef::Item(item.as_ref())), metadata, footprint, element_id),
+			Graphic::Vector(item) => collect_vector_items_metadata(std::iter::once(ItemRef::Item(item.as_ref())), metadata, footprint, element_id),
 			Graphic::Image(item) => collect_raster_metadata(Some(ItemRef::Item(item)), metadata, footprint, element_id),
 			Graphic::Brushwork(item) => collect_raster_metadata(Some(ItemRef::Item(item)), metadata, footprint, element_id),
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => collect_gradient_items_metadata(std::iter::once(ItemRef::Item(item)), metadata, element_id),
 			Graphic::Generator(_) => (),
-			Graphic::Text(item) => collect_text_items_metadata(std::iter::once(ItemRef::Item(item)), metadata, footprint, element_id, inherited_appearance),
-			Graphic::GraphicList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::VectorList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::ImageList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::BrushworkList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::ColorList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::GradientList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::GeneratorList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::TextList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::StrokeList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
+			Graphic::Text(item) => collect_text_items_metadata(std::iter::once(ItemRef::Item(item)), metadata, footprint, element_id),
+			Graphic::GraphicList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::VectorList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::ImageList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::BrushworkList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::ColorList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::GradientList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::GeneratorList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::TextList(list) => list.collect_metadata(metadata, footprint, element_id),
+			Graphic::StrokeList(list) => list.collect_metadata(metadata, footprint, element_id),
 		}
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		match self {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
-			Graphic::Graphic(item) => add_graphic_item_click_targets(ItemRef::Item(item), click_targets, inherited_appearance),
-			Graphic::Vector(item) => add_vector_item_click_targets(ItemRef::Item(item), click_targets, inherited_appearance),
+			Graphic::Graphic(item) => add_graphic_item_click_targets(ItemRef::Item(item), click_targets),
+			Graphic::Vector(item) => add_vector_item_click_targets(ItemRef::Item(item), click_targets),
 			Graphic::Image(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), click_targets),
 			Graphic::Brushwork(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), click_targets),
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => add_gradient_item_click_targets(ItemRef::Item(item), click_targets),
 			Graphic::Generator(_) => (),
-			Graphic::Text(item) => add_text_item_click_targets(ItemRef::Item(item), click_targets, inherited_appearance),
-			Graphic::GraphicList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::VectorList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::ImageList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::BrushworkList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::ColorList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::GradientList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::GeneratorList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::TextList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::StrokeList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
+			Graphic::Text(item) => add_text_item_click_targets(ItemRef::Item(item), click_targets),
+			Graphic::GraphicList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::VectorList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::ImageList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::BrushworkList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::ColorList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::GradientList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::GeneratorList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::TextList(list) => list.add_upstream_click_targets(click_targets),
+			Graphic::StrokeList(list) => list.add_upstream_click_targets(click_targets),
 		}
 	}
 
-	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>) {
 		match self {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
-			Graphic::Graphic(item) => add_graphic_item_outline_targets(ItemRef::Item(item), outlines, inherited_appearance),
-			Graphic::Vector(item) => add_vector_item_outline_targets(ItemRef::Item(item), outlines, inherited_appearance),
+			Graphic::Graphic(item) => add_graphic_item_outline_targets(ItemRef::Item(item), outlines),
+			Graphic::Vector(item) => add_vector_item_outline_targets(ItemRef::Item(item), outlines),
 			Graphic::Image(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), outlines),
 			Graphic::Brushwork(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), outlines),
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => add_gradient_item_outline_targets(ItemRef::Item(item), outlines),
 			Graphic::Generator(_) => (),
-			Graphic::Text(item) => add_text_item_outline_targets(ItemRef::Item(item), outlines, inherited_appearance),
-			Graphic::GraphicList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::VectorList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::ImageList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::BrushworkList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::ColorList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::GradientList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::GeneratorList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::TextList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::StrokeList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
+			Graphic::Text(item) => add_text_item_outline_targets(ItemRef::Item(item), outlines),
+			Graphic::GraphicList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::VectorList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::ImageList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::BrushworkList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::ColorList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::GradientList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::GeneratorList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::TextList(list) => list.add_upstream_outline_targets(outlines),
+			Graphic::StrokeList(list) => list.add_upstream_outline_targets(outlines),
 		}
 	}
 
@@ -4852,7 +4758,7 @@ impl Render for List<Artboard> {
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, _element_id: Option<NodeId>, inherited_appearance: Option<&Appearance>) {
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, _element_id: Option<NodeId>) {
 		for index in 0..self.len() {
 			let Some(content) = self.element(index).map(Artboard::as_graphic_list) else { continue };
 			let (location, dimensions, _background, clip) = read_artboard_attributes(self, index);
@@ -4875,11 +4781,11 @@ impl Render for List<Artboard> {
 
 			let mut child_footprint = footprint;
 			child_footprint.transform *= DAffine2::from_translation(location);
-			content.collect_metadata(metadata, child_footprint, None, inherited_appearance);
+			content.collect_metadata(metadata, child_footprint, None);
 		}
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, _inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
 			let dimensions: DVec2 = self.attribute_cloned_or_default(ATTR_DIMENSIONS, index);
 			click_targets.push(ClickTarget::new_with_path(rectangle_path(DVec2::ZERO, dimensions), 0.));
@@ -4910,19 +4816,19 @@ impl Render for List<Graphic> {
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>, inherited_appearance: Option<&Appearance>) {
-		collect_graphic_items_metadata((0..self.len()).map(|index| ItemRef::ListItem(self, index)), metadata, footprint, element_id, inherited_appearance);
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>) {
+		collect_graphic_items_metadata((0..self.len()).map(|index| ItemRef::ListItem(self, index)), metadata, footprint, element_id);
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
-			add_graphic_item_click_targets(ItemRef::ListItem(self, index), click_targets, inherited_appearance);
+			add_graphic_item_click_targets(ItemRef::ListItem(self, index), click_targets);
 		}
 	}
 
-	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
-			add_graphic_item_outline_targets(ItemRef::ListItem(self, index), outlines, inherited_appearance);
+			add_graphic_item_outline_targets(ItemRef::ListItem(self, index), outlines);
 		}
 	}
 
@@ -4943,9 +4849,7 @@ fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, opacity: 
 	let paths = item.attribute::<List<Path>>(ATTR_PATHS).unwrap_or_else(|| no_paths());
 	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 
-	// The item's own declared appearance wins over one cascading down from an ancestor
-	let own_appearance = item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::declared);
-	let appearance = own_appearance.or(render_params.inherited_appearance.as_ref());
+	let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
 	let FillAndStroke {
 		stroke: stroke_params,
 		fill_paint,
@@ -4959,10 +4863,7 @@ fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, opacity: 
 
 	// Only consider strokes with nonzero weight, since default strokes with zero weight would prevent assigning the correct stroke transform
 	let has_real_stroke = stroke_params.as_ref().filter(|stroke| stroke.weight() > 0.);
-	// A cascaded coverage records its stroke space in the ancestor's coordinates, so this item authors its own
-	let set_stroke_transform = has_real_stroke
-		.map(|stroke| if own_appearance.is_some() { stroke.transform } else { item_transform })
-		.filter(|transform| transform_is_invertible(*transform));
+	let set_stroke_transform = has_real_stroke.map(|stroke| stroke.transform).filter(|transform| transform_is_invertible(*transform));
 	let applied_stroke_transform = set_stroke_transform.unwrap_or(item_transform);
 	let applied_stroke_transform = render_params.alignment_parent_transform.unwrap_or(applied_stroke_transform);
 	let element_transform = set_stroke_transform.map(|stroke_transform| item_transform * stroke_transform.inverse());
@@ -5095,7 +4996,6 @@ fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, opacity: 
 
 		let mut render_params = render_params.clone();
 		render_params.aligned_strokes = can_draw_aligned_stroke;
-		render_params.stroke_below = override_paint_order || wants_stroke_below;
 
 		let stroke_shape_attribute = stroke_params
 			.as_ref()
@@ -5174,8 +5074,16 @@ fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, opacity: 
 			attributes.push("opacity", opacity.to_string());
 		}
 
+		// The element takes one `style` attribute, holding both the stroke's paint order and the blend mode
+		let mut style = String::new();
+		if stroke_visible && (override_paint_order || wants_stroke_below) {
+			style.push_str("paint-order: stroke;");
+		}
 		if blend_mode != BlendMode::default() {
-			attributes.push("style", blend_mode.render());
+			style.push_str(&blend_mode.render());
+		}
+		if !style.is_empty() {
+			attributes.push("style", style);
 		}
 	});
 
@@ -5203,11 +5111,7 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 
 	if next_clips && clip_mask_state.is_none() {
 		let masker = Graphic::VectorList(vector_clipping_base(vector, item));
-		let mask_type = if masker.can_reduce_to_clip_path(render_params.inherited_appearance.as_ref()) {
-			MaskType::Clip
-		} else {
-			MaskType::Mask
-		};
+		let mask_type = if masker.can_reduce_to_clip_path() { MaskType::Clip } else { MaskType::Mask };
 		let uuid = generate_uuid();
 
 		let mut masker_svg = SvgRender::new();
@@ -5232,15 +5136,11 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 	}
 
 	let compositing = item.compositing(render_params, item.attribute_cloned_or_default(ATTR_TRANSFORM)).clipped(masked_by.is_some());
-	let appearance = || {
-		item.attribute::<Appearance>(ATTR_APPEARANCE)
-			.and_then(Appearance::declared)
-			.or(render_params.inherited_appearance.as_ref())
-	};
+	let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
 
 	// Solid paints take leading adjustments into their colors, which SVG filters can't always express
 	let folded = compositing.effects.and_then(|_| {
-		let fill_and_stroke = appearance()?.fill_and_stroke();
+		let fill_and_stroke = appearance?.fill_and_stroke();
 		let strokes = fill_and_stroke.stroke.as_ref().is_some_and(|stroke| stroke.weight() > 0.);
 		compositing.fold_into_solid_paints(fill_and_stroke.fill_paint, fill_and_stroke.stroke_paint, strokes, render_params.for_mask)
 	});
@@ -5253,7 +5153,7 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 	let item_transform = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let approximates = |paint: &Graphic| svg_only_approximates(paint) || svg_paint_needs_the_gpu(paint, render, item_transform, render_params);
 	let svg_approximates_paint = render_params.render_mode != RenderMode::Outline
-		&& appearance().is_some_and(|appearance| {
+		&& appearance.is_some_and(|appearance| {
 			let FillAndStroke { fill_paint, stroke_paint, stroke, .. } = appearance.fill_and_stroke();
 			let strokes = stroke.is_some_and(|stroke| stroke.weight() > 0.);
 			fill_paint.is_some_and(approximates) || (strokes && stroke_paint.is_some_and(approximates))
@@ -5263,11 +5163,10 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 		..compositing
 	};
 
-	// The stroke in the space the shape draws it, the item's own for a coverage cascaded from an ancestor (see `render_vector_shape_svg`)
+	// The stroke in the space the shape draws it, the item's own where the stroke's can't be inverted (see `render_vector_shape_svg`)
 	let drawn_stroke = || {
-		let mut stroke = appearance()?.fill_and_stroke().stroke?;
-		let own_appearance = item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::declared).is_some();
-		if !own_appearance || !transform_is_invertible(stroke.transform) {
+		let mut stroke = appearance?.fill_and_stroke().stroke?;
+		if !transform_is_invertible(stroke.transform) {
 			stroke.transform = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 		}
 		Some(stroke)
@@ -5364,7 +5263,6 @@ fn render_vector_item_to_backend(
 	backend: &mut dyn RenderBackend,
 	parent_transform: DAffine2,
 	render_params: &RenderParams,
-	paint_render_params: &RenderParams,
 ) {
 	let Some(element) = item.element() else { return };
 	let element_paths = item.attribute::<List<Path>>(ATTR_PATHS).unwrap_or_else(|| no_paths());
@@ -5373,9 +5271,7 @@ fn render_vector_item_to_backend(
 	let multiplied_transform = parent_transform * item_transform;
 	let compositing = item.compositing(render_params, multiplied_transform).clipped(clip_masker.is_some());
 
-	// The item's own declared appearance wins over one cascading down from an ancestor
-	let own_appearance = item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::declared);
-	let appearance = own_appearance.or(render_params.inherited_appearance.as_ref());
+	let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
 	let FillAndStroke {
 		stroke: stroke_params,
 		fill_paint,
@@ -5392,10 +5288,7 @@ fn render_vector_item_to_backend(
 		None => (fill_paint, stroke_paint, compositing),
 	};
 
-	// A cascaded coverage records its stroke space in the ancestor's coordinates, so this item authors its own
-	let set_stroke_transform = has_real_stroke
-		.map(|stroke| if own_appearance.is_some() { stroke.transform } else { item_transform })
-		.filter(|transform| transform_is_invertible(*transform));
+	let set_stroke_transform = has_real_stroke.map(|stroke| stroke.transform).filter(|transform| transform_is_invertible(*transform));
 	let mut applied_stroke_transform = set_stroke_transform.unwrap_or(multiplied_transform);
 	let mut element_transform = set_stroke_transform
 		.map(|stroke_transform| multiplied_transform * stroke_transform.inverse())
@@ -5484,7 +5377,7 @@ fn render_vector_item_to_backend(
 	// A paint is seen within the shape it fills, or the stroke's outline for the stroke
 	let painting_within = |bounds: [DVec2; 2]| RenderParams {
 		paint_frame: Some(frame_of_bounds(bounds, multiplied_transform)),
-		..paint_render_params.clone()
+		..render_params.clone()
 	};
 	let stroke_bounds = || element.stroke_inclusive_bounding_box_with_transform(element_paths, DAffine2::IDENTITY, stroke).unwrap_or(layer_bounds);
 
@@ -5646,13 +5539,7 @@ fn render_vector_item_to_backend(
 /// The full metadata pass over a run of vector items.
 /// Aggregates all items' targets per element_id so multi-item lists (e.g. the "Text to Vector Glyphs" node) produce hit areas for every glyph.
 /// Targets are baked relative to the first item carrying each element_id, since that is the transform recorded as its `local_transforms` entry.
-fn collect_vector_items_metadata<'a>(
-	items: impl Iterator<Item = ItemRef<'a, Vector>>,
-	metadata: &mut RenderMetadata,
-	footprint: Footprint,
-	caller_element_id: Option<NodeId>,
-	inherited_appearance: Option<&Appearance>,
-) {
+fn collect_vector_items_metadata<'a>(items: impl Iterator<Item = ItemRef<'a, Vector>>, metadata: &mut RenderMetadata, footprint: Footprint, caller_element_id: Option<NodeId>) {
 	let mut reference_transforms: HashMap<NodeId, DAffine2> = HashMap::new();
 
 	let mut accumulated_click_targets: HashMap<NodeId, Vec<Arc<ClickTarget>>> = HashMap::new();
@@ -5661,8 +5548,7 @@ fn collect_vector_items_metadata<'a>(
 	for item in items {
 		let Some(source) = item.element() else { continue };
 		let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-		// The item's own appearance wins over one cascading down from an ancestor
-		let appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
+		let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
 
 		if let Some(element_id) = caller_element_id.or(item.layer()) {
 			let reference_transform = *reference_transforms.entry(element_id).or_insert(transform);
@@ -5718,8 +5604,7 @@ fn collect_vector_items_metadata<'a>(
 		if !upstream_nested_layers.is_empty() {
 			let mut upstream_footprint = footprint;
 			upstream_footprint.transform *= transform;
-			// Snapshot layers carry their own styling, so the merged result's appearance must not cascade into them
-			upstream_nested_layers.collect_metadata(metadata, upstream_footprint, None, None);
+			upstream_nested_layers.collect_metadata(metadata, upstream_footprint, None);
 		}
 	}
 
@@ -5742,9 +5627,9 @@ fn collect_vector_items_metadata<'a>(
 }
 
 /// Collects one vector item's click target into the caller's list, baked through the item's transform.
-fn add_vector_item_click_targets(item: ItemRef<'_, Vector>, click_targets: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+fn add_vector_item_click_targets(item: ItemRef<'_, Vector>, click_targets: &mut Vec<ClickTarget>) {
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
+	let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
 
 	extend_click_targets_from_vector(click_targets, appearance, item, transform);
 }
@@ -5770,9 +5655,9 @@ fn extend_outline_targets_from_vector(targets: &mut Vec<ClickTarget>, appearance
 }
 
 /// Like [`add_vector_item_click_targets`] but tracing the source geometry as drawn, without `editor:click_target` or closing open paths.
-fn add_vector_item_outline_targets(item: ItemRef<'_, Vector>, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+fn add_vector_item_outline_targets(item: ItemRef<'_, Vector>, outlines: &mut Vec<ClickTarget>) {
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
+	let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
 
 	extend_outline_targets_from_vector(outlines, appearance, item, transform);
 }
@@ -5791,45 +5676,25 @@ impl Render for List<Vector> {
 	fn render_to(&self, backend: &mut dyn RenderBackend, parent_transform: DAffine2, render_params: &RenderParams) {
 		let mut clip_masker: Option<List<Vector>> = None;
 
-		// A paint subtree supplies its own styling, so an element's appearance must not cascade into it
-		let paint_render_params = RenderParams {
-			inherited_appearance: None,
-			..render_params.clone()
-		};
-
 		for index in 0..self.len() {
 			let next_clips = index + 1 < self.len() && self.attribute_cloned_or_default::<bool>(ATTR_CLIPPING_MASK, index + 1);
-			render_vector_item_to_backend(
-				ItemRef::ListItem(self, index),
-				next_clips,
-				&mut clip_masker,
-				backend,
-				parent_transform,
-				render_params,
-				&paint_render_params,
-			);
+			render_vector_item_to_backend(ItemRef::ListItem(self, index), next_clips, &mut clip_masker, backend, parent_transform, render_params);
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, caller_element_id: Option<NodeId>, inherited_appearance: Option<&Appearance>) {
-		collect_vector_items_metadata(
-			(0..self.len()).map(|index| ItemRef::ListItem(self, index)),
-			metadata,
-			footprint,
-			caller_element_id,
-			inherited_appearance,
-		);
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, caller_element_id: Option<NodeId>) {
+		collect_vector_items_metadata((0..self.len()).map(|index| ItemRef::ListItem(self, index)), metadata, footprint, caller_element_id);
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
-			add_vector_item_click_targets(ItemRef::ListItem(self, index), click_targets, inherited_appearance);
+			add_vector_item_click_targets(ItemRef::ListItem(self, index), click_targets);
 		}
 	}
 
-	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
-			add_vector_item_outline_targets(ItemRef::ListItem(self, index), outlines, inherited_appearance);
+			add_vector_item_outline_targets(ItemRef::ListItem(self, index), outlines);
 		}
 	}
 
@@ -5928,13 +5793,13 @@ fn extend_free_point_targets<'a>(vector: &'a Vector, geometry_paths: &List<Path>
 	})
 }
 
-/// The most times an image drawn to a canvas is halved, which is when 4096 of its pixels fit on one screen pixel.
+/// The most times a referenced image is halved, which is when 4096 of its pixels fit on one screen pixel.
 const MAX_CANVAS_HALVINGS: u32 = 12;
 
 /// The most pixels an image may have for its adjustments to be carried out on a copy of its texture, past which an effects group carries them out at the render's resolution.
 const MAX_ADJUSTED_TEXTURE_PIXELS: u64 = 4096 * 4096;
 
-/// An image the frontend draws to a canvas rather than an SVG embedding it, at a resolution to suit how large it appears.
+/// An image an SVG references by its ID rather than embedding it, at a resolution to suit how large it appears.
 #[derive(Clone, Debug, PartialEq, CacheHash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CanvasImage {
@@ -5943,19 +5808,38 @@ pub struct CanvasImage {
 	pub halvings: u32,
 }
 
-/// Names the canvas for one resolution of an image's pixels, staying the same while the pixels do.
+/// Identifies one resolution of an image's pixels, staying the same while the pixels do.
 fn canvas_image_id(buffer_id: u64, halvings: u32) -> u64 {
 	(buffer_id << 4) | halvings as u64
 }
 
-/// Emits one image item as SVG, as a canvas placeholder or an embedded base64 image.
+/// Starts the `href` of an image referenced by its ID in `image_data`.
+pub const IMAGE_REFERENCE_PREFIX: &str = "image-";
+
+/// Adds the image to `image_data` at a resolution suiting `canvas_image_scale`, returning its ID.
+fn add_canvas_image(image: &Image, transform: DAffine2, render: &mut SvgRender, render_params: &RenderParams) -> u64 {
+	// An image drawn smaller than its pixels is given at a resolution halved enough times to still cover each screen pixel
+	let document_to_screen = DAffine2::from_scale(DVec2::splat(render_params.canvas_image_scale));
+	let image_to_screen = document_to_screen * render.transform * transform * DAffine2::from_scale(1. / DVec2::new(image.width as f64, image.height as f64));
+	let (largest_scale, _) = singular_values(image_to_screen);
+	let halvings = if largest_scale > 0. {
+		(1. / largest_scale).log2().floor().clamp(0., MAX_CANVAS_HALVINGS as f64) as u32
+	} else {
+		0
+	};
+
+	let id = canvas_image_id(image.buffer_id(), halvings);
+	render.image_data.entry(id).or_insert_with(|| CanvasImage { raster: image.clone(), halvings });
+	id
+}
+
+/// Emits one image item as SVG.
 fn render_image_item_svg(item: ItemRef<'_, Image>, render: &mut SvgRender, render_params: &RenderParams) {
 	let Some(image) = item.element() else { return };
 
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let compositing = item.compositing(render_params, transform);
-	let render_params = &embedding_images_to_blend(render, render_params, &compositing);
 
 	if image.data.is_empty() {
 		return;
@@ -5999,73 +5883,29 @@ fn render_image_item_svg(item: ItemRef<'_, Image>, render: &mut SvgRender, rende
 	});
 }
 
-/// Emits an image as SVG, either as a placeholder for a canvas or as an embedded PNG.
+/// Emits an image as SVG.
 pub(crate) fn render_image_svg(image: &Image, transform: DAffine2, opacity: f32, blend_mode: BlendMode, render: &mut SvgRender, render_params: &RenderParams) {
-	if render_params.to_canvas() {
-		// An image drawn smaller than its pixels is sent at a resolution halved enough times to still cover each screen pixel
-		let document_to_screen = DAffine2::from_scale(DVec2::splat(render_params.canvas_image_scale));
-		let image_to_screen = document_to_screen * render.transform * transform * DAffine2::from_scale(1. / DVec2::new(image.width as f64, image.height as f64));
-		let (largest_scale, _) = singular_values(image_to_screen);
-		let halvings = if largest_scale > 0. {
-			(1. / largest_scale).log2().floor().clamp(0., MAX_CANVAS_HALVINGS as f64) as u32
-		} else {
-			0
-		};
+	let href = match render_params.images_by_reference() {
+		true => format!("{IMAGE_REFERENCE_PREFIX}{}", add_canvas_image(image, transform, render, render_params)),
+		false => image.png_data_url().to_string(),
+	};
+	render.leaf_tag("image", |attributes| {
+		attributes.push("width", "1");
+		attributes.push("height", "1");
+		attributes.push("preserveAspectRatio", "none");
+		attributes.push("href", href);
+		let matrix = format_transform_matrix(transform);
+		if !matrix.is_empty() {
+			attributes.push(ATTR_TRANSFORM, matrix);
+		}
 
-		let id = canvas_image_id(image.buffer_id(), halvings);
-		render.image_data.entry(id).or_insert_with(|| CanvasImage { raster: image.clone(), halvings });
-
-		render.parent_tag(
-			"foreignObject",
-			|attributes| {
-				let size = DVec2::new(image.width as f64, image.height as f64);
-
-				let matrix = transform * DAffine2::from_scale(1. / size);
-				let matrix = format_transform_matrix(matrix);
-				if !matrix.is_empty() {
-					attributes.push(ATTR_TRANSFORM, matrix);
-				}
-
-				attributes.push("width", size.x.to_string());
-				attributes.push("height", size.y.to_string());
-
-				if opacity < 1. {
-					attributes.push("opacity", opacity.to_string());
-				}
-
-				if blend_mode != BlendMode::default() {
-					attributes.push("style", blend_mode.render());
-				}
-			},
-			|render| {
-				render.leaf_tag(
-					"img", // Must be a self-closing (void element) tag, so we can't use `div` or `span`, for example
-					|attributes| {
-						// Prefixed to stay apart from the numbered thumbnail and viewport canvases on `window.imageCanvases`
-						attributes.push("data-canvas-placeholder", format!("image-{id}"));
-					},
-				)
-			},
-		);
-	} else {
-		render.leaf_tag("image", |attributes| {
-			attributes.push("width", "1");
-			attributes.push("height", "1");
-			attributes.push("preserveAspectRatio", "none");
-			attributes.push("href", image.png_data_url().to_string());
-			let matrix = format_transform_matrix(transform);
-			if !matrix.is_empty() {
-				attributes.push(ATTR_TRANSFORM, matrix);
-			}
-
-			if opacity < 1. {
-				attributes.push("opacity", opacity.to_string());
-			}
-			if blend_mode != BlendMode::default() {
-				attributes.push("style", blend_mode.render());
-			}
-		});
-	}
+		if opacity < 1. {
+			attributes.push("opacity", opacity.to_string());
+		}
+		if blend_mode != BlendMode::default() {
+			attributes.push("style", blend_mode.render());
+		}
+	});
 }
 
 /// The adjustments at the start of the image's effects that its render carries out on its own pixels, ahead of the rest.
@@ -6189,7 +6029,6 @@ fn render_raster_gpu_item_svg(item: ItemRef<'_, Brushwork>, render: &mut SvgRend
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let compositing = item.compositing(render_params, transform);
-	let render_params = &embedding_images_to_blend(render, render_params, &compositing);
 
 	let reach = compositing.effects.map_or(0., |(effects, _)| effects.read_reach(render.transform * transform)) + render.ancestors_reach;
 	let bounds = (transform * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box();
@@ -6348,7 +6187,7 @@ fn collect_raster_metadata<T>(first_row: Option<ItemRef<'_, T>>, metadata: &mut 
 		// multiply in `transform` (which is the rasterization area, not a layer-stack transform).
 		let upstream_nested_layers = item.attribute_cloned_or_default::<List<Graphic>>(ATTR_EDITOR_MERGED_LAYERS);
 		if !upstream_nested_layers.is_empty() {
-			upstream_nested_layers.collect_metadata(metadata, footprint, None, None);
+			upstream_nested_layers.collect_metadata(metadata, footprint, None);
 		}
 	}
 }
@@ -6375,11 +6214,11 @@ impl Render for List<Image> {
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>, _inherited_appearance: Option<&Appearance>) {
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>) {
 		collect_raster_metadata((!self.is_empty()).then_some(ItemRef::ListItem(self, 0)), metadata, footprint, element_id);
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, _inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
 			add_unit_square_click_target(self.attribute_cloned_or_default(ATTR_TRANSFORM, index), click_targets);
 		}
@@ -6399,11 +6238,11 @@ impl Render for List<Brushwork> {
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>, _inherited_appearance: Option<&Appearance>) {
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, element_id: Option<NodeId>) {
 		collect_raster_metadata((!self.is_empty()).then_some(ItemRef::ListItem(self, 0)), metadata, footprint, element_id);
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, _inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
 			add_unit_square_click_target(self.attribute_cloned_or_default(ATTR_TRANSFORM, index), click_targets);
 		}
@@ -6822,17 +6661,17 @@ impl Render for List<Gradient> {
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, _footprint: Footprint, element_id: Option<NodeId>, _inherited_appearance: Option<&Appearance>) {
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, _footprint: Footprint, element_id: Option<NodeId>) {
 		collect_gradient_items_metadata((0..self.len()).map(|index| ItemRef::ListItem(self, index)), metadata, element_id);
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, _inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
 			add_gradient_item_click_targets(ItemRef::ListItem(self, index), click_targets);
 		}
 	}
 
-	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>, _inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
 			add_gradient_item_outline_targets(ItemRef::ListItem(self, index), outlines);
 		}
@@ -6972,7 +6811,8 @@ fn render_gradient_shape_svg(item: ItemRef<'_, Gradient>, gradient: &Gradient, s
 	// The unit gradient line is the +X unit vector in local space, before the item's transform is applied
 	let area = format!(r#"polyline points="{ENDLESS_EXTENT},{ENDLESS_EXTENT} -{ENDLESS_EXTENT},{ENDLESS_EXTENT} -{ENDLESS_EXTENT},-{ENDLESS_EXTENT} {ENDLESS_EXTENT},-{ENDLESS_EXTENT}""#);
 	let defs = &mut render.svg_defs;
-	let layers = write_svg_gradient_paint(defs, shape, &samples, &stop_string, &gradient_spread_attribute, gradient_transform, &area);
+	let gradient_attributes = format!("{gradient_spread_attribute}{}", graphite_gradient_settings_attributes(&samples, settings));
+	let layers = write_svg_gradient_paint(defs, shape, &samples, &stop_string, &gradient_attributes, gradient_transform, &area);
 
 	let emit = |render: &mut SvgRender, fill: u64, mask: Option<u64>, opacity: f32, blend_mode: BlendMode| {
 		render.leaf_tag("polyline", |attributes| {
@@ -7837,13 +7677,14 @@ fn render_text_item_as_svg_text(item: ItemRef<'_, String>, render: &mut SvgRende
 			if let Some(local_stroke) = paints.local_stroke()
 				&& stroke_paint.is_some()
 			{
-				let stroke_render_params = RenderParams {
-					stroke_below: paints.stroke_below,
-					..render_params.clone()
-				};
-				let shape = local_stroke.render(render, item_transform, item_transform, DAffine2::IDENTITY, bounds, &stroke_render_params, PaintTarget::Stroke);
+				let shape = local_stroke.render(render, item_transform, item_transform, DAffine2::IDENTITY, bounds, render_params, PaintTarget::Stroke);
 				paint_attributes.push_str(&shape);
-				paint_attributes.push_str(&paint(stroke_paint, render, &stroke_render_params, PaintTarget::Stroke));
+				paint_attributes.push_str(&paint(stroke_paint, render, render_params, PaintTarget::Stroke));
+
+				// The blend mode goes on the group around the text, so this is the only style its elements get
+				if paints.stroke_below {
+					paint_attributes.push_str(r#" style="paint-order: stroke;""#);
+				}
 			}
 
 			render.parent_tag(
@@ -7940,13 +7781,11 @@ impl TextPaints<'_> {
 	}
 }
 
-/// Calls `draw` with the paints of a text item placed by `content_transform`, whose own declared appearance wins over one cascading down from an ancestor.
+/// Calls `draw` with the paints of a text item placed by `content_transform`.
 fn with_text_paints<R>(item: ItemRef<'_, String>, render_params: &RenderParams, content_transform: DAffine2, draw: impl FnOnce(TextPaints) -> R) -> R {
-	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let compositing = item.compositing(render_params, content_transform);
 
-	let own_appearance = item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::declared);
-	let appearance = own_appearance.or(render_params.inherited_appearance.as_ref());
+	let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
 	let FillAndStroke {
 		stroke,
 		fill_paint,
@@ -7962,9 +7801,8 @@ fn with_text_paints<R>(item: ItemRef<'_, String>, render_params: &RenderParams, 
 		None => (fill_paint, stroke_paint, compositing),
 	};
 
-	// A cascaded coverage records its stroke space in the ancestor's coordinates, so this item authors its own
 	let stroke_space = (stroke.as_ref())
-		.map(|stroke| if own_appearance.is_some() { stroke.transform } else { item_transform })
+		.map(|stroke| stroke.transform)
 		.filter(|transform| transform_is_invertible(*transform))
 		.unwrap_or(content_transform);
 
@@ -8107,13 +7945,7 @@ fn text_item_as_vectors(item: ItemRef<'_, String>) -> Option<List<Vector>> {
 
 /// The metadata pass over a run of text items. Click targets are baked relative to the first item's transform,
 /// which `Graphic::collect_metadata` records as `local_transforms[element_id]`.
-fn collect_text_items_metadata<'a>(
-	items: impl Iterator<Item = ItemRef<'a, String>>,
-	metadata: &mut RenderMetadata,
-	footprint: Footprint,
-	caller_element_id: Option<NodeId>,
-	inherited_appearance: Option<&Appearance>,
-) {
+fn collect_text_items_metadata<'a>(items: impl Iterator<Item = ItemRef<'a, String>>, metadata: &mut RenderMetadata, footprint: Footprint, caller_element_id: Option<NodeId>) {
 	let mut item_zero_transform = None;
 
 	let mut accumulated_click_targets: HashMap<NodeId, Vec<Arc<ClickTarget>>> = HashMap::new();
@@ -8134,7 +7966,7 @@ fn collect_text_items_metadata<'a>(
 		let Some((size, item_transform)) = text_item_size_and_transform(item) else { continue };
 		let item_to_item_zero = transform_relative_to(item_zero_transform, item_transform);
 
-		let TextTargets { click_targets, outlines } = text_item_targets(item, inherited_appearance, size, item_to_item_zero);
+		let TextTargets { click_targets, outlines } = text_item_targets(item, size, item_to_item_zero);
 		accumulated_click_targets.entry(element_id).or_default().extend(click_targets.into_iter().map(Arc::new));
 		accumulated_outlines.entry(element_id).or_default().extend(outlines.into_iter().map(Arc::new));
 
@@ -8158,8 +7990,8 @@ struct TextTargets {
 
 /// The targets of a text item laid out in a box of `size` that `transform` places, the same as its letters have as vector content.
 /// Empty text, or text its font can't shape, is clicked and outlined by its box.
-fn text_item_targets(item: ItemRef<'_, String>, inherited_appearance: Option<&Appearance>, size: DVec2, transform: DAffine2) -> TextTargets {
-	let appearance = Appearance::cascade(item.attribute::<Appearance>(ATTR_APPEARANCE), inherited_appearance);
+fn text_item_targets(item: ItemRef<'_, String>, size: DVec2, transform: DAffine2) -> TextTargets {
+	let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE);
 	let (mut click_targets, mut outlines) = (Vec::new(), Vec::new());
 
 	let letters = text_item_as_vectors(item).unwrap_or_default();
@@ -8181,15 +8013,15 @@ fn text_item_targets(item: ItemRef<'_, String>, inherited_appearance: Option<&Ap
 }
 
 /// Collects the click targets of one text item's letters.
-fn add_text_item_click_targets(item: ItemRef<'_, String>, click_targets: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+fn add_text_item_click_targets(item: ItemRef<'_, String>, click_targets: &mut Vec<ClickTarget>) {
 	let Some((size, transform)) = text_item_size_and_transform(item) else { return };
-	click_targets.extend(text_item_targets(item, inherited_appearance, size, transform).click_targets);
+	click_targets.extend(text_item_targets(item, size, transform).click_targets);
 }
 
 /// Collects one text item's letters as outline targets.
-fn add_text_item_outline_targets(item: ItemRef<'_, String>, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+fn add_text_item_outline_targets(item: ItemRef<'_, String>, outlines: &mut Vec<ClickTarget>) {
 	let Some((size, transform)) = text_item_size_and_transform(item) else { return };
-	outlines.extend(text_item_targets(item, inherited_appearance, size, transform).outlines);
+	outlines.extend(text_item_targets(item, size, transform).outlines);
 }
 
 impl Render for List<String> {
@@ -8203,25 +8035,19 @@ impl Render for List<String> {
 		}
 	}
 
-	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, caller_element_id: Option<NodeId>, inherited_appearance: Option<&Appearance>) {
-		collect_text_items_metadata(
-			(0..self.len()).map(|index| ItemRef::ListItem(self, index)),
-			metadata,
-			footprint,
-			caller_element_id,
-			inherited_appearance,
-		);
+	fn collect_metadata(&self, metadata: &mut RenderMetadata, footprint: Footprint, caller_element_id: Option<NodeId>) {
+		collect_text_items_metadata((0..self.len()).map(|index| ItemRef::ListItem(self, index)), metadata, footprint, caller_element_id);
 	}
 
-	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_click_targets(&self, click_targets: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
-			add_text_item_click_targets(ItemRef::ListItem(self, index), click_targets, inherited_appearance);
+			add_text_item_click_targets(ItemRef::ListItem(self, index), click_targets);
 		}
 	}
 
-	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>, inherited_appearance: Option<&Appearance>) {
+	fn add_upstream_outline_targets(&self, outlines: &mut Vec<ClickTarget>) {
 		for index in 0..self.len() {
-			add_text_item_outline_targets(ItemRef::ListItem(self, index), outlines, inherited_appearance);
+			add_text_item_outline_targets(ItemRef::ListItem(self, index), outlines);
 		}
 	}
 }
@@ -8442,7 +8268,7 @@ mod tests {
 					usvg::Node::Text(text) => ink_bounds(text.flattened(), bounds),
 					usvg::Node::Path(path) if path.fill().is_none() && path.stroke().is_none() => {}
 					usvg::Node::Path(path) => {
-						let path_bounds = path.abs_bounding_box();
+						let Some(path_bounds) = path.abs_bounding_box() else { continue };
 						*bounds = [
 							bounds[0].min(path_bounds.left()),
 							bounds[1].min(path_bounds.top()),
@@ -8455,9 +8281,14 @@ mod tests {
 			}
 		}
 
-		let mut options = usvg::Options::default();
-		options.fontdb_mut().load_font_data(include_bytes!("../../../nodes/text/src/source-sans-pro-regular.ttf").to_vec());
-		let tree = usvg::Tree::from_str(svg, &options).expect("the rendered SVG parses");
+		let mut fonts = usvg::fontdb::Database::new();
+		fonts.load_font_data(include_bytes!("../../../nodes/text/src/source-sans-pro-regular.ttf").to_vec());
+		let font_resolver = usvg::FontdbResolver::new(move || fonts);
+		let resolvers = usvg::Resolvers {
+			font: &font_resolver,
+			..Default::default()
+		};
+		let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &resolvers).expect("the rendered SVG parses");
 
 		let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
 		ink_bounds(tree.root(), &mut bounds);
@@ -8507,7 +8338,7 @@ mod tests {
 		let layer = NodeId(1);
 		fn metadata_of(content: &impl Render, layer: NodeId) -> RenderMetadata {
 			let mut metadata = RenderMetadata::default();
-			content.collect_metadata(&mut metadata, Footprint::default(), Some(layer), None);
+			content.collect_metadata(&mut metadata, Footprint::default(), Some(layer));
 			metadata
 		}
 		let bounds = |targets: &HashMap<NodeId, Vec<Arc<ClickTarget>>>| targets[&layer].iter().filter_map(|target| target.bounding_box()).reduce(Quad::combine_bounds).unwrap();
@@ -8645,6 +8476,7 @@ mod tests {
 				&mut render,
 				&RenderParams {
 					canvas_image_scale,
+					references_images: true,
 					..Default::default()
 				},
 			);
@@ -8656,6 +8488,72 @@ mod tests {
 		// Zoomed in, or without a scale as in thumbnails, the full resolution is sent
 		assert_eq!(halvings(4.), [0]);
 		assert_eq!(halvings(0.), [0]);
+	}
+
+	#[test]
+	fn an_image_referenced_within_a_mask_keeps_its_image_data() {
+		use graphic_types::raster_types::PixelGrid;
+		use graphic_types::{EffectOperation, MaskMode};
+
+		let image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
+		let mask = EffectOperation::Mask {
+			mask: Graphic::Image(Box::new(image)),
+			mode: MaskMode::Luminance,
+			density: 100.,
+			feather: 0.,
+			invert: false,
+		};
+		let render_params = RenderParams {
+			for_export: true,
+			references_images: true,
+			canvas_image_scale: 1.,
+			..Default::default()
+		};
+		let mut render = SvgRender::new();
+		orange_square(&[mask], 1., 1.).render_svg(&mut render, &render_params);
+
+		let id = render.image_data.keys().next().expect("the mask's image is kept");
+		assert!(render.svg_defs.contains(&format!(r#"href="{IMAGE_REFERENCE_PREFIX}{id}""#)), "{}", render.svg_defs);
+	}
+
+	#[test]
+	fn referenced_images_name_their_image_data() {
+		use graphic_types::raster_types::PixelGrid;
+
+		let image = Image::new(PixelGrid::new(64, 64, Color::WHITE));
+		let list = List::new_from_item(Item::new_from_element(image).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(64.))));
+		let render = |render_params: RenderParams| {
+			let mut render = SvgRender::new();
+			let render_params = RenderParams {
+				for_export: true,
+				references_images: true,
+				canvas_image_scale: 0.25,
+				..render_params
+			};
+			list.render_svg(&mut render, &render_params);
+			render
+		};
+
+		let referenced = render(RenderParams::default());
+		let (id, canvas_image) = referenced.image_data.iter().next().expect("the image is referenced");
+		let svg = referenced.svg.to_svg_string();
+		assert!(svg.contains(&format!(r#"href="{IMAGE_REFERENCE_PREFIX}{id}""#)), "{svg}");
+		assert_eq!(canvas_image.halvings, 2);
+
+		for (name, render_params) in [
+			("a mask", RenderParams { for_mask: true, ..Default::default() }),
+			(
+				"a pattern",
+				RenderParams {
+					inside_pattern: true,
+					..Default::default()
+				},
+			),
+		] {
+			let embedded = render(render_params);
+			let svg = embedded.svg.to_svg_string();
+			assert!(svg.contains(r#"href="data:image/png;base64,"#) && embedded.image_data.is_empty(), "in {name}: {svg}");
+		}
 	}
 
 	#[test]
@@ -8732,6 +8630,14 @@ mod tests {
 				assert_eq!(by_curvatures, expected_defs, "{form:?} curvatures, {model:?} model");
 			}
 		}
+	}
+
+	#[test]
+	fn endless_gradients_record_their_settings_in_svg_with_their_tagged_stops() {
+		let gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE])).with_attribute(ATTR_GRADIENT_SPACE, GradientSpace::OkLab);
+		let markup = gradient_svg(gradient);
+		assert!(markup.contains("graphite:midpoint="), "{markup}");
+		assert!(markup.contains(r#"graphite:space="OkLab""#), "{markup}");
 	}
 
 	#[test]
@@ -8873,17 +8779,16 @@ mod tests {
 			assert_eq!(images_of(shadowed, &render_params).len(), images, "{blend_mode:?} shadow");
 		}
 
-		// A stroke cascaded from an ancestor is drawn in the item's own space, which its image covers, here 10 wide around a square 10 across at 20
-		let inherited = RenderParams {
-			inherited_appearance: Some(Appearance::new_single(
-				Coverage::new_stroke(&Stroke::new(10.)),
-				Graphic::Gradient(curved_gradient(crossing, GradientModel::Apollonian)),
-			)),
-			..Default::default()
-		};
+		// A stroke is drawn in the space it was stamped in, which its image covers, here 10 wide around a square 10 across at 20
 		let mut square = Vector::item_from_bezpath(&kurbo::Shape::to_path(&kurbo::Rect::new(0., 0., 100., 100.), 0.1));
 		square.set_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(20.)) * DAffine2::from_scale(DVec2::splat(0.1)));
-		let [image] = &images_of(square, &inherited)[..] else { panic!("expected one image") };
+		graphic_types::stamp_coverage(
+			&mut square,
+			Coverage::new_stroke(&Stroke::new(10.)),
+			Graphic::Gradient(curved_gradient(crossing, GradientModel::Apollonian)),
+			graphic_types::CoverPlacement::Above,
+		);
+		let [image] = &images_of(square, &render_params)[..] else { panic!("expected one image") };
 		let [min, max] = image.bounds;
 		assert!(min.abs_diff_eq(DVec2::splat(15.), 1e-6) && max.abs_diff_eq(DVec2::splat(35.), 1e-6), "{:?}", image.bounds);
 
@@ -9502,18 +9407,6 @@ mod tests {
 		assert!(content_id.starts_with("effects-content-") && layered.contains(&format!(r##"<use href="#{content_id}""##)), "{layered}");
 		assert_eq!(layered.matches("<path").count(), 1, "{layered}");
 
-		// The viewport copies vector markup the same way
-		let in_viewport = svg(std::slice::from_ref(&red_shadow), &RenderParams::default());
-		assert!(in_viewport.contains("<use") && in_viewport.matches("<path").count() == 1, "{in_viewport}");
-
-		// But an image is a canvas there, which a `<use>` copy leaves out, so its markup is copied into each layer
-		let mut image = Item::new_from_element(Image::new(graphic_types::raster_types::PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
-		graphic_types::stamp_effect(&mut image, graphic_types::Effect::new(&red_shadow));
-		let mut render = SvgRender::new();
-		List::new_from_item(image).render_svg(&mut render, &RenderParams::default());
-		let image = render.svg.to_svg_string();
-		assert!(!image.contains("<use") && image.matches("data-canvas-placeholder").count() == 2, "{image}");
-
 		// A black shadow multiplying blends normally, so everything draws as one layer
 		let single = svg(&[drop_shadow(180., 3., 0.)], &export);
 		assert!(single.matches("<g filter=").count() == 1 && !single.contains("<use") && !single.contains("mix-blend-mode"), "{single}");
@@ -10015,7 +9908,7 @@ mod tests {
 
 		// Exports hold the corners for both layers by how far the square reaches past the disc, rather than by the content's frame
 		let mut metadata = RenderMetadata::default();
-		document.collect_metadata(&mut metadata, Footprint::default(), None, None);
+		document.collect_metadata(&mut metadata, Footprint::default(), None);
 		for layer in [NodeId(1), NodeId(2)] {
 			let reach = metadata.effects_reach.get(&layer).copied();
 			assert!(reach.is_some_and(|reach| (reach - (corner - 30.)).abs() < 0.05), "the layer {layer:?} reaches {reach:?}");
@@ -10688,17 +10581,23 @@ mod tests {
 
 		let render_canvas_images = || {
 			let mut render = SvgRender::new();
-			image.render_svg(&mut render, &RenderParams::default());
+			image.render_svg(
+				&mut render,
+				&RenderParams {
+					references_images: true,
+					..Default::default()
+				},
+			);
 			assert!(render.svg_defs.contains("feGaussianBlur") && !render.svg_defs.contains("feComponentTransfer"), "{}", render.svg_defs);
 			render.image_data
 		};
 
-		// The canvas shows gray pixels, and a second render reuses them rather than sending another image
+		// The referenced image has gray pixels, and a second render references the same one rather than another
 		let first = render_canvas_images();
-		let [canvas] = first.values().collect::<Vec<_>>()[..] else {
-			panic!("expected one canvas, got {}", first.len())
+		let [canvas_image] = first.values().collect::<Vec<_>>()[..] else {
+			panic!("expected one image, got {}", first.len())
 		};
-		let [red, green, blue, _] = canvas.raster.data[0].to_gamma_srgb_channels();
+		let [red, green, blue, _] = canvas_image.raster.data[0].to_gamma_srgb_channels();
 		assert!((red - green).abs() < 1e-3 && (green - blue).abs() < 1e-3, "expected gray, got {:?}", [red, green, blue]);
 		assert_eq!(render_canvas_images().keys().collect::<Vec<_>>(), first.keys().collect::<Vec<_>>());
 	}
@@ -11072,7 +10971,7 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_blend_ifs_mask_the_image_standing_in_for_content_no_filter_expresses_and_copy_no_canvases() {
+	fn svg_blend_ifs_mask_the_image_standing_in_for_content_no_filter_expresses() {
 		let mut ranges = graphic_types::blend_if::BlendIfRanges::default();
 		ranges.underlying.gray.range_start = 50.;
 		let backdrop = || blend_if_image(DAffine2::from_scale(DVec2::splat(20.)), Default::default(), false);
@@ -11091,18 +10990,6 @@ mod tests {
 		);
 		let deferred = render.deferred_images.first().expect("the content is deferred");
 		assert!(deferred.mask.as_ref().is_some_and(|mask| mask.starts_with("url(#blend-if-mask-")), "{}", render.svg_defs);
-
-		// In the viewport, the copy in the mask leaves out the canvases standing in for images, which a mask can't draw
-		let mut list = List::new_from_item(backdrop());
-		list.push(blend_if_image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)), ranges, false));
-		let mut render = SvgRender::new();
-		list.render_svg(&mut render, &RenderParams::default());
-		let mask = render.svg_defs.split(r#"<mask id="blend-if-mask-"#).nth(1).expect("the layers are masked");
-		assert!(
-			!mask.contains("data-canvas-placeholder") && render.svg.to_svg_string().contains("data-canvas-placeholder"),
-			"{}",
-			render.svg_defs
-		);
 	}
 
 	/// A 20 unit white image under `count` images, each a unit farther along the diagonal, hidden where light tones lie beneath them by Blend If.
@@ -11129,18 +11016,8 @@ mod tests {
 
 	#[test]
 	fn svg_blend_ifs_over_other_copies_of_what_lies_beneath_mask_by_an_embedded_image_of_it_rather_than_nested_copies() {
-		// Exported, the lowest masks by a copy of what lies beneath in markup, while in the viewport a canvas draws the white image, which no mask can read, so it masks by an image too
-		for (case, render_params, copies) in [
-			(
-				"exported",
-				RenderParams {
-					for_export: true,
-					..Default::default()
-				},
-				1,
-			),
-			("in the viewport", RenderParams::default(), 0),
-		] {
+		// Exported, the lowest masks by a copy of what lies beneath in markup
+		for (case, render_params, copies) in [("exported", exported_params(), 1)] {
 			for count in [2, 3, 5] {
 				let mut render = SvgRender::new();
 				stacked_blend_ifs(count).render_svg(&mut render, &render_params);
@@ -11152,13 +11029,12 @@ mod tests {
 					assert!(mask.contains(r##"<use href="#backdrop-"##) && !deferred_image::holds_image_markers(mask), "{case}, {count}: {mask}");
 				}
 
-				// The others mask by an image of the white image and the ones beneath them, reading no farther than the view, which a mask draws only when embedded
+				// The others mask by an image of the white image and the ones beneath them, reading no farther than the view
 				assert_eq!(render.deferred_images.len(), count - copies, "{case}, {count}");
 				for (index, image) in render.deferred_images.iter().enumerate() {
 					let mask = masks[index + copies];
 					assert_eq!(drawn_beneath(image), [index + copies + 1], "{case}, {count}");
 					assert_eq!(image.margin, 0., "{case}, {count}");
-					assert!(!image.render_params.to_canvas(), "{case}, {count}");
 					assert!(mask.contains(&deferred_image::image_markers(image.id).0), "{case}, {count}: {mask}");
 				}
 			}
@@ -11213,116 +11089,6 @@ mod tests {
 		let masked_tag = &before_mask[before_mask.rfind("<g").expect("a group takes the mask")..];
 		assert!(!masked_tag.contains("transform"), "{svg}");
 		assert!(after_mask.contains(r#"<g transform="matrix(2,0,0,1,10,5)""#), "{svg}");
-	}
-
-	/// The mask an item's layers take for its Blend If ranges of what lies beneath, in the viewport, over a white background with the `beneath` items, all over the item.
-	fn viewport_blend_if_mask(beneath: Vec<Graphic>) -> (String, String, Vec<DeferredImage>) {
-		let mut ranges = graphic_types::blend_if::BlendIfRanges::default();
-		ranges.underlying.gray.range_end = 40.;
-		ranges.underlying.gray.falloff_end = 60.;
-		let item = blend_if_image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)), ranges, false);
-
-		let mut list = List::new_from_element(Graphic::from(Color::WHITE));
-		beneath.into_iter().for_each(|graphic| list.push(Item::new_from_element(graphic)));
-		list.push(Item::new_from_element(Graphic::from(item)));
-		let mut render = SvgRender::new();
-		list.render_svg(&mut render, &RenderParams::default());
-
-		let mask = render
-			.svg_defs
-			.split(r#"<mask id="blend-if-mask-"#)
-			.nth(1)
-			.and_then(|rest| rest.split("</mask>").next())
-			.expect("the layers are masked");
-		(mask.to_string(), render.svg.to_svg_string(), render.deferred_images)
-	}
-
-	#[test]
-	fn svg_blend_ifs_in_the_viewport_over_canvases_mask_by_an_embedded_image_of_what_lies_beneath() {
-		use graphic_types::raster_types::PixelGrid;
-
-		// A dark photo the viewport draws through a canvas, partly covered by a white panel
-		let photo = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
-		let mut panel = orange_square_item(&[], 1., 1.).with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(10.)));
-		panel.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::WHITE))));
-		let (mask, _, deferred_images) = viewport_blend_if_mask(vec![Graphic::from(photo), Graphic::VectorList(List::new_from_item(panel))]);
-
-		// The mask can't draw the photo's canvas, so it reads an image the GPU renders of the white background, the photo, and the panel, embedded, as later readers' images are
-		let [image] = &deferred_images[..] else {
-			panic!("expected one image, got {}", deferred_images.len())
-		};
-		assert_eq!(drawn_beneath(image), [3]);
-		assert!(!image.render_params.to_canvas());
-		assert!(
-			mask.contains(&deferred_image::image_markers(image.id).0) && !mask.contains("<foreignObject") && !mask.contains("deferred-cover"),
-			"{mask}"
-		);
-	}
-
-	#[test]
-	fn svg_blend_ifs_in_the_viewport_read_shadows_and_the_gpus_images_beneath_through_an_image_of_them() {
-		use graphic_types::EffectOperation;
-		use graphic_types::raster_types::PixelGrid;
-
-		// A photo, a square casting a shadow, and a square smeared by a Motion Blur, which the GPU renders as an image in place of its markup
-		let photo = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
-		let shadowed = orange_square(&[drop_shadow(180., 3., 0.)], 1., 1.);
-		let smear = EffectOperation::MotionBlur {
-			angle: 0.,
-			distance: 4.,
-			gamma: false,
-		};
-		let smeared = orange_square(&[smear], 1., 1.);
-		let (mask, svg, deferred_images) = viewport_blend_if_mask(vec![Graphic::from(photo), Graphic::VectorList(shadowed), Graphic::VectorList(smeared)]);
-
-		// The smear's image and the mask's image of all four beneath, which the GPU renders as it draws them, the shadow and the smear included
-		let [smeared, beneath] = &deferred_images[..] else {
-			panic!("expected two images, got {}", deferred_images.len())
-		};
-		assert!(matches!(smeared.content, DeferredContent::Item(_)));
-		assert_eq!(drawn_beneath(beneath), [4]);
-
-		// So the mask holds neither the shadow's filter nor the smear's stand-in markup to read
-		let shadow_filter = svg.split(r#"filter="url(#effects-"#).nth(1).and_then(|rest| rest.split('"').next()).expect("the shadow is filtered");
-		assert!(!mask.contains(shadow_filter) && !mask.contains(&deferred_image::image_markers(smeared.id).0), "{mask}");
-		assert!(mask.contains(&deferred_image::image_markers(beneath.id).0), "{mask}");
-	}
-
-	#[test]
-	fn svg_blend_ifs_read_what_lies_beneath_as_displayed_and_as_later_blend_ifs_read_it() {
-		use graphic_types::{Effect, EffectOperation, stamp_effect};
-
-		// A white image the viewport draws through a canvas, then a black square and a red one over it, each hidden by Blend If where light tones lie beneath
-		let mut ranges = graphic_types::blend_if::BlendIfRanges::default();
-		ranges.underlying.gray.range_end = 40.;
-		ranges.underlying.gray.falloff_end = 60.;
-		let square = |color: Color| {
-			let mut square = orange_square_item(&[], 1., 1.).with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(5.)));
-			square.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(color))));
-			stamp_effect(&mut square, Effect::new(&EffectOperation::BlendIf(Box::new(ranges))));
-			square
-		};
-		let list: List<Graphic> = [
-			Item::new_from_element(Graphic::ImageList(List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false)))),
-			Item::new_from_element(Graphic::VectorList(List::new_from_item(square(Color::BLACK)))),
-			Item::new_from_element(Graphic::VectorList(List::new_from_item(square(Color::RED)))),
-		]
-		.into_iter()
-		.collect();
-		let mut render = SvgRender::new();
-		list.render_svg(&mut render, &RenderParams::default());
-
-		// The black square reads the white image's pixels, which the GPU renders, rather than a stand-in for its canvas that would leave the square shown over white
-		let masks = blend_if_masks(&render.svg_defs);
-		let [black_beneath, red_beneath] = &render.deferred_images[..] else {
-			panic!("expected two images, got {}", render.deferred_images.len())
-		};
-		assert_eq!(drawn_beneath(black_beneath), [1]);
-		assert!(masks[0].contains(&deferred_image::image_markers(black_beneath.id).0) && !masks[0].contains("<rect"), "{}", masks[0]);
-
-		// The red square reads the white image and the black square, hidden by its own Blend If as the GPU draws it, matching what's displayed
-		assert_eq!(drawn_beneath(red_beneath), [2]);
-		assert!(masks[1].contains(&deferred_image::image_markers(red_beneath.id).0), "{}", masks[1]);
 	}
 
 	#[test]
@@ -11815,20 +11581,6 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_background_blurs_in_the_viewport_copy_the_canvases_beneath_as_markup() {
-		let mut images = List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false));
-		images.push(white_image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)), true));
-
-		let mut render = SvgRender::new();
-		images.render_svg(&mut render, &RenderParams::default());
-		let svg = render.svg.to_svg_string();
-
-		// A `<use>` copy would leave out the canvas standing in for the image beneath, so its markup is repeated, once more for the copy
-		assert!(!svg.contains("<use"), "{svg}");
-		assert_eq!(svg.matches("data-canvas-placeholder").count(), 3, "{svg}");
-	}
-
-	#[test]
 	fn svg_content_with_only_a_background_blur_isolates_what_it_holds() {
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
 
@@ -12004,7 +11756,7 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_layers_in_the_viewport_copy_content_holding_deferred_content_as_markup() {
+	fn svg_layers_copy_content_holding_deferred_content_by_reference() {
 		use graphic_types::EffectOperation;
 
 		// A group with a shadow in a layer of its own, holding a square with a twirl, which SVG defers to an image
@@ -12024,10 +11776,6 @@ mod tests {
 			list.render_svg(&mut render, render_params);
 			render.svg.to_svg_string()
 		};
-
-		// In the viewport, the deferred image draws to a canvas, which a `<use>` copy would leave out, so each layer holds the markup standing in for it
-		let in_viewport = svg(&RenderParams::default());
-		assert!(!in_viewport.contains("<use") && in_viewport.matches("<!--deferred-image-").count() == 2, "{in_viewport}");
 
 		// An export embeds the image, which a `<use>` copy draws
 		let export = svg(&RenderParams {
@@ -12818,35 +12566,6 @@ mod tests {
 		assert!(color.contains("evenodd") && color.contains(r#"slope="-0.5" intercept="1""#), "{color}");
 	}
 
-	#[test]
-	fn svg_masks_in_the_viewport_embed_their_images_since_canvases_dont_paint_within_a_mask() {
-		use graphic_types::raster_types::PixelGrid;
-		use graphic_types::{EffectOperation, MaskMode};
-
-		let image = PixelGrid {
-			width: 2,
-			height: 2,
-			data: vec![Color::WHITE; 4],
-		};
-		let mask = EffectOperation::Mask {
-			mask: Graphic::Image(Box::new(
-				Item::new_from_element(Image::new(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.))),
-			)),
-			mode: MaskMode::Luminance,
-			density: 100.,
-			feather: 0.,
-			invert: false,
-		};
-
-		// The viewport otherwise draws images to canvases
-		let viewport = RenderParams::default();
-		assert!(viewport.to_canvas());
-		let mut render = SvgRender::new();
-		orange_square(&[mask], 1., 1.).render_svg(&mut render, &viewport);
-		assert!(render.svg_defs.contains("<mask") && render.svg_defs.contains("data:image/"), "{}", render.svg_defs);
-		assert!(!render.svg_defs.contains("data-canvas-placeholder") && render.image_data.is_empty(), "{}", render.svg_defs);
-	}
-
 	/// The def in `defs` that the `url(#…)` reference starting `reference` names, through its closing tag.
 	fn referenced_def<'a>(defs: &'a str, reference: &str) -> &'a str {
 		let id: String = reference.trim_start_matches("url(#").chars().take_while(|&character| character != ')').collect();
@@ -13464,6 +13183,48 @@ mod tests {
 	}
 
 	#[test]
+	fn a_path_gets_one_style_holding_its_stroke_order_and_blend_mode() {
+		use graphic_types::CoverPlacement;
+		use graphic_types::vector_types::vector::style::{Stroke, StrokeAlign};
+
+		// An Outside stroke over an opaque fill is drawn below the fill by paint order
+		let outside = Stroke {
+			align: StrokeAlign::Outside,
+			..Stroke::new(10.)
+		};
+		let mut list = square_covered_by(Coverage::new_fill(), Graphic::Color(Item::new_from_element(Color::BLACK)));
+		let mut appearance = list.attribute::<Appearance>(ATTR_APPEARANCE, 0).unwrap().clone();
+		let red = Graphic::Color(Item::new_from_element(Color::RED));
+		appearance.replace_or_insert(Coverage::new_stroke(&outside), red, DAffine2::IDENTITY, CoverPlacement::Above);
+		list.set_attribute(ATTR_APPEARANCE, 0, appearance);
+		list.set_attribute(ATTR_BLEND_MODE, 0, BlendMode::Multiply);
+
+		let mut render = SvgRender::new();
+		list.render_svg(&mut render, &RenderParams::default());
+		let svg = render.svg.to_svg_string();
+
+		assert!(svg.contains(r#"style="paint-order: stroke; mix-blend-mode: multiply;""#), "{svg}");
+		assert_eq!(svg.matches("style=").count(), 1, "{svg}");
+	}
+
+	#[test]
+	fn exported_text_draws_a_stroke_below_its_fill_by_paint_order() {
+		use graphic_types::CoverPlacement;
+		use graphic_types::vector_types::vector::style::Stroke;
+
+		for (placement, below) in [(CoverPlacement::Below, true), (CoverPlacement::Above, false)] {
+			let mut appearance = black_fill();
+			let red = Graphic::Color(Item::new_from_element(Color::RED));
+			appearance.replace_or_insert(Coverage::new_stroke(&Stroke::new(4.)), red, DAffine2::IDENTITY, placement);
+			let text = Item::new_from_element("Text".to_string()).with_attribute(ATTR_APPEARANCE, appearance);
+
+			let svg = text_svg_document(&List::new_from_item(text), true);
+			assert!(svg.contains("<text ") && svg.contains("stroke-width"), "{svg}");
+			assert_eq!(svg.contains(r#"style="paint-order: stroke;""#), below, "{svg}");
+		}
+	}
+
+	#[test]
 	fn svg_shortcuts_for_opaque_or_transparent_paints_look_past_effects_that_might_change_alpha() {
 		use graphic_types::vector_types::vector::style::{Stroke, StrokeAlign};
 		use graphic_types::{CoverPlacement, EffectOperation};
@@ -13549,7 +13310,7 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_clipping_bases_filled_by_an_inherited_paint_clip_by_its_alpha() {
+	fn svg_clipping_bases_clip_by_the_alpha_of_their_paint() {
 		use graphic_types::EffectOperation;
 
 		// Black faded away by a Blend If hiding the darks, or plain opaque black
@@ -13559,16 +13320,14 @@ mod tests {
 		let faded_black = Graphic::Color(effected_paint(Color::BLACK, [EffectOperation::BlendIf(Box::new(darks_hidden))]));
 		let opaque_black = Graphic::Color(Item::new_from_element(Color::BLACK));
 
-		// A group's fill cascades to a square without its own, which a red square clips to
-		for (inherited_fill, clips) in [(opaque_black, true), (faded_black, false)] {
-			let mut squares = square_covered_by(Coverage::new_fill(), Graphic::default());
-			squares.set_attribute(ATTR_APPEARANCE, 0, Appearance::default());
+		// A red square clips to the filled one
+		for (fill, clips) in [(opaque_black, true), (faded_black, false)] {
+			let mut squares = square_covered_by(Coverage::new_fill(), fill);
 			let clipped = square_covered_by(Coverage::new_fill(), Graphic::Color(Item::new_from_element(Color::RED)));
 			squares.push(clipped.into_iter().next().unwrap().with_attribute(ATTR_CLIPPING_MASK, true));
-			let group = Item::new_from_element(Graphic::VectorList(squares)).with_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), inherited_fill));
 
 			let mut render = SvgRender::new();
-			List::new_from_item(group).render_svg(&mut render, &RenderParams::default());
+			List::new_from_element(Graphic::VectorList(squares)).render_svg(&mut render, &RenderParams::default());
 			let (svg, defs) = (render.svg.to_svg_string(), render.svg_defs);
 			assert_eq!(defs.contains("<clipPath"), clips, "{svg}\n{defs}");
 			assert_eq!(defs.contains("<mask"), !clips, "{svg}\n{defs}");
@@ -14052,63 +13811,6 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_layer_blends_in_the_viewport_embed_the_layers_images_and_read_an_image_of_the_canvases_beneath() {
-		use graphic_types::raster_types::PixelGrid;
-
-		// An opaque white image in Darker Color over an opaque gray one, which keeps the gray
-		let gray = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::from_gamma_srgb_channels(0.5, 0.5, 0.5, 1.)))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
-		let white = white_image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)), false).with_attribute(ATTR_BLEND_MODE, BlendMode::DarkerColor);
-		let mut images = List::new_from_item(gray);
-		images.push(white);
-		let mut render = SvgRender::new();
-		images.render_svg(&mut render, &RenderParams::default());
-		let svg = render.svg.to_svg_string();
-
-		// The layer's image is embedded, so the masks reading its alpha and luma through references to it read its own pixels
-		let layer = element_markup(&svg, r#"<g id="layer-blend-layer-"#).unwrap_or_else(|| panic!("the layer blends: {svg}"));
-		assert!(layer.contains(r#"href="data:image/png"#) && !layer.contains("data-canvas-placeholder"), "{layer}");
-
-		// The gray image draws through a canvas, which no mask can read, so they read the GPU's image of it instead
-		let [beneath] = &render.deferred_images[..] else {
-			panic!("one image of what lies beneath: {}", render.deferred_images.len())
-		};
-		assert!(matches!(beneath.content, DeferredContent::Beneath { .. }) && !beneath.render_params.to_canvas());
-		let masks = layer_blend_masks(&render.svg_defs);
-		assert!(
-			svg.contains("data-canvas-placeholder") && !render.svg_defs.contains(r##"<use href="#backdrop-"##),
-			"{}",
-			render.svg_defs
-		);
-		assert!(masks.len() == 1 && masks[0].contains(&deferred_image::image_markers(beneath.id).0), "{masks:?}");
-	}
-
-	#[test]
-	fn svg_layer_blends_in_the_viewport_draw_through_canvases_where_they_blend_onto_nothing() {
-		use graphic_types::raster_types::PixelGrid;
-
-		let image = |color: Color, scale: f64| Item::new_from_element(Image::new(PixelGrid::new(2, 2, color))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(scale)));
-		let blended = |clipped: bool| {
-			let image = image(Color::from_gamma_srgb_channels(0.6, 0.3, 0.1, 1.), 10.).with_attribute(ATTR_CLIPPING_MASK, clipped);
-			Item::new_from_element(Graphic::Image(Box::new(image))).with_attribute(ATTR_BLEND_MODE, BlendMode::LinearBurn)
-		};
-
-		// Alone, alone in a normal group (whose tag draws nothing beneath it), or clipped by the image beneath, which keeps it from blending
-		let alone = List::new_from_item(blended(false));
-		let in_group = List::new_from_item(Item::new_from_element(Graphic::Image(Box::new(
-			image(Color::from_gamma_srgb_channels(0.6, 0.3, 0.1, 1.), 10.).with_attribute(ATTR_BLEND_MODE, BlendMode::LinearBurn),
-		))));
-		let mut clipped = List::new_from_item(Item::new_from_element(Graphic::Image(Box::new(image(Color::WHITE, 20.)))));
-		clipped.push(blended(true));
-
-		for (case, graphics) in [("alone", alone), ("in a group", in_group), ("clipped", clipped)] {
-			let mut render = SvgRender::new();
-			graphics.render_svg(&mut render, &RenderParams::default());
-			let svg = render.svg.to_svg_string();
-			assert!(layer_blend_masks(&render.svg_defs).is_empty() && !svg.contains("data:image/png"), "{case}: {svg}");
-		}
-	}
-
-	#[test]
 	fn svg_layer_blends_wrap_the_image_the_gpu_renders_of_content_no_filter_expresses() {
 		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
@@ -14132,10 +13834,7 @@ mod tests {
 			// The image takes the blend's groups and its opacity, and Blend If's mask around them, rather than its mode in CSS, which has none of them
 			let items = render.deferred_images.iter().filter(|image| matches!(image.content, DeferredContent::Item(_))).collect::<Vec<_>>();
 			let [image] = items[..] else { panic!("{case}: one image of the item, not {}", items.len()) };
-			assert!(
-				image.blend_mode == BlendMode::Normal && image.opacity == 1. && image.mask.is_none() && !image.render_params.to_canvas(),
-				"{case}"
-			);
+			assert!(image.blend_mode == BlendMode::Normal && image.opacity == 1. && image.mask.is_none(), "{case}");
 			let DeferredContent::Item(Graphic::Image(content)) = &image.content else {
 				panic!("{case}: the raster's image")
 			};
@@ -14154,7 +13853,7 @@ mod tests {
 			let layout = image.layout(DAffine2::IDENTITY, DVec2::splat(100.), 8192).expect("the image lies in view");
 			deferred_image::substitute_deferred_image(&mut svg, &mut Vec::new(), &layout.placement, &Image::new(PixelGrid::new(2, 2, Color::BLACK)));
 			let layer = element_markup(&svg, r#"<g id="layer-blend-layer-"#).unwrap_or_default();
-			assert!(layer.contains(r#"href="data:image/png"#) && !layer.contains("<foreignObject"), "{case}: {layer}");
+			assert!(layer.contains(r#"href="data:image/png"#), "{case}: {layer}");
 		}
 	}
 

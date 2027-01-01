@@ -647,7 +647,7 @@ fn point_along(segment: PathSeg, distance: f64) -> Option<(DVec2, DVec2)> {
 }
 
 /// The unit directions a segment sets out in and arrives from, read from its control points so a handle resting on its anchor still gives one.
-fn end_directions(segment: PathSeg) -> Option<(DVec2, DVec2)> {
+pub fn end_directions(segment: PathSeg) -> Option<(DVec2, DVec2)> {
 	let PathSegPoints { p0, p1, p2, p3 } = pathseg_points(segment);
 	let distinct = |point: &DVec2, end: DVec2| point.distance_squared(end) > f64::EPSILON;
 

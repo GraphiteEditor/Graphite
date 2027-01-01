@@ -18,11 +18,12 @@ use crate::messages::resource_storage::ResourcesHandle;
 use document_container::backends::memory::MemoryBackend;
 use document_container::store::{DocumentKey, DocumentStore, MemoryStore};
 use document_container::{AnyContainer, AsyncContainer};
-use document_format::{Error as DocumentFormatError, GddV1, GddV1Layout, Layout, ReadError};
+use document_format::{Error as DocumentFormatError, GsdV1, GsdV1Layout, Layout, ReadError};
 use document_graph_storage::{Declarations, PeerId, UserId};
 use graph_craft::application_io::resource::{DataSource, ResourceHash, ResourceStorage};
 use peer_transport::MemoryRooms;
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -73,7 +74,7 @@ pub(crate) fn document_key(document_id: DocumentId) -> DocumentKey {
 }
 
 pub(crate) fn legacy_path() -> &'static str {
-	GddV1Layout.legacy_path()
+	GsdV1Layout.legacy_path()
 }
 
 /// Lists the stored documents after claiming every one that no other tab holds.
@@ -110,10 +111,32 @@ pub(super) async fn list_stored_documents(store: DocumentStoreHandle) -> Message
 	PortfolioMessage::StoredDocumentsListed { document_ids, held }.into()
 }
 
-pub(super) fn write_document_contents(container: &AnyContainer, document: &DocumentMessageHandler) -> document_container::Result<()> {
-	container.write_non_blocking(legacy_path(), document.serialize_document().as_bytes())?;
-	let saved_state = if document.is_saved() { document.saved_state_hash() } else { UNSAVED.to_string() };
-	container.write_non_blocking(SAVED_STATE_PATH, saved_state.as_bytes())
+/// What an autosave writes for a document.
+#[derive(Hash)]
+pub(super) struct DocumentContents {
+	serialized: String,
+	/// Whether it's saved to a file of its own, and as what.
+	saved_state: String,
+}
+
+impl DocumentContents {
+	pub fn of(document: &DocumentMessageHandler) -> Self {
+		Self {
+			serialized: document.serialize_document(),
+			saved_state: if document.is_saved() { document.saved_state_hash() } else { UNSAVED.to_string() },
+		}
+	}
+
+	pub fn write(self, container: &AnyContainer) -> document_container::Result<()> {
+		container.write_non_blocking(legacy_path(), self.serialized.as_bytes())?;
+		container.write_non_blocking(SAVED_STATE_PATH, self.saved_state.as_bytes())
+	}
+
+	pub fn content_hash(&self) -> u64 {
+		let mut hasher = std::hash::DefaultHasher::new();
+		self.hash(&mut hasher);
+		hasher.finish()
+	}
 }
 
 pub(super) const SAVED_STATE_PATH: &str = "saved-state";
@@ -125,7 +148,7 @@ pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id
 		return PortfolioMessage::StoredDocumentHeld { document_id }.into();
 	}
 	let mut saved_state = None;
-	let (document, gdd) = match store.open_existing(document_key(document_id)).await {
+	let (document, gsd) = match store.open_existing(document_key(document_id)).await {
 		Ok(Some(container)) => {
 			saved_state = container.read(SAVED_STATE_PATH).await.ok().and_then(|bytes| String::from_utf8(bytes.as_slice().to_vec()).ok());
 			load_from_container(container, document_id, &resources).await
@@ -136,39 +159,34 @@ pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id
 			(None, None)
 		}
 	};
-	let declarations = load_declarations(gdd.as_ref(), &resources, document_id).await;
+	let declarations = load_declarations(gsd.as_ref(), &resources, document_id).await;
 	PortfolioMessage::StoredDocumentLoaded {
 		document_id,
 		document: document.map(Box::new),
-		gdd: gdd.map(Box::new),
+		gsd: gsd.map(Box::new),
 		declarations,
 		saved_state,
 	}
 	.into()
 }
 
-/// Opens the container for a document created in this session.
+/// Opens the container for a document created in this session, or one in memory when the store can't, since undo needs it.
 pub(super) async fn attach_container(store: DocumentStoreHandle, document_id: DocumentId, resources: ResourcesHandle) -> Message {
 	store.locks().claim(document_id).await;
-	let container = match store.open(document_key(document_id)).await {
-		Ok(container) => container,
+	let (container, is_stored) = match store.open(document_key(document_id)).await {
+		Ok(container) => (container, true),
 		Err(error) => {
 			log::error!("Opening storage for {document_id:?} failed: {error}");
-			return PortfolioMessage::StorageAttached {
-				document_id,
-				container: None,
-				gdd: None,
-				declarations: Declarations::new(),
-			}
-			.into();
+			(AnyContainer::Memory(MemoryBackend::new()), false)
 		}
 	};
-	let gdd = open_storage_or_fallback_to_legacy(container.clone(), document_id, &resources).await;
-	let declarations = load_declarations(gdd.as_ref(), &resources, document_id).await;
+	let gsd = open_storage_or_fallback_to_legacy(container.clone(), document_id, &resources).await;
+	let declarations = load_declarations(gsd.as_ref(), &resources, document_id).await;
 	PortfolioMessage::StorageAttached {
 		document_id,
+		is_stored,
 		container: Some(container),
-		gdd: gdd.map(Box::new),
+		gsd: gsd.map(Box::new),
 		declarations,
 	}
 	.into()
@@ -203,11 +221,11 @@ pub(super) async fn remove_undecoded_document(store: DocumentStoreHandle, docume
 /// Opens empty in-memory storage for a document another window writes, which fills it once it joins that window's room.
 pub(super) async fn open_guest_storage(document_id: DocumentId, resources: ResourcesHandle) -> Message {
 	let container = AnyContainer::Memory(MemoryBackend::new());
-	let gdd = open_storage_or_fallback_to_legacy(container.clone(), document_id, &resources).await;
+	let gsd = open_storage_or_fallback_to_legacy(container.clone(), document_id, &resources).await;
 	PortfolioMessage::GuestStorageOpened {
 		document_id,
 		container: Some(container),
-		gdd: gdd.map(Box::new),
+		gsd: gsd.map(Box::new),
 	}
 	.into()
 }
@@ -242,7 +260,7 @@ pub(super) async fn open_takeover_container(store: DocumentStoreHandle, document
 pub(super) fn copy_guest_storage(source: &MemoryBackend, destination: &AnyContainer, stale_files: &[String]) -> document_container::Result<()> {
 	use document_container::Container;
 
-	let manifest_path = document_format::io::path_for(GddV1Layout.manifest_basename(), document_format::MANIFEST_CODEC);
+	let manifest_path = document_format::io::path_for(GsdV1Layout.manifest_basename(), document_format::MANIFEST_CODEC);
 
 	let mut paths = Vec::new();
 	let mut directories = vec![String::new()];
@@ -281,8 +299,8 @@ pub(super) async fn wait_for_held_document(store: DocumentStoreHandle, document_
 	.into()
 }
 
-/// Materializes a `.gdd` archive in memory, loads and migrates it there, then moves it into a fresh store container.
-/// Each store write costs a round trip on OPFS, so the loading never waits on them.
+/// Materializes a `.gsd` archive in memory, loads and migrates it there, then moves it into a fresh store container.
+/// Each store write costs a round trip on OPFS, so the loading never waits on them. It stays in memory when the store can't hold it.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn open_document_file(
 	store: DocumentStoreHandle,
@@ -296,7 +314,7 @@ pub(super) async fn open_document_file(
 	store.locks().claim(document_id).await;
 
 	let in_memory = AnyContainer::Memory(MemoryBackend::new());
-	let resources_prefix = format!("{}/", GddV1Layout.resources_dir());
+	let resources_prefix = format!("{}/", GsdV1Layout.resources_dir());
 	let unpacked = document_container::archive::unpack_auto(&content, &mut |path, size, fill| {
 		if path.starts_with(&resources_prefix) {
 			let mut bytes = vec![0; size];
@@ -308,7 +326,7 @@ pub(super) async fn open_document_file(
 		in_memory.write_sized_non_blocking(path, size, fill)
 	});
 
-	let (mut document, mut gdd) = match unpacked {
+	let (mut document, mut gsd) = match unpacked {
 		Ok(()) => load_from_container(in_memory.clone(), document_id, &resources).await,
 		Err(error) => {
 			log::error!("Opening the document archive for {document_id:?} failed: {error}");
@@ -317,24 +335,30 @@ pub(super) async fn open_document_file(
 	};
 	// The room derives from the manifest's document id, so a fresh id is a fresh room
 	if fresh_identity
-		&& let Some(storage) = gdd.as_mut().or_else(|| document.as_mut().and_then(|document| document.storage_mut()))
+		&& let Some(storage) = gsd.as_mut().or_else(|| document.as_mut().and_then(|document| document.storage_mut()))
 		&& let Err(error) = storage.update_manifest(|manifest| manifest.document_id = generate_uuid())
 	{
 		log::error!("Giving the copy of {document_id:?} its own id failed: {error}");
-		(document, gdd) = (None, None);
+		(document, gsd) = (None, None);
 	}
 
+	let mut is_stored = true;
 	if document.is_some() {
 		let moved = async {
 			let stored = store.open(document_key(document_id)).await?;
-			queue_copy_with_manifest_last(&in_memory, &stored).await?;
+			if let Err(error) = queue_copy_with_manifest_last(&in_memory, &stored).await {
+				// A partial copy would be listed as a document that can't be read
+				stored.flush().await;
+				store.remove(document_key(document_id)).await?;
+				return Err(error);
+			}
 			Ok::<_, document_container::ContainerError>(stored)
 		}
 		.await;
 
 		match moved {
 			Ok(stored) => {
-				if let Some(storage) = gdd.as_mut().or_else(|| document.as_mut().and_then(|document| document.storage_mut())) {
+				if let Some(storage) = gsd.as_mut().or_else(|| document.as_mut().and_then(|document| document.storage_mut())) {
 					storage.rebind_working(stored.clone());
 				}
 				if let Some(document) = &mut document {
@@ -343,18 +367,19 @@ pub(super) async fn open_document_file(
 			}
 			Err(error) => {
 				log::error!("Storing the opened document {document_id:?} failed: {error}");
-				(document, gdd) = (None, None);
+				is_stored = false;
 			}
 		}
 	}
 
-	let declarations = load_declarations(gdd.as_ref(), &resources, document_id).await;
+	let declarations = load_declarations(gsd.as_ref(), &resources, document_id).await;
 	PortfolioMessage::DocumentFileLoaded {
 		document_id,
 		document_name,
 		document_path,
+		is_stored,
 		document: document.map(Box::new),
-		gdd: gdd.map(Box::new),
+		gsd: gsd.map(Box::new),
 		declarations,
 	}
 	.into()
@@ -363,7 +388,7 @@ pub(super) async fn open_document_file(
 /// Queues every file of `source` into `destination`. The manifest goes last, so storage cut off midway reads as missing
 /// and is rebuilt from the legacy file.
 async fn queue_copy_with_manifest_last(source: &AnyContainer, destination: &AnyContainer) -> document_container::Result<()> {
-	let manifest_path = document_format::io::path_for(GddV1Layout.manifest_basename(), document_format::MANIFEST_CODEC);
+	let manifest_path = document_format::io::path_for(GsdV1Layout.manifest_basename(), document_format::MANIFEST_CODEC);
 	let mut manifest = None;
 
 	let mut directories = vec![String::new()];
@@ -386,19 +411,19 @@ async fn queue_copy_with_manifest_last(source: &AnyContainer, destination: &AnyC
 }
 
 /// Builds the document from its storage. The legacy file only stands in when the storage is missing or unusable.
-pub(super) async fn load_from_container(container: AnyContainer, document_id: DocumentId, resources: &ResourcesHandle) -> (Option<DocumentMessageHandler>, Option<GddV1>) {
+pub(super) async fn load_from_container(container: AnyContainer, document_id: DocumentId, resources: &ResourcesHandle) -> (Option<DocumentMessageHandler>, Option<GsdV1>) {
 	let storage_error = match open_migrating(container.clone(), resources).await {
-		Ok(gdd) => match build_document_from_storage(gdd, resources, document_id).await {
+		Ok(gsd) => match build_document_from_storage(gsd, resources, document_id).await {
 			Ok(mut document) => {
 				document.container = Some(container);
 				return (Some(document), None);
 			}
 			// Keeping the storage stages the legacy document onto its history
-			Err(gdd) => {
+			Err(gsd) => {
 				let Some(document) = load_legacy_from(&container, document_id, resources).await else {
 					return (None, None);
 				};
-				return (Some(document), Some(*gdd));
+				return (Some(document), Some(*gsd));
 			}
 		},
 		Err(error) => error,
@@ -409,8 +434,8 @@ pub(super) async fn load_from_container(container: AnyContainer, document_id: Do
 		log::error!("Loading {document_id:?} failed, since its storage could not open either: {storage_error}");
 		return (None, None);
 	};
-	let gdd = replace_unopenable_storage(container, document_id, storage_error).await;
-	(Some(document), gdd)
+	let gsd = replace_unopenable_storage(container, document_id, storage_error).await;
+	(Some(document), gsd)
 }
 
 /// Loads the legacy file of `container`, logging why when it is missing or broken.
@@ -436,20 +461,20 @@ async fn load_legacy_from(container: &AnyContainer, document_id: DocumentId, res
 }
 
 /// Open a document's storage, offering its migrations the compiler and the global cache's declarations.
-async fn open_migrating(container: AnyContainer, resources: &dyn ResourceStorage) -> Result<GddV1, DocumentFormatError> {
+async fn open_migrating(container: AnyContainer, resources: &dyn ResourceStorage) -> Result<GsdV1, DocumentFormatError> {
 	let host = migration_compiled::CompilerHost::default();
-	GddV1::open_in_with(container, GddV1Layout, Some(resources), Some(&host)).await
+	GsdV1::open_in_with(container, GsdV1Layout, Some(resources), Some(&host)).await
 }
 
-async fn open_storage_or_fallback_to_legacy(container: AnyContainer, document_id: DocumentId, resources: &dyn ResourceStorage) -> Option<GddV1> {
+async fn open_storage_or_fallback_to_legacy(container: AnyContainer, document_id: DocumentId, resources: &dyn ResourceStorage) -> Option<GsdV1> {
 	match open_migrating(container.clone(), resources).await {
-		Ok(gdd) => Some(gdd),
+		Ok(gsd) => Some(gsd),
 		Err(error) => replace_unopenable_storage(container, document_id, error).await,
 	}
 }
 
 /// Fresh storage for the legacy document to fill, in place of storage that failed to open with `error`.
-async fn replace_unopenable_storage(container: AnyContainer, document_id: DocumentId, error: DocumentFormatError) -> Option<GddV1> {
+async fn replace_unopenable_storage(container: AnyContainer, document_id: DocumentId, error: DocumentFormatError) -> Option<GsdV1> {
 	match error {
 		DocumentFormatError::MissingManifest => {}
 		// Container I/O, newer-format, and migration errors keep the existing files, since a later build can still read them. Anything else is broken data the legacy document replaces.
@@ -468,11 +493,11 @@ async fn replace_unopenable_storage(container: AnyContainer, document_id: Docume
 			}
 		}
 		let peer = PeerId(generate_uuid());
-		GddV1::create_in(container, GddV1Layout, peer, UserId(peer.0), document_id.0, version.clone(), version)
+		GsdV1::create_in(container, GsdV1Layout, peer, UserId(peer.0), document_id.0, version.clone(), version)
 	}
 	.await;
 	match created {
-		Ok(gdd) => Some(gdd),
+		Ok(gsd) => Some(gsd),
 		Err(error) => {
 			log::error!("Creating storage for {document_id:?} failed: {error}");
 			None
@@ -480,18 +505,18 @@ async fn replace_unopenable_storage(container: AnyContainer, document_id: Docume
 	}
 }
 
-/// Decoded proto-node declarations for every node `gdd` or its history references, from the global cache.
-async fn load_declarations(gdd: Option<&GddV1>, resources: &ResourcesHandle, document_id: DocumentId) -> Declarations {
-	let Some(gdd) = gdd else { return Declarations::new() };
+/// Decoded proto-node declarations for every node `gsd` or its history references, from the global cache.
+async fn load_declarations(gsd: Option<&GsdV1>, resources: &ResourcesHandle, document_id: DocumentId) -> Declarations {
+	let Some(gsd) = gsd else { return Declarations::new() };
 
 	// A container written before resources stayed out of it still holds some
-	hydrate_resources(gdd, resources, document_id).await;
-	gdd.declarations(resources).await
+	hydrate_resources(gsd, resources, document_id).await;
+	gsd.declarations(resources).await
 }
 
-/// Move every resource stored in `gdd`'s container into the global cache.
-async fn hydrate_resources(gdd: &GddV1, byte_store: &ResourcesHandle, document_id: DocumentId) {
-	let hashes = match gdd.resource_hashes().await {
+/// Move every resource stored in `gsd`'s container into the global cache.
+async fn hydrate_resources(gsd: &GsdV1, byte_store: &ResourcesHandle, document_id: DocumentId) {
+	let hashes = match gsd.resource_hashes().await {
 		Ok(hashes) => hashes,
 		Err(error) => {
 			log::error!("Opening document {document_id:?}: failed to list resources: {error}");
@@ -501,7 +526,7 @@ async fn hydrate_resources(gdd: &GddV1, byte_store: &ResourcesHandle, document_i
 
 	for hash in hashes {
 		if !byte_store.contains(&hash) {
-			match gdd.read_resource(&hash).await {
+			match gsd.read_resource(&hash).await {
 				Ok(holder) => {
 					byte_store.store(holder.as_slice());
 				}
@@ -511,32 +536,32 @@ async fn hydrate_resources(gdd: &GddV1, byte_store: &ResourcesHandle, document_i
 				}
 			}
 		}
-		if let Err(error) = gdd.remove_resource(&hash) {
+		if let Err(error) = gsd.remove_resource(&hash) {
 			log::error!("Opening document {document_id:?}: failed to remove resource {hash}: {error}");
 		}
 	}
 }
 
 /// Storage session -> runtime interface. Resources stored in the container are hydrated into the global cache first.
-/// Hands `gdd` back when its registry can't become a runtime network.
-async fn build_document_from_storage(gdd: GddV1, byte_store: &ResourcesHandle, document_id: DocumentId) -> Result<DocumentMessageHandler, Box<GddV1>> {
-	hydrate_resources(&gdd, byte_store, document_id).await;
+/// Hands `gsd` back when its registry can't become a runtime network.
+async fn build_document_from_storage(gsd: GsdV1, byte_store: &ResourcesHandle, document_id: DocumentId) -> Result<DocumentMessageHandler, Box<GsdV1>> {
+	hydrate_resources(&gsd, byte_store, document_id).await;
 
-	let declarations = gdd.declarations(byte_store).await;
-	let (network, node_entries, network_entries) = match gdd.registry().to_runtime_with_full_metadata(&declarations, gdd.blobs()) {
+	let declarations = gsd.declarations(byte_store).await;
+	let (network, node_entries, network_entries) = match gsd.registry().to_runtime_with_full_metadata(&declarations, gsd.blobs()) {
 		Ok(result) => result,
 		Err(error) => {
 			log::error!("Opening document {document_id:?}: failed to convert registry to runtime: {error}");
-			return Err(Box::new(gdd));
+			return Err(Box::new(gsd));
 		}
 	};
 	let network_ids = network_ids_from_entries(&network_entries);
 	let mut interface = build_interface_from_storage(network, node_entries, network_entries);
-	apply_network_view_settings(&mut interface, &network_ids, gdd.network_view_settings());
+	apply_network_view_settings(&mut interface, &network_ids, gsd.network_view_settings());
 	interface.give_diverged_catalog_entries_new_ids();
 	// TODO: Run document upgrades here once this format has a versioned migration
 
-	let mut document = DocumentMessageHandler::from_storage(interface, gdd, declarations, byte_store.storage(), String::new(), None);
+	let mut document = DocumentMessageHandler::from_storage(interface, gsd, declarations, byte_store.storage(), String::new(), None);
 	document.finalize_storage_load();
 	Ok(document)
 }
@@ -631,10 +656,10 @@ mod tests {
 	#[tokio::test]
 	async fn a_failed_migration_keeps_the_stored_document() {
 		let container = AnyContainer::Memory(MemoryBackend::new());
-		let mut gdd = GddV1::create_in(container.clone(), GddV1Layout, PeerId(1), UserId(1), 1, "editor".into(), "std".into()).unwrap();
+		let mut gsd = GsdV1::create_in(container.clone(), GsdV1Layout, PeerId(1), UserId(1), 1, "editor".into(), "std".into()).unwrap();
 
 		// No format step starts from version 0, so the migration fails
-		gdd.update_manifest(|manifest| manifest.format_version = 0).unwrap();
+		gsd.update_manifest(|manifest| manifest.format_version = 0).unwrap();
 		let files = container.list("").await.unwrap();
 
 		assert!(
@@ -644,7 +669,7 @@ mod tests {
 		);
 		assert_eq!(container.list("").await.unwrap(), files, "the document's files should survive for a build that can migrate them");
 		let manifest = container
-			.read(&document_format::io::path_for(GddV1Layout.manifest_basename(), document_format::MANIFEST_CODEC))
+			.read(&document_format::io::path_for(GsdV1Layout.manifest_basename(), document_format::MANIFEST_CODEC))
 			.await
 			.unwrap();
 		assert!(String::from_utf8_lossy(manifest.as_slice()).contains("\"format_version\": 0"));

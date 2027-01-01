@@ -9,32 +9,17 @@ import type { PluginOption } from "vite";
 const projectRootDir = path.resolve(__dirname);
 
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => {
-	return {
-		plugins: [
-			svelteGlobalStyles(),
-			webkitUserSelectPrefix(),
-			svelte(),
-			wasmEditorReload(),
-			staticAssets(),
-			mode !== "native" && thirdPartyLicenses(),
-			mode !== "native" && wasmSize(),
-			mode !== "native" && wasmSplitting(),
-			mode !== "native" && serviceWorker(),
-		],
-		// Default for builds that exclude the `wasmSplitting` plugin, which overrides this when active
-		define: { __WASM_SIZE__: "0", __WASM_PART_COUNT__: "1" },
-		resolve: {
-			alias: [
-				...(mode === "native" ? [{ find: /^\/wrapper\/pkg\//, replacement: "/wrapper/pkg-native/" }] : []),
-				{ find: /\/..\/branding\/(.*\.svg)/, replacement: path.resolve(projectRootDir, "../branding", "$1?raw") },
-			],
-		},
-		server: {
-			port: 8080,
-			host: "0.0.0.0",
-		},
-	};
+export default defineConfig({
+	plugins: [svelteGlobalStyles(), webkitUserSelectPrefix(), svelte(), wasmEditorReload(), loadingScreen(), staticAssets(), thirdPartyLicenses(), wasmSize(), wasmSplitting(), serviceWorker()],
+	// Default for the dev server, where the `wasmSize` plugin doesn't override this
+	define: { __WASM_SIZE__: "0" },
+	resolve: {
+		alias: [{ find: /\/..\/branding\/(.*\.svg)/, replacement: path.resolve(projectRootDir, "../branding", "$1?raw") }],
+	},
+	server: {
+		port: 8080,
+		host: "0.0.0.0",
+	},
 });
 
 // Wraps the content of every `<style lang="scss">...</style>` block in Svelte components with `:global { ... }` to work around Svelte's unwanted scoped styles
@@ -79,10 +64,21 @@ function webkitUserSelectPrefix(): PluginOption {
 function wasmEditorReload(): PluginOption {
 	const wasmPackageDir = normalizePath(path.resolve(projectRootDir, "wrapper/pkg")) + "/";
 	const wasmGluePath = `${wasmPackageDir}graphite_wasm_wrapper.js`;
+	const wasmBinaryPath = `${wasmPackageDir}graphite_wasm_wrapper_bg.wasm`;
 	const wasmSetupPaths = ["src/App.svelte", "src/utility-functions/wasm-loader.ts"].map((file) => normalizePath(path.resolve(projectRootDir, file)));
+
+	const hashWasmPackage = () => {
+		const hash = createHash("sha256");
+		[wasmGluePath, wasmBinaryPath].filter((file) => existsSync(file)).forEach((file) => hash.update(readFileSync(file)));
+		return hash.digest("hex");
+	};
+	let servedWasmPackage = "";
 
 	return {
 		name: "wasm-editor-reload",
+		configureServer() {
+			servedWasmPackage = hashWasmPackage();
+		},
 		hotUpdate({ file }) {
 			if (this.environment.name !== "client") return;
 
@@ -94,7 +90,12 @@ function wasmEditorReload(): PluginOption {
 			if (!file.startsWith(wasmPackageDir)) return;
 
 			// wasm-bindgen writes the JS glue after the Wasm binary, so its change means the whole package is ready to load
-			if (file === wasmGluePath) this.environment.hot.send({ type: "full-reload" });
+			if (file === wasmGluePath) {
+				// A rebuild that comes out the same has nothing new to load
+				const wasmPackage = hashWasmPackage();
+				if (wasmPackage !== servedWasmPackage) this.environment.hot.send({ type: "full-reload" });
+				servedWasmPackage = wasmPackage;
+			}
 
 			// Skip the default hot update for every file in the package
 			return [];
@@ -102,20 +103,45 @@ function wasmEditorReload(): PluginOption {
 	};
 }
 
+function loadingScreen(): PluginOption {
+	function artwork(filename: string): string {
+		const file = path.resolve(projectRootDir, "../branding/ui-graphics", filename);
+		return readFileSync(file, "utf8")
+			.replace(/<!--.*?-->|\/\*.*?\*\//gs, "")
+			.replace(/>\s+</g, "><")
+			.trim();
+	}
+
+	return {
+		name: "loading-screen",
+		config() {
+			// Bundle the brush strokes with the editor to keep the initial HTML small.
+			const strokes = artwork("graphite-loading-strokes.svg").replace(/<\/?svg[^>]*>/g, "");
+			return { define: { __LOADING_STROKES__: JSON.stringify(strokes) } };
+		},
+		transformIndexHtml(html) {
+			const screen = html.replace(/<svg id="loading-outline-replacement">\s*<\/svg>/, artwork("graphite-loading-outline.svg")).replace(/>\s+</g, "><");
+
+			// Let the browser paint the loading screen before Vite's render-blocking editor stylesheet arrives.
+			const stylesheet = /<link rel="stylesheet"[^>]*>/g;
+			const links = screen.match(stylesheet);
+			return links ? screen.replace(stylesheet, "").replace("</body>", `${links.join("\n")}\n\t</body>`) : screen;
+		},
+	};
+}
+
 function staticAssets(): PluginOption {
 	const STATIC_ASSET_DIRS: { source: string; urlPrefix: string }[] = [
 		{ source: "../demo-artwork", urlPrefix: "/demo-artwork" },
-		{ source: "../branding/favicons", urlPrefix: "" },
+		{ source: "../branding/app-icons/favicons", urlPrefix: "" },
 	];
 
 	// MIME types for all file extensions found in the static asset directories
 	const MIME_TYPES: Record<string, string> = {
-		".graphite": "application/json",
+		".gsd": "application/vnd.graphite.document",
 		".ico": "image/x-icon",
 		".png": "image/png",
 		".svg": "image/svg+xml",
-		".webmanifest": "application/manifest+json",
-		".xml": "application/xml",
 	};
 
 	return {
@@ -150,11 +176,14 @@ function staticAssets(): PluginOption {
 				res.end(readFileSync(filePath));
 			});
 		},
-		// Build: copy the listed directories into the output
 		writeBundle(options) {
+			// Keep the manifest at the root so its relative icon URLs resolve.
+			const outputDir = options.dir || "dist";
+			copyFileSync(path.resolve(projectRootDir, "site.webmanifest"), path.join(outputDir, "site.webmanifest"));
+
 			STATIC_ASSET_DIRS.forEach(({ source, urlPrefix }) => {
 				const sourceDir = path.resolve(projectRootDir, source);
-				const destinationDir = path.join(options.dir || "dist", urlPrefix);
+				const destinationDir = path.join(outputDir, urlPrefix);
 
 				if (existsSync(sourceDir)) cpSync(sourceDir, destinationDir, { recursive: true });
 			});

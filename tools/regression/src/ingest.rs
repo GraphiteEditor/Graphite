@@ -1,7 +1,8 @@
 //! Adds the documents waiting in the corpus's ingest folder.
 
 use crate::add_document;
-use crate::corpus::{Corpus, Entry, INGEST, IngestSettings};
+use crate::corpus::{Corpus, DOCUMENT_EXTENSION, Entry, INGEST, IngestSettings};
+use document_container::archive::ArchiveFormat;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
@@ -19,11 +20,11 @@ pub(crate) async fn ingest(corpus: &mut Corpus) -> Result<bool, Box<dyn Error>> 
 	let mut added = 0;
 	for path in waiting {
 		match path.extension().and_then(|extension| extension.to_str()) {
-			Some("gdd") => {}
+			Some(DOCUMENT_EXTENSION) => {}
 			// Settings go with their document, and the keep file holds the empty folder in git
 			Some("json") | None => continue,
 			Some(_) => {
-				println!("Skipped {}: only .gdd documents can be added. Open it in the editor and save it as a .gdd", path.display());
+				println!("Skipped {}: only .{DOCUMENT_EXTENSION} documents can be added", path.display());
 				all_added = false;
 				continue;
 			}
@@ -46,6 +47,11 @@ pub(crate) async fn ingest(corpus: &mut Corpus) -> Result<bool, Box<dyn Error>> 
 }
 
 async fn add(corpus: &mut Corpus, path: &Path) -> Result<String, Box<dyn Error>> {
+	// Legacy JSON documents can have the extension too, but only the editor can upgrade them
+	if ArchiveFormat::detect(&std::fs::read(path)?).is_none() {
+		return Err("the document isn't in the current format. Open it in the editor and save it again".into());
+	}
+
 	let name = path.file_stem().and_then(|stem| stem.to_str()).ok_or("the document has no file name")?.to_string();
 	let settings_path = path.with_extension("json");
 	let settings: IngestSettings = match std::fs::read_to_string(&settings_path) {

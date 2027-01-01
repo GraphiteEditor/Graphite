@@ -20,10 +20,10 @@ use graphic_types::{CoverPlacement, Coverage, Graphic, Vector, stamp_coverage};
 use kurbo::{BezPath, PathEl, Point};
 use usvg::tiny_skia_path::{self, PathSegment};
 
-pub use usvg::{Error, Options};
+pub use usvg::{Error, Options, Resolvers};
 
-pub fn convert(svg: &str, options: &Options) -> Result<List<Graphic>, Error> {
-	let tree = usvg::Tree::from_str(svg, options)?;
+pub fn convert(svg: &str, options: &Options, resolvers: &Resolvers) -> Result<List<Graphic>, Error> {
+	let tree = usvg::Tree::from_str(svg, options, resolvers)?;
 	Ok(graphic_list(tree.root()))
 }
 
@@ -93,12 +93,12 @@ fn image_item(image: &usvg::Image) -> Option<Item<Graphic>> {
 	}
 }
 
-fn paint(paint: &usvg::Paint, opacity: usvg::Opacity, covered: usvg::Rect) -> Option<Graphic> {
+fn paint(paint: &usvg::Paint, opacity: usvg::Opacity, covered: Option<usvg::Rect>) -> Option<Graphic> {
 	match paint {
 		usvg::Paint::Color(rgb) => Some(Graphic::from(color(*rgb, opacity.get()))),
 		usvg::Paint::LinearGradient(linear) => Some(gradient::linear(linear, opacity)),
 		usvg::Paint::RadialGradient(radial) => Some(gradient::radial(radial, opacity)),
-		usvg::Paint::Pattern(pattern) => pattern::tiled(pattern, covered, opacity),
+		usvg::Paint::Pattern(pattern) => pattern::tiled(pattern, covered?, opacity),
 	}
 }
 

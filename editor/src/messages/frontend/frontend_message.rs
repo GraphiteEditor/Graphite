@@ -1,7 +1,8 @@
 use super::IconName;
 use super::utility_types::{JoiningDocument, MouseCursorIcon, PersistedState, RenderStatus};
+#[cfg(not(target_family = "wasm"))]
 use crate::messages::app_window::app_window_message_handler::AppWindowPlatform;
-use crate::messages::frontend::utility_types::{DocumentInfo, EyedropperPreviewImage, FileDialogOptions, FileFilter, RasterizedImage};
+use crate::messages::frontend::utility_types::{DocumentInfo, EyedropperPreviewImage, FileDialogOptions, FileFilter};
 use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
 use crate::messages::layout::utility_types::math_expression::MathExpressionCompletions;
 use crate::messages::layout::utility_types::menu_search::MenuSearchResult;
@@ -13,7 +14,6 @@ use crate::messages::portfolio::document::utility_types::nodes::{LayerPanelEntry
 use crate::messages::portfolio::ingest::utility_types::{DataTransfer, IngestAction};
 use crate::messages::portfolio::utility_types::WorkspacePanelLayout;
 use crate::messages::prelude::*;
-use crate::messages::tool::tool_messages::eyedropper_tool::PrimarySecondary;
 use graph_craft::document::NodeId;
 use graphene_std::color::SRGBA8;
 use graphene_std::vector::style::FillChoice;
@@ -34,32 +34,21 @@ pub enum FrontendMessage {
 		#[serde(rename = "panicInfo")]
 		panic_info: String,
 	},
-	DisplayEditableTextbox {
+	DisplayRemoveCanvasTextField,
+	/// Begins editing text that's drawn on the canvas by the editor, with a hidden field in the frontend that takes what's typed.
+	DisplayCanvasTextField {
 		text: String,
-		#[serde(rename = "lineHeightRatio")]
-		line_height_ratio: f64,
-		#[serde(rename = "fontSize")]
-		font_size: f64,
-		color: String,
-		#[serde(rename = "fontData")]
-		font_data: serde_bytes::ByteBuf,
-		transform: [f64; 6],
-		#[serde(rename = "maxWidth")]
-		max_width: Option<f64>,
-		#[serde(rename = "maxHeight")]
-		max_height: Option<f64>,
-		align: String,
-		#[serde(rename = "alignLast")]
-		align_last: String,
 	},
-	DisplayEditableTextboxUpdateFontData {
-		#[serde(rename = "fontData")]
-		font_data: serde_bytes::ByteBuf,
+	/// Selects text in the hidden field, by positions counted in UTF-16 code units.
+	UpdateCanvasTextFieldSelection {
+		anchor: u32,
+		focus: u32,
 	},
-	DisplayEditableTextboxTransform {
-		transform: [f64; 6],
+	/// Moves the hidden field to the caret, in viewport coordinates, which is where input methods open their window.
+	UpdateCanvasTextFieldPosition {
+		position: [f64; 2],
+		height: f64,
 	},
-	DisplayRemoveEditableTextbox,
 
 	// Send prefix: Send global, static data to the frontend that is never updated
 	SendShortcutFullscreen {
@@ -95,10 +84,28 @@ pub enum FrontendMessage {
 		filters: Vec<FileFilter>,
 		content: serde_bytes::ByteBuf,
 	},
+	/// Renames the file that a document was opened from, unless a file already has the new name. Only the desktop app knows a document's file.
+	TriggerRenameDocumentFile {
+		document_id: DocumentId,
+		path: PathBuf,
+		new_path: PathBuf,
+	},
 	TriggerSaveFile {
 		name: String,
 		folder: Option<PathBuf>,
 		filters: Vec<FileFilter>,
+		content: serde_bytes::ByteBuf,
+	},
+	/// Asks the desktop app's user to pick a folder, then makes a new folder with this name in it for the export's frames.
+	TriggerChooseExportFolder {
+		export_id: u64,
+		name: String,
+		folder: Option<PathBuf>,
+	},
+	/// Writes an exported frame to its file on desktop.
+	TriggerWriteExportFrame {
+		export_id: u64,
+		path: PathBuf,
 		content: serde_bytes::ByteBuf,
 	},
 	/// Turns the name on a document's tab into a text field, as double-clicking it does.
@@ -120,13 +127,15 @@ pub enum FrontendMessage {
 		#[cfg_attr(feature = "wasm", tsify(type = "unknown"))]
 		preferences: PreferencesMessageHandler,
 	},
-	TriggerTextCommit,
 	TriggerVisitLink {
 		url: String,
 	},
 	/// Reloads the page once the queued browser storage writes are done.
 	TriggerReloadPage,
-	TriggerClipboardRead,
+	TriggerClipboardRead {
+		#[serde(rename = "textOnly")]
+		text_only: bool,
+	},
 	TriggerClipboardWrite {
 		#[cfg_attr(feature = "wasm", tsify(type = "unknown"))]
 		content: DataTransfer,
@@ -146,6 +155,8 @@ pub enum FrontendMessage {
 	UpdateGradientStopColorPickerPosition {
 		color: SRGBA8, // TODO: Color (without `none`) -> Color (with `none`)
 		position: (f64, f64),
+		/// Whether this opens the color picker, rather than keeping an open one up to date.
+		opening: bool,
 	},
 	/// The Rust color picker handler picked a new color/gradient. The frontend `<ColorPicker />` forwards this as its `colorOrGradient` event.
 	ColorPickerColorChanged {
@@ -155,6 +166,10 @@ pub enum FrontendMessage {
 	ColorPickerStartHistoryTransaction,
 	/// The Rust color picker handler is committing the in-flight undo transaction. The frontend `<ColorPicker />` forwards this as its `commitHistoryTransaction` event.
 	ColorPickerCommitHistoryTransaction,
+	/// Whether the color picker is sampling a color from the viewport, when using the pointer there leaves it open.
+	UpdateColorPickerEyedropper {
+		active: bool,
+	},
 	/// Whether the network shown in the graph lies inside a built-in node, whose contents are read-only until made editable.
 	UpdateNetworkReadOnly {
 		#[serde(rename = "readOnly")]
@@ -226,12 +241,6 @@ pub enum FrontendMessage {
 	UpdateRenderStatus {
 		status: RenderStatus,
 	},
-	/// Gives the frontend the canvas images it lacks, and names every canvas the latest render uses so it can drop the rest.
-	UpdateImageData {
-		image_data: Vec<RasterizedImage>,
-		#[serde(rename = "canvasIdsInUse")]
-		canvas_ids_in_use: Vec<u64>,
-	},
 	UpdateDocumentLayerDetails {
 		data: LayerPanelEntry,
 	},
@@ -263,11 +272,16 @@ pub enum FrontendMessage {
 		primary_color: String,
 		#[serde(rename = "secondaryColor")]
 		secondary_color: String,
-		#[serde(rename = "setColorChoice")]
-		set_color_choice: Option<PrimarySecondary>,
+		/// The color that would be picked from under the pointer, if there is one.
+		#[serde(rename = "colorChoice")]
+		color_choice: String,
 	},
 	UpdateMouseCursor {
 		cursor: MouseCursorIcon,
+	},
+	/// Shows an open hand over the canvas in place of the tool's cursor, while a drag would pan it.
+	UpdateOpenHandCursor {
+		shown: bool,
 	},
 	UpdateNodeGraphSelection {
 		selected: Vec<NodeId>,
@@ -300,17 +314,17 @@ pub enum FrontendMessage {
 		#[serde(rename = "loadingDocuments")]
 		loading_documents: Vec<DocumentId>,
 	},
+	#[cfg(not(target_family = "wasm"))]
 	UpdatePlatform {
 		platform: AppWindowPlatform,
 	},
+	#[cfg(not(target_family = "wasm"))]
 	UpdateMaximized {
 		maximized: bool,
 	},
+	#[cfg(not(target_family = "wasm"))]
 	UpdateFullscreen {
 		fullscreen: bool,
-	},
-	UpdateViewportHolePunch {
-		active: bool,
 	},
 	#[cfg(not(target_family = "wasm"))]
 	UpdateViewportPhysicalBounds {
@@ -319,17 +333,19 @@ pub enum FrontendMessage {
 		width: f64,
 		height: f64,
 	},
+	#[cfg(not(target_family = "wasm"))]
 	UpdateUIScale {
 		scale: f64,
 	},
 
-	/// Wakes the desktop's graph runtime so it draws the new overlays.
+	/// Wakes the desktop's graph runtime so it draws the new overlays or samples the artwork.
 	#[cfg(not(target_family = "wasm"))]
 	WakeNodeRuntime,
 
 	// Window prefix: cause the application window to do something
 	#[cfg(not(target_family = "wasm"))]
 	WindowPointerLock,
+	#[cfg(not(target_family = "wasm"))]
 	WindowPointerLockMove {
 		position: (f64, f64),
 	},
@@ -356,4 +372,6 @@ pub enum FrontendMessage {
 	WindowShowAll,
 	#[cfg(not(target_family = "wasm"))]
 	WindowRestart,
+	#[cfg(not(target_family = "wasm"))]
+	WindowAllowUpdateInHomeFolder,
 }

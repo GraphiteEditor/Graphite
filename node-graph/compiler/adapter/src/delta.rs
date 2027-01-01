@@ -31,13 +31,14 @@ impl ImportedDocument {
 				overlay: &overlay,
 				wrapped: &mut wrapped,
 			};
-			Importer::new(&mut overlaying).import(&network)
+			Importer::new(&mut overlaying).import(&network)?;
+			overlaying.inject_resources()
 		})?;
 
 		Ok(Self { network, overlay, wrapped })
 	}
 
-	/// Replaces the overlay, rewriting only the nodes whose layer writer changed and the networks whose preview changed.
+	/// Replaces the overlay, rewriting only the nodes whose layer writer or replaced input changed, the networks whose preview changed, and the resources if they changed.
 	///
 	/// # Errors
 	/// The [`SinkError`] of the first sink call that fails.
@@ -51,6 +52,14 @@ impl ImportedDocument {
 			.chain(overlay.writers.keys())
 			.copied()
 			.filter(|key| self.wrapped.get(key) != overlay.writers.get(key))
+			.chain(
+				previous
+					.replaced_inputs
+					.keys()
+					.chain(overlay.replaced_inputs.keys())
+					.filter(|key| previous.replaced_inputs.get(key) != overlay.replaced_inputs.get(key))
+					.map(|&(location, node, _)| (location, node)),
+			)
 			.collect();
 		let changed_previews: FxHashSet<NetworkLocation> = previous
 			.previews
@@ -80,6 +89,10 @@ impl ImportedDocument {
 					continue;
 				};
 				overlaying.set_export(location, 0, Some(input_description(export, ValueRole::Parameter)))?;
+			}
+
+			if previous.resources != overlay.resources {
+				overlaying.inject_resources()?;
 			}
 			Ok(())
 		})

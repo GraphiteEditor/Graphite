@@ -19,6 +19,10 @@
 	import { operatingSystem } from "/src/utility-functions/platform";
 	import type { EditorWrapper, LayerPanelChainInsertion, LayerPanelChainNode, LayerPanelEntry, LayerStructureEntry } from "/wrapper/pkg/graphite_wasm_wrapper";
 
+	// Matches the one in egui's `cursor.rs`
+	const CLIP_CURSOR_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" width="20" height="20"><path fill="black" stroke="black" stroke-width="2" stroke-linejoin="round" d="M3,14H11V17H3zM14,3V5H9C8.4,5,8,5.4,8,6V8H11L7,12L3,8H6V6C6,4.3,7.3,3,9,3z" /><path fill="white" d="M3,14H11V17H3zM14,3V5H9C8.4,5,8,5.4,8,6V8H11L7,12L3,8H6V6C6,4.3,7.3,3,9,3z" /></svg>`;
+	const CLIP_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(CLIP_CURSOR_SVG)}") 7 12, alias`;
+
 	type LayerListingInfo = {
 		id: bigint;
 		folderIndex: number;
@@ -582,7 +586,7 @@
 		let start = middle;
 
 		// It slides off the node the active tool edits (or the ghost of one it adds) to whichever side keeps it nearer the middle, if either still spares both ends
-		const pinned = slots.findIndex((slot) => slot.kind === "insertion" || Boolean(slot.node.toolTargetDescription) || slot.node.editInProgress);
+		const pinned = slots.findIndex((slot) => slot.kind === "insertion" || slot.node.toolTarget || slot.node.editInProgress);
 		if (pinned >= start && pinned < start + hiddenCount) {
 			const candidates = [pinned + 1, pinned - hiddenCount].filter((candidate) => candidate >= 1 && candidate + hiddenCount <= slots.length - 1);
 			if (candidates.length > 0) start = candidates.reduce((best, candidate) => (Math.abs(candidate - middle) < Math.abs(best - middle) ? candidate : best));
@@ -1171,7 +1175,7 @@
 	<LayoutRow class="list-area" classes={{ "drag-ongoing": Boolean(internalDragState?.active && draggingData) }} scrollableY={true} bind:this={listArea} on:scroll={listAreaScroll}>
 		<LayoutCol
 			class="list"
-			styles={{ cursor: layerToClipUponClick && layerToClipAltKeyPressed && layerToClipUponClick.entry?.clippable ? "alias" : "auto" }}
+			styles={{ cursor: layerToClipUponClick && layerToClipAltKeyPressed && layerToClipUponClick.entry?.clippable ? CLIP_CURSOR : "auto" }}
 			data-layer-panel
 			data-context-menu-area="LayersPanel"
 			bind:this={list}
@@ -1320,7 +1324,7 @@
 												class="chain-ellipsis"
 												classes={{
 													selected: ellipsis.nodes.some((node) => node.selected),
-													"tool-target": ellipsis.nodes.some((node) => node.toolTargetDescription),
+													"tool-target": ellipsis.nodes.some((node) => node.toolTarget),
 													"edit-in-progress": ellipsis.nodes.some((node) => node.editInProgress),
 												}}
 												tooltipLabel={`${ellipsis.nodes.length} More Nodes`}
@@ -1351,12 +1355,12 @@
 													classes={{
 														selected: chainNode.selected,
 														hidden: !chainNode.visible,
-														"tool-target": Boolean(chainNode.toolTargetDescription),
+														"tool-target": chainNode.toolTarget,
 														"edit-in-progress": chainNode.editInProgress,
 													}}
 													action={(e) => chainNodeClick(e, listing, chainNode.id)}
 													tooltipLabel={chainNodeTooltipLabel(chainNode)}
-													tooltipDescription={chainNode.toolTargetDescription}
+													tooltipDescription={chainNode.description}
 													data-chain-node={slot.nodeIndex}
 													data-context-menu-area="ChainNode"
 													data-context-menu-id={String(chainNode.id)}
@@ -1396,9 +1400,9 @@
 										<IconLabel
 											icon={entry.iconName}
 											class="layer-type-icon"
-											classes={{ hidden: !entry.visible, "tool-target": Boolean(entry.toolTargetDescription), "edit-in-progress": entry.editInProgress }}
+											classes={{ hidden: !entry.visible, "tool-target": entry.toolTarget, "edit-in-progress": entry.editInProgress }}
 											tooltipLabel={entry.implementationName}
-											tooltipDescription={entry.toolTargetDescription}
+											tooltipDescription={entry.description}
 											data-layer-icon
 										/>
 									</button>
@@ -1451,7 +1455,12 @@
 									data-drag-toggle-group="layer-visibility"
 									data-drag-toggle-state={chainNode.visible ? "visible" : "hidden"}
 								/>
-								<LayoutRow class="chain-node-name" on:dblclick={() => onEditChainNodeName(index, chainNode.id)}>
+								<LayoutRow
+									class="chain-node-name"
+									tooltipLabel={chainNode.implementationName}
+									tooltipDescription={chainNode.description}
+									on:dblclick={() => onEditChainNodeName(index, chainNode.id)}
+								>
 									<input
 										class="name-input"
 										data-chain-node-name-input
@@ -1470,9 +1479,9 @@
 								<IconLabel
 									icon={chainNode.icon}
 									class="chain-node-icon"
-									classes={{ "tool-target": Boolean(chainNode.toolTargetDescription), "edit-in-progress": chainNode.editInProgress }}
+									classes={{ "tool-target": chainNode.toolTarget, "edit-in-progress": chainNode.editInProgress }}
 									tooltipLabel={chainNode.implementationName}
-									tooltipDescription={chainNode.toolTargetDescription}
+									tooltipDescription={chainNode.description}
 									data-chain-node-row-icon
 								/>
 								{#if chainDropRowIndex === index && chainRowInsertMarker?.nodeIndex === slot.nodeIndex}

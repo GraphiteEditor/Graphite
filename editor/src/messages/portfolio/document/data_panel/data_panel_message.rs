@@ -1,5 +1,6 @@
 use crate::messages::prelude::*;
 use crate::node_graph_executor::InspectResult;
+use graph_craft::document::NodeId;
 
 /// The Data panel UI allows the user to visualize the output data of the selected node.
 #[impl_message(Message, DocumentMessage, DataPanel)]
@@ -19,6 +20,10 @@ pub enum DataPanelMessage {
 	},
 	TruncateElementPath {
 		len: usize,
+	},
+	/// Selects a node referred to by the data in view, which stays in view until the selected node's own data is ready to show from its root.
+	SelectReferencedNode {
+		node_id: NodeId,
 	},
 	SetContextOverrides {
 		overrides: graphene_std::ContextOverrides,

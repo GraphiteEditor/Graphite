@@ -1,5 +1,6 @@
 use super::utility_types::{DataTransferItem, DataType, IngestAction, TransferData, TypeFilter};
 use crate::messages::frontend::utility_types::{FileDialogOptions, FileFilter};
+use crate::messages::portfolio::document::graph_operation::parse_imported_svg;
 use crate::messages::prelude::*;
 use glam::IVec2;
 use graph_craft::application_io::resource::ResourceId;
@@ -47,6 +48,19 @@ impl MessageHandler<IngestMessage, IngestMessageContext> for IngestMessageHandle
 				},
 				action,
 			}),
+			IngestMessage::Ingest {
+				content,
+				action: IngestAction::PasteText,
+			} => {
+				// Text that would otherwise be pasted as artwork is still text to a field
+				let text = content.0.into_iter().find_map(|item| match item.data {
+					TransferData::Text(text) | TransferData::Svg(text) | TransferData::LegacyDocument(text) => Some(text),
+					_ => None,
+				});
+				if let Some(content) = text {
+					responses.add(FrontendMessage::TriggerSelectionWrite { content });
+				}
+			}
 			IngestMessage::Ingest { content, action } => {
 				let (files, mut items): (Vec<_>, Vec<_>) = content.0.into_iter().partition(|item| item.path.is_some());
 
@@ -58,6 +72,10 @@ impl MessageHandler<IngestMessage, IngestMessageContext> for IngestMessageHandle
 				}
 
 				if !files.is_empty() {
+					// With no document open, each file opens as its own, rather than the first opening one the rest are placed in
+					let opens_each = !context.document_open && matches!(action, IngestAction::Import | IngestAction::Paste);
+					let action = if opens_each { IngestAction::Open } else { action };
+
 					for item in files {
 						responses.add(IngestMessage::Item { item, action: action.clone() });
 					}
@@ -127,7 +145,7 @@ impl MessageHandler<IngestMessage, IngestMessageContext> for IngestMessageHandle
 						return;
 					}
 					IngestAction::Open | IngestAction::OpenUnique => None,
-					IngestAction::Import | IngestAction::Paste => Some((None, None)),
+					IngestAction::Import | IngestAction::Paste | IngestAction::PasteText => Some((None, None)),
 					IngestAction::DropOnCanvas { mouse } => Some((Some(mouse), None)),
 					IngestAction::DropOnLayers { parent, insert_index } => Some((None, Some((parent, insert_index as usize)))),
 				}
@@ -197,6 +215,7 @@ impl MessageHandler<IngestMessage, IngestMessageContext> for IngestMessageHandle
 						.into(),
 					],
 				});
+				responses.add(ViewportMessage::RepropagateUpdate);
 				responses.add(DeferMessage::AfterNavigationReady {
 					messages: vec![DocumentMessage::ZoomCanvasToFitAll.into()],
 				});
@@ -247,7 +266,7 @@ fn rejection(data: &[u8], data_type: DataType, accepted_types: &[DataType]) -> O
 
 /// Determine the size of an SVG file (the viewBox is already applied by the SVG importer so can be ignored)
 fn svg_canvas(svg: &str) -> Option<(IVec2, IVec2)> {
-	usvg::Tree::from_str(svg, &usvg::Options::default()).ok().map(|tree| {
+	parse_imported_svg(svg).ok().map(|tree| {
 		let size = tree.size();
 		(glam::IVec2::ZERO, glam::IVec2::new(size.width().round() as i32, size.height().round() as i32))
 	})
@@ -278,6 +297,24 @@ mod tests {
 		};
 		IngestMessageHandler::default().process_message(message, &mut responses, IngestMessageContext { document_open });
 		responses
+	}
+
+	#[test]
+	fn pasting_into_a_text_field_only_takes_text() {
+		let paste = |data: Vec<TransferData>, action| {
+			let content = DataTransfer(data.into_iter().map(|data| DataTransferItem { data, path: None }).collect());
+			let mut responses = VecDeque::new();
+			IngestMessageHandler::default().process_message(IngestMessage::Ingest { content, action }, &mut responses, IngestMessageContext { document_open: true });
+			responses
+		};
+		let written = |text: &str| VecDeque::from([FrontendMessage::TriggerSelectionWrite { content: text.to_string() }.into()]);
+		let image = || TransferData::Other(vec![0]);
+
+		assert_eq!(paste(vec![image(), TransferData::Text("cell".into())], IngestAction::PasteText), written("cell"));
+		assert_eq!(paste(vec![TransferData::Svg("<svg/>".into())], IngestAction::PasteText), written("<svg/>"));
+		assert!(paste(vec![TransferData::ApplicationData(Vec::new())], IngestAction::PasteText).is_empty(), "copied layers");
+		let outside_a_field = paste(vec![TransferData::Svg("<svg/>".into())], IngestAction::Paste);
+		assert!(!outside_a_field.is_empty() && outside_a_field != written("<svg/>"), "pasted as artwork");
 	}
 
 	fn resource_input(accepted_types: Vec<DataType>) -> IngestAction {
@@ -321,6 +358,28 @@ mod tests {
 		let content = [DataTransferItem::from(TransferData::Svg("<svg/>".to_string())), file("a.png"), file("b.svg")].into_iter().collect();
 		let paths = ingest_content(content).into_iter().map(|item| item.path).collect::<Vec<_>>();
 		assert_eq!(paths, [Some("a.png".into()), Some("b.svg".into())]);
+	}
+
+	#[test]
+	fn files_ingested_with_no_document_open_each_open_their_own() {
+		let actions = |document_open: bool| {
+			let file = |name: &str| DataTransferItem::from_file(name.into(), None, Vec::new());
+			let message = IngestMessage::Ingest {
+				content: [file("a.png"), file("b.svg")].into_iter().collect(),
+				action: IngestAction::Import,
+			};
+			let mut responses = VecDeque::new();
+			IngestMessageHandler::default().process_message(message, &mut responses, IngestMessageContext { document_open });
+
+			let actions = responses.into_iter().filter_map(|message| match message {
+				Message::Portfolio(PortfolioMessage::Ingest(IngestMessage::Item { action, .. })) => Some(action),
+				_ => None,
+			});
+			actions.collect::<Vec<_>>()
+		};
+
+		assert_eq!(actions(false), [IngestAction::Open, IngestAction::Open]);
+		assert_eq!(actions(true), [IngestAction::Import, IngestAction::Import]);
 	}
 
 	#[test]

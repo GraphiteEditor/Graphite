@@ -6,12 +6,11 @@
 		<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
 		<link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png" />
 		<link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png" />
-		<link rel="manifest" href="site.webmanifest" />
+		<link rel="manifest" href="site.webmanifest" vite-ignore />
 		<link rel="mask-icon" href="safari-pinned-tab.svg" color="#473a3a" />
 		<meta name="viewport" content="width=device-width, initial-scale=0.5, maximum-scale=0.5, minimum-scale=0.5" />
 		<meta name="apple-mobile-web-app-title" content="Graphite" />
 		<meta name="application-name" content="Graphite" />
-		<meta name="msapplication-TileColor" content="#ffffff" />
 		<meta name="theme-color" content="#222222" />
 		<meta name="color-scheme" content="dark only" />
 		<meta name="darkreader-lock" />
@@ -20,55 +19,34 @@
 		<!-- INDEX_HTML_HEAD_REPLACEMENT -->
 	</head>
 	<body>
-		<noscript>JavaScript is required</noscript>
-		<style>
-			body {
-				height: 100%;
-				margin: 0;
-			}
-
-			body::before {
-				content: "";
-				position: absolute;
-				inset: 0;
-				background: #222;
-			}
-
-			body.loading-progress::before {
-				background-image:
-					url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><rect width='100%' height='100%' rx='2' fill='%23eee'/></svg>"),
-					url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><rect width='100%' height='100%' rx='2' fill='%23444'/></svg>");
-				background-position: left calc(50vw - 80px) top calc(50vh + 64px);
-				background-size:
-					calc(var(--loading-progress, 0) * 160px) 4px,
-					160px 4px;
-				background-repeat: no-repeat;
-			}
-
-			body::after {
-				content: "";
-				display: block;
-				position: absolute;
-				left: 50%;
-				top: 50%;
-				transform: translate(-50%, -50%);
-				width: 60px;
-				height: 60px;
-				border-radius: 50%;
-				border: 4px solid #eee;
-				border-color: #eee transparent #eee transparent;
-				animation: spinning-loading-indicator 1s linear infinite;
-			}
-
-			@keyframes spinning-loading-indicator {
-				0% {
-					transform: translate(-50%, -50%) rotate(0deg);
+		<noscript>
+			<style>
+				body [data-loading-screen] { display: none; }
+			</style>
+			JavaScript is required
+		</noscript>
+		<div data-loading-screen role="progressbar" aria-label="Starting Graphite">
+			<style>
+				[data-loading-screen] {
+					position: fixed;
+					inset: 0;
+					display: grid;
+					justify-items: center;
+					align-content: center;
+					background: #222;
+					color: #bbb;
+					font: 14px system-ui, sans-serif;
+					font-variant-numeric: tabular-nums;
 				}
-				100% {
-					transform: translate(-50%, -50%) rotate(360deg);
+
+				[data-loading-screen] > svg {
+					width: min(241px, 94vw, 100vh);
+					margin-bottom: -9px;
 				}
-			}
-		</style>
+			</style>
+			<svg id="loading-outline-replacement"></svg>
+			<span data-loading-label>Starting…</span>
+		</div>
 		<script type="module" src="src/main.ts"></script>
 	</body>
 </html>

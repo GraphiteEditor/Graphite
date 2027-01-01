@@ -47,6 +47,7 @@ macro_rules! for_each_item_type_default {
 /// `List<f64>` is absent because it stores as `TaggedValue::Numbers`.
 macro_rules! for_each_list_type_default {
 	($action:ident) => {
+		$action!(bool);
 		$action!(Graphic);
 		$action!(Artboard);
 		$action!(Image);
@@ -557,6 +558,7 @@ tagged_value! {
 	GlowSource(graphic_types::GlowSource),
 	MaskMode(graphic_types::MaskMode),
 	MinimumMaximumMode(graphic_types::MinimumMaximumMode),
+	Protection(graphic_types::Protection),
 	BevelStyle(graphic_types::BevelStyle),
 	BevelDirection(graphic_types::BevelDirection),
 	BevelTechnique(graphic_types::BevelTechnique),
@@ -593,6 +595,7 @@ tagged_value! {
 	ReferencePoint(vector::ReferencePoint),
 	CentroidType(vector::misc::CentroidType),
 	BooleanOperation(vector::misc::BooleanOperation),
+	PlanarCellsMode(vector::misc::PlanarCellsMode),
 	TextAlign(text_nodes::TextAlign),
 	TextDenomination(text_nodes::TextDenomination),
 	ScaleType(core_types::transform::ScaleType),
@@ -853,7 +856,7 @@ pub fn deserialize_tagged_value_with_legacy_migration<'de, D: serde::Deserialize
 					.and_then(|e| e.as_array())
 					.and_then(|arr| arr.first());
 				if let Some(image_value) = first_element {
-					let image: PixelGrid<Color> = serde_json::from_value(image_value.clone()).map_err(serde::de::Error::custom)?;
+					let image: PixelGrid<Color> = deserialize_value_replacing_null_floats_with_zero(image_value).map_err(serde::de::Error::custom)?;
 					return Ok(MemoHash::new(TaggedValue::ImageData(image)));
 				}
 				return Ok(MemoHash::new(TaggedValue::TypeDefault(list!(Image))));
@@ -886,7 +889,7 @@ pub fn deserialize_tagged_value_with_legacy_migration<'de, D: serde::Deserialize
 			"FillChoice" => {
 				if let Some(payload) = content.as_object() {
 					if let Some(solid) = payload.get("Solid") {
-						let color: Color = serde_json::from_value(solid.clone()).map_err(serde::de::Error::custom)?;
+						let color: Color = deserialize_value_replacing_null_floats_with_zero(solid).map_err(serde::de::Error::custom)?;
 						return Ok(MemoHash::new(TaggedValue::Color(color)));
 					}
 					if let Some(gradient) = payload.get("Gradient") {
@@ -918,7 +921,7 @@ pub fn deserialize_tagged_value_with_legacy_migration<'de, D: serde::Deserialize
 				let payload = table_element.and_then(|array| array.first()).unwrap_or(content);
 
 				if payload.as_object().is_some_and(|c| c.contains_key("start") && c.contains_key("end")) {
-					let gradient: graphic_types::migrations::legacy::LegacyGradient = serde_json::from_value(payload.clone()).map_err(serde::de::Error::custom)?;
+					let gradient: graphic_types::migrations::legacy::LegacyGradient = deserialize_value_replacing_null_floats_with_zero(payload).map_err(serde::de::Error::custom)?;
 					return Ok(MemoHash::new(TaggedValue::LegacyGradient(gradient)));
 				}
 
@@ -929,40 +932,12 @@ pub fn deserialize_tagged_value_with_legacy_migration<'de, D: serde::Deserialize
 		}
 	}
 
-	// Reparsing from text on failure provides the error positions needed to replace any `null` saved in place of a float
-	let tagged_value = TaggedValue::deserialize(&value)
-		.or_else(|_| deserialize_replacing_null_floats_with_zero(&value.to_string()))
-		.map_err(serde::de::Error::custom)?;
+	let tagged_value: TaggedValue = deserialize_value_replacing_null_floats_with_zero(&value).map_err(serde::de::Error::custom)?;
 	Ok(MemoHash::new(tagged_value))
 }
 
-/// Parses JSON where NaN or infinity was saved as `null`, which serde_json rejects as a float, by replacing each rejected `null` with `0.0` until it parses.
 #[cfg(feature = "loading")]
-pub fn deserialize_replacing_null_floats_with_zero<T: serde::de::DeserializeOwned>(serialized_content: &str) -> serde_json::Result<T> {
-	let mut content = std::borrow::Cow::Borrowed(serialized_content);
-
-	// O(n) reparse per replaced `null`, which only happens for content that would otherwise fail to load
-	loop {
-		let error = match serde_json::from_str(&content) {
-			Ok(value) => return Ok(value),
-			Err(error) => error,
-		};
-
-		// serde_json reports the position just past the `null` it read in place of a float
-		if !error.to_string().starts_with("invalid type: null, expected f") {
-			return Err(error);
-		}
-		let Some(preceding_lines) = error.line().checked_sub(1) else { return Err(error) };
-		let line_start = content.split_inclusive('\n').take(preceding_lines).map(str::len).sum::<usize>();
-		let null_end = line_start + error.column();
-		let Some(null_start) = null_end.checked_sub("null".len()).filter(|&start| content.get(start..null_end) == Some("null")) else {
-			return Err(error);
-		};
-
-		log::warn!("Loading a `null` in place of a number as 0 (line {}, column {})", error.line(), error.column());
-		content.to_mut().replace_range(null_start..null_end, "0.0");
-	}
-}
+pub use core_types::misc::{deserialize_replacing_null_floats_with_zero, deserialize_value_replacing_null_floats_with_zero};
 
 impl Display for TaggedValue {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -995,6 +970,9 @@ impl UpcastNode {
 pub struct RenderOutput {
 	pub data: RenderOutputType,
 	pub metadata: RenderMetadata,
+	/// The texture as it was ahead of a background being put behind it, which tells where there's artwork.
+	#[serde(skip)]
+	pub without_background: Option<graphene_application_io::Texture>,
 }
 
 #[derive(Debug, Clone, PartialEq, dyn_any::DynAny, serde::Serialize, serde::Deserialize)]
@@ -1005,7 +983,7 @@ pub enum RenderOutputType {
 	Buffer { data: Vec<u8>, width: u32, height: u32 },
 	Svg {
 		svg: String,
-		/// The images the SVG draws to canvases, by the canvas ID their placeholders name.
+		/// The images the SVG references rather than embeds, by the ID each `href` names.
 		image_data: Vec<(u64, CanvasImage)>,
 	},
 	/// A PDF document's file contents.

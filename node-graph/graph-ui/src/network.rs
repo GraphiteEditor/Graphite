@@ -32,7 +32,6 @@ pub fn network(scene: &GraphUiScene, config: &GraphUiConfig, thumbnails: &Thumbn
 		(inputs::REORDER_BAR, TaggedGraphUiValue::ReorderBar(config.reorder_bar)),
 		(inputs::BOX_SELECTION, TaggedGraphUiValue::BoxSelection(config.box_selection)),
 		(inputs::FADE_ARTWORK, TaggedGraphUiValue::FadeArtwork(config.fade_artwork)),
-		(inputs::WIRE_STYLE, TaggedGraphUiValue::WireStyle(config.wire_style)),
 		(inputs::HIGHLIGHTS, TaggedGraphUiValue::Highlights(config.highlights.clone())),
 		(inputs::GLIDES, TaggedGraphUiValue::Glides(config.glides.clone())),
 		(inputs::REVEAL, TaggedGraphUiValue::Reveal(config.reveal)),

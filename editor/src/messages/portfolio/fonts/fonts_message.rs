@@ -15,9 +15,9 @@ pub enum FontsMessage {
 		font: Font,
 		hash: ResourceHash,
 	},
+	/// Downloads a font that no document uses yet.
 	Load {
 		font: Font,
-		response: Box<Message>,
 	},
 	Cached {
 		hash: ResourceHash,

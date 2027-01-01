@@ -617,20 +617,20 @@ impl Fsm for SplineToolFsmState {
 		}
 	}
 
-	fn update_hints(&self, responses: &mut VecDeque<Message>) {
+	fn update_hints(&self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 		let hint_data = match self {
 			SplineToolFsmState::Ready => HintData(vec![
 				HintGroup(vec![
 					HintInfo::mouse(MouseMotion::Lmb, "Draw Spline"),
 					HintInfo::keys([Key::Shift], "Append to Selected Layer").prepend_plus(),
 				]),
-				snapping_hints(),
+				snapping_hints(document),
 			]),
 			SplineToolFsmState::Drawing => HintData(vec![
 				HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
 				HintGroup(vec![HintInfo::mouse(MouseMotion::Lmb, "Extend Spline")]),
 				HintGroup(vec![HintInfo::keys([Key::Enter], "End Spline")]),
-				snapping_hints(),
+				snapping_hints(document),
 			]),
 			SplineToolFsmState::MergingEndpoints => HintData(vec![]),
 		};

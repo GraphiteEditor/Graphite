@@ -64,7 +64,8 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 		match message {
 			ClipboardMessage::Cut => responses.add(FrontendMessage::TriggerSelectionRead { cut: true }),
 			ClipboardMessage::Copy => responses.add(FrontendMessage::TriggerSelectionRead { cut: false }),
-			ClipboardMessage::Paste => responses.add(FrontendMessage::TriggerClipboardRead),
+			ClipboardMessage::Paste => responses.add(FrontendMessage::TriggerClipboardRead { text_only: false }),
+			ClipboardMessage::PasteText => responses.add(FrontendMessage::TriggerClipboardRead { text_only: true }),
 			ClipboardMessage::ReadSelection { content, cut } => {
 				let path_tool_in_viewport = current_tool == &ToolType::Path && portfolio.active_document().is_some_and(|document| !document.graph_view_overlay_open());
 
@@ -439,13 +440,17 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 				}
 
 				// Otherwise, create new layers and add paths into those
-				if let Some(document) = portfolio.active_document() {
+				if let Some(document) = portfolio.active_document()
+					&& !paths.is_empty()
+				{
 					let Some(node_type) = resolve_proto_node_type(graphene_std::vector::path::IDENTIFIER) else {
 						error!("Path node does not exist");
 						return;
 					};
 					let parent = document.new_layer_parent(false);
 					let mut layers = Vec::new();
+
+					responses.add(DocumentMessage::AddTransaction);
 
 					for (_, new_vector, transform) in paths {
 						let nodes = vec![(NodeId(0), node_type.default_node_template())];
@@ -613,7 +618,7 @@ mod test {
 	use crate::messages::portfolio::document::utility_types::network_interface::InputConnector;
 	use crate::messages::portfolio::ingest::utility_types::{ApplicationDataItem, ApplicationDataResource, DataType, RawData, ResourceData};
 	use crate::test_utils::test_prelude::*;
-	use graph_craft::application_io::resource::{DataSource, ResourceHash, ResourceId};
+	use graph_craft::application_io::resource::{DataSource, HashMapResourceStorage, ResourceHash, ResourceId};
 	use graph_craft::document::NodeInput;
 
 	/// Create an editor with three layers
@@ -976,6 +981,69 @@ mod test {
 		let content = DataTransferItem::from_raw(DataType::Text, RawData::Text(text.clone())).unwrap().into();
 		let responses = editor.paste_from_clipboard(content).await;
 		assert!(responses.contains(&FrontendMessage::TriggerSelectionWrite { content: text }));
+	}
+
+	/// Stages the edits made since the last commit into the working copy, as the autosave tick does before a person can press undo.
+	fn stage_like_autosave(editor: &mut EditorTestUtils) {
+		editor.active_document_mut().commit_storage_snapshot(&HashMapResourceStorage::new());
+	}
+
+	/// A paste that lands out of view is moved into it, and one undo still takes back the whole paste.
+	#[tokio::test]
+	async fn paste_moved_into_view_is_one_undo_step() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(100., 200., 300., 400.).await;
+		let original = editor.active_document().metadata().all_layers().next().unwrap();
+		let original_bounds = editor.active_document().metadata().bounding_box_document(original);
+
+		let clipboard = copy_layers_to_clipboard(&mut editor).await;
+		editor.handle_message(NavigationMessage::CanvasPan { delta: DVec2::new(-10_000., 0.) }).await;
+		editor.paste_from_clipboard(clipboard).await;
+
+		let layers = editor.active_document().metadata().all_layers().collect::<Vec<_>>();
+		assert_eq!(layers.len(), 2);
+		let copy = layers.into_iter().find(|&layer| layer != original).unwrap();
+		assert_ne!(editor.active_document().metadata().bounding_box_document(copy), original_bounds, "the copy should be moved into view");
+
+		stage_like_autosave(&mut editor);
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_eq!(
+			editor.active_document().metadata().all_layers().collect::<Vec<_>>(),
+			vec![original],
+			"one undo should remove the whole paste"
+		);
+	}
+
+	/// Path geometry pasted as a new layer is its own undo step, so undoing it leaves the edit before it alone.
+	#[tokio::test]
+	async fn pasting_path_geometry_as_a_layer_is_one_undo_step() {
+		use graphene_std::vector::{Vector, VectorModification};
+		use kurbo::Shape;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(100., 200., 300., 400.).await;
+		editor.draw_ellipse(400., 200., 500., 300.).await;
+		let layers_before_paste = editor.active_document().metadata().all_layers().collect::<Vec<_>>();
+
+		let (vector, paths) = Vector::from_bezpath(&kurbo::Rect::new(0., 0., 50., 50.).to_path(0.1));
+		let modification = VectorModification::create_from_vector(&vector, &paths);
+		editor.select_tool(ToolType::Select).await;
+		editor
+			.handle_message(ClipboardMessage::PasteVectors {
+				paths: vec![(layers_before_paste[0], modification, glam::DAffine2::IDENTITY)],
+			})
+			.await;
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 3);
+
+		stage_like_autosave(&mut editor);
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_eq!(
+			editor.active_document().metadata().all_layers().collect::<Vec<_>>(),
+			layers_before_paste,
+			"undo should remove only the pasted path"
+		);
 	}
 
 	/// A pasted `graphite:` payload re-registers the resources it carries into the active document.

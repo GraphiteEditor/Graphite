@@ -6,12 +6,14 @@ use std::process::ExitCode;
 
 mod cargo;
 #[cfg(feature = "desktop")]
-mod cef;
+mod fonts;
+#[cfg(feature = "npm")]
 mod npm;
 
 use crate::cargo::CargoLicenseSource;
 #[cfg(feature = "desktop")]
-use crate::cef::CefLicenseSource;
+use crate::fonts::FontLicenseSource;
+#[cfg(feature = "npm")]
 use crate::npm::NpmLicenseSource;
 
 #[derive(Debug, thiserror::Error)]
@@ -29,8 +31,8 @@ pub enum Error {
 	Command(String),
 
 	#[cfg(feature = "desktop")]
-	#[error("Could not find CREDITS.html or CREDITS.html.xz in {0}")]
-	CefCreditsNotFound(PathBuf),
+	#[error("`FONT_PACKAGES` lists no license for the fonts from {0}")]
+	UnknownFontPackage(String),
 }
 
 pub trait LicenceSource: std::hash::Hash {
@@ -53,9 +55,10 @@ pub struct Package {
 struct Run<'a> {
 	output: &'a Vec<u8>,
 	cargo: &'a CargoLicenseSource,
+	#[cfg(feature = "npm")]
 	npm: &'a NpmLicenseSource,
 	#[cfg(feature = "desktop")]
-	cef: &'a CefLicenseSource,
+	fonts: &'a FontLicenseSource,
 }
 
 fn main() -> ExitCode {
@@ -81,15 +84,17 @@ fn run() -> Result<(), Error> {
 	let current_hash_path = manifest_dir.join("web.hash");
 
 	let cargo_source = CargoLicenseSource::new();
+	#[cfg(feature = "npm")]
 	let npm_source = NpmLicenseSource::new(workspace_dir.join("frontend"));
 	#[cfg(feature = "desktop")]
-	let cef_source = CefLicenseSource::new();
+	let font_source = FontLicenseSource::new(workspace_dir.join("desktop/ui-egui"));
 
 	let mut run = Run {
 		cargo: &cargo_source,
+		#[cfg(feature = "npm")]
 		npm: &npm_source,
 		#[cfg(feature = "desktop")]
-		cef: &cef_source,
+		fonts: &font_source,
 		output: &fs::read(&output_path).unwrap_or_default(),
 	};
 
@@ -104,9 +109,10 @@ fn run() -> Result<(), Error> {
 
 	let licenses = merge_filter_dedup_and_sort(vec![
 		cargo_source.licenses()?,
+		#[cfg(feature = "npm")]
 		npm_source.licenses()?,
 		#[cfg(feature = "desktop")]
-		cef_source.licenses()?,
+		font_source.licenses()?,
 	]);
 	let formatted = format_credits(&licenses);
 

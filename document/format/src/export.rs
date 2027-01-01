@@ -1,6 +1,6 @@
 //! Export: walking the working copy through an archive codec, keeping payloads as-is.
 //!
-//! [`ExportFormat`] / [`ExportOptions`] are the public settings; the [`Gdd`] export methods drive a
+//! [`ExportFormat`] / [`ExportOptions`] are the public settings; the [`Gsd`] export methods drive a
 //! [`ExportSink`] (folder / zip / xz) through the manifest → registry → history → resources sequence.
 
 #[cfg(not(target_family = "wasm"))]
@@ -11,7 +11,7 @@ use graphene_resource::{LoadResource, Resource, ResourceHash};
 use crate::SessionState;
 use crate::error::Error;
 use crate::layout::Layout;
-use crate::{Gdd, MANIFEST_CODEC, METADATA_CODEC, encode_facts, io, restore_cursor};
+use crate::{Gsd, MANIFEST_CODEC, METADATA_CODEC, encode_facts, io, restore_cursor};
 use document_graph_storage::{Session, Sorted};
 
 /// Export wrapping. Payloads keep the working copy's recorded per-payload codecs (see
@@ -20,10 +20,10 @@ use document_graph_storage::{Session, Sorted};
 pub enum ExportFormat {
 	/// Copy the working copy to a destination folder.
 	Folder,
-	/// Wrap as a `.gdd.zip` archive.
+	/// Wrap as a `.gsd.zip` archive.
 	#[cfg(feature = "zip")]
 	Zip,
-	/// Wrap as a `.gdd.tar.xz` archive (whole-archive xz via `lzma-rust2`).
+	/// Wrap as a `.gsd.tar.xz` archive (whole-archive xz via `lzma-rust2`).
 	#[cfg(feature = "xz")]
 	Xz,
 }
@@ -39,7 +39,7 @@ pub struct ExportOptions {
 	/// useful for sharing without revealing edit history and for cutting file size.
 	pub include_history: bool,
 	/// Materialize every non-`DataSource::Embedded` resource into `resources/<hash>` for portability.
-	/// Does not mutate the in-memory `Gdd`.
+	/// Does not mutate the in-memory `Gsd`.
 	pub embed_all_resources: bool,
 }
 
@@ -63,7 +63,7 @@ impl Default for ExportOptions {
 	}
 }
 
-impl<L: Layout> Gdd<L> {
+impl<L: Layout> Gsd<L> {
 	/// Stream the working copy to `dest` as a folder/zip/xz archive, keeping payload codecs as-is.
 	/// Does not mutate `self` and does not buffer the export. Native-only (writes a filesystem path).
 	///
@@ -171,7 +171,7 @@ impl<L: Layout> Gdd<L> {
 		links_to_promote.sort_unstable();
 
 		// Fail fast if an embedded resource is missing, then promote link-only sources on the clone so
-		// the exported registry and history stay consistent. The live `Gdd` is untouched.
+		// the exported registry and history stay consistent. The live `Gsd` is untouched.
 		let mut embedded_bytes: Vec<(ResourceHash, Resource)> = Vec::new();
 		for hash in hashes_from_store {
 			let Some(resource) = byte_store.load(hash).await else {
@@ -194,7 +194,7 @@ impl<L: Layout> Gdd<L> {
 			}
 		}
 
-		// Carry the per-peer cursor + view settings so a `.gdd` reopened elsewhere restores the viewport.
+		// Carry the per-peer cursor + view settings so a `.gsd` reopened elsewhere restores the viewport.
 		let mut session_state = self.exported_session_state(&export_session);
 
 		// Without history, open rebuilds the whole document from the registry, tombstones gone, as a history of its own.

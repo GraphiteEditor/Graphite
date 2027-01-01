@@ -63,7 +63,7 @@ in
       graphite-flatpak-manifest-dev = (lib.call ./pkgs/graphite-flatpak-manifest.nix) {
         graphite-bundle = graphite-bundle-dev;
       };
-      graphite-cef = lib.call ./pkgs/graphite-cef.nix;
+      graphite-ui-egui-assets = lib.call ./pkgs/graphite-ui-egui-assets.nix;
 
       # TODO: graphene-cli = lib.call ./pkgs/graphene-cli.nix;
     }

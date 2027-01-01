@@ -1,9 +1,9 @@
+use crate::application::is_release;
 use crate::consts::{UI_SCALE_DEFAULT, VIEWPORT_ZOOM_WHEEL_RATE};
 use crate::messages::input_mapper::key_mapping::MappingVariant;
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
 use crate::messages::tool::utility_types::ToolType;
-use graph_ui::wire::WireStyle;
 
 #[derive(ExtractField)]
 pub struct PreferencesMessageContext<'a> {
@@ -18,10 +18,8 @@ pub struct PreferencesMessageHandler {
 	pub zoom_with_scroll: bool,
 	pub brush_tool: bool,
 	pub new_compiler: bool,
-	pub graph_wire_style: WireStyle,
 	pub viewport_zoom_wheel_rate: f64,
 	pub ui_scale: f64,
-	pub disable_ui_acceleration: bool,
 	pub save_with_history: bool,
 	/// This person's id across documents. A decimal string, since the browser's JSON loses 64-bit precision.
 	#[serde(with = "u64_as_string")]
@@ -29,20 +27,21 @@ pub struct PreferencesMessageHandler {
 	pub user_id: u64,
 	pub user_name: String,
 	pub show_remote_cursors: bool,
-	#[cfg(target_os = "macos")]
-	pub vsync: bool,
 }
 
 impl PreferencesMessageHandler {
-	pub fn preferences_requiring_restart(&self, other: &Self) -> Vec<String> {
-		let requiring_restart: Vec<String> = Vec::new();
-		let _ = other;
-
-		requiring_restart
-	}
-
 	pub fn get_selection_mode(&self) -> SelectionMode {
 		self.selection_mode
+	}
+
+	/// The preference may be on from using a development build, which doesn't count in releases.
+	pub fn brush_tool_enabled(&self) -> bool {
+		self.brush_tool && !is_release()
+	}
+
+	/// The preference may be on from using a development build, which doesn't count in releases.
+	pub fn new_compiler_enabled(&self) -> bool {
+		self.new_compiler && !is_release()
 	}
 }
 
@@ -53,16 +52,12 @@ impl Default for PreferencesMessageHandler {
 			zoom_with_scroll: matches!(MappingVariant::default(), MappingVariant::ZoomWithScroll),
 			brush_tool: false,
 			new_compiler: false,
-			graph_wire_style: WireStyle::default(),
 			viewport_zoom_wheel_rate: VIEWPORT_ZOOM_WHEEL_RATE,
 			ui_scale: UI_SCALE_DEFAULT,
-			disable_ui_acceleration: true, // TODO: Set this back to false once we have ui acceleration working more reliably
 			save_with_history: false,
 			user_id: crate::application::generate_uuid(),
 			user_name: String::new(),
 			show_remote_cursors: true,
-			#[cfg(target_os = "macos")]
-			vsync: false,
 		}
 	}
 }
@@ -93,9 +88,10 @@ impl MessageHandler<PreferencesMessage, PreferencesMessageContext<'_>> for Prefe
 				responses.add(PreferencesMessage::ModifyLayout {
 					zoom_with_scroll: self.zoom_with_scroll,
 				});
+				#[cfg(not(target_family = "wasm"))]
 				responses.add(FrontendMessage::UpdateUIScale { scale: self.ui_scale });
 				responses.add(ToolMessage::RefreshToolShelf);
-				responses.add(PortfolioMessage::UseNewCompiler { enabled: self.new_compiler });
+				responses.add(PortfolioMessage::UseNewCompiler { enabled: self.new_compiler_enabled() });
 			}
 			PreferencesMessage::ResetToDefaults => {
 				// The identity isn't a setting, and documents would record the cleared name
@@ -131,19 +127,13 @@ impl MessageHandler<PreferencesMessage, PreferencesMessageContext<'_>> for Prefe
 			PreferencesMessage::SelectionMode { selection_mode } => {
 				self.selection_mode = selection_mode;
 			}
-			PreferencesMessage::GraphWireStyle { style } => {
-				self.graph_wire_style = style;
-				responses.add(PortfolioMessage::SubmitActiveGraphRender);
-			}
 			PreferencesMessage::ViewportZoomWheelRate { rate } => {
 				self.viewport_zoom_wheel_rate = rate;
 			}
 			PreferencesMessage::UIScale { scale } => {
 				self.ui_scale = scale;
+				#[cfg(not(target_family = "wasm"))]
 				responses.add(FrontendMessage::UpdateUIScale { scale: self.ui_scale });
-			}
-			PreferencesMessage::DisableUIAcceleration { disable_ui_acceleration } => {
-				self.disable_ui_acceleration = disable_ui_acceleration;
 			}
 			PreferencesMessage::SaveWithHistory { enabled } => {
 				self.save_with_history = enabled;
@@ -156,10 +146,6 @@ impl MessageHandler<PreferencesMessage, PreferencesMessageContext<'_>> for Prefe
 				self.show_remote_cursors = enabled;
 				responses.add(SyncMessage::RefreshPanel);
 				responses.add(OverlaysMessage::Draw);
-			}
-			#[cfg(target_os = "macos")]
-			PreferencesMessage::VSync { vsync } => {
-				self.vsync = vsync;
 			}
 		}
 

@@ -6,13 +6,13 @@ pub struct DemoArtworkDialog;
 
 /// `(name, thumbnail, filename)`
 pub const ARTWORK: [(&str, &str, &str); 7] = [
-	("Isometric Fountain", "ThumbnailIsometricFountain", "isometric-fountain.graphite"),
-	("Changing Seasons", "ThumbnailChangingSeasons", "changing-seasons.graphite"),
-	("Painted Dreams", "ThumbnailPaintedDreams", "painted-dreams.graphite"),
-	("Parametric Dunescape", "ThumbnailParametricDunescape", "parametric-dunescape.graphite"),
-	("Red Dress", "ThumbnailRedDress", "red-dress.graphite"),
-	("Procedural String Lights", "ThumbnailProceduralStringLights", "procedural-string-lights.graphite"),
-	("Valley of Spires", "ThumbnailValleyOfSpires", "valley-of-spires.graphite"),
+	("Isometric Fountain", "ThumbnailIsometricFountain", "isometric-fountain.gsd"),
+	("Changing Seasons", "ThumbnailChangingSeasons", "changing-seasons.gsd"),
+	("Painted Dreams", "ThumbnailPaintedDreams", "painted-dreams.gsd"),
+	("Parametric Dunescape", "ThumbnailParametricDunescape", "parametric-dunescape.gsd"),
+	("Red Dress", "ThumbnailRedDress", "red-dress.gsd"),
+	("Procedural String Lights", "ThumbnailProceduralStringLights", "procedural-string-lights.gsd"),
+	("Valley of Spires", "ThumbnailValleyOfSpires", "valley-of-spires.gsd"),
 ];
 
 const OPEN_DESCRIPTION: &str = "Opens this artwork as a new document of its own, so edits don't change the original.";

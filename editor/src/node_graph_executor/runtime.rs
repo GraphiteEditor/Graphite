@@ -1,25 +1,24 @@
 use super::*;
-use crate::messages::frontend::utility_types::{ExportBounds, FileType};
 use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, RenderedLayers};
 use crate::task::{Spawn, Spawner, Task};
-use graph_craft::application_io::resource::ResourceRegistry;
-use graph_craft::application_io::resource::ResourceTable;
+pub use artwork_sampler::ArtworkSample;
+use artwork_sampler::{ArtworkSampler, QueuedSample, SampledRegion, ViewportArtwork, center_pixel, sampled_color, transparent_preview};
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
 use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
 use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::CompileError;
 use graph_craft::proto::GraphErrors;
 use graph_craft::runtime_delta::RuntimeDelta;
-use graph_executor::{DocumentOverlay, GraphExecutor, GraphHandle, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor, Wrapping};
+use graph_executor::{DocumentOverlay, GraphExecutor, GraphHandle, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor, NodeKey, Wrapping};
 use graph_ui::scene::{GraphUiScene, GraphUiSceneDelta};
 use graphene_hash::CacheHash;
-use graphene_std::application_io::{ApplicationIo, ExportFormat, Texture};
+use graphene_std::application_io::{ApplicationIo, Texture};
+use graphene_std::color::SRGBA8;
 use graphene_std::ops::ConvertAsync;
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
 use graphene_std::platform_application_io::canvas_utils::{Canvas, CanvasSurface, CanvasSurfaceHandle};
 use graphene_std::raster_types::{Brushwork, Image};
 use graphene_std::runtime::AsyncRuntime;
-use graphene_std::vector::style::RenderMode;
 use graphene_std::{Context, NodeError, Poll};
 use observer::Observer;
 pub use observer::{InspectResult, InspectedContext, Observation, ObservedConnector, ObservedValue};
@@ -28,11 +27,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use thumbnails::Thumbnails;
 use vello_gpu::peniko::ImageSampler;
-use wgpu_executor::{VelloCanvas, VelloSceneBuilder};
+use wgpu_executor::{DownloadError, VelloCanvas, VelloSceneBuilder};
 
+mod artwork_sampler;
 #[cfg(test)]
 mod layer_path_tests;
 mod observer;
+#[cfg(test)]
+mod panic_tests;
 mod thumbnails;
 
 /// Persistent data between graph executions. It's updated via message passing from the editor thread with [`GraphRuntimeRequest`]`.
@@ -56,18 +58,22 @@ pub struct NodeRuntime {
 	viewport: GraphHandle,
 
 	pending: Option<ExecutionRequest>,
-	pending_eyedropper: Option<ExecutionRequest>,
 	pending_thumbnails: Option<DocumentId>,
 	#[cfg(test)]
 	pub(super) delta_updates: usize,
 
 	viewport_artwork: Option<ViewportArtwork>,
+	artwork_sampler: ArtworkSampler,
 
-	exports: Vec<(u64, RenderConfig, GraphHandle)>,
+	/// The graph compiled for each export, unless it failed to compile.
+	export_graphs: HashMap<u64, GraphHandle>,
+	/// The renders asked of exports that are yet to finish.
+	exports: Vec<(u64, RenderConfig)>,
+	export_requested: bool,
 
 	async_runtime: Option<AsyncRuntime>,
+	task_executor: Option<Arc<NodeTaskExecutor>>,
 	editor_api: Arc<PlatformEditorApi>,
-	resources: ResourceRegistry,
 
 	node_graph_errors: GraphErrors,
 	node_graph_warnings: GraphErrors,
@@ -99,32 +105,30 @@ pub struct NodeRuntime {
 	wasm_canvas_cache: CanvasSurfaceHandle,
 }
 
-/// What the viewport shows beneath its overlays.
-enum ViewportArtwork {
-	/// Rendered by Vello, with the overlays drawn over it.
-	Texture(Texture),
-	/// An SVG the frontend draws, with the overlays shown alone above it.
-	Svg,
-}
-
 /// Messages passed from the editor thread to the node runtime thread.
 #[derive(Debug)]
 pub enum GraphRuntimeRequest {
 	GraphUpdate(GraphUpdate),
 	ExecutionRequest(ExecutionRequest),
-	Export {
+	/// Compiles a graph to render exports from, kept apart from the viewport's until it's released.
+	CompileExport {
 		id: u64,
-		render_config: RenderConfig,
 		network: NodeNetwork,
 		overlay: DocumentOverlay,
-		resources: ResourceRegistry,
 	},
+	RenderExport {
+		id: u64,
+		render_config: RenderConfig,
+	},
+	ReleaseExport(u64),
 	ThumbnailsInView {
 		layers: HashSet<NodeId>,
 		layers_panel: HashSet<NodeId>,
 		document_id: DocumentId,
 	},
 	RenderOverlays(OverlayContext),
+	/// Reads back some of the viewport's artwork for the Eyedropper tool, or with `None` stops previewing it.
+	SampleArtwork(Option<ArtworkSample>),
 	/// Cancels the work in progress of the sources within the node at this full path from the root network.
 	Cancel(Vec<NodeId>),
 	Observe {
@@ -152,7 +156,6 @@ pub enum GraphSource {
 pub struct GraphUpdate {
 	pub(super) source: GraphSource,
 	pub(super) overlay: DocumentOverlay,
-	pub(super) resources: ResourceRegistry,
 	pub(super) thumbnails: Vec<(NodeId, Vec<NodeId>)>,
 	/// The connectors whose values are sent back after each evaluation, replacing those observed before.
 	pub(super) observations: HashMap<ObservationKey, Observation>,
@@ -177,18 +180,6 @@ impl GraphUpdate {
 	}
 }
 
-#[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct ExportConfig {
-	pub name: String,
-	pub file_type: FileType,
-	pub scale_factor: f64,
-	pub bounds: ExportBounds,
-	/// Exports text as the outlines of its glyphs, rather than as text that stays editable with its fonts embedded.
-	pub text_as_outlines: bool,
-	pub artboard_name: Option<String>,
-	pub artboard_count: usize,
-}
-
 impl NodeRuntime {
 	pub fn new(receiver: Receiver<GraphRuntimeRequest>, sender: Sender<NodeGraphUpdate>, editor_wake: Wake) -> Self {
 		let mut executor = new_executor(false);
@@ -207,16 +198,19 @@ impl NodeRuntime {
 			viewport,
 
 			pending: None,
-			pending_eyedropper: None,
 			pending_thumbnails: None,
 			#[cfg(test)]
 			delta_updates: 0,
 
 			viewport_artwork: None,
+			artwork_sampler: ArtworkSampler::default(),
 
+			export_graphs: HashMap::new(),
 			exports: Vec::new(),
+			export_requested: false,
 
 			async_runtime: None,
+			task_executor: None,
 			editor_api: PlatformEditorApi {
 				#[cfg(not(test))]
 				application_io: None,
@@ -225,7 +219,6 @@ impl NodeRuntime {
 				application_io: Some(PlatformApplicationIo::default().into()),
 			}
 			.into(),
-			resources: ResourceRegistry::default(),
 
 			node_graph_errors: Vec::new(),
 			node_graph_warnings: Vec::new(),
@@ -255,7 +248,8 @@ impl NodeRuntime {
 	}
 
 	fn replace_executor(&mut self, mut executor: Box<dyn GraphExecutor>) {
-		for (id, _, _) in std::mem::take(&mut self.exports) {
+		self.export_graphs.clear();
+		for (id, _) in std::mem::take(&mut self.exports) {
 			self.send_export(id, ExecutionResult::Uncompiled);
 		}
 
@@ -277,28 +271,31 @@ impl NodeRuntime {
 						None => update,
 					});
 				}
-				GraphRuntimeRequest::ExecutionRequest(request) if request.render_config.for_eyedropper => self.pending_eyedropper = Some(request),
 				GraphRuntimeRequest::ExecutionRequest(request) => {
 					self.pending = Some(request);
 					self.dirty.store(true, Ordering::Release);
 				}
-				GraphRuntimeRequest::Export {
-					id,
-					render_config,
-					network,
-					overlay,
-					resources,
-				} => {
-					let export = self.executor.register_graph(Wrapping::Render);
-					let host = self.host_values(ResourceTable::from(&resources));
-					let compiled = self.executor.compile_document(&export, network, &overlay, &host).is_ok();
-					self.async_runtime().update_sources(&self.executor.sources());
-					if compiled {
-						self.exports.push((id, render_config, export));
-						self.dirty.store(true, Ordering::Release);
-					} else {
-						self.send_export(id, ExecutionResult::Uncompiled);
+				GraphRuntimeRequest::CompileExport { id, network, overlay } => {
+					let graph = self.executor.register_graph(Wrapping::Render);
+					let host = self.host_values();
+					let compiled = compile_catching_panics(|| self.executor.compile_document(&graph, network, &overlay, &host));
+					if let Err(CompileError::Message(message)) = &compiled {
+						log::error!("Failed to compile the export: {message}");
 					}
+					self.async_runtime().update_sources(&self.executor.sources());
+					if compiled.is_ok() {
+						self.export_graphs.insert(id, graph);
+					}
+				}
+				GraphRuntimeRequest::RenderExport { id, render_config } => {
+					self.exports.push((id, render_config));
+					self.export_requested = true;
+				}
+				GraphRuntimeRequest::ReleaseExport(id) => {
+					self.export_graphs.remove(&id);
+					self.exports.retain(|(export_id, _)| *export_id != id);
+					// The export left its own time and size as the last context of the nodes it shares with the viewport
+					self.dirty.store(true, Ordering::Release);
 				}
 				GraphRuntimeRequest::ThumbnailsInView { layers, layers_panel, document_id } => {
 					self.thumbnails.set_in_view(layers, layers_panel);
@@ -312,6 +309,8 @@ impl NodeRuntime {
 					self.overlays = Some(context);
 					self.overlays_stale = true;
 				}
+				GraphRuntimeRequest::SampleArtwork(Some(sample)) => self.artwork_sampler.request(sample, self.viewport_artwork.clone()),
+				GraphRuntimeRequest::SampleArtwork(None) => self.artwork_sampler.stop_previewing(),
 				GraphRuntimeRequest::Cancel(node_path) => {
 					let mut canceled = false;
 					for (source, _) in self.executor.source_paths().iter().filter(|(_, path)| path.starts_with(&node_path)) {
@@ -329,18 +328,9 @@ impl NodeRuntime {
 			}
 		}
 
-		let Some(GraphUpdate {
-			source,
-			overlay,
-			resources,
-			thumbnails,
-			..
-		}) = graph_update
-		else {
+		let Some(GraphUpdate { source, overlay, thumbnails, .. }) = graph_update else {
 			return;
 		};
-
-		self.resources = resources;
 
 		self.node_graph_errors.clear();
 		self.node_graph_warnings.clear();
@@ -366,9 +356,9 @@ impl NodeRuntime {
 	pub async fn run(&mut self) -> Option<Texture> {
 		let dirty = self.dirty.swap(false, Ordering::Acquire);
 
-		if dirty {
-			for (id, render_config, output) in std::mem::take(&mut self.exports) {
-				self.run_export(id, render_config, output).await;
+		if std::mem::take(&mut self.export_requested) || dirty {
+			for (id, render_config) in std::mem::take(&mut self.exports) {
+				self.run_export(id, render_config).await;
 			}
 		}
 
@@ -391,12 +381,12 @@ impl NodeRuntime {
 			self.sender.send(NodeGraphUpdate::Observations(observations)).expect("Failed to send response");
 		}
 
-		if let Some(eyedropper) = self.pending_eyedropper.take() {
-			self.run_eyedropper(eyedropper).await;
-		}
+		// Before rendering new artwork, which can take a while, so the sample is of what's still displayed
+		self.sample_artwork();
 
 		if let Some(viewport) = viewport {
 			self.run_viewport(viewport).await;
+			self.sample_artwork();
 		}
 
 		if let Some(request) = self.pending.clone() {
@@ -421,14 +411,17 @@ impl NodeRuntime {
 		let Some(mut result) = result else { return };
 		let observations = self.observer.evaluate(self.executor.as_ref(), &self.viewport);
 
-		if let Some(RenderOutput { data, metadata }) = result.render_output() {
+		if let Some(RenderOutput { data, metadata, without_background }) = result.render_output() {
 			let content = match data {
-				RenderOutputType::Texture(texture) => Some(ViewportArtwork::Texture(texture.clone())),
-				RenderOutputType::Svg { .. } if request.render_config.export_format == ExportFormat::Raster => Some(ViewportArtwork::Svg),
+				RenderOutputType::Texture(texture) => Some(ViewportArtwork {
+					displayed: texture.clone(),
+					without_background: without_background.clone(),
+				}),
 				_ => None,
 			};
 			if content.is_some() {
 				self.viewport_artwork = content;
+				self.artwork_sampler.artwork_changed(self.viewport_artwork.clone());
 				let path_contents = path_contents(&observations);
 				self.rendered_layers = RenderedLayers::new(metadata, &path_contents, self.executor.document(&self.viewport));
 			}
@@ -469,7 +462,7 @@ impl NodeRuntime {
 			self.graph_ui = self.executor.register_graph(Wrapping::Raw);
 			return;
 		};
-		if !matches!(self.viewport_artwork, Some(ViewportArtwork::Texture(_))) {
+		if self.viewport_artwork.is_none() {
 			config.fade_artwork = 1.;
 		}
 
@@ -478,9 +471,9 @@ impl NodeRuntime {
 		let graph_ui_network = graph_ui::network(&scene, &config, &thumbnails);
 		let hash = graph_ui_network.current_hash();
 		if self.graph_ui_network_hash != Some(hash) {
-			let host = self.host_values(ResourceTable::default());
+			let host = self.host_values();
 			self.graph_ui_network_hash = Some(hash);
-			if let Err(error) = self.executor.compile(&self.graph_ui, graph_ui_network, &host) {
+			if let Err(error) = compile_catching_panics(|| self.executor.compile(&self.graph_ui, graph_ui_network, &host)) {
 				log::error!("Failed to compile the node graph: {error}");
 				self.graph_ui_texture = None;
 				return;
@@ -489,7 +482,7 @@ impl NodeRuntime {
 		}
 
 		let context = graph_ui::render_config(&config, request.render_config.clone()).into_context();
-		self.graph_ui_texture = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.execute(&self.graph_ui, context))) {
+		self.graph_ui_texture = match catch_panic(|| self.executor.execute(&self.graph_ui, context)) {
 			Ok(Ok(Poll::Final(TaggedValue::RenderOutput(RenderOutput {
 				data: RenderOutputType::Texture(frame),
 				..
@@ -504,8 +497,7 @@ impl NodeRuntime {
 				None
 			}
 			Err(payload) => {
-				let message = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str));
-				log::error!("Panicked while drawing the node graph: {}", message.unwrap_or("no message"));
+				log::error!("Panicked while drawing the node graph: {}", panic_message(payload.as_ref()));
 				None
 			}
 		};
@@ -522,21 +514,18 @@ impl NodeRuntime {
 		}
 		let executor = self.editor_api.application_io.as_ref().and_then(|application_io| application_io.gpu_executor())?;
 
-		let artwork = match &self.viewport_artwork {
-			Some(ViewportArtwork::Texture(artwork)) => Some(artwork),
-			Some(ViewportArtwork::Svg) | None => None,
-		};
-		let frame = match (artwork, &self.graph_ui_texture, &self.overlays_texture) {
+		let artwork = self.viewport_artwork.as_ref().map(|artwork| &artwork.displayed);
+		let frame = match (artwork, self.graph_ui_texture.as_ref(), self.overlays_texture.as_ref()) {
 			(None, None, None) => return None,
 			(Some(frame), None, None) | (None, Some(frame), None) | (None, None, Some(frame)) => frame.clone(),
 			(artwork, graph_ui, overlays) => {
 				// The node graph is drawn at the viewport's size, which artwork from before a resize doesn't have
-				let base = graph_ui.as_ref().or(artwork).or(overlays.as_ref())?;
+				let base = graph_ui.or(artwork).or(overlays)?;
 				let (width, height) = (base.width(), base.height());
 				let max_texture_size = executor.context().device.limits().max_texture_dimension_2d;
 
 				let mut scene = VelloSceneBuilder::new(width as u16, height as u16, kurbo::Affine::IDENTITY, max_texture_size);
-				for layer in [artwork, graph_ui.as_ref()].into_iter().flatten() {
+				for layer in [artwork, graph_ui].into_iter().flatten() {
 					scene.draw_texture(layer.clone(), ImageSampler::new(), kurbo::Affine::IDENTITY);
 				}
 				if let Some(overlays) = overlays {
@@ -554,10 +543,15 @@ impl NodeRuntime {
 		Some(frame)
 	}
 
-	async fn run_export(&mut self, id: u64, render_config: RenderConfig, output: GraphHandle) {
-		let mut result = self.execute(&output, render_config.clone());
+	async fn run_export(&mut self, id: u64, render_config: RenderConfig) {
+		let Some(graph) = self.export_graphs.get(&id).cloned() else {
+			self.send_export(id, ExecutionResult::Uncompiled);
+			return;
+		};
+
+		let mut result = self.execute(&graph, render_config.clone());
 		if matches!(result, ExecutionResult::Pending | ExecutionResult::Partial(_)) {
-			self.exports.push((id, render_config, output));
+			self.exports.push((id, render_config));
 			return;
 		}
 
@@ -570,37 +564,62 @@ impl NodeRuntime {
 		self.send_export(id, result);
 	}
 
-	async fn run_eyedropper(&mut self, mut request: ExecutionRequest) {
-		// Eyedropper should use the same time and pointer to not invalidate the cache
-		if let Some(viewport) = &self.pending {
-			request.render_config.time = viewport.render_config.time;
-			request.render_config.pointer = viewport.render_config.pointer;
-		}
+	#[cfg(test)]
+	pub(crate) fn is_sampling_artwork(&self) -> bool {
+		self.artwork_sampler.is_busy()
+	}
 
-		let viewport = self.viewport.clone();
-		if self.executor.is_compiled(&viewport)
-			&& let Some(mut result) = self.evaluate(&viewport, request)
-			&& let Some(RenderOutput {
-				data: RenderOutputType::Texture(texture),
-				..
-			}) = result.render_output()
-		{
-			let raster = self.read_back(texture.clone()).await;
-			self.sender.send(NodeGraphUpdate::EyedropperPreview(raster)).expect("Failed to send response");
-		}
+	/// Starts reading back the next queued sample of the viewport's artwork, unless one is still in flight.
+	fn sample_artwork(&mut self) {
+		let Some(task_executor) = &self.task_executor else { return };
+		let Some((QueuedSample { sample, artwork }, in_flight)) = self.artwork_sampler.start_next() else {
+			return;
+		};
+
+		let executor = self.editor_api.application_io.as_ref().and_then(|application_io| application_io.gpu_executor());
+		let download = artwork.zip(executor).and_then(|(artwork, executor)| {
+			let ViewportArtwork { displayed, without_background } = artwork;
+			let size = |texture: &Texture| UVec2::new(texture.width(), texture.height());
+
+			let region = SampledRegion::around(sample.pixel, size(&displayed))?;
+			let artwork_alone = without_background.unwrap_or_else(|| displayed.clone());
+			let has_pixel = sample.pixel.cmplt(size(&artwork_alone)).all();
+			let artwork_pixel = has_pixel.then(|| executor.download_region(artwork_alone, sample.pixel, UVec2::ONE));
+
+			Some((region, executor.download_region(displayed, region.origin, region.size), artwork_pixel))
+		});
+
+		let sender = self.sender.clone();
+		let editor_wake = self.editor_wake.clone();
+		let runtime_wake = task_executor.wake.clone();
+		task_executor.spawner.spawn(Box::pin(async move {
+			let mut image = transparent_preview();
+			let downloaded = async {
+				let Some((region, displayed, artwork_pixel)) = download else { return Ok(None) };
+				region.copy_into(&mut image, &displayed.await?.to_flat_u8().0);
+
+				let Some(artwork_pixel) = artwork_pixel else { return Ok(None) };
+				let artwork_pixel = artwork_pixel.await?.to_flat_u8().0;
+				Ok(artwork_pixel.first_chunk().and_then(|&pixel| sampled_color(pixel, center_pixel(&image))))
+			};
+			let downloaded: Result<Option<SRGBA8>, DownloadError> = downloaded.await;
+
+			match downloaded {
+				Ok(color) => {
+					let _ = sender.send(NodeGraphUpdate::ArtworkSample { image, color, sample });
+					editor_wake();
+				}
+				Err(error) => log::error!("Failed to sample the artwork: {error}"),
+			}
+
+			// The runtime starts on the latest sample requested in the meantime
+			drop(in_flight);
+			runtime_wake();
+		}));
 	}
 
 	fn evaluate(&mut self, output: &GraphHandle, request: ExecutionRequest) -> Option<ExecutionResult> {
-		let ExecutionRequest {
-			execution_id,
-			mut render_config,
-			graph_ui_config,
-		} = request;
-
-		// Render via the SVG pipeline even though raster was requested  if SVG Preview render mode is active and the graph, isn't open
-		if render_config.export_format == ExportFormat::Raster && render_config.render_mode == RenderMode::SvgPreview && graph_ui_config.is_none() {
-			render_config.export_format = ExportFormat::Svg;
-		}
+		let ExecutionRequest { execution_id, render_config, .. } = request;
 
 		match self.execute(output, render_config) {
 			ExecutionResult::Panic(payload) => {
@@ -613,7 +632,7 @@ impl NodeRuntime {
 
 	fn execute(&mut self, output: &GraphHandle, render_config: RenderConfig) -> ExecutionResult {
 		let context = render_config.into_context_with_generations(self.async_runtime().snapshot());
-		match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.execute(output, context))) {
+		match catch_panic(|| self.executor.execute(output, context)) {
 			Ok(Ok(Poll::Pending)) => ExecutionResult::Pending,
 			Ok(Ok(Poll::Partial(value))) => ExecutionResult::Partial(value),
 			Ok(Ok(Poll::Final(value))) => ExecutionResult::Value(value),
@@ -662,8 +681,7 @@ impl NodeRuntime {
 			&& match result.render_output() {
 				Some(RenderOutput { data, .. }) => match data {
 					RenderOutputType::Texture(_) => true,
-					RenderOutputType::Svg { .. } => request.render_config.export_format == ExportFormat::Raster,
-					RenderOutputType::Buffer { .. } | RenderOutputType::Pdf { .. } => false,
+					RenderOutputType::Svg { .. } | RenderOutputType::Buffer { .. } | RenderOutputType::Pdf { .. } => false,
 				},
 				None => request.graph_ui_config.is_some(),
 			})
@@ -703,7 +721,7 @@ impl NodeRuntime {
 	}
 
 	#[cfg(test)]
-	pub(super) fn compiled_keys(&self, graph: &GraphHandle, network: &NodeNetwork) -> HashMap<Vec<NodeId>, graph_executor::NodeKey> {
+	pub(super) fn compiled_keys(&self, graph: &GraphHandle, network: &NodeNetwork) -> HashMap<Vec<NodeId>, NodeKey> {
 		network
 			.recursive_nodes()
 			.map(|(&id, _, mut path)| {
@@ -714,24 +732,23 @@ impl NodeRuntime {
 			.collect()
 	}
 
-	fn host_values(&self, resources: ResourceTable) -> HostValues {
+	fn host_values(&self) -> HostValues {
 		HostValues {
 			editor_api: self.editor_api.clone(),
 			runtime: self.async_runtime().handle(),
-			resources,
 		}
 	}
 
 	fn update_network(&mut self, source: GraphSource, overlay: &DocumentOverlay) -> Result<(), String> {
-		let host = self.host_values(ResourceTable::from(&self.resources));
+		let host = self.host_values();
 		let compiled = match source {
-			GraphSource::Network(network) => self.executor.compile_document(&self.viewport, network, overlay, &host),
+			GraphSource::Network(network) => compile_catching_panics(|| self.executor.compile_document(&self.viewport, network, overlay, &host)),
 			GraphSource::Deltas(deltas) => {
 				#[cfg(test)]
 				{
 					self.delta_updates += 1;
 				}
-				self.executor.apply_deltas(&self.viewport, &deltas, overlay, &host)
+				compile_catching_panics(|| self.executor.apply_deltas(&self.viewport, &deltas, overlay, &host))
 			}
 		};
 		self.async_runtime().update_sources(&self.executor.sources());
@@ -781,6 +798,36 @@ impl ExecutionResult {
 	}
 }
 
+/// Calls into the graph, giving back the payload of a panic instead of ending the runtime's thread. Panics can't be caught in Wasm, where they abort.
+fn catch_panic<T>(run: impl FnOnce() -> T) -> std::thread::Result<T> {
+	std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+}
+
+pub(super) fn panic_message(payload: &(dyn Any + Send)) -> &str {
+	payload
+		.downcast_ref::<&str>()
+		.copied()
+		.or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+		.unwrap_or("no message")
+}
+
+fn compile_catching_panics(compile: impl FnOnce() -> Result<GraphErrors, CompileError>) -> Result<GraphErrors, CompileError> {
+	catch_panic(compile).unwrap_or_else(|payload| Err(CompileError::Message(format!("Panicked while compiling: {}", panic_message(payload.as_ref())))))
+}
+
+struct NodePanicked;
+
+/// Evaluates one node apart from a run of the whole graph. After a panic this shouldn't be tried again with the same node and context, which would only panic again.
+fn evaluate_node(executor: &dyn GraphExecutor, graph: &GraphHandle, node: NodeKey, context: &Context<'static>) -> Result<Option<graphene_std::registry::Any>, NodePanicked> {
+	match catch_panic(|| executor.evaluate(graph, node, context)) {
+		Ok(poll) => Ok(poll.and_then(evaluated_output)),
+		Err(payload) => {
+			log::error!("Panicked while evaluating a node: {}", panic_message(payload.as_ref()));
+			Err(NodePanicked)
+		}
+	}
+}
+
 fn evaluated_output(poll: Poll<graphene_std::registry::Any>) -> Option<graphene_std::registry::Any> {
 	match poll {
 		Poll::Final(output) | Poll::Partial(output) => Some(output),
@@ -809,7 +856,9 @@ impl NodeRuntime {
 			dirty: self.dirty.clone(),
 			wake,
 		};
-		self.async_runtime = Some(AsyncRuntime::new(Arc::new(spawn)));
+		let task_executor = Arc::new(spawn);
+		self.async_runtime = Some(AsyncRuntime::new(task_executor.clone()));
+		self.task_executor = Some(task_executor);
 	}
 
 	fn async_runtime(&self) -> &AsyncRuntime {
@@ -838,22 +887,24 @@ impl Spawn for NodeTaskExecutor {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::messages::frontend::utility_types::RenderStatus;
+	use crate::consts::RENDER_STATUS_DELAY_MILLISECONDS;
+	use crate::messages::frontend::utility_types::{ExportBounds, FileType, RenderStatus};
+	use crate::messages::layout::utility_types::layout_widget::LayoutTarget;
+	use crate::messages::portfolio::document::node_graph::utility_types::IncompleteCause;
 	use crate::messages::portfolio::document::utility_types::network_interface::InputConnector;
+	use crate::messages::portfolio::document_export::utility_types::ExportConfig;
 	use crate::test_utils::EditorTestUtils;
 	use glam::{DVec2, UVec2};
 	use graph_craft::document::DocumentNode;
-	use graph_executor::NodeKey;
 	use graphene_std::SourceId;
 	use graphene_std::runtime::Runtime;
+	use graphene_std::vector::style::RenderMode;
 
 	const SOURCE: SourceId = SourceId(1);
 
 	async fn editor() -> EditorTestUtils {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		// We use the svg pipeline for these tests since we don't read back the result for editor tests anyway
-		editor.handle_message(DocumentMessage::SetRenderMode { render_mode: RenderMode::SvgPreview }).await;
 		editor.draw_rect(0., 0., 100., 100.).await;
 		editor.runtime.async_runtime().update_sources(&[SOURCE]);
 		editor
@@ -885,23 +936,19 @@ mod tests {
 	}
 
 	fn send_export_of(editor: &mut EditorTestUtils, file_type: FileType, bounds: ExportBounds) {
-		let portfolio = editor.portfolio_message_handler_mut();
-		let document_id = portfolio.active_document_id.unwrap();
-		let (executor, documents) = (&mut portfolio.executor, &mut portfolio.documents);
-		let document = documents.get_mut(&document_id).unwrap();
-		let export_config = ExportConfig {
+		let config = ExportConfig {
 			name: "export".to_string(),
 			file_type,
 			scale_factor: 1.,
 			bounds,
 			..Default::default()
 		};
-		executor.submit_document_export(document, export_config).unwrap();
+		editor.dispatch(DocumentExportMessage::Submit { config });
 	}
 
 	/// Whether the runtime evaluated the graph since this was last called.
 	fn evaluated(editor: &mut EditorTestUtils) -> bool {
-		editor.dispatch(Message::Wake).iter().any(|message| matches!(message, FrontendMessage::UpdateDocumentArtwork { .. }))
+		drawn(&editor.dispatch(Message::Wake))
 	}
 
 	/// Whether the runtime finished an export since this was last called.
@@ -992,11 +1039,15 @@ mod tests {
 		messages.iter().any(|message| matches!(message, FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error }))
 	}
 
-	fn drawn_in(messages: &[FrontendMessage]) -> Option<&str> {
-		messages.iter().find_map(|message| match message {
-			FrontendMessage::UpdateDocumentArtwork { svg } => Some(svg.as_str()),
-			_ => None,
-		})
+	fn drawn(messages: &[FrontendMessage]) -> bool {
+		messages
+			.iter()
+			.any(|message| matches!(message, FrontendMessage::UpdateRenderStatus { status: RenderStatus::Rendering }))
+	}
+
+	fn shows_the_layer(editor: &EditorTestUtils) -> bool {
+		let layer = editor.active_document().metadata().all_layers().next().unwrap();
+		editor.active_document().metadata().click_targets(layer).is_some()
 	}
 
 	fn empty_svg() -> RenderOutputType {
@@ -1007,7 +1058,11 @@ mod tests {
 	}
 
 	fn rendered(data: RenderOutputType) -> TaggedValue {
-		TaggedValue::RenderOutput(RenderOutput { data, metadata: Default::default() })
+		TaggedValue::RenderOutput(RenderOutput {
+			data,
+			metadata: Default::default(),
+			without_background: None,
+		})
 	}
 
 	#[tokio::test]
@@ -1073,7 +1128,7 @@ mod tests {
 			editor.runtime.update();
 			editor.runtime.run().await;
 			let messages = editor.dispatch(Message::Wake);
-			let drawn = messages.iter().any(|message| matches!(message, FrontendMessage::UpdateDocumentArtwork { .. }));
+			let drawn = drawn(&messages);
 			let errored = messages.contains(&FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
 			(drawn, errored)
 		}
@@ -1140,9 +1195,7 @@ mod tests {
 			editor.runtime.update();
 			editor.runtime.run().await;
 			let messages = editor.dispatch(Message::Wake);
-			messages
-				.iter()
-				.any(|message| matches!(message, FrontendMessage::UpdateImageData { canvas_ids_in_use, .. } if !canvas_ids_in_use.is_empty()))
+			messages.contains(&FrontendMessage::UpdateRenderStatus { status: RenderStatus::Rendering })
 		}
 
 		let mut editor = editor().await;
@@ -1181,15 +1234,12 @@ mod tests {
 		assert!(image_drawn_after(&mut editor, PortfolioMessage::DocumentPassMessage { document_id, message: resolved }).await);
 	}
 
-	async fn assert_missing_resource_error(new_compiler: bool, is_expected: impl Fn(&(dyn std::error::Error + Send + Sync + 'static)) -> bool) {
+	/// Feeds the document's layer from an 'Image' node with a missing resource and evaluates the graph. Returns the node.
+	async fn evaluate_missing_image(editor: &mut EditorTestUtils) -> NodeId {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 		use crate::messages::portfolio::document::utility_types::network_interface::OutputConnector;
-		use crate::messages::preferences::PreferencesMessage;
 		use graph_craft::application_io::resource::ResourceId;
 		use graphene_std::raster_nodes::std_nodes::image;
-
-		let mut editor = editor().await;
-		editor.dispatch(PreferencesMessage::NewCompiler { enabled: new_compiler });
 
 		let image_node = NodeId::new();
 		let missing_image = NodeInput::value(TaggedValue::Resource(ResourceId::new()), false);
@@ -1201,14 +1251,74 @@ mod tests {
 			input_connector: InputConnector::node_at_index(layer.to_node(), 1),
 		});
 
-		send_update(&mut editor);
+		send_update(editor);
 		editor.runtime.update();
 		editor.runtime.run().await;
-		assert!(evaluated(&mut editor));
+		assert!(evaluated(editor));
+
+		image_node
+	}
+
+	async fn assert_missing_resource_error(new_compiler: bool, is_expected: impl Fn(&(dyn std::error::Error + Send + Sync + 'static)) -> bool) {
+		use crate::messages::preferences::PreferencesMessage;
+
+		let mut editor = editor().await;
+		editor.dispatch(PreferencesMessage::NewCompiler { enabled: new_compiler });
+		let image_node = evaluate_missing_image(&mut editor).await;
 
 		let errors = editor.portfolio_message_handler_mut().executor.take_evaluation_errors().unwrap();
 		let traced_through_image = errors.iter().any(|(error, trace)| is_expected(error) && trace.iter().flatten().any(|path| **path == [image_node]));
 		assert!(traced_through_image, "{errors:?}");
+	}
+
+	/// The text and progress shown at the right end of the status bar.
+	fn status_bar_info(editor: &EditorTestUtils) -> String {
+		format!("{:?}", editor.editor.dispatcher.message_handlers.layout_message_handler.layout(LayoutTarget::StatusBarInfo))
+	}
+
+	#[tokio::test]
+	async fn a_failed_node_shows_in_the_status_bar_and_is_found_in_the_graph() {
+		let mut editor = editor().await;
+		assert!(!status_bar_info(&editor).contains("Failed"));
+
+		let image_node = evaluate_missing_image(&mut editor).await;
+		assert!(status_bar_info(&editor).contains("1 Node Failed"));
+
+		editor.dispatch(DocumentMessage::ShowIncompleteNodesInGraph { cause: IncompleteCause::Failed });
+		let document = editor.active_document();
+		assert!(document.is_graph_overlay_open());
+		assert_eq!(document.network_interface.selected_nodes().selected_nodes_ref(), &[image_node]);
+	}
+
+	/// The Layers panel selects within the document's network while the graph can be showing a nested one.
+	#[tokio::test]
+	async fn a_failed_node_is_selected_in_the_network_already_shown_while_the_layers_panel_is_active() {
+		use crate::messages::portfolio::utility_types::PanelType;
+
+		let mut editor = editor().await;
+		evaluate_missing_image(&mut editor).await;
+		editor.dispatch(DocumentMessage::ShowIncompleteNodesInGraph { cause: IncompleteCause::Failed });
+		editor.dispatch(NodeGraphMessage::MergeSelectedNodes);
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+
+		editor.dispatch(DocumentMessage::ShowIncompleteNodesInGraph { cause: IncompleteCause::Failed });
+		let network_path = editor.active_document().breadcrumb_network_path().to_vec();
+		assert_eq!(network_path.len(), 1, "the graph should show the subgraph holding the failed node");
+
+		editor.dispatch(DocumentMessage::SetActivePanel { active_panel: PanelType::Layers });
+		assert!(editor.active_document().selection_network_path().is_empty());
+		editor.dispatch(DocumentMessage::ShowIncompleteNodesInGraph { cause: IncompleteCause::Failed });
+		assert_eq!(editor.active_document().selection_network_path(), network_path);
+		assert_eq!(
+			editor
+				.active_document()
+				.network_interface
+				.selected_nodes_in_nested_network(&network_path)
+				.map(|nodes| nodes.selected_nodes_ref().len()),
+			Some(1)
+		);
 	}
 
 	#[tokio::test]
@@ -1490,8 +1600,7 @@ mod tests {
 	}
 
 	fn first_export(editor: &EditorTestUtils) -> GraphHandle {
-		let (_, _, graph) = editor.runtime.exports.first().expect("the export's network should be inserted");
-		graph.clone()
+		editor.runtime.export_graphs.values().next().expect("the export's network should be compiled").clone()
 	}
 
 	#[tokio::test]
@@ -1511,7 +1620,7 @@ mod tests {
 			_ => None,
 		});
 		assert!(exported.is_some_and(|svg| !svg.contains("<path")), "the export should leave out the rectangle hidden when it was sent");
-		assert!(drawn_in(&messages).is_some_and(|svg| svg.contains("<path")), "the update sent after the export should be drawn");
+		assert!(drawn(&messages) && shows_the_layer(&editor), "the update sent after the export should be drawn");
 	}
 
 	#[tokio::test]
@@ -1531,7 +1640,7 @@ mod tests {
 			_ => None,
 		});
 		assert!(exported.is_some_and(|svg| !svg.contains("<path")), "the export should show the document as the editor has it");
-		assert!(drawn_in(&messages).is_some_and(|svg| svg.contains("<path")), "the export changed the network the viewport shows");
+		assert!(drawn(&messages) && shows_the_layer(&editor), "the export changed the network the viewport shows");
 	}
 
 	#[tokio::test]
@@ -1654,7 +1763,6 @@ mod tests {
 	async fn a_parked_export_holds_back_nothing_sent_after_it() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		editor.handle_message(DocumentMessage::SetRenderMode { render_mode: RenderMode::SvgPreview }).await;
 		add_traced_noise_layer(&mut editor).await;
 
 		send_export(&mut editor, FileType::Svg);
@@ -1674,7 +1782,6 @@ mod tests {
 	async fn an_export_that_finishes_after_what_was_sent_after_it_is_still_saved() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		editor.handle_message(DocumentMessage::SetRenderMode { render_mode: RenderMode::SvgPreview }).await;
 		add_traced_noise_layer(&mut editor).await;
 
 		send_export(&mut editor, FileType::Svg);
@@ -1718,11 +1825,12 @@ mod tests {
 		let id = *editor.portfolio_message_handler().executor.exports.keys().next().unwrap();
 		let result = Box::new(ExecutionResult::Error(EvaluationErrors(Box::new([]))));
 		editor.runtime.sender.send(NodeGraphUpdate::Export { id, result }).unwrap();
-		let messages = respond_to_last_request(&mut editor, ExecutionResult::Value(rendered(empty_svg())));
+		let frame = RenderOutputType::Texture(crate::test_utils::gpu_executor().request_texture(UVec2::ONE));
+		let messages = respond_to_last_request(&mut editor, ExecutionResult::Value(rendered(frame)));
 		let shows_dialog = messages.iter().any(|message| matches!(message, FrontendMessage::DisplayDialog { .. }));
 		assert!(shows_dialog, "the export should say it failed");
 		assert!(!failed(&messages), "the failed export marked the viewport's render as failed");
-		assert!(drawn_in(&messages).is_some(), "the frame that followed the failed export was dropped");
+		assert!(drawn(&messages), "the frame that followed the failed export was dropped");
 	}
 
 	#[tokio::test]
@@ -1907,29 +2015,31 @@ mod tests {
 	/// A trace renders partial frames and shows its progress on its node until it is canceled, which keeps the shapes traced so far.
 	#[tokio::test]
 	async fn a_trace_shows_its_progress_until_it_is_canceled() {
+		const START: u64 = 1000;
+
 		let mut editor = EditorTestUtils::create();
+		editor.dispatch_animation_frame(START);
 		editor.new_document().await;
-		editor.handle_message(DocumentMessage::SetRenderMode { render_mode: RenderMode::SvgPreview }).await;
 		let vectorize = add_traced_noise_layer(&mut editor).await;
 
 		send_update_at(&mut editor, UVec2::splat(512));
 		editor.runtime.update();
 		editor.runtime.run().await;
-		let messages = editor.dispatch(Message::Wake);
-		assert!(
-			messages.contains(&FrontendMessage::UpdateRenderStatus { status: RenderStatus::Partial }),
-			"the trace's frame isn't partial"
-		);
+		editor.dispatch(Message::Wake);
 		assert!(editor.portfolio_message_handler_mut().executor.node_progress(&[vectorize]).is_some(), "the trace shows no progress");
+
+		// The status bar leaves out work until it has gone on for a while
+		assert!(!status_bar_info(&editor).contains("ProgressBar"), "the status bar shows brief work");
+		editor.dispatch_animation_frame(START + RENDER_STATUS_DELAY_MILLISECONDS);
+		assert!(status_bar_info(&editor).contains("Vectorize"), "the status bar doesn't show the trace");
 
 		editor.dispatch(PortfolioMessage::CancelNodeWork { node_path: vec![vectorize] });
 		editor.runtime.update();
 		editor.runtime.run().await;
-		let messages = editor.dispatch(Message::Wake);
-		assert!(
-			messages.contains(&FrontendMessage::UpdateRenderStatus { status: RenderStatus::Fallback }),
-			"the canceled trace's frame isn't a fallback"
-		);
+		editor.dispatch(Message::Wake);
+		assert!(!status_bar_info(&editor).contains("ProgressBar"), "the status bar still shows the canceled trace");
+		assert!(status_bar_info(&editor).contains("1 Node Stopped"), "the status bar doesn't show that the trace was stopped");
+		assert!(!status_bar_info(&editor).contains("Failed"), "stopping the trace counts as a failure");
 		assert!(
 			editor.portfolio_message_handler_mut().executor.node_progress(&[vectorize]).is_none(),
 			"the canceled trace still shows progress"
@@ -1955,6 +2065,7 @@ mod tests {
 				},
 			)],
 			&[],
+			&ResourceRegistry::default(),
 		)
 		.prepare(&mut network);
 

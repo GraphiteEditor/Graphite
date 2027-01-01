@@ -14,7 +14,6 @@ use graphene_std::graphic::write_layer_path;
 use graphene_std::uuid::NodeId;
 use graphene_std::vector::generator_nodes::qr_code;
 use interpreted_executor::node_registry::NODE_REGISTRY;
-use rustc_hash::FxHashMap;
 
 const QR_CODE: NodeId = NodeId(1);
 const CONSUMER: NodeId = NodeId(2);
@@ -377,7 +376,7 @@ fn writing(writers: Vec<((NetworkLocation, NodeId), LayerWriter)>) -> Overlay {
 			.into_iter()
 			.map(|((location, node), writer)| ((location, graphene_compiler::ids::NodeId(node.0)), writer))
 			.collect(),
-		previews: FxHashMap::default(),
+		..Overlay::default()
 	}
 }
 
@@ -480,6 +479,24 @@ fn previews_replace_and_restore_the_first_export() {
 	assert!(apply_overlaid(document(), Overlay::default(), &[], previewing(QR_CODE)).1);
 	assert!(apply_overlaid(document(), previewing(QR_CODE), std::slice::from_ref(&add_export), previewing(CONSUMER)).1);
 	assert!(apply_overlaid(document(), previewing(CONSUMER), &[add_export], Overlay::default()).1);
+}
+
+#[test]
+fn a_replaced_input_stays_replaced_until_the_overlay_lets_it_go() {
+	let replacing = |value: f64| Overlay {
+		replaced_inputs: [((NetworkLocation::Root, graphene_compiler::ids::NodeId(CONSUMER.0), 1), number(value))].into_iter().collect(),
+		..writing(vec![((NetworkLocation::Root, CONSUMER), AFTER_OUTPUT)])
+	};
+	let edit = RuntimeDelta::SetInput {
+		network: None,
+		node_id: CONSUMER,
+		input_index: 1,
+		input: number(5.),
+	};
+
+	assert!(apply_overlaid(document(), Overlay::default(), &[], replacing(7.)).1);
+	assert!(apply_overlaid(document(), replacing(7.), std::slice::from_ref(&edit), replacing(7.)).1, "edited while replaced");
+	assert!(apply_overlaid(document(), replacing(7.), &[edit], Overlay::default()).1, "edited and then shown");
 }
 
 #[test]

@@ -236,7 +236,7 @@ impl ValueProvider for SingleVariableMathContext<'_> {
 /// Maps a value through a math expression written as a function of `x`, which stands for the value, or of `X` when it's a Transform. Each item of a list is mapped on its own.
 ///
 /// The result is read as the chosen output type: an Integer rounds to the nearest whole number, a Bool reads exactly 0 or 1 as false or true, a Vec2 takes the X and Y of a vector like `3i + 4j`, and a Transform takes a matrix like `rotation(pi/4) + 5i`. A boolean input reads as 0 or 1 and a Vec2 input as such a vector.
-#[node_macro::node(category("Numeric", 1, 1), keywords("Evaluate", "Equation", "Expression"), icon("NodeMathFunction"), version(2))]
+#[node_macro::node(category("Numeric", 1, 1), keywords("Evaluate", "Equation", "Expression"), icon("NodeMathFunction"), version(3))]
 fn math_function<T: ExpressionValue, U: ExpressionValue>(
 	_: impl Ctx,
 	/// The value passed into the expression as `x`.
@@ -318,7 +318,7 @@ impl ValueProvider for PositionalMathContext {
 /// Evaluates one math expression over all the items, taking them in order as its arguments `a`, `b`, `c`, …, or `A`, `B`, `C`, … for Transforms.
 ///
 /// The result is read as the chosen output type: an Integer rounds to the nearest whole number, a Bool reads exactly 0 or 1 as false or true, a Vec2 takes the X and Y of a vector like `3i + 4j`, and a Transform takes a matrix like `rotation(pi/4) + 5i`. Boolean items read as 0 or 1 and Vec2 items as such vectors.
-#[node_macro::node(category("Numeric", 1, 2), keywords("Evaluate", "Equation", "Expression", "List Math"), icon("NodeMathFormula"), version(2))]
+#[node_macro::node(category("Numeric", 1, 2), keywords("Evaluate", "Equation", "Expression", "List Math"), icon("NodeMathFormula"), version(3))]
 fn math_formula<T: ExpressionValue, U: ExpressionValue>(
 	_: impl Ctx,
 	/// The items the expression reads.

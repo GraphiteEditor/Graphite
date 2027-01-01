@@ -2,7 +2,7 @@
 
 use document_container::AnyContainer;
 use document_container::backends::memory::MemoryBackend;
-use document_format::{GddV1, GddV1Layout};
+use document_format::{GsdV1, GsdV1Layout};
 use document_graph_storage::{PeerId, UserId};
 use graph_craft::application_io::resource::ResourceHash;
 use graph_craft::document::{NodeId, NodeNetwork};
@@ -21,26 +21,26 @@ pub enum LiveError {
 }
 
 pub struct LiveDocument {
-	gdd: GddV1,
+	gsd: GsdV1,
 	token: SessionToken,
 }
 
 impl LiveDocument {
 	/// Host an empty document under `token`. `spawn` must drive the returned future for the whole session.
 	pub async fn host(signaling_server: &str, token: SessionToken, peer: PeerId, user: UserId, spawn: impl FnOnce(MessageLoopFuture)) -> Result<Self, LiveError> {
-		let gdd = Self::empty_document(peer, user).await?;
-		Self::host_document(gdd, signaling_server, token, user, spawn)
+		let gsd = Self::empty_document(peer, user).await?;
+		Self::host_document(gsd, signaling_server, token, user, spawn)
 	}
 
-	pub fn host_document(mut gdd: GddV1, signaling_server: &str, token: SessionToken, user: UserId, spawn: impl FnOnce(MessageLoopFuture)) -> Result<Self, LiveError> {
-		gdd.share(Self::connect(signaling_server, token, spawn), user)?;
-		Ok(Self { gdd, token })
+	pub fn host_document(mut gsd: GsdV1, signaling_server: &str, token: SessionToken, user: UserId, spawn: impl FnOnce(MessageLoopFuture)) -> Result<Self, LiveError> {
+		gsd.share(Self::connect(signaling_server, token, spawn), user)?;
+		Ok(Self { gsd, token })
 	}
 
 	pub async fn join(signaling_server: &str, token: SessionToken, peer: PeerId, user: UserId, spawn: impl FnOnce(MessageLoopFuture)) -> Result<Self, LiveError> {
-		let mut gdd = Self::empty_document(peer, user).await?;
-		gdd.join(Self::connect(signaling_server, token, spawn), user)?;
-		Ok(Self { gdd, token })
+		let mut gsd = Self::empty_document(peer, user).await?;
+		gsd.join(Self::connect(signaling_server, token, spawn), user)?;
+		Ok(Self { gsd, token })
 	}
 
 	fn connect(signaling_server: &str, token: SessionToken, spawn: impl FnOnce(MessageLoopFuture)) -> Room {
@@ -49,9 +49,9 @@ impl LiveDocument {
 		room
 	}
 
-	async fn empty_document(peer: PeerId, user: UserId) -> Result<GddV1, FormatError> {
+	async fn empty_document(peer: PeerId, user: UserId) -> Result<GsdV1, FormatError> {
 		let version = env!("CARGO_PKG_VERSION").to_string();
-		GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, peer, user, peer.0, version.clone(), version)
+		GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, peer, user, peer.0, version.clone(), version)
 	}
 
 	pub fn token(&self) -> SessionToken {
@@ -59,27 +59,27 @@ impl LiveDocument {
 	}
 
 	pub fn is_synced(&self) -> bool {
-		self.gdd.is_synced()
+		self.gsd.is_synced()
 	}
 
 	pub fn is_ready(&self) -> bool {
-		self.is_synced() && SyncTarget::missing_resources(&self.gdd).is_empty()
+		self.is_synced() && SyncTarget::missing_resources(&self.gsd).is_empty()
 	}
 
 	pub fn missing_resources(&self) -> Vec<ResourceHash> {
-		let mut missing: Vec<ResourceHash> = SyncTarget::missing_resources(&self.gdd).into_iter().collect();
+		let mut missing: Vec<ResourceHash> = SyncTarget::missing_resources(&self.gsd).into_iter().collect();
 		missing.sort_unstable();
 		missing
 	}
 
 	/// Apply what peers sent and answer their requests. Call it regularly.
 	pub async fn poll(&mut self) -> Vec<Event> {
-		let events = self.gdd.poll_peers();
+		let events = self.gsd.poll_peers();
 		for event in &events {
 			let Event::ResourceRequested { from, hash } = event else { continue };
-			match self.gdd.read_resource(hash).await {
+			match self.gsd.read_resource(hash).await {
 				Ok(bytes) => {
-					if let Err(error) = self.gdd.send_resource(*from, *hash, bytes.as_slice().to_vec()) {
+					if let Err(error) = self.gsd.send_resource(*from, *hash, bytes.as_slice().to_vec()) {
 						log::warn!("Failed to send resource {hash}: {error}");
 					}
 				}
@@ -89,23 +89,23 @@ impl LiveDocument {
 		events
 	}
 
-	pub fn document(&self) -> &GddV1 {
-		&self.gdd
+	pub fn document(&self) -> &GsdV1 {
+		&self.gsd
 	}
 
-	pub fn document_mut(&mut self) -> &mut GddV1 {
-		&mut self.gdd
+	pub fn document_mut(&mut self) -> &mut GsdV1 {
+		&mut self.gsd
 	}
 
 	/// The document's runtime network, with the path of every layer in it.
 	pub async fn network_with_layers(&self) -> Result<(NodeNetwork, Vec<Vec<NodeId>>), LiveError> {
-		let declarations = self.gdd.declarations(&self.gdd).await;
-		let (network, node_metadata) = self.gdd.registry().to_runtime_with_metadata(&declarations, self.gdd.blobs())?;
+		let declarations = self.gsd.declarations(&self.gsd).await;
+		let (network, node_metadata) = self.gsd.registry().to_runtime_with_metadata(&declarations, self.gsd.blobs())?;
 		let layers = document_format::layers::layer_paths(&network, &node_metadata);
 		Ok((network, layers))
 	}
 
 	pub fn leave(&mut self) {
-		self.gdd.leave();
+		self.gsd.leave();
 	}
 }

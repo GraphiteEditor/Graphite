@@ -164,12 +164,34 @@ jobs:
         with:
           version: ${{ env.SCCACHE_VERSION }}
 
-      # GitHub's runners have no GPU, so the editor's tests render on Mesa's software Vulkan driver
-      - name: 🎮 Install a software Vulkan driver
-        run: sudo apt-get update && sudo apt-get install --yes mesa-vulkan-drivers
+      # GitHub's runners have no GPU, so the tests and regression corpus render on Mesa's software Vulkan driver
+      - &install-lavapipe
+        name: 🎮 Install a software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes mesa-vulkan-drivers
+          # Load only Lavapipe. Parallel GPU tests can crash the Vulkan loader as it unloads unused drivers.
+          # https://github.com/KhronosGroup/Vulkan-Loader/pull/1866
+          icd=$(dpkg -L mesa-vulkan-drivers | grep '/icd\.d/lvp_icd.*\.json$')
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
 
       - name: 🦀 Fetch Rust dependencies
         run: cargo fetch --locked
+
+      # The desktop app embeds these, which `cargo run desktop` would otherwise download for it
+      - name: 🔤 Download the desktop app's fonts and icons
+        run: |
+          download() {
+            mkdir -p "$2"
+            grep -v '^$' "$1" | paste -d ' ' - - | while read -r url sha256; do
+              curl --fail --silent --show-error --location --retry 3 --output archive.tgz "$url"
+              echo "$sha256  archive.tgz" | sha256sum --check
+              tar --extract --gzip --file archive.tgz --strip-components 1 --directory "$2"
+              rm archive.tgz
+            done
+          }
+          download desktop/ui-egui/.assets desktop/ui-egui/assets
+          download .branding branding
 
       - name: 🧪 Run Rust tests
         env:
@@ -179,12 +201,15 @@ jobs:
           WGPU_BACKEND: vulkan
           # Tests in `node-docs` and `editor-message-tree` write the website's generated files here, reusing this build of the editor
           WEBSITE_GENERATED_DIRECTORY: ${{ github.workspace }}/website/generated
-        # The desktop crates need CEF, and `third-party-licenses` only pulls it in through its `desktop` feature, so it runs on its own without `--all-features`
+        # The desktop app is only checked, since linking it would take a while
+        # The desktop app embeds a generated list of licenses, for which an empty file will do when only checking
         run: >-
           cargo test --workspace --all-features
-          --exclude 'graphite-desktop*'
-          --exclude third-party-licenses
-          && cargo test --package third-party-licenses
+          --exclude graphite-desktop
+          --exclude graphite-desktop-bundle
+          --exclude 'graphite-desktop-platform-*'
+          && touch desktop/third-party-licenses.txt.xz
+          && cargo check --tests --package graphite-desktop
 
       # The website's builds download these from master's latest run, rather than compiling the editor themselves
       - name: 📤 Upload the website's generated files
@@ -237,9 +262,7 @@ jobs:
         with:
           version: ${{ env.SCCACHE_VERSION }}
 
-      # GitHub's runners have no GPU, so rendering falls back to Mesa's software Vulkan driver
-      - name: 🎮 Install a software Vulkan driver
-        run: sudo apt-get update && sudo apt-get install --yes mesa-vulkan-drivers
+      - *install-lavapipe
 
       - name: 🖼️ Check the corpus renders against its references
         run: cargo run --package regression -- --corpus target/regression-corpus check --output target/regression

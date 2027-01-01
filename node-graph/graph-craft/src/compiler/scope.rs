@@ -164,7 +164,8 @@ impl NodeNetwork {
 							import_index,
 						}
 					}
-					ScopeChainLookup::None => panic!("Scope key `{key}` not found in any ancestor scope_injections"),
+					// Typing the network reports the node reading this, such as one from another version of Graphite
+					ScopeChainLookup::None => NodeInput::value(TaggedValue::None, false),
 				};
 			}
 		}

@@ -12,7 +12,7 @@ use super::utility_types::nodes::{CollapsedLayers, LayerStructureEntry, Selected
 use crate::application::{Environment, GRAPHITE_GIT_COMMIT_HASH, generate_uuid};
 use crate::consts::{
 	ASYMPTOTIC_EFFECT, BLEND_COUNT_PER_LAYER, COLOR_OVERLAY_GRAY, CURVATURE_COMB_DEFAULT_SCALE, CURVATURE_COMB_MAX_SCALE, CURVATURE_COMB_MIN_SCALE, DEFAULT_DOCUMENT_NAME, FILE_EXTENSION,
-	GDD_FILE_EXTENSION, LAYER_INDENT_OFFSET, NODE_CHAIN_WIDTH, SCALE_EFFECT, SCROLLBAR_SPACING,
+	LAYER_INDENT_OFFSET, LEGACY_FILE_EXTENSION, NODE_CHAIN_WIDTH, SCALE_EFFECT, SCROLLBAR_SPACING,
 };
 use crate::messages::frontend::utility_types::FileFilter;
 use crate::messages::input_mapper::utility_types::macros::action_shortcut;
@@ -26,7 +26,9 @@ use crate::messages::portfolio::document::overlays::grid_overlays::{grid_overlay
 use crate::messages::portfolio::document::overlays::utility_types::{OverlaysType, OverlaysVisibilitySettings, Pivot};
 use crate::messages::portfolio::document::utility_types::document_metadata::{DocumentMetadata, LayerNodeIdentifier};
 use crate::messages::portfolio::document::utility_types::misc::{AlignAggregate, AlignAxis, FlipAxis, PTZ};
-use crate::messages::portfolio::document::utility_types::network_interface::{ChainInsertionPoint, ChainNodeCopy, FlowType, InputConnector, NodeTemplate, OutputConnector, ReconcileError, Reconciled};
+use crate::messages::portfolio::document::utility_types::network_interface::{
+	ChainInsertionPoint, ChainNodeCopy, FlowType, InputConnector, NavigationMetadata, NodeTemplate, OutputConnector, ReconcileError, Reconciled,
+};
 use crate::messages::portfolio::history::utility_types::LineChange;
 use crate::messages::portfolio::history::{Place, place};
 use crate::messages::portfolio::utility_types::PanelType;
@@ -40,7 +42,7 @@ use crate::messages::tool::tool_messages::tool_prelude::Key;
 use crate::messages::tool::utility_types::ToolType;
 use crate::node_graph_executor::NodeGraphExecutor;
 use document_container::AnyContainer;
-use document_graph_storage::{Declarations, Rev};
+use document_graph_storage::{Declarations, Registry, Rev};
 use glam::{DAffine2, DVec2};
 use graph_craft::application_io::resource::{ResourceHash, ResourceId, ResourceStorage};
 use graph_craft::document::value::{TaggedValue, deserialize_replacing_null_floats_with_zero};
@@ -73,6 +75,7 @@ pub struct DocumentMessageContext<'a> {
 	pub executor: &'a mut NodeGraphExecutor,
 	pub current_tool: &'a ToolType,
 	pub tool_edit_target: &'a EditTarget,
+	pub active_tools: Option<&'a ToolMessageHandler>,
 	pub preferences: &'a PreferencesMessageHandler,
 	pub data_panel_open: bool,
 	pub layers_panel_open: bool,
@@ -90,6 +93,14 @@ pub struct SelectionParts {
 	pub chain_nodes: Vec<NodeId>,
 	/// Every other selected node, outside the content of the layers above.
 	pub other_nodes: Vec<NodeId>,
+}
+
+/// How a person has the document shown, which is stored with it but doesn't count as changing it.
+#[derive(Clone, Debug, PartialEq)]
+struct StoredView {
+	settings: std::collections::BTreeMap<String, document_graph_storage::Value>,
+	/// How the network open in the node graph is shown.
+	node_graph: Option<NavigationMetadata>,
 }
 
 #[derive(derivative::Derivative, serde::Serialize, serde::Deserialize, ExtractField)]
@@ -115,7 +126,7 @@ pub struct DocumentMessageHandler {
 	// Fields that are saved in the document format
 	// ============================================
 	//
-	// Contains the NodeNetwork and acts an an interface to manipulate the NodeNetwork with custom setters in order to keep NetworkMetadata in sync
+	// Contains the NodeNetwork and acts as an interface to manipulate the NodeNetwork with custom setters in order to keep NetworkMetadata in sync
 	pub network_interface: NodeNetworkInterface,
 	/// Resources embedded in the document.
 	#[serde(default, skip_serializing_if = "ResourceMessageHandler::is_empty")]
@@ -175,7 +186,7 @@ pub struct DocumentMessageHandler {
 	/// Path to network that is currently selected. Updated based on the most recently clicked panel.
 	#[serde(skip)]
 	selection_network_path: Vec<NodeId>,
-	/// Undo/redo state over the `Gdd` working copy.
+	/// Undo/redo state over the `Gsd` working copy.
 	#[serde(skip)]
 	history: DocumentHistory,
 	/// A past step shown in place of the current state, which it keeps to return to.
@@ -191,9 +202,22 @@ pub struct DocumentMessageHandler {
 	/// Hash of the document snapshot that was most recently saved to disk by the user.
 	#[serde(skip)]
 	saved_hash: Option<u64>,
+	/// The save underway, at most one at a time so an older save can't overwrite the file of a newer one.
+	#[serde(skip)]
+	#[derivative(Debug = "ignore")]
+	save_underway: Option<SaveUnderway>,
+	/// The save requests that wait for the save underway, each saving the document as it is by its turn.
+	#[serde(skip)]
+	waiting_saves: VecDeque<DocumentMessage>,
 	/// Hash of the document snapshot that was most recently auto-saved to the IndexedDB storage that will reopen when the editor is reloaded.
 	#[serde(skip)]
 	auto_saved_hash: Option<u64>,
+	/// Hash of all that the last autosave wrote, with node metadata included, and the view it stored. It's forgotten once anything else changes what's stored.
+	#[serde(skip)]
+	auto_saved_contents: Option<(u64, StoredView)>,
+	/// The view when an autosave was last considered.
+	#[serde(skip)]
+	last_view: Option<StoredView>,
 	/// The ID of the layer at the start of a range selection in the Layers panel.
 	/// If the user clicks or Ctrl-clicks one layer, it becomes the start of the range selection and then Shift-clicking another layer selects all layers between the start and end.
 	#[serde(skip)]
@@ -219,6 +243,18 @@ pub struct DocumentMessageHandler {
 	/// Whether or not the editor has executed the network to render the document yet. If this is opened as an inactive tab, it won't be loaded initially because the active tab is prioritized.
 	#[serde(skip)]
 	pub is_loaded: bool,
+}
+
+/// What a save's file holds, to tell whether the document was edited since.
+#[derive(Clone)]
+struct SaveUnderway {
+	registry: Option<Registry>,
+	/// Compared for a document without storage, though it misses some edits, like layer names.
+	hash: u64,
+	name: String,
+	then_close: bool,
+	/// Whether its file holds the whole document.
+	is_whole: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -270,7 +306,11 @@ impl Default for DocumentMessageHandler {
 			container: None,
 			pending_remote: Default::default(),
 			saved_hash: None,
+			save_underway: None,
+			waiting_saves: VecDeque::new(),
 			auto_saved_hash: None,
+			auto_saved_contents: None,
+			last_view: None,
 			layer_range_selection_reference: None,
 			chain_node_range_selection_reference: None,
 			layers_panel_hovered_layer: None,
@@ -294,6 +334,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			viewport,
 			current_tool,
 			tool_edit_target,
+			active_tools,
 			preferences,
 			data_panel_open,
 			layers_panel_open,
@@ -301,6 +342,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			resource_storage,
 			fonts,
 		} = context;
+
+		let typing_text = active_tools.is_some_and(|tools| tools.tool_state.tool_data.active_tool().uncommitted_text().is_some());
 
 		match message {
 			// Sub-messages
@@ -346,6 +389,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			}
 			DocumentMessage::Inspector(message) => {
 				let context = InspectorMessageContext {
+					editing_text: active_tools.and_then(|tools| tools.tool_state.tool_data.active_tool().uncommitted_text()),
 					executor,
 					document_id,
 					network_interface: &mut self.network_interface,
@@ -387,7 +431,6 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 						graph_view_overlay_open: self.graph_view_overlay_open,
 						graph_fade_artwork_percentage: self.graph_fade_artwork_percentage,
 						navigation_handler: &self.navigation_handler,
-						preferences,
 						layers_panel_open,
 						tool_edit_target,
 						viewport,
@@ -405,7 +448,11 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			}
 			DocumentMessage::Resource(message) => {
 				let context = ResourceMessageContext { document_id, fonts, resource_storage };
+				let resolved = self.resources.resolved_hash();
 				self.resources.process_message(message, responses, context);
+				if self.resources.resolved_hash() != resolved {
+					self.auto_saved_contents = None;
+				}
 			}
 			DocumentMessage::AlignSelectedLayers { axis, aggregate } => {
 				let axis = match axis {
@@ -530,6 +577,13 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				self.redo_with_history(document_id, responses);
 				self.resolve_unresolved_resources(document_id, responses);
 			}
+			// The text being typed is made a step of its own first, so these act on the document with it
+			DocumentMessage::Undo | DocumentMessage::Redo | DocumentMessage::ChangeHistoryLine { .. } if typing_text => {
+				responses.add(TextToolMessage::FinishEditing);
+				responses.add(message);
+			}
+			// Pointing at a step in the History panel doesn't interrupt typing
+			DocumentMessage::PreviewHistoryStep { rev: Some(_) } if typing_text => {}
 			DocumentMessage::ChangeHistoryLine { rev, change } => {
 				self.change_history_line(document_id, rev, change, viewport, &resource_storage.resources_mut(), responses);
 				self.resolve_unresolved_resources(document_id, responses);
@@ -895,15 +949,15 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 
 				// Closed off on both sides so the change is its own step in the history
 				self.end_storage_interaction();
-				let Some(gdd) = self.storage_mut() else {
+				let Some(gsd) = self.storage_mut() else {
 					log::error!("Storing \"{action}\" failed, since the document's storage isn't open yet");
 					return;
 				};
-				if let Err(error) = gdd.stage_ops(deltas.into_iter().map(|delta| document_graph_storage::RegistryDelta::ChangeDocumentAttribute { delta })) {
+				if let Err(error) = gsd.stage_ops(deltas.into_iter().map(|delta| document_graph_storage::RegistryDelta::ChangeDocumentAttribute { delta })) {
 					log::error!("Storing \"{action}\" failed: {error}");
 					return;
 				}
-				gdd.name_interaction(&action);
+				gsd.name_interaction(&action);
 				self.end_storage_interaction();
 				self.history.clear_redo();
 
@@ -1214,31 +1268,25 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				};
 
 				let layer_node_id = NodeId::new();
-				let layer_id = LayerNodeIdentifier::new_unchecked(layer_node_id);
 
-				responses.add(DocumentMessage::AddTransaction);
+				responses.add(DocumentMessage::StartTransaction);
 				responses.add(DocumentMessage::NameInteraction { action: "Added an SVG".into() });
-
-				let layer = graph_modification_utils::new_svg_layer(svg, transform, !place_at_origin, layer_node_id, layer_parent, responses);
-
-				if let Some(name) = name {
-					responses.add(NodeGraphMessage::SetDisplayName {
-						node_id: layer.to_node(),
-						network_path: Vec::new(),
-						alias: name,
-						// Fold the name into the paste's single transaction so the whole paste is one undo step.
-						skip_adding_history_step: true,
-					});
+				let layer = graph_modification_utils::new_svg_layer(svg, name, transform, !place_at_origin, layer_node_id, layer_parent, responses);
+				responses.add(DocumentMessage::InsertedSvg { layer, parent_and_insert_index });
+			}
+			DocumentMessage::InsertedSvg { layer, parent_and_insert_index } => {
+				// An SVG that failed to parse made no layer, and leaves no undo step behind
+				if !self.document_network().nodes.contains_key(&layer.to_node()) {
+					responses.add(DocumentMessage::EndTransaction);
+					return;
 				}
+
 				if let Some((parent, insert_index)) = parent_and_insert_index {
-					responses.add(NodeGraphMessage::MoveLayerToStack {
-						layer: layer_id,
-						parent,
-						insert_index,
-					});
+					responses.add(NodeGraphMessage::MoveLayerToStack { layer, parent, insert_index });
 				}
-
 				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] });
+				responses.add(DocumentMessage::EndTransaction);
+
 				responses.add(ToolMessage::ActivateTool { tool_type: ToolType::Select });
 			}
 			DocumentMessage::Redo => {
@@ -1272,10 +1320,13 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				self.path = None;
 				self.set_save_state(false);
 				self.set_auto_save_state(false);
-				self.stage_name_attribute();
 
+				// Renaming is a step to undo, and leaves nothing to redo
+				if self.stage_name_attribute() {
+					self.history.clear_redo();
+				}
+				responses.add(MenuBarMessage::SendLayout);
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
-				responses.add(NodeGraphMessage::UpdateNewNodeGraph);
 			}
 			DocumentMessage::RenderRulers => {
 				let document_to_viewport = self.navigation_handler.calculate_offset_transform(viewport.center_in_viewport_space().into(), &self.document_ptz);
@@ -1341,29 +1392,42 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					multiplier: scrollbar_multiplier.into(),
 				});
 			}
-			DocumentMessage::SaveDocument | DocumentMessage::SaveDocumentAs => {
+			DocumentMessage::SaveDocument | DocumentMessage::SaveDocumentAs | DocumentMessage::SaveDocumentThenClose => {
+				// A save is exported from the document's storage, so it also waits for that to open
+				if self.save_underway.is_some() || self.container.is_none() {
+					if !self.waiting_saves.contains(&message) {
+						self.waiting_saves.push_back(message);
+					}
+					return;
+				}
+
 				self.end_history_preview(viewport, responses);
 
 				let include_history = preferences.save_with_history;
 
-				// Saved as a `.gdd` container under the `.graphite` extension
 				let name = format!("{}.{FILE_EXTENSION}", self.name.clone());
 
-				// A document opened from a `.gdd` file is saved back under the `.graphite` extension
 				let path = match message {
 					DocumentMessage::SaveDocumentAs => None,
-					_ => self.path.clone().map(|path| path.with_extension(FILE_EXTENSION)),
+					_ => self.path.clone(),
 				};
-				if path.is_some() || environment.is_web() {
-					responses.add(DocumentMessage::MarkAsSaved);
-				} else {
-					responses.add(PortfolioMessage::AutoSaveActiveDocument);
-				}
+
 				let folder = self.path.as_ref().and_then(|path| path.parent()).map(|parent| parent.to_path_buf());
 
-				// The clone shares the working-copy container (Arc), so it reads the state the queued
-				// AutoSaveActiveDocument just committed.
+				// The clone exports its own copy of the history, so the latest edits must be in it first
+				self.commit_storage_snapshot(&resource_storage.resources_mut());
 				let mut document = self.clone();
+
+				self.save_underway = Some(SaveUnderway {
+					registry: self.storage().map(|gsd| gsd.registry().clone()),
+					hash: self.current_hash(),
+					name: self.name.clone(),
+					then_close: matches!(message, DocumentMessage::SaveDocumentThenClose),
+					is_whole: true,
+				});
+				responses.add(PortfolioMessage::AutoSaveDocument { document_id });
+
+				let is_web = environment.is_web();
 				let resources_load_handle = resource_storage.resources();
 				let export_load_handle = resource_storage.resources();
 
@@ -1372,11 +1436,12 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					document.resources.embed_resources(resources_load_handle).await;
 
 					// Legacy .graphite blob with resources embedded inline, so it is self-contained and also
-					// serves as the .gdd recovery fallback.
+					// serves as the .gsd recovery fallback.
 					let legacy_document = document.serialize_document().into_bytes();
 
 					// Export the working copy with the legacy blob embedded, falling back to the bare
 					// blob when there is no working copy or the export fails.
+					let mut is_whole = true;
 					let content = match document.history.storage() {
 						Some(storage) => storage
 							.export_to_bytes(
@@ -1390,7 +1455,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 							)
 							.await
 							.unwrap_or_else(|error| {
-								log::error!("Save: building .gdd export failed, falling back to legacy .graphite: {error}");
+								log::error!("Save: building .gsd export failed, falling back to legacy .graphite: {error}");
+								is_whole = false;
 								legacy_document
 							}),
 						None => {
@@ -1399,7 +1465,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 						}
 					};
 
-					Message::Frontend(FrontendMessage::TriggerSaveDocument {
+					let save = Message::Frontend(FrontendMessage::TriggerSaveDocument {
 						document_id,
 						name,
 						path,
@@ -1410,27 +1476,79 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 							mime_types: Vec::new(),
 						}],
 						content: content.into(),
-					})
-				});
-			}
-			DocumentMessage::SavedDocument { path } => {
-				self.path = path;
+					});
 
-				responses.add(DocumentMessage::MarkAsSaved);
-
-				// Update the name to match the file stem
-				let document_name_from_path = self.path.as_ref().and_then(|path| {
-					if path.extension().is_some_and(|extension| extension == FILE_EXTENSION || extension == GDD_FILE_EXTENSION) {
-						path.file_stem().map(|stem| stem.to_string_lossy().to_string())
-					} else {
-						None
+					let to_document = |message| Message::from(PortfolioMessage::DocumentPassMessage { document_id, message });
+					let left_part_out = (!is_whole).then(|| to_document(DocumentMessage::SaveLeftPartOut));
+					// The desktop reports back once the file is written, but the web isn't told how its download went
+					let saved = is_web.then(|| to_document(DocumentMessage::SavedDocument { path: None }));
+					Message::Batched {
+						messages: left_part_out.into_iter().chain([save]).chain(saved).collect(),
 					}
 				});
-				if let Some(name) = document_name_from_path {
-					self.name = name;
+			}
+			DocumentMessage::SaveLeftPartOut => {
+				if let Some(save) = &mut self.save_underway {
+					save.is_whole = false;
+				}
+			}
+			DocumentMessage::SavedDocument { path } => {
+				let Some(save) = self.save_underway.take() else { return };
+				let file_written = path.is_some();
 
+				// The file lacks edits made since the save began, so those leave the document unsaved
+				self.with_current_state(|document| {
+					let unchanged = document.is_unchanged_since(&save, &resource_storage.resources_mut());
+					document.set_save_state(unchanged && save.is_whole);
+				});
+				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+
+				// A document renamed since the save began is no longer the one in that file
+				if let Some(path) = path
+					&& self.name == save.name
+				{
+					// Update the name to match the file stem
+					let has_document_extension = path.extension().is_some_and(|extension| extension == FILE_EXTENSION || extension == LEGACY_FILE_EXTENSION);
+					if has_document_extension && let Some(stem) = path.file_stem() {
+						self.name = stem.to_string_lossy().to_string();
+					}
+
+					self.path = Some(path);
+				}
+				responses.add(PortfolioMessage::AutoSaveDocument { document_id });
+
+				// A save that was waiting starts first, which keeps the document open for it
+				self.start_waiting_save(document_id, responses);
+
+				// Without storage, some edits made since the save began can't be told apart, so the document stays open
+				if save.then_close && file_written && save.registry.is_some() {
+					responses.add(PortfolioMessage::CloseSavedDocument { document_id, tool_finished: false });
+				}
+			}
+			DocumentMessage::SaveEndedWithoutFile { error } => {
+				let Some(save) = self.save_underway.take() else { return };
+
+				// A failed write may have damaged the previous file, and the saved hash misses some edits, like layer names
+				if error.is_some() || !self.with_current_state(|document| document.is_unchanged_since(&save, &resource_storage.resources_mut())) {
+					self.set_save_state(false);
+				}
+
+				if let Some(error) = error {
+					responses.add(DialogMessage::DisplayDialogError {
+						title: "Failed to save document".to_string(),
+						description: format!("The file could not be written.\n\n{error}"),
+					});
+				}
+				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+				responses.add(PortfolioMessage::AutoSaveDocument { document_id });
+
+				self.start_waiting_save(document_id, responses);
+			}
+			DocumentMessage::FileRenamed { path } => {
+				// A save made meanwhile already chose the document's file
+				if self.path.is_none() {
+					self.path = Some(path);
 					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
-					responses.add(NodeGraphMessage::UpdateNewNodeGraph);
 				}
 			}
 			DocumentMessage::MarkAsSaved => {
@@ -1715,6 +1833,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				responses.add(PortfolioMessage::UpdateDocumentWidgets);
 				// A guide or the ruler origin held still mid-drag snaps again under the new options
 				responses.add(GuideDragMessage::Refresh);
+				responses.add(ToolMessage::UpdateHints);
 			}
 			DocumentMessage::SetSnappingAngleStep { degrees } => {
 				if !degrees.is_nan() {
@@ -1748,6 +1867,37 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			DocumentMessage::SetRenderMode { render_mode } => {
 				self.render_mode = render_mode;
 				responses.add_front(NodeGraphMessage::RunDocumentGraph);
+			}
+			DocumentMessage::ShowIncompleteNodesInGraph { cause } => {
+				let node_paths = self.node_graph_handler.incomplete_node_paths(cause, &self.network_interface);
+				let Some((_, network_path)) = node_paths.first().and_then(|path| path.split_last()) else {
+					return;
+				};
+				let in_network = node_paths.iter().filter_map(|path| path.split_last()).filter(|(_, network)| *network == network_path);
+				let nodes: Vec<_> = in_network.map(|(node, _)| *node).collect();
+				let single_node = nodes.len() == 1;
+
+				// The graph opens first, since entering a network zooms whichever of the graph and artwork is showing
+				responses.add(DocumentMessage::GraphViewOverlay { open: true });
+				if self.breadcrumb_network_path != network_path {
+					if !self.breadcrumb_network_path.is_empty() {
+						responses.add(DocumentMessage::ExitNestedNetwork {
+							steps_back: self.breadcrumb_network_path.len(),
+						});
+					}
+					for &node_id in network_path {
+						responses.add(DocumentMessage::EnterNestedNetwork { node_id });
+					}
+				} else {
+					// The Layers panel could have left the selection in the document's network
+					self.selection_network_path.clone_from(&self.breadcrumb_network_path);
+				}
+
+				responses.add(NodeGraphMessage::SelectedNodesSet { nodes });
+				responses.add(NavigationMessage::FitViewportToSelection);
+				if single_node {
+					responses.add(DocumentMessage::ZoomCanvasTo100Percent);
+				}
 			}
 			DocumentMessage::ShowNodeInGraph { node_id } => {
 				// The node is in the document network, so the graph first leaves any nested network it's showing
@@ -1793,6 +1943,9 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			},
 			DocumentMessage::CancelTransaction => {
 				self.network_interface.finish_transaction();
+
+				// Update whether the Edit menu's Undo and Redo are enabled
+				responses.add(MenuBarMessage::SendLayout);
 			}
 			DocumentMessage::CommitTransaction => {
 				if self.network_interface.transaction_status() == TransactionStatus::Finished {
@@ -1804,6 +1957,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				self.commit_storage_snapshot(&resource_storage.resources_mut());
 
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+				// Update whether the Edit menu's Undo and Redo are enabled
+				responses.add(MenuBarMessage::SendLayout);
 			}
 			DocumentMessage::AbortTransaction => match self.network_interface.transaction_status() {
 				TransactionStatus::Started => {
@@ -1929,6 +2084,10 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				self.snapping_state.snapping_enabled = !self.snapping_state.snapping_enabled;
 				responses.add(PortfolioMessage::UpdateDocumentWidgets);
 				responses.add(GuideDragMessage::Refresh);
+
+				// A drag under way catches or lets go of its snap at once, rather than when the pointer next moves
+				responses.add(InputMapperMessage::PointerMove);
+				responses.add(ToolMessage::UpdateHints);
 			}
 			DocumentMessage::UpdateUpstreamTransforms {
 				upstream_footprints,
@@ -2174,7 +2333,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				artboard_canvas,
 			} => {
 				// Get bounding box of all layers (always needed to confirm there is content)
-				let bounds = self.network_interface.document_bounds_document_space(false);
+				let bounds = self.network_interface.content_bounds_as_rendered();
 				let Some(bounds) = bounds else { return };
 
 				// When artboard_canvas is provided (SVG file-open flow), use the declared canvas origin and dimensions;
@@ -2331,10 +2490,10 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 }
 
 impl DocumentMessageHandler {
-	/// Build a document handler from a `.gdd` working copy.
+	/// Build a document handler from a `.gsd` working copy.
 	pub fn from_storage(
 		interface: NodeNetworkInterface,
-		storage: document_format::GddV1,
+		storage: document_format::GsdV1,
 		declarations: Declarations,
 		byte_store: Arc<dyn ResourceStorage>,
 		name: String,
@@ -2441,7 +2600,7 @@ impl DocumentMessageHandler {
 			targets.iter().all(|target| match target.target_type() {
 				ClickTargetType::Path(mut path) => {
 					path.apply_affine(Affine::new(layer_transform.to_cols_array()));
-					bezpath_is_inside_bezpath(&path, &viewport_polygon, None, None)
+					bezpath_is_inside_bezpath(&path, &viewport_polygon, None)
 				}
 				ClickTargetType::FreePoint(mut point) => {
 					point.apply_transform(layer_transform);
@@ -2562,18 +2721,20 @@ impl DocumentMessageHandler {
 		}
 	}
 
-	pub fn stage_name_attribute(&mut self) {
+	/// Puts the document's name in its storage, returning whether it wasn't already there.
+	pub fn stage_name_attribute(&mut self) -> bool {
 		if self.stored_name() == Some(self.name.as_str()) {
-			return;
+			return false;
 		}
 		let delta = document_graph_storage::AttributeDelta {
 			key: DOCUMENT_NAME_ATTRIBUTE.to_string(),
 			value: Some(document_graph_storage::Value::Str(self.name.clone())),
 		};
-		let Some(gdd) = self.storage_mut() else { return };
-		if let Err(error) = gdd.stage_ops([document_graph_storage::RegistryDelta::ChangeDocumentAttribute { delta }]) {
+		let Some(gsd) = self.storage_mut() else { return true };
+		if let Err(error) = gsd.stage_ops([document_graph_storage::RegistryDelta::ChangeDocumentAttribute { delta }]) {
 			log::error!("Staging the document name failed: {error}");
 		}
+		true
 	}
 
 	pub fn adopt_name_from_storage(&mut self) -> bool {
@@ -2590,8 +2751,8 @@ impl DocumentMessageHandler {
 		&self.selection_network_path
 	}
 
-	/// The `Gdd` working copy, `None` until the mount future resolves.
-	pub fn storage(&self) -> Option<&document_format::GddV1> {
+	/// The `Gsd` working copy, `None` until the mount future resolves.
+	pub fn storage(&self) -> Option<&document_format::GsdV1> {
 		self.history.storage()
 	}
 
@@ -2599,13 +2760,13 @@ impl DocumentMessageHandler {
 		self.history.declarations()
 	}
 
-	/// Mutable access to the `Gdd` working copy.
-	pub fn storage_mut(&mut self) -> Option<&mut document_format::GddV1> {
+	/// Mutable access to the `Gsd` working copy.
+	pub fn storage_mut(&mut self) -> Option<&mut document_format::GsdV1> {
 		self.history.storage_mut()
 	}
 
-	/// Attach the `Gdd` working copy once the mount future resolves, with the declarations it references.
-	pub fn set_storage(&mut self, mut storage: document_format::GddV1, declarations: Declarations, byte_store: Arc<dyn ResourceStorage>) {
+	/// Attach the `Gsd` working copy once the mount future resolves, with the declarations it references.
+	pub fn set_storage(&mut self, mut storage: document_format::GsdV1, declarations: Declarations, byte_store: Arc<dyn ResourceStorage>) {
 		storage.set_byte_store(byte_store);
 		self.history.set_storage(storage, declarations);
 		if let Some(storage) = self.history.storage() {
@@ -2629,7 +2790,7 @@ impl DocumentMessageHandler {
 		self.history.end_storage_interaction();
 	}
 
-	/// Retire the pending staged hot ops into durable Gdd history as one undo unit.
+	/// Retire the pending staged hot ops into durable Gsd history as one undo unit.
 	pub(crate) fn retire_storage_interaction(&mut self) {
 		self.history.retire_storage_interaction();
 	}
@@ -2641,7 +2802,7 @@ impl DocumentMessageHandler {
 		self.network_interface.invalidate_runtime_feed();
 	}
 
-	/// Stages what the store recorded since the last commit into the `Gdd` working copy.
+	/// Stages what the store recorded since the last commit into the `Gsd` working copy.
 	///
 	/// The batch boundary: everything the interface recorded since the last one is this commit's batch.
 	/// Draining happens whether or not a working copy is mounted, so the buffer cannot grow across a
@@ -2649,6 +2810,7 @@ impl DocumentMessageHandler {
 	pub fn commit_storage_snapshot(&mut self, byte_store: &dyn graph_craft::application_io::resource::ResourceStorage) {
 		self.network_interface.settle_definitions();
 		let deltas = self.network_interface.take_deltas();
+		self.auto_saved_contents = None;
 		if self.history.storage().is_none() {
 			return;
 		}
@@ -2778,9 +2940,9 @@ impl DocumentMessageHandler {
 			.map(|metadata| metadata.persistent_metadata.navigation_metadata.node_graph_to_viewport);
 
 		if !changes.rebuilt
-			&& let Some(gdd) = self.history.storage()
+			&& let Some(gsd) = self.history.storage()
 		{
-			match self.network_interface.reconcile_remote(gdd.registry(), self.history.declarations(), gdd.blobs(), &changes.touched) {
+			match self.network_interface.reconcile_remote(gsd.registry(), self.history.declarations(), gsd.blobs(), &changes.touched) {
 				Ok(reconciled) => {
 					self.finish_remote_reconcile(reconciled, changes.touched.resources, open_network_transform, responses);
 					return true;
@@ -2796,7 +2958,7 @@ impl DocumentMessageHandler {
 
 		match self.history.rebuild_interface() {
 			Some(rebuilt) => {
-				self.apply_gdd_cursor_rebuild(rebuilt, open_network_transform, responses);
+				self.apply_gsd_cursor_rebuild(rebuilt, open_network_transform, responses);
 				true
 			}
 			None => {
@@ -2813,8 +2975,8 @@ impl DocumentMessageHandler {
 		}
 		self.network_interface.load_structure();
 
-		if let Some(gdd) = self.history.storage_mut() {
-			gdd.mark_runtime_current();
+		if let Some(gsd) = self.history.storage_mut() {
+			gsd.mark_runtime_current();
 		}
 		if resources_changed {
 			self.refresh_resource_registry();
@@ -2862,16 +3024,16 @@ impl DocumentMessageHandler {
 		self.history.undecoded_declaration_hashes()
 	}
 
-	/// Swap in the interface rebuilt from the `Gdd` cursor. Always overwrites the interface.
-	fn apply_gdd_cursor_rebuild(&mut self, mut rebuilt: NodeNetworkInterface, open_network_transform: Option<DAffine2>, responses: &mut VecDeque<Message>) {
+	/// Swap in the interface rebuilt from the `Gsd` cursor. Always overwrites the interface.
+	fn apply_gsd_cursor_rebuild(&mut self, mut rebuilt: NodeNetworkInterface, open_network_transform: Option<DAffine2>, responses: &mut VecDeque<Message>) {
 		rebuilt.copy_all_transient_view_state(&self.network_interface);
 		std::mem::swap(&mut rebuilt.resolved_types, &mut self.network_interface.resolved_types);
 		rebuilt.load_structure();
 
 		self.network_interface = rebuilt;
 		self.pending_remote = Default::default();
-		if let Some(gdd) = self.history.storage_mut() {
-			gdd.mark_runtime_current();
+		if let Some(gsd) = self.history.storage_mut() {
+			gsd.mark_runtime_current();
 		}
 		self.refresh_resource_registry();
 
@@ -2884,14 +3046,32 @@ impl DocumentMessageHandler {
 	}
 
 	pub fn serialize_document(&self) -> String {
-		let val = serde_json::to_string(self);
+		let val = serde_json::to_string(&document_graph_storage::FiniteFloats(self));
 		// We fully expect the serialization to succeed
 		val.unwrap()
 	}
 
 	pub fn deserialize_document(serialized_content: &str) -> Result<Self, EditorError> {
-		let mut document_message_handler = deserialize_replacing_null_floats_with_zero::<DocumentMessageHandler>(serialized_content)
-			.or_else(|e| {
+		// Every field has a default, so any JSON object would deserialize, and only one holding a node network is taken for a document
+		#[derive(serde::Deserialize)]
+		struct NetworkPresence {
+			network_interface: Option<serde::de::IgnoredAny>,
+			// TODO: Eventually remove this document upgrade code
+			network: Option<serde::de::IgnoredAny>,
+		}
+		let presence = serde_json::from_str::<NetworkPresence>(serialized_content).map_err(|e| EditorError::DocumentDeserialization(e.to_string()))?;
+		if presence.network_interface.is_none() && presence.network.is_none() {
+			return Err(EditorError::DocumentDeserialization("The file holds no node network, so it isn't a Graphite document".into()));
+		}
+
+		// The current format would take one without a `network_interface` for an empty document, so only the old format can load it
+		let current_format = presence
+			.network_interface
+			.map(|_| deserialize_replacing_null_floats_with_zero::<DocumentMessageHandler>(serialized_content));
+
+		let mut document_message_handler = current_format
+			.unwrap_or_else(|| Err(serde::de::Error::missing_field("network_interface")))
+			.or_else(|e: serde_json::Error| {
 				log::warn!("Failed to directly load document with the following error: {e}. Trying old DocumentMessageHandler.");
 				// TODO: Eventually remove this document upgrade code
 				#[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -3294,7 +3474,7 @@ impl DocumentMessageHandler {
 			return;
 		}
 
-		let place = self.storage().and_then(|gdd| place(gdd.session(), rev));
+		let place = self.storage().and_then(|gsd| place(gsd.session(), rev));
 		match place {
 			Some(Place::Undone(steps)) => (0..steps).for_each(|_| self.redo_with_history(document_id, responses)),
 			Some(Place::Line(0)) => {}
@@ -3342,8 +3522,8 @@ impl DocumentMessageHandler {
 	/// Reconciles the interface with storage. The tab takes the stored name only if it changed from `name_before`.
 	fn follow_storage_changes(&mut self, name_before: Option<String>, responses: &mut VecDeque<Message>) {
 		self.node_graph_handler.graph_ui.stop_animations(responses);
-		if let Some(gdd) = self.history.storage_mut() {
-			let changes = gdd.take_remote_changes();
+		if let Some(gsd) = self.history.storage_mut() {
+			let changes = gsd.take_remote_changes();
 			self.pending_remote.extend(changes);
 		}
 		self.apply_remote_changes(responses);
@@ -3355,7 +3535,17 @@ impl DocumentMessageHandler {
 	}
 
 	pub(crate) fn is_in_session(&self) -> bool {
-		self.storage().is_some_and(|gdd| gdd.role().is_some())
+		self.storage().is_some_and(|gsd| gsd.role().is_some())
+	}
+
+	pub fn can_undo(&self) -> bool {
+		// Edits made outside a transaction are staged by the undo itself, then taken back
+		let unstaged_edits = self.network_interface.transaction_status() == TransactionStatus::Finished && self.network_interface.has_deltas();
+		unstaged_edits || self.history.can_undo(self.is_in_session())
+	}
+
+	pub fn can_redo(&self) -> bool {
+		self.history.can_redo()
 	}
 
 	/// What saving compares to tell whether the document changed since it was saved: its graph and its guides.
@@ -3374,6 +3564,7 @@ impl DocumentMessageHandler {
 	/// Marks the per-person view settings as changed, so the next autosave keeps them.
 	fn view_settings_changed(&mut self) {
 		self.set_auto_save_state(false);
+		self.auto_saved_contents = None;
 	}
 
 	pub fn is_auto_saved(&self) -> bool {
@@ -3389,8 +3580,26 @@ impl DocumentMessageHandler {
 		hasher.0.finalize().to_hex().to_string()
 	}
 
+	/// Whether the document's file holds its current state, which isn't known while a save is underway.
 	pub fn is_saved(&self) -> bool {
-		Some(self.current_hash()) == self.saved_hash
+		self.save_underway.is_none() && Some(self.current_hash()) == self.saved_hash
+	}
+
+	/// The name is compared too, since taking a file's name leaves the stored one behind.
+	fn is_unchanged_since(&mut self, save: &SaveUnderway, byte_store: &dyn ResourceStorage) -> bool {
+		self.commit_storage_snapshot(byte_store);
+		self.name == save.name
+			&& match (self.storage(), &save.registry) {
+				(Some(gsd), Some(registry)) => gsd.registry() == registry,
+				_ => self.current_hash() == save.hash,
+			}
+	}
+
+	/// Starts the next save request that was waiting, once the messages already queued are handled.
+	pub fn start_waiting_save(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
+		if let Some(message) = self.waiting_saves.pop_front() {
+			responses.add(PortfolioMessage::DocumentPassMessage { document_id, message });
+		}
 	}
 
 	pub fn is_graph_overlay_open(&self) -> bool {
@@ -3405,6 +3614,33 @@ impl DocumentMessageHandler {
 
 		self.node_graph_handler.end_wire_in_progress(&mut self.network_interface, &self.selection_network_path, responses);
 		true
+	}
+
+	/// Whether the view isn't as the last autosave stored it, and hasn't changed since this was last asked.
+	/// Writing the whole document over and over while it's being panned could make that choppy.
+	pub fn has_unsaved_view_settled(&mut self) -> bool {
+		let view = self.stored_view();
+		let is_unsaved = self.auto_saved_contents.as_ref().is_none_or(|(_, auto_saved)| *auto_saved != view);
+		let is_still = self.last_view.as_ref() == Some(&view);
+		self.last_view = Some(view);
+		is_unsaved && is_still
+	}
+
+	/// Whether the last autosave stored all of the document, given the hash of what one would write now.
+	pub fn is_stored_as(&self, contents_hash: u64) -> bool {
+		!self.network_interface.has_deltas() && self.auto_saved_contents.as_ref().is_some_and(|&(auto_saved, _)| auto_saved == contents_hash)
+	}
+
+	pub fn set_auto_saved_contents(&mut self, contents_hash: u64) {
+		self.auto_saved_contents = Some((contents_hash, self.stored_view()));
+	}
+
+	fn stored_view(&self) -> StoredView {
+		let network_metadata = self.network_interface.network_metadata(&self.breadcrumb_network_path);
+		StoredView {
+			settings: self.storage_view_settings(),
+			node_graph: network_metadata.map(|metadata| metadata.persistent_metadata.navigation_metadata.clone()),
+		}
 	}
 
 	pub fn set_auto_save_state(&mut self, is_saved: bool) {
@@ -4559,7 +4795,7 @@ impl DocumentMessageHandler {
 			PopoverButton::new()
 				.icon("Node")
 				.menu_direction(Some(MenuDirection::Top))
-				.tooltip_label("Add Node")
+				.tooltip_label("Add Operation")
 				.tooltip_description("Add an operation to the end of this layer's chain of nodes.")
 				.disabled(!has_selection || has_multiple_selection)
 				.on_update(move |_| {
@@ -4772,7 +5008,9 @@ impl DocumentMessageHandler {
 
 	pub fn garbage_collect_resources(&mut self) {
 		let used_resources = self.used_resources();
-		self.resources.collect_garbage(&used_resources);
+		if self.resources.collect_garbage(&used_resources) {
+			self.auto_saved_contents = None;
+		}
 	}
 
 	pub fn resource_gc_roots(&self) -> HashSet<ResourceHash> {
@@ -5263,6 +5501,17 @@ mod document_message_handler_tests {
 		// A document saved with the setting keeps the grid hidden
 		let deserialized = DocumentMessageHandler::deserialize_document(&serialized).expect("the document should deserialize");
 		assert!(!deserialized.snapping_state.grid_visible);
+	}
+
+	#[test]
+	fn json_without_a_node_network_is_not_a_document() {
+		assert!(DocumentMessageHandler::deserialize_document(r#"{"theme": "dark", "fontSize": 14}"#).is_err());
+		assert!(DocumentMessageHandler::deserialize_document("{}").is_err());
+		assert!(
+			DocumentMessageHandler::deserialize_document(r#"{"network": {"proxy": true}}"#).is_err(),
+			"the network is of another kind"
+		);
+		assert!(DocumentMessageHandler::deserialize_document(&DocumentMessageHandler::default().serialize_document()).is_ok());
 	}
 
 	#[tokio::test]
@@ -6025,5 +6274,80 @@ mod document_message_handler_tests {
 			(pasted_center - DVec2::new(400., 300.)).length() < 40.,
 			"the pasted node should be centered in the view, got {pasted_center:?}"
 		);
+	}
+
+	/// Inserts an SVG the way a paste or an import does.
+	fn insert_svg(svg: &str, name: Option<&str>) -> DocumentMessage {
+		DocumentMessage::InsertSvg {
+			name: name.map(String::from),
+			svg: svg.to_string(),
+			mouse: None,
+			parent_and_insert_index: None,
+			place_at_origin: false,
+		}
+	}
+
+	#[tokio::test]
+	async fn an_svg_that_fails_to_parse_leaves_the_history_alone() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 0);
+
+		let broken_svg = insert_svg(r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"></svg>"#, Some("broken"));
+		let (_, errors) = crate::test_utils::capture_logged_errors(|| editor.editor.handle_message(broken_svg));
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 0, "nothing should be imported");
+		assert!(
+			errors.is_empty(),
+			"the failed import should touch nothing, such as by naming the layer it didn't make, but logged: {errors:#?}"
+		);
+
+		editor.handle_message(DocumentMessage::Redo).await;
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 1, "redo should still bring back the rectangle");
+	}
+
+	#[tokio::test]
+	async fn an_svg_that_fails_to_parse_between_two_layers_leaves_them_alone() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		for x in [0., 200., 400.] {
+			editor.draw_rect(x, 0., x + 100., 100.).await;
+		}
+		editor.handle_message(DocumentMessage::Undo).await;
+		let network_before = editor.active_document().document_network().clone();
+
+		editor
+			.handle_message(DocumentMessage::InsertSvg {
+				name: None,
+				svg: "<svg".to_string(),
+				mouse: None,
+				parent_and_insert_index: Some((LayerNodeIdentifier::ROOT_PARENT, 1)),
+				place_at_origin: false,
+			})
+			.await;
+		assert_eq!(editor.active_document().document_network(), &network_before);
+
+		editor.handle_message(DocumentMessage::Redo).await;
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 3, "redo should still bring back the rectangle");
+	}
+
+	#[tokio::test]
+	async fn an_imported_svg_is_named_and_undone_in_one_step() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+
+		editor
+			.handle_message(insert_svg(r#"<svg xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="40" /></svg>"#, Some("circle")))
+			.await;
+		let layers: Vec<_> = editor.active_document().metadata().all_layers().collect();
+		assert!(
+			layers.iter().any(|layer| editor.active_document().network_interface.display_name(&layer.to_node(), &[]) == "circle"),
+			"the imported SVG should be named after its file"
+		);
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 1, "one undo should remove the whole import");
 	}
 }

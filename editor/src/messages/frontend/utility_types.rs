@@ -59,6 +59,15 @@ pub struct PersistedState {
 	pub current_document: Option<DocumentId>,
 	#[serde(default)]
 	pub workspace_layout: Option<WorkspacePanelLayout>,
+	/// The document being opened, written before any of it is read. Still being here at the next launch means opening it crashed the editor.
+	#[serde(default)]
+	pub opening_document: Option<DocumentId>,
+	/// Documents that crashed the editor when opened, which stay closed until the user tries one again.
+	#[serde(default)]
+	pub crashed_documents: Vec<DocumentId>,
+	/// What the previous session's crash printed, filled in as the state is read.
+	#[serde(default, skip_serializing)]
+	pub crash_log: Option<String>,
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
@@ -85,10 +94,6 @@ pub enum MouseCursorIcon {
 pub enum RenderStatus {
 	#[default]
 	Rendering,
-	/// Rendering a frame computed from provisional data, while async work is in progress.
-	Partial,
-	/// Rendering a frame computed from substitute data, because part of the graph failed.
-	Fallback,
 	Error,
 	Panic,
 }
@@ -184,6 +189,9 @@ impl FileType {
 
 			let image: RgbImage = image.convert();
 			image.write_to(&mut cursor, format)
+		} else if self == FileType::Tga {
+			// Left uncompressed because the image crate's compressed runs continue from one row into the next, which many readers reject
+			image.write_with_encoder(image::codecs::tga::TgaEncoder::new(&mut cursor).disable_rle())
 		} else {
 			image.write_to(&mut cursor, format)
 		};
@@ -210,15 +218,6 @@ pub struct EyedropperPreviewImage {
 	pub data: serde_bytes::ByteBuf,
 	pub width: u32,
 	pub height: u32,
-}
-
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(large_number_types_as_bigints))]
-#[derive(Clone, Debug, Default, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct RasterizedImage {
-	pub id: u64,
-	pub width: u32,
-	pub height: u32,
-	pub pixels: serde_bytes::ByteBuf,
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
@@ -260,6 +259,15 @@ mod tests {
 				assert_eq!(transparent[3], 0, "{file_type:?}");
 			}
 		}
+	}
+
+	#[test]
+	fn tga_is_written_uncompressed() {
+		// One color throughout, which a compressing encoder would write as a single run across the row break
+		let encoded = FileType::Tga.encode(2, 2, [255, 0, 0, 255].repeat(4)).unwrap();
+
+		// The header's third byte is the image type: 2 for uncompressed true-color, 10 for its compressed form
+		assert_eq!(encoded[2], 2);
 	}
 
 	#[test]

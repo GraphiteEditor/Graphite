@@ -1,6 +1,7 @@
 pub mod auto_panning;
 pub mod color_selector;
 pub mod compass_rose;
+pub mod drag_smoothing;
 pub mod edit_target;
 pub mod gizmos;
 pub mod graph_modification_utils;
@@ -14,5 +15,6 @@ pub mod shapes;
 pub mod snap_session;
 pub mod stroke_options;
 pub mod tap_or_hold;
+pub mod text_editing;
 pub mod transformation_cage;
 pub mod utility_functions;

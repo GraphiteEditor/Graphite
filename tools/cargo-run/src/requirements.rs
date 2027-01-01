@@ -31,7 +31,7 @@ fn requirements(task: &Task) -> Vec<Requirement> {
 			check: Check::Matches(&|out| std::path::Path::new(out.trim()).is_dir()),
 			name: "Rust - Wasm Target",
 			install: "rustup target add wasm32-unknown-unknown".into(),
-			skip: Some(&|task| matches!(task.target, Target::Cli)),
+			skip: Some(&|task| matches!(task.target, Target::Cli | Target::Desktop)),
 			..Default::default()
 		},
 		Requirement {
@@ -41,7 +41,7 @@ fn requirements(task: &Task) -> Vec<Requirement> {
 			version: Some(">=130"),
 			install: wasm_opt::install_action(),
 			skip: Some(&|task| {
-				matches!(task.target, Target::Cli)
+				matches!(task.target, Target::Cli | Target::Desktop)
 					|| match task.profile {
 						Profile::Debug => true,
 						Profile::Release => false,
@@ -54,10 +54,10 @@ fn requirements(task: &Task) -> Vec<Requirement> {
 			command: "wasm-bindgen",
 			args: &["--version"],
 			name: "Wasm Bindgen",
-			// NOTICE: keep in sync with the `wasm-bindgen` crate in `Cargo.toml` and the `wasm-bindgen-cli` version pinned in `.github/workflows/build.yml`, `.devcontainer/devcontainer.json`, and `.nix/pkgs/graphite.nix`
+			// NOTICE: keep in sync with the `wasm-bindgen` crate in `Cargo.toml` and the `wasm-bindgen-cli` version pinned in `.github/workflows/build.yml`, `.devcontainer/devcontainer.json`, and `.nix/dev.nix`
 			version: Some("=0.2.129"),
 			install: "cargo install -f wasm-bindgen-cli@0.2.129".into(),
-			skip: Some(&|task| matches!(task.target, Target::Cli)),
+			skip: Some(&|task| matches!(task.target, Target::Cli | Target::Desktop)),
 			..Default::default()
 		},
 		Requirement {
@@ -74,23 +74,7 @@ fn requirements(task: &Task) -> Vec<Requirement> {
 			command: "node",
 			args: &["--version"],
 			name: "Node.js",
-			skip: Some(&|task| matches!(task.target, Target::Cli)),
-			..Default::default()
-		},
-		Requirement {
-			command: "cmake",
-			args: &["--version"],
-			name: "CMake",
-			install: InstallAction::ManualInstructions("https://cmake.org/download/ or find it in your system's package manager"),
-			skip: Some(&|task| !matches!(task.target, Target::Desktop) || cfg!(target_os = "linux")),
-			..Default::default()
-		},
-		Requirement {
-			command: "ninja",
-			args: &["--version"],
-			name: "Ninja",
-			install: InstallAction::ManualInstructions("https://github.com/ninja-build/ninja/releases or find it in your system's package manager"),
-			skip: Some(&|task| !matches!(task.target, Target::Desktop) || cfg!(target_os = "linux")),
+			skip: Some(&|task| matches!(task.target, Target::Cli | Target::Desktop)),
 			..Default::default()
 		},
 	]
@@ -100,7 +84,34 @@ fn requirements(task: &Task) -> Vec<Requirement> {
 	.collect()
 }
 
+struct Setup {
+	run: fn() -> Result<(), Error>,
+	skip: fn(&Task) -> bool,
+}
+
+fn setups() -> [Setup; 3] {
+	[
+		Setup {
+			run: branding::setup,
+			skip: |task| matches!(task.target, Target::Cli),
+		},
+		Setup {
+			run: frontend::setup,
+			skip: |task| matches!(task.target, Target::Cli | Target::Desktop),
+		},
+		Setup {
+			run: assets::setup,
+			skip: |task| !matches!(task.target, Target::Desktop),
+		},
+	]
+}
+
 pub fn check(task: &Task) -> Result<(), Error> {
+	check_tools(task)?;
+	setups().iter().filter(|setup| !(setup.skip)(task)).try_for_each(|setup| (setup.run)())
+}
+
+fn check_tools(task: &Task) -> Result<(), Error> {
 	eprintln!();
 	eprintln!("Checking Requirements:");
 
@@ -208,7 +219,7 @@ pub fn check(task: &Task) -> Result<(), Error> {
 			match &dep.install {
 				InstallAction::Command(cmd) => eprintln!("  - {}: {}", dep.name, cmd),
 				InstallAction::Expression { description, .. } => eprintln!("  - {description}"),
-				InstallAction::None | InstallAction::ManualInstructions(_) => unreachable!(),
+				InstallAction::None => unreachable!(),
 			}
 		}
 		eprintln!();
@@ -245,7 +256,7 @@ pub fn check(task: &Task) -> Result<(), Error> {
 							manual.push((dep, format!("failed to install ({e})")));
 						}
 					}
-					InstallAction::None | InstallAction::ManualInstructions(_) => unreachable!(),
+					InstallAction::None => unreachable!(),
 				}
 			}
 		}
@@ -255,10 +266,7 @@ pub fn check(task: &Task) -> Result<(), Error> {
 		eprintln!();
 		eprintln!("Please install the following dependenc{}:", if manual.len() == 1 { "y" } else { "ies" });
 		for (dep, msg) in &manual {
-			match dep.install {
-				InstallAction::ManualInstructions(instructions) => eprintln!("  - {}: {}", dep.name, instructions),
-				_ => eprintln!("  - {}: {}", dep.name, msg),
-			}
+			eprintln!("  - {}: {}", dep.name, msg);
 		}
 	}
 
@@ -317,12 +325,11 @@ enum InstallAction {
 		description: String,
 		expression: Expression,
 	},
-	ManualInstructions(&'static str),
 }
 
 impl InstallAction {
 	fn is_auto_installable(&self) -> bool {
-		!matches!(self, InstallAction::None | InstallAction::ManualInstructions(_))
+		!matches!(self, InstallAction::None)
 	}
 }
 

@@ -2,7 +2,6 @@
 // The model gets no tools, so instructions injected into the title or diff can only sway the decision, which `report.ts` renders inertly.
 
 import fs from "fs";
-import path from "path";
 import {
 	type Decision,
 	type IssueCode,
@@ -11,11 +10,11 @@ import {
 	CHECKED_ISSUES,
 	DECISION_PATH,
 	ISSUES,
-	MAX_TITLE_LENGTH,
 	PASSING_OUTCOMES,
 	REQUEST_PATH,
 	describeError,
 	makeDecision,
+	readGuidelines,
 	sanitizeIssues,
 	sanitizeSuggestions,
 } from "./shared.ts";
@@ -62,11 +61,10 @@ async function review(request: TitleReview): Promise<Decision> {
 	const apiKey = process.env.ANTHROPIC_API_KEY;
 	if (!apiKey) throw new UnavailableError("The ANTHROPIC_API_KEY secret isn't available to this workflow");
 
-	const guidelines = fs.readFileSync(path.join(import.meta.dirname, "guidelines.md"), "utf8").trim();
 	const issueCodes = reviewedIssueCodes(false)
 		.map((code) => `- \`${code}\` (${ISSUES[code].severity}): ${ISSUES[code].description}`)
 		.join("\n");
-	const system = `${guidelines.replaceAll("{MAX_TITLE_LENGTH}", String(MAX_TITLE_LENGTH))}\n\n## Issue codes\n\n${issueCodes}\n`;
+	const system = `${readGuidelines()}\n\n## Issue codes\n\n${issueCodes}\n`;
 
 	// A title compared with the previous review's suggestions is reviewed without the PR's changes, unless it says something they don't
 	if (request.suggestionsMessage) {
@@ -139,7 +137,6 @@ function toDecision(output: Output, { title, mostlyDesktop }: TitleReview): Deci
 
 	const suggestions = output.verdict === "revise" ? sanitizeSuggestions(output.suggestions, title) : [];
 	const issues = output.verdict === "revise" ? sanitizeIssues(output.issues, title, suggestions) : [];
-	if (title.length > MAX_TITLE_LENGTH) issues.push({ code: "too_long" });
 	if (mostlyDesktop && !title.startsWith("Desktop: ")) issues.push({ code: "missing_desktop_prefix" });
 
 	if (issues.length === 0) return makeDecision("approved");

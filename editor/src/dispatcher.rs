@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct Dispatcher {
-	environment: Environment,
+	pub(crate) environment: Environment,
 	message_queues: Vec<VecDeque<Message>>,
 	pub responses: Vec<FrontendMessage>,
 	pub frontend_update_messages: Vec<Message>,
@@ -23,12 +23,12 @@ pub struct Dispatcher {
 
 #[derive(Debug)]
 pub struct DispatcherMessageHandlers {
-	animation_message_handler: AnimationMessageHandler,
+	pub animation_message_handler: AnimationMessageHandler,
 	app_window_message_handler: AppWindowMessageHandler,
 	pub(crate) future_message_handler: FutureMessageHandler,
 	broadcast_message_handler: BroadcastMessageHandler,
 	clipboard_message_handler: ClipboardMessageHandler,
-	color_picker_message_handler: ColorPickerMessageHandler,
+	pub(crate) color_picker_message_handler: ColorPickerMessageHandler,
 	context_menu_message_handler: ContextMenuMessageHandler,
 	debug_message_handler: DebugMessageHandler,
 	defer_message_handler: DeferMessageHandler,
@@ -92,8 +92,8 @@ const SIDE_EFFECT_FREE_MESSAGES: &[MessageDiscriminant] = &[
 		NodeGraphMessageDiscriminant::UpdateGraphBarRight,
 	))),
 	MessageDiscriminant::Portfolio(PortfolioMessageDiscriminant::SubmitActiveGraphRender),
-	MessageDiscriminant::Portfolio(PortfolioMessageDiscriminant::SubmitEyedropperPreviewRender),
 	MessageDiscriminant::MenuBar(MenuBarMessageDiscriminant::SendLayout),
+	#[cfg(not(target_family = "wasm"))]
 	MessageDiscriminant::Frontend(FrontendMessageDiscriminant::UpdateUIScale),
 ];
 /// Since we don't need to update the frontend multiple times per frame,
@@ -111,6 +111,7 @@ const DEBUG_MESSAGE_BLOCK_LIST: &[MessageDiscriminant] = &[
 	MessageDiscriminant::Animation(AnimationMessageDiscriminant::IncrementFrameCounter),
 	MessageDiscriminant::Portfolio(PortfolioMessageDiscriminant::AutoSaveAllDocuments),
 	MessageDiscriminant::Tool(ToolMessageDiscriminant::SnappingTick),
+	MessageDiscriminant::Tool(ToolMessageDiscriminant::Text(TextToolMessageDiscriminant::BlinkCaret)),
 ];
 // TODO: Find a way to combine these with the list above. We use strings for now since these are the standard variant names used by multiple messages. But having these also type-checked would be best.
 const DEBUG_MESSAGE_ENDING_BLOCK_LIST: &[&str] = &["PointerMove", "PointerOutsideViewport", "Overlays", "Draw", "CurrentTime", "Time"];
@@ -203,7 +204,10 @@ impl Dispatcher {
 					if let AnimationMessage::IncrementFrameCounter = &message {
 						self.message_queues[0].extend(self.frontend_update_messages.drain(..));
 					}
-					self.message_handlers.animation_message_handler.process_message(message, &mut queue, ());
+					let context = AnimationMessageContext {
+						portfolio: &self.message_handlers.portfolio_message_handler,
+					};
+					self.message_handlers.animation_message_handler.process_message(message, &mut queue, context);
 				}
 				Message::AppWindow(message) => {
 					self.message_handlers.app_window_message_handler.process_message(message, &mut queue, ());
@@ -220,7 +224,13 @@ impl Dispatcher {
 					};
 					self.message_handlers.clipboard_message_handler.process_message(message, &mut queue, context);
 				}
-				Message::ColorPicker(message) => self.message_handlers.color_picker_message_handler.process_message(message, &mut queue, ()),
+				Message::ColorPicker(message) => {
+					let context = ColorPickerMessageContext {
+						input: &self.message_handlers.input_preprocessor_message_handler,
+						viewport: &self.message_handlers.viewport_message_handler,
+					};
+					self.message_handlers.color_picker_message_handler.process_message(message, &mut queue, context);
+				}
 				Message::ContextMenu(message) => {
 					let context = ContextMenuMessageContext {
 						portfolio: &mut self.message_handlers.portfolio_message_handler,
@@ -238,6 +248,7 @@ impl Dispatcher {
 				}
 				Message::Dialog(message) => {
 					let context = DialogMessageContext {
+						environment: self.environment,
 						portfolio: &self.message_handlers.portfolio_message_handler,
 						preferences: &self.message_handlers.preferences_message_handler,
 					};
@@ -298,7 +309,10 @@ impl Dispatcher {
 							current_tool: &self.message_handlers.tool_message_handler.tool_state.tool_data.active_tool_type,
 							tool_edit_target: &self.message_handlers.tool_message_handler.edit_target,
 							tools: &self.message_handlers.tool_message_handler,
-							timing_information: self.message_handlers.animation_message_handler.timing_information(),
+							timing_information: self
+								.message_handlers
+								.animation_message_handler
+								.timing_information(self.message_handlers.portfolio_message_handler.active_document_id),
 							animation: &self.message_handlers.animation_message_handler,
 							viewport: &self.message_handlers.viewport_message_handler,
 							resource_storage: &self.message_handlers.resource_storage_message_handler,
@@ -349,6 +363,8 @@ impl Dispatcher {
 					};
 
 					let context = ToolMessageContext {
+						resource_storage: &self.message_handlers.resource_storage_message_handler,
+						environment: self.environment,
 						document_id,
 						document,
 						input: &self.message_handlers.input_preprocessor_message_handler,
@@ -389,16 +405,38 @@ impl Dispatcher {
 		list.extend(self.message_handlers.app_window_message_handler.actions());
 		list.extend(self.message_handlers.clipboard_message_handler.actions());
 		list.extend(self.message_handlers.dialog_message_handler.actions());
-		list.extend(self.message_handlers.animation_message_handler.actions());
+		let mut animation_actions = self.message_handlers.animation_message_handler.actions();
+		// Left out during a snapping gesture, where Shift can be held while tapping or holding Space
+		if self.message_handlers.tool_message_handler.snap_session.in_gesture() {
+			let toggle_playback: MessageDiscriminant = AnimationMessageDiscriminant::ToggleLivePreview.into();
+			animation_actions.iter_mut().for_each(|actions| actions.retain(|action| *action != toggle_playback));
+		}
+		list.extend(animation_actions);
 		list.extend(self.message_handlers.input_preprocessor_message_handler.actions());
 		list.extend(self.message_handlers.key_mapping_message_handler.actions());
 		list.extend(self.message_handlers.debug_message_handler.actions());
-		if let Some(document) = self.message_handlers.portfolio_message_handler.active_document()
+		if self.message_handlers.color_picker_message_handler.is_sampling() {
+			list.extend(self.message_handlers.color_picker_message_handler.actions());
+		} else if let Some(document) = self.message_handlers.portfolio_message_handler.active_document()
 			&& !document.graph_view_overlay_open
 		{
 			list.extend(self.message_handlers.tool_message_handler.actions_with_preferences(&self.message_handlers.preferences_message_handler));
 		}
 		list.extend(self.message_handlers.portfolio_message_handler.actions());
+
+		// Sampling a color also takes the pointer from the graph laid over the viewport
+		if self.message_handlers.color_picker_message_handler.is_sampling() {
+			let of_graph = |action: &MessageDiscriminant| {
+				matches!(
+					action,
+					MessageDiscriminant::Portfolio(PortfolioMessageDiscriminant::Document(DocumentMessageDiscriminant::NodeGraph(_)))
+				)
+			};
+			for actions in &mut list {
+				actions.retain(|action| !of_graph(action));
+			}
+		}
+
 		list
 	}
 
@@ -511,13 +549,13 @@ mod test {
 		// UNCOMMENT THIS FOR RUNNING UNDER MIRI
 		//
 		// let files = [
-		// 	include_bytes!("../../demo-artwork/changing-seasons.graphite"),
-		// 	include_bytes!("../../demo-artwork/isometric-fountain.graphite"),
-		// 	include_bytes!("../../demo-artwork/painted-dreams.graphite"),
-		// 	include_bytes!("../../demo-artwork/procedural-string-lights.graphite"),
-		// 	include_bytes!("../../demo-artwork/parametric-dunescape.graphite"),
-		// 	include_bytes!("../../demo-artwork/red-dress.graphite"),
-		// 	include_bytes!("../../demo-artwork/valley-of-spires.graphite"),
+		// 	include_bytes!("../../demo-artwork/changing-seasons.gsd"),
+		// 	include_bytes!("../../demo-artwork/isometric-fountain.gsd"),
+		// 	include_bytes!("../../demo-artwork/painted-dreams.gsd"),
+		// 	include_bytes!("../../demo-artwork/procedural-string-lights.gsd"),
+		// 	include_bytes!("../../demo-artwork/parametric-dunescape.gsd"),
+		// 	include_bytes!("../../demo-artwork/red-dress.gsd"),
+		// 	include_bytes!("../../demo-artwork/valley-of-spires.gsd"),
 		// ];
 		// for (id, data) in files.iter().enumerate() {
 		// let document_name = format!("document {id}");
@@ -527,7 +565,7 @@ mod test {
 
 			assert!(
 				document_container::archive::ArchiveFormat::detect(&data).is_some(),
-				"Demo artwork '{document_name}' is not a .gdd archive (remember to open and re-save it in Graphite)",
+				"Demo artwork '{document_name}' is not a .gsd archive (remember to open and re-save it in Graphite)",
 			);
 
 			let responses = editor.dispatch(IngestMessage::Ingest {

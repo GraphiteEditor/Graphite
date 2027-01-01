@@ -58,7 +58,7 @@ fn render_intermediate<T: 'static + Render + WasmNotSend + Send + Sync>(
 
 	let footprint = Footprint::default();
 	let mut metadata = RenderMetadata::default();
-	data.collect_metadata(&mut metadata, footprint, None, None);
+	data.collect_metadata(&mut metadata, footprint, None);
 	let intermediate = match &render_params.render_output_type {
 		RenderOutputTypeRequest::Vello => RenderIntermediate {
 			ty: RenderIntermediateType::Vello(Arc::new(data)),
@@ -184,7 +184,8 @@ fn render(
 			}
 
 			// The page spans the export's area in the document, which the footprint holds only rounded to whole pixels at the export's scale
-			let area = render_params.export_metadata.as_ref().and_then(|metadata| metadata.area);
+			let metadata = render_params.export_metadata.as_ref();
+			let area = metadata.and_then(|metadata| metadata.area);
 			let (size, transform) = match area {
 				Some([min, max]) => (max - min, glam::DAffine2::from_translation(-min)),
 				None => (
@@ -192,7 +193,10 @@ fn render(
 					glam::DAffine2::from_scale(glam::DVec2::splat(1. / render_params.scale)) * footprint.transform,
 				),
 			};
-			let page = rendering::pdf::PdfPage::new(size, transform, render_params.scale);
+			let pixels_per_inch = metadata
+				.and_then(|metadata| metadata.pixels_per_inch)
+				.filter(|pixels_per_inch| pixels_per_inch.is_finite() && *pixels_per_inch > 0.);
+			let page = rendering::pdf::PdfPage::new(size, transform, render_params.scale, pixels_per_inch.unwrap_or(rendering::pdf::DEFAULT_PIXELS_PER_INCH));
 
 			let executor = executor.eval(&Context::default()).value().map(Item::into_element);
 			readback.poll_pdf(content, page, render_params.clone(), executor, runtime.element(), *source.element())
@@ -200,7 +204,13 @@ fn render(
 		_ => unreachable!("Render node did not receive its requested data type"),
 	};
 
-	data.map(|data| Item::new_from_element(RenderOutput { data, metadata }))
+	data.map(|data| {
+		Item::new_from_element(RenderOutput {
+			data,
+			metadata,
+			without_background: None,
+		})
+	})
 }
 
 #[node_macro::node(transient)]
@@ -226,9 +236,8 @@ fn create_context(
 		..logical_viewport
 	};
 
-	// Rounded up so no image is sent below its on-screen resolution, with a tolerance for float noise at exact powers of two
 	let canvas_image_scale = match render_output_type {
-		RenderOutputTypeRequest::Svg => (footprint.scale_magnitudes().max_element().log2() - 1e-9).ceil().exp2(),
+		RenderOutputTypeRequest::Svg => canvas_image_scale(&footprint),
 		RenderOutputTypeRequest::Vello | RenderOutputTypeRequest::Pdf => 0.,
 	};
 
@@ -259,4 +268,8 @@ fn create_context(
 
 	result.element_mut().metadata.apply_transform(glam::DAffine2::from_scale(glam::DVec2::splat(1. / render_config.scale)));
 	Ok(result)
+}
+
+pub(crate) fn canvas_image_scale(footprint: &Footprint) -> f64 {
+	(footprint.scale_magnitudes().max_element().log2() - 1e-9).ceil().exp2()
 }

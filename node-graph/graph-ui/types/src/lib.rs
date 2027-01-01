@@ -2,7 +2,7 @@ use animation::{Animation, Glides};
 use glam::{DAffine2, DVec2};
 use highlights::Highlights;
 use network_connector::NetworkConnectorKind;
-use wire::{WireInProgress, WireStyle};
+use wire::WireInProgress;
 
 pub use inputs::TaggedGraphUiValue;
 
@@ -29,7 +29,6 @@ pub struct GraphUiConfig {
 	pub reorder_bar: Option<(NetworkConnectorKind, DVec2)>,
 	pub box_selection: Option<[DVec2; 2]>,
 	pub highlights: Highlights,
-	pub wire_style: WireStyle,
 	pub glides: Glides,
 	pub reveal: Option<Animation<f64>>,
 }

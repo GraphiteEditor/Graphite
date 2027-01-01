@@ -1,24 +1,23 @@
 use crate::EDITOR_HAS_CRASHED;
 use crate::EDITOR_WRAPPER;
 use crate::editor_wrapper::EditorWrapper;
-#[cfg(feature = "editor")]
 use editor::messages::input_mapper::utility_types::keyboard::Key;
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 use editor::messages::prelude::*;
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 use editor::task::{Spawn, Task};
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 use graphene_std::runtime::Instant;
-use js_sys::{Object, Reflect};
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
-use std::cell::Cell;
-use std::cell::RefCell;
-use std::collections::HashSet;
+#[cfg(target_family = "wasm")]
+use js_sys::Reflect;
+#[cfg(target_family = "wasm")]
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
-use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData, window};
+#[cfg(target_family = "wasm")]
+use web_sys::window;
 
 /// Helper function for calling JS's `requestAnimationFrame` with the given closure
 pub(crate) fn request_animation_frame(f: &Closure<dyn FnMut(f64)>) {
@@ -55,7 +54,6 @@ pub(crate) fn wrapper(callback: impl FnOnce(&mut EditorWrapper)) {
 	});
 }
 
-#[cfg(not(feature = "native"))]
 pub(crate) async fn run_node_runtime(update: bool) {
 	// Process no further messages after a crash to avoid spamming the console
 	if EDITOR_HAS_CRASHED.load(Ordering::SeqCst) {
@@ -70,9 +68,9 @@ pub(crate) async fn run_node_runtime(update: bool) {
 	runtime.run().await;
 }
 
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 pub(crate) struct WasmSpawner;
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 impl Spawn for WasmSpawner {
 	fn spawn(&self, task: Task) {
 		wasm_bindgen_futures::spawn_local(task);
@@ -80,14 +78,14 @@ impl Spawn for WasmSpawner {
 }
 
 /// Web editor wake: queues a microtask that dispatches [`Message::Wake`].
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 pub(crate) fn wake_editor() {
 	wasm_bindgen_futures::spawn_local(async {
 		wrapper(|wrapper| wrapper.dispatch(Message::Wake));
 	});
 }
 
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 thread_local! {
 	static IDLE_RUN_QUEUED: Cell<bool> = const { Cell::new(false) };
 	static IDLE_PERIOD: RefCell<Option<(web_sys::IdleDeadline, Instant)>> = const { RefCell::new(None) };
@@ -100,7 +98,7 @@ thread_local! {
 
 /// Web runtime wake: runs the node runtime in the time left before the next frame, so it can't hold up the browser's painting
 /// Within an idle period it runs again at once if the time the last run took still fits.
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 pub(crate) fn wake_runtime() {
 	let fits = IDLE_PERIOD.with_borrow_mut(|period| {
 		period.as_mut().is_some_and(|(deadline, run_start)| {
@@ -125,99 +123,7 @@ pub(crate) fn wake_runtime() {
 	}
 }
 
-thread_local! {
-	/// The canvases put on `window.imageCanvases` for images, the only ones dropped from it here, since other canvases share it.
-	static IMAGE_CANVAS_IDS: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
-}
-
-/// A canvas image's ID, width, height, and RGBA8 pixels.
-pub(crate) type CanvasImagePixels<'a> = (u64, u32, u32, &'a [u8]);
-
-/// Blits each new image to a canvas registered on `window.imageCanvases`, and drops the image canvases no render uses anymore.
-pub(crate) fn render_image_data_to_canvases<'a>(images: impl IntoIterator<Item = CanvasImagePixels<'a>>, canvas_ids_in_use: &[u64]) {
-	let window = match window() {
-		Some(window) => window,
-		None => {
-			error!("Cannot render canvas: window object not found");
-			return;
-		}
-	};
-	let document = window.document().expect("window should have a document");
-	let window_obj = Object::from(window);
-	let image_canvases_key = JsValue::from_str("imageCanvases");
-
-	let canvases_obj = match Reflect::get(&window_obj, &image_canvases_key) {
-		Ok(obj) if !obj.is_undefined() && !obj.is_null() => obj,
-		_ => {
-			let new_obj = Object::new();
-			if Reflect::set(&window_obj, &image_canvases_key, &new_obj).is_err() {
-				error!("Failed to create and set imageCanvases object on window");
-				return;
-			}
-			new_obj.into()
-		}
-	};
-	let canvases_obj = Object::from(canvases_obj);
-
-	IMAGE_CANVAS_IDS.with_borrow_mut(|registered| {
-		let in_use: HashSet<u64> = canvas_ids_in_use.iter().copied().collect();
-		registered.retain(|id| {
-			let used = in_use.contains(id);
-			if !used {
-				let _ = Reflect::delete_property(&canvases_obj, &JsValue::from_str(&format!("image-{id}")));
-			}
-			used
-		});
-	});
-
-	for (placeholder_id, width, height, pixels) in images {
-		// Matches the renderer's `data-canvas-placeholder` value
-		let canvas_name = format!("image-{placeholder_id}");
-		let js_key = JsValue::from_str(&canvas_name);
-
-		if Reflect::has(&canvases_obj, &js_key).unwrap_or(false) || width == 0 || height == 0 {
-			continue;
-		}
-
-		let canvas: HtmlCanvasElement = document
-			.create_element("canvas")
-			.expect("Failed to create canvas element")
-			.dyn_into::<HtmlCanvasElement>()
-			.expect("Failed to cast element to HtmlCanvasElement");
-
-		canvas.set_width(width);
-		canvas.set_height(height);
-
-		let context: CanvasRenderingContext2d = canvas
-			.get_context("2d")
-			.expect("Failed to get 2d context")
-			.expect("2d context was not found")
-			.dyn_into::<CanvasRenderingContext2d>()
-			.expect("Failed to cast context to CanvasRenderingContext2d");
-		let clamped_pixels = wasm_bindgen::Clamped(pixels);
-		match ImageData::new_with_u8_clamped_array_and_sh(clamped_pixels, width, height) {
-			Ok(image_data_obj) => {
-				if context.put_image_data(&image_data_obj, 0, 0).is_err() {
-					error!("Failed to put image data on canvas for id: {placeholder_id}");
-				}
-			}
-			Err(e) => {
-				error!("Failed to create ImageData for id: {placeholder_id}: {e:?}");
-			}
-		}
-
-		let js_value = JsValue::from(canvas);
-
-		if Reflect::set(&canvases_obj, &js_key, &js_value).is_err() {
-			error!("Failed to set canvas '{canvas_name}' on imageCanvases object");
-			continue;
-		}
-		IMAGE_CANVAS_IDS.with_borrow_mut(|registered| registered.insert(placeholder_id));
-	}
-}
-
 /// Translate a keyboard key from its JS name to its Rust `Key` enum
-#[cfg(feature = "editor")]
 pub(crate) fn translate_key(name: &str) -> Key {
 	use Key::*;
 

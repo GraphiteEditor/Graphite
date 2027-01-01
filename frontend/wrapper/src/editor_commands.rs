@@ -1,12 +1,11 @@
 //! Commands that JS can call on the editor. Each function maps its arguments to a `Message`. On web the generated
-//! stub dispatches it directly, on native the arguments are sent as an `EditorCommand` and the same body runs in
-//! the editor process.
+//! stub dispatches it directly, and in the desktop app the same body converts an `EditorCommand` into it.
 
 #![allow(clippy::too_many_arguments)]
 #[cfg(target_family = "wasm")]
 use crate::editor_wrapper::EditorWrapper;
 use graphite_proc_macros::editor_commands;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 #[cfg(target_family = "wasm")]
 use tsify::Ts;
 use tsify::Tsify;
@@ -16,15 +15,20 @@ use wasm_bindgen::prelude::*;
 #[editor_commands]
 mod editor_commands {
 	use crate::helpers::translate_key;
+	use editor::messages::context_menu::ContextMenuArea;
 	use editor::messages::input_mapper::utility_types::keyboard::ModifierKeys;
 	use editor::messages::input_mapper::utility_types::pointer::{EditorPointerState, ScrollDelta};
+	use editor::messages::layout::utility_types::layout_widget::LayoutTarget;
+	use editor::messages::portfolio::document::rulers::RulerPart;
 	use editor::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 	use editor::messages::portfolio::document::utility_types::network_interface::NetworkConnectorKey;
-	use editor::messages::portfolio::ingest::utility_types::DataTransferItem;
-	use editor::messages::portfolio::utility_types::PanelGroupId;
+	use editor::messages::portfolio::ingest::utility_types::{DataTransferItem, IngestAction};
+	use editor::messages::portfolio::utility_types::{DockingSplitDirection, PanelGroupId, PanelType};
 	use editor::messages::prelude::*;
+	use editor::messages::tool::common_functionality::text_editing::CaretKey;
 	use editor::messages::tool::tool_messages::tool_prelude::{DroppedFile, WidgetId};
 	use graph_craft::document::NodeId;
+	use graphene_std::color::SRGBA8;
 	use graphene_std::raster::color::Color;
 	use graphene_std::vector::style::FillChoice;
 	use std::path::PathBuf;
@@ -208,13 +212,21 @@ mod editor_commands {
 		PreferencesMessage::Load { preferences }.into()
 	}
 
+	/// Keeps the images and fonts that no open document uses, since some documents couldn't be opened to see what they use.
+	fn keep_unused_resources() -> Message {
+		PortfolioMessage::KeepUnusedResources.into()
+	}
+
 	fn select_document(document_id: u64) -> Message {
 		PortfolioMessage::SelectDocument { document_id: DocumentId(document_id) }.into()
 	}
 
-	/// Rename the currently active document.
-	fn rename_document(new_name: String) -> Message {
-		PortfolioMessage::RenameDocument { new_name }.into()
+	fn rename_document(document_id: u64, new_name: String) -> Message {
+		PortfolioMessage::RenameDocument {
+			document_id: DocumentId(document_id),
+			new_name,
+		}
+		.into()
 	}
 
 	fn new_document_dialog() -> Message {
@@ -227,7 +239,7 @@ mod editor_commands {
 	}
 
 	fn trigger_auto_save(document_id: u64) -> Message {
-		PortfolioMessage::AutoSaveDocument { document_id: DocumentId(document_id) }.into()
+		PortfolioMessage::AutoSaveDocumentBeforeUnload { document_id: DocumentId(document_id) }.into()
 	}
 
 	fn reorder_document(document_id: u64, new_index: usize) -> Message {
@@ -565,19 +577,36 @@ mod editor_commands {
 		InputPreprocessorMessage::KeyUp { key, key_repeat, modifier_keys, time }.into()
 	}
 
-	/// A text box was committed
-	fn on_change_text(new_text: String, is_left_or_right_click: bool) -> Message {
-		TextToolMessage::TextChange { new_text, is_left_or_right_click }.into()
+	/// The hidden field that takes what's typed into the text being edited on the canvas has changed, with positions counted in UTF-16 code units.
+	fn edit_canvas_text(text: String, anchor: u32, focus: u32, composition: Option<Vec<u32>>) -> Message {
+		let composition = composition.and_then(|composition| <[u32; 2]>::try_from(composition).ok());
+		TextToolMessage::EditText {
+			text,
+			selection: [anchor, focus],
+			composition,
+		}
+		.into()
+	}
+
+	/// A key that moves the caret was pressed while editing text on the canvas, where lines wrap as they do in the artwork
+	fn move_canvas_text_caret(key: Ts<CaretKey>, modifiers: u8) -> Message {
+		let modifiers = ModifierKeys::from_bits(modifiers).expect("Invalid modifier keys");
+		TextToolMessage::MoveCaret { key, modifiers }.into()
+	}
+
+	/// The hidden field gained or lost the focus while editing text on the canvas
+	fn focus_canvas_text(focused: bool) -> Message {
+		TextToolMessage::FocusText { focused }.into()
+	}
+
+	/// The text being edited on the canvas is done
+	fn finish_canvas_text() -> Message {
+		TextToolMessage::FinishEditing.into()
 	}
 
 	/// Dialog got dismissed
 	fn on_dialog_dismiss() -> Message {
 		DialogMessage::Dismiss.into()
-	}
-
-	/// A text box was changed
-	fn update_bounds(new_text: String) -> Message {
-		TextToolMessage::UpdateBounds { new_text }.into()
 	}
 
 	/// Update primary color from sRGB bytes (the wire format at the JS boundary).
@@ -606,6 +635,16 @@ mod editor_commands {
 			disabled,
 		}
 		.into()
+	}
+
+	/// Hide the color picker's sampling preview while the pointer is over the interface rather than the canvas.
+	fn hide_color_picker_eyedropper_preview() -> Message {
+		ColorPickerMessage::EyedropperHidePreview.into()
+	}
+
+	/// End the color picker's sampling from the viewport without picking a color.
+	fn cancel_color_picker_eyedropper() -> Message {
+		ColorPickerMessage::EyedropperCancel.into()
 	}
 
 	/// Tell the Rust color picker handler that the popover is closing.
@@ -767,7 +806,9 @@ mod editor_commands {
 	/// A left press landed on a ruler, or on the square where they meet, to drag out a guide or the zero coordinate of the rulers.
 	/// It's sent just ahead of the press itself.
 	fn press_ruler(part: Ts<RulerPart>) -> Message {
-		GuideDragMessage::RulerPressed { part }.into()
+		// The color picker's eyedropper would otherwise take the release of the guide
+		let messages: [Message; 2] = [ColorPickerMessage::EyedropperCancel.into(), GuideDragMessage::RulerPressed { part }.into()];
+		Message::Batched { messages: messages.into() }
 	}
 
 	/// The pointer went over or left the square where the rulers meet, which shows the zero coordinate of the rulers while hovered.
@@ -893,42 +934,17 @@ mod editor_commands {
 	}
 }
 
-#[cfg(feature = "editor")]
-#[derive(Debug, Clone, Serialize, Deserialize, Tsify)]
+#[derive(Debug, Clone, Deserialize, Tsify)]
 pub struct FillChoiceSRGBA8(
 	/// Concrete wasm boundary form of the generic [`FillChoice`], since a `#[wasm_bindgen]` argument's TS declaration names its type without the generic's argument.
 	#[tsify(type = "FillChoice<SRGBA8>")]
 	pub graphene_std::vector::style::FillChoice<graphene_std::color::SRGBA8>,
 );
-#[cfg(not(feature = "editor"))]
-pub type FillChoiceSRGBA8 = Any;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Tsify)]
+#[derive(Debug, Clone, Deserialize, Tsify)]
 pub struct Any(#[tsify(type = "any")] serde_json::Value);
 impl Any {
-	#[cfg(feature = "editor")]
 	pub(crate) fn cast<T: for<'de> Deserialize<'de>>(&self) -> T {
 		serde_json::from_value(self.0.clone()).unwrap()
 	}
-}
-
-macro_rules! editor_proxy_types {
-	($($name:ident = $real:ty;)*) => {
-		$(
-			#[cfg(feature = "editor")]
-			pub type $name = $real;
-			#[cfg(not(feature = "editor"))]
-			pub type $name = Any;
-		)*
-	};
-}
-
-editor_proxy_types! {
-	ContextMenuArea = editor::messages::context_menu::ContextMenuArea;
-	IngestAction = editor::messages::portfolio::ingest::utility_types::IngestAction;
-	LayoutTarget = editor::messages::layout::utility_types::layout_widget::LayoutTarget;
-	DockingSplitDirection = editor::messages::portfolio::utility_types::DockingSplitDirection;
-	PanelType = editor::messages::portfolio::utility_types::PanelType;
-	RulerPart = editor::messages::portfolio::document::rulers::RulerPart;
-	SRGBA8 = graphene_std::color::SRGBA8;
 }

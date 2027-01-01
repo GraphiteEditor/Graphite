@@ -1,6 +1,8 @@
 //! Restoring and closing tabs, with async completions interleaved by hand.
 
+use crate::messages::dialog::simple_dialogs::CrashedDocumentDialog;
 use crate::messages::frontend::utility_types::PersistedState;
+use crate::messages::layout::utility_types::layout_widget::DialogLayoutHolder;
 use crate::messages::portfolio::document_locks::MemoryLockManager;
 use crate::messages::portfolio::document_storage_io::document_key;
 use crate::messages::prelude::*;
@@ -33,6 +35,8 @@ fn previous_session(names: &[&str], selected: usize) -> (Arc<MemoryStore>, Persi
 
 	let mut state = portfolio(&editor).persisted_state_snapshot();
 	state.current_document = Some(ids[selected]);
+	// Closed normally
+	state.opening_document = None;
 
 	(store, state, ids)
 }
@@ -320,4 +324,74 @@ async fn a_document_still_joining_rejoins_its_session_after_a_restart() {
 
 	let restored = portfolio(&editor).persisted_state_snapshot();
 	assert_eq!(restored.documents[0].session_token.as_deref(), Some(token.as_str()), "the restored document joined a room of its own");
+}
+
+fn shows_crash_dialog(responses: &[FrontendMessage]) -> bool {
+	responses
+		.iter()
+		.any(|message| matches!(message, FrontendMessage::DisplayDialog { title, .. } if title == CrashedDocumentDialog::TITLE))
+}
+
+fn last_written_state(responses: &[FrontendMessage]) -> Option<&PersistedState> {
+	responses.iter().rev().find_map(|message| match message {
+		FrontendMessage::TriggerPersistenceWriteState { state } => Some(state),
+		_ => None,
+	})
+}
+
+#[tokio::test]
+async fn the_session_names_the_document_being_opened_before_reading_it() {
+	let (store, state, ids) = previous_session(&["A", "B"], 1);
+	let (mut editor, spawner) = EditorTestUtils::create_with_queued_tasks(store);
+	editor.dispatch(PersistentStateMessage::LoadState { state });
+
+	let listed = editor.run_queued_task(&spawner).unwrap();
+
+	assert!(!portfolio(&editor).documents.contains_key(&ids[1]), "the document was already read");
+	assert_eq!(last_written_state(&listed).unwrap().opening_document, Some(ids[1]));
+}
+
+#[tokio::test]
+async fn a_document_that_crashed_the_last_session_stays_closed_until_tried_again() {
+	let (store, mut state, ids) = previous_session(&["A", "B", "C"], 1);
+	state.opening_document = Some(ids[1]);
+	let (mut editor, spawner) = EditorTestUtils::create_with_queued_tasks(store);
+
+	let mut responses = editor.dispatch(PersistentStateMessage::LoadState { state });
+	while let Some(more) = editor.run_queued_task(&spawner) {
+		responses.extend(more);
+	}
+	assert!(shows_crash_dialog(&responses));
+	assert_eq!(portfolio(&editor).active_document_id, Some(ids[0]), "another document opens in its place");
+	assert_eq!(portfolio(&editor).document_ids().collect::<Vec<_>>(), ids, "its tab is kept");
+	assert_eq!(last_written_state(&responses).unwrap().crashed_documents, vec![ids[1]], "the next launch leaves it closed too");
+
+	// Its tab only explains why it's closed, and switching tabs passes over it
+	assert!(shows_crash_dialog(&editor.dispatch(PortfolioMessage::SelectDocument { document_id: ids[1] })));
+	assert_eq!(portfolio(&editor).active_document_id, Some(ids[0]));
+	editor.dispatch(PortfolioMessage::NextDocument);
+	run_all(&mut editor, &spawner);
+	assert_eq!(portfolio(&editor).active_document_id, Some(ids[2]));
+
+	editor.dispatch(PortfolioMessage::OpenCrashedDocument { document_id: ids[1] });
+	run_all(&mut editor, &spawner);
+	assert_eq!(portfolio(&editor).active_document_id, Some(ids[1]));
+	assert!(portfolio(&editor).documents.contains_key(&ids[1]));
+}
+
+#[tokio::test]
+async fn a_session_with_only_a_crashed_document_opens_nothing() {
+	let (store, mut state, ids) = previous_session(&["A"], 0);
+	state.opening_document = Some(ids[0]);
+	let (mut editor, spawner) = restart_until_listed(store, state);
+	run_all(&mut editor, &spawner);
+
+	assert_eq!(portfolio(&editor).active_document_id, None);
+	assert!(portfolio(&editor).documents.is_empty());
+
+	// New work can start beside it, and closing that leaves it closed
+	let new = new_document(&mut editor, "New");
+	editor.dispatch(PortfolioMessage::CloseDocument { document_id: new });
+	run_all(&mut editor, &spawner);
+	assert_eq!(portfolio(&editor).active_document_id, None);
 }

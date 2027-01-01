@@ -191,6 +191,7 @@ pub const SCALE_EFFECT: f64 = 0.5;
 // COLORS
 pub const COLOR_OVERLAY_BLUE: &str = "#00a8ff";
 pub const COLOR_OVERLAY_BLUE_50: &str = "#00a8ff80";
+pub const COLOR_OVERLAY_BLUE_40: &str = "#00a8ff66";
 pub const COLOR_OVERLAY_BLUE_25: &str = "#00a8ff40";
 pub const COLOR_OVERLAY_BLUE_05: &str = "#00a8ff0d";
 pub const COLOR_OVERLAY_YELLOW: &str = "#ffc848";
@@ -210,9 +211,9 @@ pub const COLOR_OVERLAY_BLACK: &str = "#000000";
 pub const COLOR_OVERLAY_BLACK_75: &str = "#000000bf";
 
 // DOCUMENT
-pub const FILE_EXTENSION: &str = "graphite";
-/// Extension of documents saved before the `.gdd` container took the `.graphite` extension. Still opened and imported.
-pub const GDD_FILE_EXTENSION: &str = "gdd";
+pub const FILE_EXTENSION: &str = "gsd";
+/// The extension that documents used to have. They still open, and then their files are renamed to [`FILE_EXTENSION`].
+pub const LEGACY_FILE_EXTENSION: &str = "graphite";
 pub const DEFAULT_DOCUMENT_NAME: &str = "Untitled Document";
 pub const MAX_UNDO_HISTORY_LEN: usize = 100; // TODO: Add this to user preferences
 pub const AUTO_SAVE_TIMEOUT_SECONDS: u64 = 1;
@@ -233,6 +234,12 @@ pub const FONT_CATALOG_REQUEST_TIMEOUT_MILLISECONDS: u64 = 60_000;
 pub const FONT_CATALOG_RETRY_DELAY_MILLISECONDS: u64 = 10_000;
 
 // UI
+/// How long a render must wait on async work before the status bar shows that it's going on, so brief work doesn't flash there.
+pub const RENDER_STATUS_DELAY_MILLISECONDS: u64 = 500;
+/// The widest the name of the node doing the work gets in the status bar, in pixels, so a long one leaves room for the hints.
+pub const RENDER_STATUS_NAME_MAX_WIDTH: u32 = 160;
+/// The most bytes that the frames of the animations being exported can add up to in memory, leaving room in Wasm for the zip archive made of them.
+pub const MAX_EXPORT_SIZE_IN_MEMORY: usize = 1 << 30;
 pub const UI_SCALE_DEFAULT: f64 = 1.;
 pub const UI_SCALE_MIN: f64 = 0.5;
 pub const UI_SCALE_MAX: f64 = 3.;

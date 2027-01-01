@@ -5,7 +5,7 @@ title = "Features and limitations"
 order = 1
 +++
 
-Bear in mind that Graphite is alpha software, meaning it is actively changing and improving.
+Bear in mind that Graphite is beta software, meaning it is actively changing and improving.
 
 ## Current capabilities
 

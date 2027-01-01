@@ -29,6 +29,9 @@ impl MessageHandler<OverlaysMessage, OverlaysMessageContext<'_>> for OverlaysMes
 				}
 				let overlay_context = OverlayContext::new(*viewport, visibility_settings);
 
+				// The text being edited stands in for that of the artwork, so it's drawn whether or not overlays are shown
+				responses.add(TextToolMessage::EditedTextOverlays { context: overlay_context.clone() });
+
 				if visibility_settings.all() {
 					responses.add(DocumentMessage::GridOverlays { context: overlay_context.clone() });
 					responses.add(GuideMessage::Overlays { context: overlay_context.clone() });

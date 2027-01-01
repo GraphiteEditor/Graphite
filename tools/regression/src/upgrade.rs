@@ -1,11 +1,12 @@
-//! Rewrites `.gdd` files through the migrations this build links.
+//! Rewrites `.gsd` files through the migrations this build links.
 
+use crate::corpus::DOCUMENT_EXTENSION;
 use document_container::archive::ArchiveFormat;
 use document_format::{ExportFormat, ExportOptions};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
-/// `paths`, with each directory replaced by the `.gdd` files directly in it.
+/// `paths`, with each directory replaced by the `.gsd` files directly in it.
 pub(crate) fn expand(paths: &[PathBuf]) -> Result<Vec<PathBuf>, Box<dyn Error>> {
 	let mut documents = Vec::new();
 	for path in paths {
@@ -17,7 +18,7 @@ pub(crate) fn expand(paths: &[PathBuf]) -> Result<Vec<PathBuf>, Box<dyn Error>> 
 		let mut found: Vec<PathBuf> = std::fs::read_dir(path)?
 			.filter_map(Result::ok)
 			.map(|entry| entry.path())
-			.filter(|path| path.extension().is_some_and(|extension| extension == "gdd"))
+			.filter(|path| path.extension().is_some_and(|extension| extension == DOCUMENT_EXTENSION))
 			.collect();
 		found.sort();
 		documents.extend(found);
@@ -30,8 +31,8 @@ pub(crate) fn expand(paths: &[PathBuf]) -> Result<Vec<PathBuf>, Box<dyn Error>> 
 /// An archive's bytes aren't stable across a reopen, so the file is only rewritten when it changed. The embedded legacy `.graphite` is dropped, since it doesn't migrate and the editor would open it in place of the migrated state.
 pub(crate) async fn upgrade(path: &Path) -> Result<bool, Box<dyn Error>> {
 	let archive = std::fs::read(path)?;
-	let gdd = document_loader::open_gdd(&archive).await?;
-	if !gdd.migrated() {
+	let gsd = document_loader::open_gsd(&archive).await?;
+	if !gsd.migrated() {
 		return Ok(false);
 	}
 
@@ -43,7 +44,7 @@ pub(crate) async fn upgrade(path: &Path) -> Result<bool, Box<dyn Error>> {
 		Some(ArchiveFormat::Zip) => ExportFormat::Zip,
 		_ => ExportFormat::Xz,
 	};
-	let upgraded = gdd.export_to_bytes(format, options, &gdd, None).await?;
+	let upgraded = gsd.export_to_bytes(format, options, &gsd, None).await?;
 	std::fs::write(path, upgraded)?;
 	Ok(true)
 }

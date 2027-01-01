@@ -1,6 +1,6 @@
 # Summary
 
-A migration system for `.gdd` documents built around one rule: **history is always in the current shape**. A migration is a deterministic function over registry states. The runner applies it by replaying stored history and rewriting every delta into what it would have been had the author worked against the new shape, inserting deltas where the migration restructures the graph. Undo, time travel, replay, and deltas arriving from peers on an older build therefore never meet an outdated node shape, and the runtime never needs to execute one.
+A migration system for `.gsd` documents built around one rule: **history is always in the current shape**. A migration is a deterministic function over registry states. The runner applies it by replaying stored history and rewriting every delta into what it would have been had the author worked against the new shape, inserting deltas where the migration restructures the graph. Undo, time travel, replay, and deltas arriving from peers on an older build therefore never meet an outdated node shape, and the runtime never needs to execute one.
 
 Migrations come in two tiers sharing that rule. **Format migrations** step serialized payloads across a `format_version` bump. **Node migrations** step one declaration, a proto node or a built-in network definition, from `identifier@version` to its successor on the typed `Registry`. Migrations are written as plain functions whose parameter types state what they read and write, live in independent crates that register themselves, and are ordered automatically.
 
@@ -370,7 +370,7 @@ Removing the network drops whatever it holds, including nodes the user added. Th
 
 The rewrite follows the parent links, so the abandoned branch undoing and then editing leaves behind rewrites like any other: `R` and `O` are kept per branch point. Step 4 stages every payload and then a commit marker in a separate folder before moving them into place, and opening finishes a committed rewrite or discards an uncommitted one, so a crash can't leave a registry and cursors that don't match the history.
 
-`Gdd::open_in` runs this pipeline when `document-format` is built with its `migrations` feature, using the steps and migrations the binary links. Hot ops retire into history before the node tier, so they migrate with it. The resource a migrated node references is the content-addressed `ProtoNode { identifier, version }` with no attributes, the same one runtime conversion stores for a node at that version, so the runner registers it and stores its bytes without the target binary. A first version omits `version` from its encoding, which keeps declarations written before versions existed at their `ResourceId`. Format version 2 introduced the field, so older builds refuse documents that may contain later versions.
+`Gsd::open_in` runs this pipeline when `document-format` is built with its `migrations` feature, using the steps and migrations the binary links. Hot ops retire into history before the node tier, so they migrate with it. The resource a migrated node references is the content-addressed `ProtoNode { identifier, version }` with no attributes, the same one runtime conversion stores for a node at that version, so the runner registers it and stores its bytes without the target binary. A first version omits `version` from its encoding, which keeps declarations written before versions existed at their `ResourceId`. Format version 2 introduced the field, so older builds refuse documents that may contain later versions.
 
 ## Determinism and causal past
 
@@ -498,7 +498,7 @@ Every migration ships with:
 - **Fixtures.** Small source graphs built in the test and assertions on the migrated result.
 - **The commutation property.** For generated histories `H` over the source declaration, including concurrent branches, `replay(rewrite(H)) == M(replay(H))`. This is the definition of a correct rewrite, so a migration that passes it needs no hand-written history tests. The generator also produces the reachable source states that expose `unrepresentable` failures.
 
-Whole documents are covered by a regression corpus: a separate git repository of `.gdd` documents with reference renders at chosen animation times, which `cargo run regression check` renders and compares within a per-document tolerance. `ingest` and `bless` record references, and documents stay as they were added, so the corpus keeps proving that old files still reach the current version.
+Whole documents are covered by a regression corpus: a separate git repository of `.gsd` documents with reference renders at chosen animation times, which `cargo run regression check` renders and compares within a per-document tolerance. `ingest` and `bless` record references, and documents stay as they were added, so the corpus keeps proving that old files still reach the current version.
 
 ## Crate layout
 

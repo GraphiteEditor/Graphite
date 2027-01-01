@@ -6,7 +6,7 @@ impl NodeNetworkInterface {
 	pub fn start_transaction(&mut self) {
 		self.transaction_status = TransactionStatus::Started;
 		self.clear_transaction_edited_nodes();
-		self.transaction_edited_nodes_scanned = self.deltas.len();
+		self.transaction_edited_nodes_scanned = self.deltas.seal();
 	}
 
 	pub fn transaction_modified(&mut self) {
@@ -320,7 +320,7 @@ impl NodeNetworkInterface {
 	}
 
 	/// Returns the wire subpath and whether the wire should be thick, or None if nothing feeds the input.
-	pub fn vector_wire_from_input(&self, input: &InputConnector, wire_style: WireStyle, network_path: &[NodeId]) -> Option<(BezPath, bool)> {
+	pub fn vector_wire_from_input(&self, input: &InputConnector, network_path: &[NodeId]) -> Option<(BezPath, bool)> {
 		let Some(to) = self.input_end(&self.fed_input(input, network_path), network_path) else {
 			log::error!("Could not get dom rect for wire end: {input:?}");
 			return None;
@@ -330,7 +330,7 @@ impl NodeNetworkInterface {
 			log::error!("Could not get output port for wire start: {upstream_output:?}");
 			return None;
 		};
-		Some((route([from, to], wire_style), is_thick_wire([from, to])))
+		Some((route([from, to]), is_thick_wire([from, to])))
 	}
 
 	/// The node's body, ports, and handles, built where it is drawn now.

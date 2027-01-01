@@ -519,6 +519,13 @@ impl MessageHandler<NavigationMessage, NavigationMessageContext<'_>> for Navigat
 						};
 						ptz.set_zoom(self.snapped_zoom(zoom_raw_not_snapped));
 
+						// The cursor tells whether the drag has zoomed in or out from where it began
+						let is_zoomed_out = ptz.zoom() < zoom_original_for_abort;
+						if is_zoomed_out != (old_zoom < zoom_original_for_abort) {
+							let cursor = if is_zoomed_out { MouseCursorIcon::ZoomOut } else { MouseCursorIcon::ZoomIn };
+							responses.add(FrontendMessage::UpdateMouseCursor { cursor });
+						}
+
 						let snap = ipp.keyboard.get(snap as usize);
 
 						self.navigation_operation = NavigationOperation::Zoom {

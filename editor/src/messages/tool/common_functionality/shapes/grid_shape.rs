@@ -8,7 +8,7 @@ use crate::messages::tool::common_functionality::gizmos::shape_gizmos::grid_rows
 use crate::messages::tool::common_functionality::graph_modification_utils;
 use crate::messages::tool::common_functionality::shape_editor::ShapeState;
 use crate::messages::tool::common_functionality::shapes::shape_utility::ShapeGizmoHandler;
-use crate::messages::tool::common_functionality::snap_session::{PointOptions, SnapSession, SnapView};
+use crate::messages::tool::common_functionality::snap_session::{SnapSession, SnapView};
 use crate::messages::tool::tool_messages::tool_prelude::*;
 use graph_craft::document::NodeInput;
 use graph_craft::document::value::TaggedValue;
@@ -109,26 +109,24 @@ impl Grid {
 
 		let SnapView { document, input: ipp, .. } = view;
 		let [center, lock_ratio, _] = modifier;
-		let (center, lock_ratio) = (ipp.keyboard.key(center), ipp.keyboard.key(lock_ratio));
-		let is_isometric = grid_type.is_isometric();
 
 		let Some(node_id) = graph_modification_utils::get_grid_id(layer, &document.network_interface) else {
 			return;
 		};
 
-		let start = shape_tool_data.data.viewport_drag_start(document);
-
-		// Only a rectangular grid dragged corner to corner has its far corner under the pointer, which is then snapped
-		let end = if grid_type == GridType::Rectangular && !center && !lock_ratio {
-			let document_to_viewport = document.metadata().document_to_viewport;
-			let pointer = document_to_viewport.inverse().transform_point2(ipp.mouse.position);
-			document_to_viewport.transform_point2(snap_session.snap_point(view, pointer, PointOptions::default()))
-		} else {
+		// Only a rectangular grid fills the dragged box, which is then snapped
+		let (translation, dimensions, angle) = if grid_type.is_isometric() {
 			snap_session.forget();
-			ipp.mouse.position
-		};
 
-		let (translation, dimensions, angle) = calculate_grid_params(start, end, is_isometric, center, lock_ratio);
+			let start = shape_tool_data.data.viewport_drag_start(document);
+			let (translation, dimensions, angle) = calculate_isometric_grid(start, ipp.mouse.position, ipp.keyboard.key(center), ipp.keyboard.key(lock_ratio));
+			(translation, dimensions, Some(angle))
+		} else {
+			let Some([start, end]) = shape_tool_data.data.calculate_points(snap_session, view, center, lock_ratio, &[]) else {
+				return;
+			};
+			(start.min(end), (end - start).abs() / 9., None)
+		};
 
 		let dimensions = dimensions / viewport_zoom(document);
 
@@ -151,113 +149,30 @@ impl Grid {
 	}
 }
 
-fn calculate_grid_params(start: DVec2, end: DVec2, is_isometric: bool, center: bool, lock_ratio: bool) -> (DVec2, DVec2, Option<f64>) {
-	let raw_dimensions = (start - end).abs();
-	let mouse_delta = end - start;
-	let dimensions;
+/// The position, spacing, and angle in degrees of an isometric grid as tall as the drag.
+fn calculate_isometric_grid(start: DVec2, end: DVec2, center: bool, lock_ratio: bool) -> (DVec2, DVec2, f64) {
+	let delta = end - start;
+	let height = delta.y.abs();
+
+	// The angle follows the drag unless it's held to that of a true isometric view
+	let angle = if lock_ratio { 30. } else { (height / (delta.x * 2.)).atan().to_degrees() };
+
 	let mut translation = start;
-	let mut angle = None;
-
-	match (center, lock_ratio) {
-		// Both center and lock_ratio: centered + square/fixed-angle grid
-		(true, true) => {
-			if is_isometric {
-				// Fix angle at 30° - standardized isometric view
-				angle = Some(30.);
-
-				// Calculate the width based on given height and angle 30°
-				let width = calculate_isometric_x_position(raw_dimensions.y / 9., 30_f64.to_radians(), 30_f64.to_radians()).abs();
-
-				// To make draw from center: shift x by half of width and y by half of height (mouse_delta.y)
-				translation -= DVec2::new(width / 2., mouse_delta.y / 2.);
-				dimensions = DVec2::splat(raw_dimensions.y) / 9.;
-
-				// Adjust for negative upward drag - compensate for coordinate system
-				if end.y < start.y {
-					translation -= DVec2::new(0., start.y - end.y);
-				}
-			} else {
-				// We want to make both dimensions the same so we choose whichever is bigger and shift to make center
-				let max = raw_dimensions.x.max(raw_dimensions.y);
-				let distance_to_center = max;
-				translation = start - distance_to_center;
-				dimensions = 2. * DVec2::splat(max) / 9.; // 2x because centering halves the effective area
-			}
-		}
-
-		// Only center: centered grid with free aspect ratio
-		(true, false) => {
-			if is_isometric {
-				// Calculate angle from mouse movement - dynamic angle based on drag direction
-				angle = Some((raw_dimensions.y / (mouse_delta.x * 2.)).atan().to_degrees());
-
-				// To make draw from center: shift by half of mouse movement
-				translation -= mouse_delta / 2.;
-				dimensions = DVec2::splat(raw_dimensions.y) / 9.;
-
-				// Adjust for upward drag - maintain proper grid positioning
-				if end.y < start.y {
-					translation -= DVec2::new(0., start.y - end.y);
-				}
-			} else {
-				// Logic: Rectangular centered grid using exact drag proportions
-				let distance_to_center = raw_dimensions;
-				translation = start - distance_to_center;
-				dimensions = 2. * raw_dimensions / 9.; // 2x for centering
-			}
-		}
-
-		// Only lock_ratio: square/fixed-angle grid from drag start point
-		(false, true) => {
-			let max: f64;
-			if is_isometric {
-				dimensions = DVec2::splat(raw_dimensions.y) / 9.;
-
-				// Use 30° for angle - consistent isometric standard
-				angle = Some(30.);
-				max = raw_dimensions.y;
-			} else {
-				// Logic: Force square grid by using larger dimension
-				max = raw_dimensions.x.max(raw_dimensions.y);
-				dimensions = DVec2::splat(max) / 9.;
-			}
-
-			// Adjust for negative drag directions - maintain grid at intended position
-			if end.y < start.y {
-				translation -= DVec2::new(0., max);
-			}
-			if end.x < start.x {
-				translation -= DVec2::new(max, 0.);
-			}
-		}
-
-		// Neither center nor lock_ratio: free-form grid following exact user input
-		(false, false) => {
-			if is_isometric {
-				// Calculate angle from mouse movement - fully dynamic
-				// Logic: angle represents user's exact intended perspective
-				angle = Some((raw_dimensions.y / (mouse_delta.x * 2.)).atan().to_degrees());
-				dimensions = DVec2::splat(raw_dimensions.y) / 9.;
-			} else {
-				// Use exact drag dimensions for grid spacing - what you drag is what you get
-				// Logic: Direct mapping of user gesture to grid parameters
-				dimensions = raw_dimensions / 9.;
-
-				// Adjust for leftward drag - keep grid positioned correctly
-				if end.x < start.x {
-					translation -= DVec2::new(start.x - end.x, 0.);
-				}
-			}
-
-			// Adjust for upward drag (common to both grid types)
-			// Logic: compensate for coordinate system where Y increases downward
-			if end.y < start.y {
-				translation -= DVec2::new(0., start.y - end.y);
-			}
-		}
+	if center {
+		let width = if lock_ratio {
+			calculate_isometric_x_position(height / 9., 30_f64.to_radians(), 30_f64.to_radians())
+		} else {
+			delta.x
+		};
+		translation -= DVec2::new(width, delta.y) / 2.;
+	} else if lock_ratio && delta.x < 0. {
+		translation.x -= height;
+	}
+	if delta.y < 0. {
+		translation.y -= height;
 	}
 
-	(translation, dimensions, angle)
+	(translation, DVec2::splat(height) / 9., angle)
 }
 
 fn calculate_isometric_x_position(y_spacing: f64, rad_a: f64, rad_b: f64) -> f64 {

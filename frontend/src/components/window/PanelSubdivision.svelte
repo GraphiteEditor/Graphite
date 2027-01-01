@@ -41,7 +41,7 @@
 	// Reactive array of resolved sizes (merging backend defaults with local overrides)
 	$: resolvedSizes = subdivision && "Split" in subdivision ? subdivision.Split.children.map((child, index) => sizeOverrides[index] ?? child.size) : [];
 	$: requestedTabIndex = $portfolio.documents.findIndex((doc) => doc.id === $portfolio.requestedDocumentId);
-	$: documentTabLabels = $portfolio.documents.map((doc: DocumentInfo) => ({ name: doc.name, unsaved: !doc.is_saved, session: doc.session ?? undefined }));
+	$: documentTabLabels = $portfolio.documents.map((doc: DocumentInfo) => ({ id: doc.id, name: doc.name, unsaved: !doc.is_saved, session: doc.session ?? undefined }));
 
 	$: if (documentPanel && $portfolio.documentToRename !== undefined) renameRequestedTab(documentPanel);
 
@@ -202,7 +202,6 @@
 	{@const group = subdivision.PanelGroup}
 	{#if isDocumentGroup(group.state)}
 		<Panel
-			class="document-panel"
 			bind:this={documentPanel}
 			panelId={String(group.id)}
 			panelTypes={$portfolio.documents.length > 0 ? $portfolio.documents.map(() => "Document") : ["Welcome"]}
@@ -217,11 +216,7 @@
 				return document && { area: "DocumentTab", id: String(document.id) };
 			}}
 			reorderAction={(oldIndex, newIndex) => editor.reorderDocument($portfolio.documents[oldIndex].id, newIndex)}
-			renameAction={(tabIndex, newName) => {
-				// Ensure the target document is the active one before renaming, since `RenameDocument` operates on the active document
-				editor.selectDocument($portfolio.documents[tabIndex].id);
-				editor.renameDocument(newName);
-			}}
+			renameAction={(documentId, newName) => editor.renameDocument(documentId, newName)}
 			sessionAction={(tabIndex) => {
 				// The Collaboration panel shows the active document
 				editor.selectDocument($portfolio.documents[tabIndex].id);
@@ -294,15 +289,5 @@
 			flex-grow: 0;
 			height: 0;
 		}
-	}
-
-	// Needed for the viewport hole punch on desktop
-	.viewport-hole-punch .workspace-grid-subdivision:has(> .panel.document-panel)::after {
-		content: "";
-		position: absolute;
-		z-index: -1;
-		inset: 6px;
-		border-radius: 6px;
-		box-shadow: 0 0 0 calc(100vw + 100vh) var(--color-2-mildblack);
 	}
 </style>

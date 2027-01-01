@@ -7,7 +7,6 @@ export type ToMessageMap<T> = {
 
 export type MessageMap = ToMessageMap<FrontendMessage>;
 export type MessageName = keyof MessageMap;
-export type MessageBody<T extends MessageName> = Extract<FrontendMessage, Record<T, unknown>>[T];
 
 export function createSubscriptionsRouter() {
 	// Callbacks are wrapped at subscription time to capture their type-specific data extraction in a closure,

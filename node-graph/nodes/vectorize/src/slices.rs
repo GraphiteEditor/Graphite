@@ -1,6 +1,6 @@
 use core_types::list::List;
 use core_types::runtime::Instant;
-use core_types::{NodeError, Poll};
+use core_types::{NodeError, Poll, WorkStopped};
 use glam::DAffine2;
 use graphic_types::Graphic;
 use ollev::model::Model;
@@ -118,7 +118,7 @@ impl TraceSlot {
 		let Some(trace) = held.as_mut().filter(|trace| trace.tracing.is_some()) else { return };
 
 		trace.tracing = None;
-		trace.failed = Some(NodeError::new("The trace was canceled"));
+		trace.failed = Some(NodeError::new(WorkStopped));
 	}
 
 	/// Drops the slot's trace.

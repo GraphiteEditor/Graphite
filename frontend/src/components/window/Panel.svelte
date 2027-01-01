@@ -34,14 +34,15 @@
 
 	export let tabMinWidths = false;
 	export let tabCloseButtons = false;
-	export let tabLabels: { name: string; unsaved?: boolean; session?: SessionStatus; tooltipLabel?: string; tooltipDescription?: string; tooltipShortcut?: string }[];
+	// The `id` is needed only for tabs that can be renamed, since their order may change while one is being renamed
+	export let tabLabels: { id?: bigint; name: string; unsaved?: boolean; session?: SessionStatus; tooltipLabel?: string; tooltipDescription?: string; tooltipShortcut?: string }[];
 	export let tabActiveIndex: number;
 	export let panelTypes: PanelType[];
 	export let panelId: string;
 	export let clickAction: ((index: number) => void) | undefined = undefined;
 	export let closeAction: ((index: number) => void) | undefined = undefined;
 	export let reorderAction: ((oldIndex: number, newIndex: number) => void) | undefined = undefined;
-	export let renameAction: ((index: number, newName: string) => void) | undefined = undefined;
+	export let renameAction: ((id: bigint, newName: string) => void) | undefined = undefined;
 	export let sessionAction: ((index: number) => void) | undefined = undefined;
 	export let emptySpaceAction: (() => void) | undefined = undefined;
 	// The context menu area a right-click on a tab opens the menu of, like a document's tab with its id
@@ -60,13 +61,16 @@
 	let tabElements: (LayoutRow | undefined)[] = [];
 
 	// Document tab rename state
-	let editingNameTabIndex: number | undefined = undefined;
+	let editingNameTabId: bigint | undefined = undefined;
 	let editingNameText = "";
 	let editingNameInputElement: HTMLInputElement | undefined = undefined;
 
-	async function setEditingTabName(tabIndex: number, currentName: string) {
+	// Stop renaming a tab that was closed, such as by another window
+	$: if (!tabLabels.some((tabLabel) => tabLabel.id === editingNameTabId)) editingNameTabId = undefined;
+
+	async function setEditingTabName(tabId: bigint | undefined, currentName: string) {
 		editingNameText = currentName;
-		editingNameTabIndex = tabIndex;
+		editingNameTabId = tabId;
 
 		await tick();
 
@@ -75,10 +79,10 @@
 	}
 
 	function commitEditingTabName(event: Event) {
-		if (editingNameTabIndex === undefined || !(event.target instanceof HTMLInputElement)) return;
+		if (editingNameTabId === undefined || !(event.target instanceof HTMLInputElement)) return;
 
-		renameAction?.(editingNameTabIndex, event.target.value);
-		editingNameTabIndex = undefined;
+		renameAction?.(editingNameTabId, event.target.value);
+		editingNameTabId = undefined;
 	}
 
 	// Tab drag-and-drop state
@@ -113,8 +117,8 @@
 	}
 
 	export function beginRename(tabIndex: number) {
-		const name = tabLabels[tabIndex]?.name;
-		if (renameAction && name !== undefined) setEditingTabName(tabIndex, name);
+		const tabLabel = tabLabels[tabIndex];
+		if (renameAction && tabLabel) setEditingTabName(tabLabel.id, tabLabel.name);
 	}
 
 	export async function scrollTabIntoView(newIndex: number) {
@@ -443,8 +447,8 @@
 					bind:this={tabElements[tabIndex]}
 				>
 					<LayoutRow class="name">
-						{#if editingNameTabIndex !== tabIndex}
-							<TextLabel class="text" on:dblclick={() => renameAction && setEditingTabName(tabIndex, tabLabel.name)}>{tabLabel.name}</TextLabel>
+						{#if editingNameTabId === undefined || editingNameTabId !== tabLabel.id}
+							<TextLabel class="text" on:dblclick={() => renameAction && setEditingTabName(tabLabel.id, tabLabel.name)}>{tabLabel.name}</TextLabel>
 						{:else}
 							<input
 								type="text"
@@ -459,14 +463,14 @@
 										commitEditingTabName(e);
 										e.stopPropagation();
 									} else if (e.key === "Escape") {
-										editingNameTabIndex = undefined;
+										editingNameTabId = undefined;
 										e.stopPropagation();
 									}
 								}}
 							/>
 						{/if}
 						{#if tabLabel.unsaved}
-							<TextLabel classes={{ hidden: editingNameTabIndex === tabIndex }}>*</TextLabel>
+							<TextLabel classes={{ hidden: editingNameTabId !== undefined && editingNameTabId === tabLabel.id }}>*</TextLabel>
 						{/if}
 					</LayoutRow>
 					{#if tabLabel.session}
@@ -531,7 +535,6 @@
 			position: relative;
 			height: 28px;
 			min-height: auto;
-			background: var(--color-1-nearblack); // Needed for the viewport hole punch on desktop
 			flex-shrink: 0;
 
 			&.min-widths .tab-group .tab {
@@ -760,11 +763,5 @@
 				height: calc(100% - 12px);
 			}
 		}
-	}
-
-	// Needed for the viewport hole punch on desktop
-	.viewport-hole-punch .panel.document-panel,
-	.viewport-hole-punch .panel.document-panel .panel-body:not(:has(.welcome-panel)) {
-		background: none;
 	}
 </style>

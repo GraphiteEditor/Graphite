@@ -1,10 +1,10 @@
-use crate::{Buffer, DownloadError, WgpuExecutor};
+use crate::{Buffer, DownloadError, WgpuContext, WgpuExecutor};
 use core_types::Color;
 use core_types::color::SRGBA8;
 use core_types::list::{Item, List};
 use core_types::ops::ConvertAsync;
-use raster_types::Brushwork;
-use raster_types::{Image, PixelGrid};
+use glam::UVec2;
+use raster_types::{Brushwork, Image, PixelGrid, Texture};
 use wgpu::Extent3d;
 
 /// Converts a Brushwork texture to Image by downloading the underlying texture data.
@@ -19,7 +19,7 @@ struct RasterGpuToRasterCpuConverter {
 	height: u32,
 	unpadded_bytes_per_row: u32,
 	padded_bytes_per_row: u32,
-	_source: raster_types::Texture,
+	_source: Texture,
 }
 /// The bytes in each row of a download buffer for an image `width` pixels wide, padded to the alignment copies need.
 pub(crate) fn download_row_bytes(width: u32) -> u32 {
@@ -45,17 +45,21 @@ impl RasterGpuToRasterCpuConverter {
 
 	/// Copies the texture into the `buffer` made for its size, once the `encoder` is submitted.
 	fn with_buffer(encoder: &mut wgpu::CommandEncoder, data_gpu: Brushwork, buffer: Buffer) -> Self {
-		let texture = data_gpu.data();
-		let width = texture.width();
-		let height = texture.height();
+		let size = UVec2::new(data_gpu.data().width(), data_gpu.data().height());
+		Self::of_region(encoder, data_gpu.texture.clone(), UVec2::ZERO, size, buffer)
+	}
+
+	/// Copies a region of the texture into the `buffer` made for the region's size, once the `encoder` is submitted.
+	fn of_region(encoder: &mut wgpu::CommandEncoder, texture: Texture, origin: UVec2, size: UVec2, buffer: Buffer) -> Self {
+		let (width, height) = (size.x, size.y);
 		let unpadded_bytes_per_row = width * 4;
 		let padded_bytes_per_row = download_row_bytes(width);
 
 		encoder.copy_texture_to_buffer(
 			wgpu::TexelCopyTextureInfo {
-				texture,
+				texture: &texture,
 				mip_level: 0,
-				origin: wgpu::Origin3d::ZERO,
+				origin: wgpu::Origin3d { x: origin.x, y: origin.y, z: 0 },
 				aspect: wgpu::TextureAspect::All,
 			},
 			wgpu::TexelCopyBufferInfo {
@@ -80,7 +84,7 @@ impl RasterGpuToRasterCpuConverter {
 			unpadded_bytes_per_row,
 			padded_bytes_per_row,
 			// Keep source texture alive
-			_source: data_gpu.texture.clone(),
+			_source: texture,
 		}
 	}
 
@@ -249,6 +253,19 @@ impl ConvertAsync<Image, WgpuExecutor> for Brushwork {
 }
 
 impl WgpuExecutor {
+	/// Downloads a region within the texture, which holds the pixels as of this call rather than when the future is polled.
+	pub fn download_region(&self, texture: Texture, origin: UVec2, size: UVec2) -> impl Future<Output = Result<Image, DownloadError>> + use<> {
+		let WgpuContext { device, queue, .. } = self.context();
+		let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+			label: Some("texture_region_download_encoder"),
+		});
+		let converter = RasterGpuToRasterCpuConverter::of_region(&mut encoder, texture, origin, size, download_buffer(self, size.x, size.y));
+		queue.submit([encoder.finish()]);
+
+		let device = device.clone();
+		async move { converter.convert(&device).await }
+	}
+
 	/// Downloads the GPU raster's pixels, failing rather than panicking when the GPU can't make or map the buffer they're copied into.
 	pub async fn try_download(&self, raster: Brushwork) -> Result<Image, DownloadError> {
 		let device = &self.context().device;
@@ -279,5 +296,45 @@ impl WgpuExecutor {
 		self.context().queue.submit([encoder.finish()]);
 
 		converter.convert(device).await
+	}
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+	use super::*;
+	use futures::executor::block_on;
+
+	#[test]
+	fn a_region_downloads_the_pixels_it_covers_as_of_the_call() {
+		let Some(executor) = block_on(WgpuExecutor::for_tests()) else { return };
+		let size = UVec2::new(100, 70);
+		let texture = executor.request_texture(size);
+
+		// Colors of varied alpha that tell apart every pixel, with none fully transparent, whose colors aren't kept
+		let pixel_at = |x: u32, y: u32| [x as u8, y as u8, (x + y) as u8, 255 - x as u8];
+		let write = |pixels: &[u8]| {
+			executor.context().queue.write_texture(
+				texture.as_image_copy(),
+				pixels,
+				wgpu::TexelCopyBufferLayout {
+					offset: 0,
+					bytes_per_row: Some(4 * size.x),
+					rows_per_image: Some(size.y),
+				},
+				texture.size(),
+			);
+		};
+		let pixels: Vec<u8> = (0..size.y).flat_map(|y| (0..size.x).flat_map(move |x| pixel_at(x, y))).collect();
+
+		for (origin, region_size) in [(UVec2::ZERO, UVec2::splat(11)), (UVec2::new(37, 21), UVec2::splat(11)), (UVec2::new(94, 68), UVec2::new(6, 2))] {
+			write(&pixels);
+			let download = executor.download_region(texture.clone(), origin, region_size);
+			write(&vec![0; pixels.len()]);
+
+			let (downloaded, width, height) = block_on(download).expect("the region downloads").to_flat_u8();
+			let expected: Vec<u8> = (0..region_size.y).flat_map(|y| (0..region_size.x).flat_map(move |x| pixel_at(origin.x + x, origin.y + y))).collect();
+			assert_eq!((width, height), (region_size.x, region_size.y));
+			assert_eq!(downloaded, expected, "{region_size} at {origin}");
+		}
 	}
 }

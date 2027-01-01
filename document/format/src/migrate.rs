@@ -15,7 +15,7 @@ use crate::error::Error;
 use crate::layout::Layout;
 use crate::load::StoredRecords;
 use crate::manifest::{PayloadCodecs, SUPPORTED_FORMAT_VERSION};
-use crate::{Codec, Gdd};
+use crate::{Codec, Gsd};
 
 /// Bring `records` from `format_version` to [`SUPPORTED_FORMAT_VERSION`]. `None` when they already are.
 pub(crate) fn migrate_format(records: &mut StoredRecords, codecs: PayloadCodecs, format_version: u32) -> Result<Option<(HistoryOutcome, NewBlobs)>, Error> {
@@ -68,7 +68,7 @@ fn payload_codec(codec: Codec) -> PayloadCodec {
 	}
 }
 
-impl<L: Layout> Gdd<L> {
+impl<L: Layout> Gsd<L> {
 	/// Rewrite history through every registered node migration whose source declaration it references, in dependency order. Returns whether any ran.
 	pub(crate) async fn migrate_nodes(&mut self, byte_store: Option<&dyn ResourceStorage>, host: Option<&dyn MigrationHost>) -> Result<bool, Error> {
 		let migrations = migration_core::registered_migrations();

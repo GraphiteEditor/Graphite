@@ -11,7 +11,7 @@ async fn delay<T: Clone + Send + Sync + 'static>(
 	value: Item<T>,
 	/// How long to wait each time the node runs. Negative values wait no time at all.
 	#[default(1.)]
-	#[unit(" sec")]
+	#[unit(" s")]
 	seconds: Item<f64>,
 ) -> Item<T> {
 	sleep(*seconds.element()).await;

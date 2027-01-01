@@ -35,14 +35,15 @@ use graphene_std::transfer_curve::TransferCurve;
 use graphene_std::transform::{ReferencePoint, ScaleType, Transform};
 use graphene_std::vector::misc::BooleanOperation;
 use graphene_std::vector::misc::{
-	ArcType, BoxCorners, CentroidType, ExtrudeJoiningAlgorithm, GridTopology, GridType, InterpolationDistribution, PointSpacingType, RowsOrColumns, SpiralType, UnweldMethod, WeldMethod,
+	ArcType, BoxCorners, CentroidType, ExtrudeJoiningAlgorithm, GridTopology, GridType, InterpolationDistribution, PlanarCellsMode, PointSpacingType, RowsOrColumns, SpiralType, UnweldMethod,
+	WeldMethod,
 };
 use graphene_std::vector::style::{
 	FillChoice, Gradient, GradientForm, GradientHueDirection, GradientInterpolation, GradientModel, GradientRamp, GradientSettings, GradientSpace, GradientSpread, GradientStops, StrokeAlign,
 	StrokeCap, StrokeJoin, build_transform_with_y_preservation,
 };
 use graphene_std::vector::{QRCodeErrorCorrectionLevel, VectorModification};
-use graphene_std::{Artboard, BevelDirection, BevelStyle, BevelTechnique, BlendIfChannel, GlowSource, GlowTechnique, Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution, Vector};
+use graphene_std::{Artboard, BevelDirection, BevelStyle, BevelTechnique, BlendIfChannel, GlowSource, GlowTechnique, Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution, Protection, Vector};
 use graphene_std::{DisplaceMode, RadialBlurMethod, WaveType};
 use graphene_std::{NodeParameter, ParameterRef};
 use math_parser::parser::{MessagePart, ParseError};
@@ -464,12 +465,14 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 				Some(x) if id_is::<ExtrudeJoiningAlgorithm>(x) => enum_choice::<ExtrudeJoiningAlgorithm>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<PointSpacingType>(x) => enum_choice::<PointSpacingType>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<BooleanOperation>(x) => enum_choice::<BooleanOperation>().for_socket(default_info).inspector_row(),
+				Some(x) if id_is::<PlanarCellsMode>(x) => enum_choice::<PlanarCellsMode>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<CentroidType>(x) => enum_choice::<CentroidType>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<DesaturateMethod>(x) => enum_choice::<DesaturateMethod>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<GlowTechnique>(x) => enum_choice::<GlowTechnique>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<GlowSource>(x) => enum_choice::<GlowSource>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<MaskMode>(x) => enum_choice::<MaskMode>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<MinimumMaximumMode>(x) => enum_choice::<MinimumMaximumMode>().for_socket(default_info).inspector_row(),
+				Some(x) if id_is::<Protection>(x) => enum_choice::<Protection>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<BevelStyle>(x) => enum_choice::<BevelStyle>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<RadialBlurMethod>(x) => enum_choice::<RadialBlurMethod>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<WarpStyle>(x) => enum_choice::<WarpStyle>().for_socket(default_info).inspector_row(),
@@ -598,7 +601,8 @@ pub fn text_area_widget(parameter_widgets_info: ParameterWidgetsInfo) -> Vec<Wid
 	if let Some(TaggedValue::String(x)) = &input.as_non_exposed_value() {
 		widgets.extend_from_slice(&[
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-			TextAreaInput::new(x.clone())
+			TextAreaInput::new(parameter_widgets_info.editing_text.unwrap_or(x).to_owned())
+				.disabled(parameter_widgets_info.editing_text.is_some())
 				.on_update(parameter_widgets_info.update_value(|x: &TextAreaInput| TaggedValue::String(x.value.clone())))
 				.on_commit(commit_value)
 				.widget_instance(),
@@ -1144,11 +1148,7 @@ pub fn progression_widget(parameter_widgets_info: ParameterWidgetsInfo, number_p
 /// Opacity node's toggles, so the caller passes `blank_assist = false`. Given a `slider`, a range slider spanning it sits between them.
 pub fn optional_f64_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_input_index: usize, number_props: NumberInput, slider: Option<SliderRange>) -> Vec<WidgetInstance> {
 	let node_id = parameter_widgets_info.node_id;
-	let enabled = parameter_widgets_info
-		.document_node
-		.and_then(|document_node| document_node.inputs.get(bool_input_index))
-		.and_then(|input| input.as_non_exposed_value())
-		.and_then(|value| if let TaggedValue::Bool(enabled) = value { Some(*enabled) } else { None });
+	let enabled = optional_parameter_enabled(&parameter_widgets_info, bool_input_index);
 	let label_count = start_widgets(&parameter_widgets_info).len();
 	let exposed = parameter_widgets_info.is_exposed();
 
@@ -1170,11 +1170,7 @@ pub fn optional_f64_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_in
 /// Opacity node's toggles, so the caller passes `blank_assist = false`. An exposed color shows neither, as in that node.
 pub fn optional_color_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_input_index: usize, color_button: ColorInput) -> LayoutGroup {
 	let node_id = parameter_widgets_info.node_id;
-	let enabled = parameter_widgets_info
-		.document_node
-		.and_then(|document_node| document_node.inputs.get(bool_input_index))
-		.and_then(|input| input.as_non_exposed_value())
-		.and_then(|value| if let TaggedValue::Bool(enabled) = value { Some(*enabled) } else { None });
+	let enabled = optional_parameter_enabled(&parameter_widgets_info, bool_input_index);
 	let label_count = start_widgets(&parameter_widgets_info).len();
 	let exposed = parameter_widgets_info.is_exposed();
 
@@ -1199,6 +1195,31 @@ pub fn optional_color_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_
 	}
 
 	LayoutGroup::Row(row)
+}
+
+/// A Protect/Unprotect row gated by the bool input at `bool_input_index`, whose checkbox takes the assist slot after the label like the
+/// Opacity node's toggles, so the caller passes `blank_assist = false`.
+pub fn optional_protection_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_input_index: usize) -> LayoutGroup {
+	let node_id = parameter_widgets_info.node_id;
+	let enabled = optional_parameter_enabled(&parameter_widgets_info, bool_input_index);
+	let label_count = start_widgets(&parameter_widgets_info).len();
+	let exposed = parameter_widgets_info.is_exposed();
+
+	let mut row = enum_choice::<Protection>().for_socket(parameter_widgets_info).disabled(enabled == Some(false)).inspector_row();
+
+	if !exposed && let LayoutGroup::Row(row) = &mut row {
+		row.widgets.splice(label_count..label_count, optional_parameter_assist(enabled, node_id, bool_input_index));
+	}
+
+	row
+}
+
+/// The value of the bool input gating an optional parameter, or `None` while that bool is exposed.
+fn optional_parameter_enabled(parameter_widgets_info: &ParameterWidgetsInfo, bool_input_index: usize) -> Option<bool> {
+	match parameter_widgets_info.document_node?.inputs.get(bool_input_index)?.as_non_exposed_value()? {
+		TaggedValue::Bool(enabled) => Some(*enabled),
+		_ => None,
+	}
 }
 
 /// The assist slot of an optional parameter's row: the checkbox of its gating bool input, or a blank while that bool is exposed with a row of its own.
@@ -1641,36 +1662,49 @@ pub fn query_mandelbrot_to_julia(node_id: NodeId, context: &NodeInspectorContext
 	)
 }
 
-pub fn query_noise_pattern_state(node_id: NodeId, context: &NodeInspectorContext) -> Result<(bool, bool, bool, bool, bool, bool), String> {
+/// Which groups of the 'Noise Pattern' node's parameters affect the pattern, given its chosen types. A type that's wired in could be any of them.
+pub struct NoisePatternState {
+	/// Every type but White Noise, which only reads the seed.
+	pub coherent: bool,
+	pub cellular: bool,
+	pub domain_warp: bool,
+	/// These set the layers of the noise or the warp. They also weaken a warp that isn't layered, since FastNoiseLite divides its amplitude by the layers' total strength whatever the fractal type.
+	pub octaves_and_gain: bool,
+	pub lacunarity: bool,
+	pub weighted_strength: bool,
+	pub ping_pong: bool,
+}
+
+pub fn query_noise_pattern_state(node_id: NodeId, context: &NodeInspectorContext) -> Result<NoisePatternState, String> {
 	let document_node = get_document_node(node_id, context)?;
-	let current_noise_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
+	let noise_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
 		Some(&TaggedValue::NoiseType(noise_type)) => Some(noise_type),
 		_ => None,
 	});
-	let current_fractal_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
+	let fractal_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
 		Some(&TaggedValue::FractalType(fractal_type)) => Some(fractal_type),
 		_ => None,
 	});
-	let current_domain_warp_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
+	let domain_warp_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
 		Some(&TaggedValue::DomainWarpType(domain_warp_type)) => Some(domain_warp_type),
 		_ => None,
 	});
-	let fractal_active = current_fractal_type != Some(FractalType::None);
-	let coherent_noise_active = current_noise_type != Some(NoiseType::WhiteNoise);
-	let cellular_noise_active = current_noise_type == Some(NoiseType::Cellular);
-	let ping_pong_active = current_fractal_type == Some(FractalType::PingPong);
-	let domain_warp_active = current_domain_warp_type != Some(DomainWarpType::None);
-	let domain_warp_only_fractal_type_wrongly_active =
-		!domain_warp_active && (current_fractal_type == Some(FractalType::DomainWarpIndependent) || current_fractal_type == Some(FractalType::DomainWarpProgressive));
 
-	Ok((
-		fractal_active,
-		coherent_noise_active,
-		cellular_noise_active,
-		ping_pong_active,
-		domain_warp_active,
-		domain_warp_only_fractal_type_wrongly_active,
-	))
+	let coherent = noise_type != Some(NoiseType::WhiteNoise);
+	let domain_warp = coherent && domain_warp_type != Some(DomainWarpType::None);
+
+	let layered_noise = coherent && matches!(fractal_type, None | Some(FractalType::FBm | FractalType::Ridged | FractalType::PingPong));
+	let layered_warp = domain_warp && matches!(fractal_type, None | Some(FractalType::DomainWarpProgressive | FractalType::DomainWarpIndependent));
+
+	Ok(NoisePatternState {
+		coherent,
+		cellular: matches!(noise_type, None | Some(NoiseType::Cellular)),
+		domain_warp,
+		octaves_and_gain: layered_noise || domain_warp,
+		lacunarity: layered_noise || layered_warp,
+		weighted_strength: layered_noise,
+		ping_pong: coherent && matches!(fractal_type, None | Some(FractalType::PingPong)),
+	})
 }
 
 fn query_vary_randomize(node_id: NodeId, context: &NodeInspectorContext, randomize: impl NodeParameter) -> Result<bool, String> {
@@ -3499,13 +3533,8 @@ pub(crate) fn generate_node_inspector(node_id: NodeId, context: &mut NodeInspect
 		implementation_name
 	};
 
-	let definition = context
-		.network_interface
-		.reference(&node_id, context.selection_network_path)
-		.as_ref()
-		.and_then(|identifier| resolve_document_node_type(identifier));
 	let icon = Some(context.network_interface.node_icon(&node_id, context.selection_network_path).to_string());
-	let description = definition.map(|definition| definition.description.to_string()).unwrap_or_default();
+	let description = context.network_interface.node_description(&node_id, context.selection_network_path);
 
 	let visible = context.network_interface.is_visible(&node_id, context.selection_network_path);
 	let pinned = context.network_interface.is_pinned(&node_id, context.selection_network_path);
@@ -4013,6 +4042,7 @@ pub struct ParameterWidgetsInfo<'a> {
 	resources: &'a ResourceMessageHandler,
 	selection_network_path: &'a [NodeId],
 	document_node: Option<&'a DocumentNode>,
+	editing_text: Option<&'a str>,
 	node_id: NodeId,
 	index: usize,
 	name: String,
@@ -4063,6 +4093,10 @@ impl<'a> ParameterWidgetsInfo<'a> {
 			resources: context.resources,
 			selection_network_path: context.selection_network_path,
 			fonts: context.fonts,
+			editing_text: context
+				.editing_text
+				.filter(|(id, _)| *id == node_id && index == graphene_std::text::text::TextInput::INDEX)
+				.map(|(_, text)| text),
 			document_node,
 			node_id,
 			index,
@@ -4309,7 +4343,7 @@ mod tests {
 		assert_eq!(underlined("πx @ 2"), [(3, 4)], "offsets count UTF-16 code units");
 		assert_eq!(underlined("𝑥 @ 2"), [(3, 4)], "a character beyond the Basic Multilingual Plane is two units");
 		assert!(underlined("sin(I)").is_empty(), "a sort error has no place to point at unless it blames a name");
-		assert_eq!(underlined("i - r where r = -63..64"), [(12, 13)]);
+		assert_eq!(underlined("i - r where r = [-63..64]"), [(12, 13)]);
 
 		// Where something is missing at the end, the character before it is underlined, past any whitespace
 		assert_eq!(underlined("(1"), [(1, 2)]);

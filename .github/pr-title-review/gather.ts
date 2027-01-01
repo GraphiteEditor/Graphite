@@ -11,12 +11,14 @@ import {
 	github,
 	githubPaginate,
 	listReviewComments,
+	listStatuses,
 	makeDecision,
+	postStatus,
 	readEvent,
 	readSuggestions,
 	requireEnvironment,
+	reviewKey,
 	singleLine,
-	suggestionLengthLimit,
 } from "./shared.ts";
 
 // Reviews allowed per PR before they slow down, and before they stop for the day, plus a daily limit for each outside contributor across their PRs
@@ -28,10 +30,7 @@ const DAILY_LIMIT = 20;
 const DAILY_LIMIT_PER_CONTRIBUTOR = 40;
 // Beyond this many pages of runs in a day, reviews stop rather than miscount from a partial history
 const MAX_RUN_PAGES = 10;
-// The workflow step that fails only when a run reached a verdict against its title, by the end of its name
-const VERDICT_STEP_NAME = "Fail for the title's verdict";
-// The workflow step that passes a run whose title changed while it ran, without a verdict, by the end of its name
-const SUPERSEDED_STEP_NAME = "Pass for a newer run's review";
+// How many of the PR's latest commits are checked for a verdict to carry over
 const MAX_VERDICT_LOOKUPS = 5;
 
 // How much of the PR's changes accompany the title, which keeps the message under about 20,000 tokens
@@ -43,7 +42,7 @@ const RECENT_TITLES_COUNT = 40;
 // Files whose diffs say little about the change, so they're listed without an excerpt
 const UNINFORMATIVE_FILES = /(^|\/)(Cargo\.lock|package-lock\.json|third-party-licenses\.txt)$|\.(svg|graphite)$/;
 
-type WorkflowRun = { id: number; workflow_id: number; display_title: string; conclusion: string | null; created_at: string; actor: { login: string } | null };
+type WorkflowRun = { id: number; workflow_id: number; display_title: string; conclusion: string | null; head_sha: string; created_at: string; actor: { login: string } | null };
 type ChangedFile = { filename: string; previous_filename?: string; status: string; additions: number; deletions: number; patch?: string };
 
 const repository = requireEnvironment("GITHUB_REPOSITORY");
@@ -71,6 +70,9 @@ async function gather(): Promise<ReviewRequest> {
 
 	// A title set by one of the repository's admins on someone else's PR always passes, and is reviewed only to offer suggestions
 	const setsTitle = event.action === "opened" || (event.action === "edited" && event.changes?.title !== undefined);
+	// The previous title's verdict shouldn't stand for the new one while it's reviewed
+	if (setsTitle) await postStatus(repository, pullRequest.head.sha, "pending", "The PR title is being reviewed");
+
 	const retitlesOthersPullRequest = setsTitle && event.sender.login !== pullRequest.user.login;
 	if (retitlesOthersPullRequest && (await senderIsAdmin())) return { ...(await buildTitleReview([])), passesRegardless: true };
 
@@ -91,10 +93,11 @@ async function gather(): Promise<ReviewRequest> {
 	const earlierFinishedRun = earlierRuns.find(isFinished);
 
 	// Carry over the previous verdict while the title is unchanged, as when commits are pushed or the description is edited
-	const previousRun = forced ? undefined : await latestVerdictRun([...newestFirst(ownRuns), ...earlierRuns].filter(isFinished));
-	if (previousRun?.display_title === currentRun.display_title) {
-		console.log(`Carrying over the previous run's verdict (${previousRun.conclusion}) for the same title`);
-		return { decision: makeDecision(previousRun.conclusion === "success" ? "still_approved" : "unchanged") };
+	const previousCommits = [...newestFirst(ownRuns), ...earlierRuns].map((run) => run.head_sha);
+	const previousVerdict = forced ? undefined : await latestVerdict([pullRequest.head.sha, ...(event.before ? [event.before] : []), ...previousCommits]);
+	if (previousVerdict?.key === reviewKey(pullRequest.number, pullRequest.title)) {
+		console.log(`Carrying over the previous verdict (${previousVerdict.state}) for the same title`);
+		return { decision: makeDecision(previousVerdict.state === "success" ? "still_approved" : "unchanged") };
 	}
 
 	// Taking one of the previous review's suggested titles as is costs nothing to approve, so it isn't held back by the limits
@@ -179,16 +182,14 @@ async function listBranchRuns(workflowId: number, before?: number): Promise<Work
 	return newestFirst(runs);
 }
 
-// The newest finished run that reached a verdict on its title, skipping those that didn't (as when a service was unreachable or the title changed mid-run)
-async function latestVerdictRun(finishedRunsNewestFirst: WorkflowRun[]): Promise<WorkflowRun | undefined> {
-	for (let i = 0; i < Math.min(finishedRunsNewestFirst.length, MAX_VERDICT_LOOKUPS); i++) {
-		const run = finishedRunsNewestFirst[i];
+// The newest lasting verdict on the given commits, skipping statuses without one (as when a service was unreachable or the title changed mid-run)
+async function latestVerdict(commitsNewestFirst: string[]): Promise<{ state: string; key: string | undefined } | undefined> {
+	const commits = [...new Set(commitsNewestFirst)].slice(0, MAX_VERDICT_LOOKUPS);
 
-		const { jobs } = await github<{ jobs: { steps?: { name: string; conclusion: string | null }[] }[] }>("GET", `/repos/${repository}/actions/runs/${run.id}/jobs`);
-		const steps = jobs.flatMap((job) => job.steps || []);
-		if (steps.some((step) => step.name.endsWith(SUPERSEDED_STEP_NAME) && step.conclusion === "success")) continue;
-		if (run.conclusion === "success") return run;
-		if (steps.some((step) => step.name.endsWith(VERDICT_STEP_NAME) && step.conclusion === "failure")) return run;
+	for (let i = 0; i < commits.length; i++) {
+		const statuses = await listStatuses(repository, commits[i]);
+		const verdict = statuses.find(({ key }) => key !== undefined);
+		if (verdict) return verdict;
 	}
 
 	return undefined;
@@ -256,8 +257,7 @@ async function buildTitleReview(previousSuggestions: string[]): Promise<TitleRev
 	// A file list cut short by the pagination limit could misjudge where most changes are
 	const mostlyDesktop = files.length === pullRequest.changed_files && isMostlyDesktop(files);
 	const desktopInstruction = mostlyDesktop ? ` Most of this PR's changed lines are in the desktop app, so suggested titles begin with "Desktop: ".` : "";
-	const lengthInstruction = ` It is ${pullRequest.title.length} characters long, and suggested titles may be at most ${suggestionLengthLimit(pullRequest.title)} characters long.`;
-	const instruction = `Review the PR title in the pr_title_${suffix} block.${lengthInstruction}${desktopInstruction}`;
+	const instruction = `Review the PR title in the pr_title_${suffix} block.${desktopInstruction}`;
 
 	const userMessage = [...titleBlocks, block("changed_files", describeFiles(files)), block("diff", excerptDiff(files)), instruction].join("\n\n");
 	if (previousSuggestions.length === 0) return { title: pullRequest.title, userMessage, mostlyDesktop };

@@ -915,7 +915,7 @@ pub fn builtin_function(name: &str) -> Option<Builtin> {
 		},
 
 		// Range functions treat a region as exactly the points it holds: a range literal's, between its corners on every part, which may be
-		// infinite, like `within(x, 0..inf)` for `x >= 0`, and any other region's, with a parameter in `0..1` where it extends and 0 elsewhere
+		// infinite, like `within(x, [0..inf])` for `x >= 0`, and any other region's, with a parameter in `[0..1]` where it extends and 0 elsewhere
 		"within" => Builtin::OfValueAndRegions {
 			regions: 1,
 			trailing_value: false,
@@ -997,7 +997,7 @@ pub fn builtin_function(name: &str) -> Option<Builtin> {
 const WITHIN_TOLERANCE: f64 = 1e-9;
 
 /// Clamps a value into a region: on each part between a range literal's corners, ordered exactly for reals so an integer past a
-/// matrix's precision keeps its storage, and for any other region on its parameter, `0..1` where it extends and 0 elsewhere, mapped
+/// matrix's precision keeps its storage, and for any other region on its parameter, `[0..1]` where it extends and 0 elsewhere, mapped
 /// back. A value already within the region is itself.
 fn clamp_to_region(x: Number, region: Region) -> Result<Number, EvalError> {
 	match region {

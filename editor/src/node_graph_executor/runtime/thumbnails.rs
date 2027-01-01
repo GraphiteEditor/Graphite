@@ -1,4 +1,4 @@
-use super::evaluated_output;
+use super::{NodePanicked, evaluate_node};
 use crate::messages::frontend::FrontendMessage;
 use atlas::ThumbnailAtlasLayout;
 use glam::{DAffine2, DVec2, UVec2};
@@ -13,6 +13,7 @@ use graphene_std::ops::ConvertAsync;
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
 use graphene_std::platform_application_io::canvas_utils::{Canvas, CanvasHandle};
 use graphene_std::raster_types::{Brushwork, Image};
+use graphene_std::registry::Any;
 use graphene_std::renderer::Render;
 use graphene_std::transform::Footprint;
 use graphene_std::vector::Vector;
@@ -128,11 +129,16 @@ impl Thumbnails {
 				continue;
 			}
 
-			let Some(content) = ThumbnailContent::evaluate(executor, graph, source) else {
-				self.stale.insert(layer);
-				continue;
-			};
-			contents.insert(layer, content);
+			match ThumbnailContent::evaluate(executor, graph, source) {
+				Ok(Some(content)) => {
+					contents.insert(layer, content);
+				}
+				Ok(None) => {
+					self.stale.insert(layer);
+				}
+				// The thumbnail stays as it was until the layer's content changes
+				Err(NodePanicked) => {}
+			}
 		}
 		if contents.is_empty() {
 			return false;
@@ -246,16 +252,19 @@ enum ThumbnailContent {
 
 impl ThumbnailContent {
 	/// Evaluates the content node again from its last context, normalized so thumbnails don't depend on the view or playhead.
-	fn evaluate(executor: &dyn GraphExecutor, graph: &GraphHandle, content_node: NodeKey) -> Option<Self> {
-		let context = executor.last_context(graph, content_node)?;
+	fn evaluate(executor: &dyn GraphExecutor, graph: &GraphHandle, content_node: NodeKey) -> Result<Option<Self>, NodePanicked> {
+		let Some(context) = executor.last_context(graph, content_node) else { return Ok(None) };
 
 		// Replacing a feature the content doesn't read would only miss its caches
 		let reads = executor.context_features(graph, content_node);
 		let footprint = reads.contains(ContextFeatures::FOOTPRINT).then_some(Footprint::BOUNDLESS);
 		let time = reads.intersects(ContextFeatures::REAL_TIME | ContextFeatures::ANIMATION_TIME).then_some(THUMBNAIL_TIME);
 		let normalized: Context = context.map(|context| Arc::new(context.with_replaced_footprint_and_time(footprint, time)));
-		let output = evaluated_output(executor.evaluate(graph, content_node, &normalized)?)?;
 
+		Ok(evaluate_node(executor, graph, content_node, &normalized)?.and_then(Self::from_output))
+	}
+
+	fn from_output(output: Any) -> Option<Self> {
 		let content = if output.is::<List<Graphic>>() {
 			Self::Graphics(*output.downcast().ok()?)
 		} else if output.is::<Item<Graphic>>() {

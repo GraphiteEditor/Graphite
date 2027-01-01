@@ -1,35 +1,4 @@
 use graphite_desktop_wrapper::messages::Preferences;
-use wgpu::PresentMode;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Acceleration {
-	Auto,
-	Disabled,
-}
-
-#[derive(Clone, PartialEq)]
-pub(crate) struct DesktopPreferences {
-	pub(crate) acceleration: Acceleration,
-	pub(crate) present_mode: Option<PresentMode>,
-	pub(crate) ui_scale: f64,
-}
-
-impl From<&Preferences> for DesktopPreferences {
-	fn from(preferences: &Preferences) -> Self {
-		#[cfg(not(target_os = "macos"))]
-		let present_mode = None;
-		#[cfg(target_os = "macos")]
-		let present_mode = if !preferences.vsync { Some(PresentMode::Immediate) } else { None };
-
-		let acceleration = if preferences.disable_ui_acceleration { Acceleration::Disabled } else { Acceleration::Auto };
-
-		Self {
-			acceleration,
-			present_mode,
-			ui_scale: preferences.ui_scale,
-		}
-	}
-}
 
 pub(crate) fn write(preferences: Preferences) {
 	let Ok(preferences) = ron::ser::to_string_pretty(&preferences, Default::default()) else {
@@ -49,12 +18,6 @@ pub(crate) fn read() -> Preferences {
 		return Preferences::default();
 	};
 	preferences
-}
-
-pub(crate) fn modify(f: impl FnOnce(&mut Preferences)) {
-	let mut preferences = read();
-	f(&mut preferences);
-	write(preferences);
 }
 
 fn file_path() -> std::path::PathBuf {

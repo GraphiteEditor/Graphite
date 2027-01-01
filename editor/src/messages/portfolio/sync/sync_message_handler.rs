@@ -11,7 +11,7 @@ use crate::messages::portfolio::utility_types::PanelType;
 use crate::messages::prelude::*;
 use crate::messages::resource_storage::ResourcesHandle;
 use crate::messages::viewport::Position;
-use document_format::GddV1;
+use document_format::GsdV1;
 use document_graph_storage::{HistoryMetadata, Subject, UserId, user_attr};
 use glam::{DAffine2, DVec2};
 use graph_craft::application_io::resource::{LoadResource, ResourceHash};
@@ -113,31 +113,31 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 				let Some(document) = documents.get_mut(&document_id) else { return };
 				// The other windows follow the document into its network room
 				if self.local_hosts.contains(&document_id)
-					&& let Some(gdd) = document.storage_mut()
+					&& let Some(gsd) = document.storage_mut()
 				{
-					let token = self.session_token(document_id, gdd);
-					if let Err(error) = gdd.redirect_peers(&token.to_string()) {
+					let token = self.session_token(document_id, gsd);
+					if let Err(error) = gsd.redirect_peers(&token.to_string()) {
 						log::error!("Sending the other windows to the session failed: {error}");
 					}
-					gdd.disconnect();
+					gsd.disconnect();
 					self.detach(document_id);
 				}
-				let Some(gdd) = document.storage() else {
+				let Some(gsd) = document.storage() else {
 					log::warn!("Cannot share a document before its working copy is mounted");
 					return;
 				};
-				if gdd.role().is_some() {
+				if gsd.role().is_some() {
 					return;
 				}
-				if gdd.is_shared() {
+				if gsd.is_shared() {
 					// A reconnect leaves the clipboard and the panels alone
-					let Some(gdd) = document.storage_mut() else { return };
-					self.connect_document(document_id, gdd, preferences, responses);
+					let Some(gsd) = document.storage_mut() else { return };
+					self.connect_document(document_id, gsd, preferences, responses);
 					return;
 				}
 				document.stage_name_attribute();
-				let Some(gdd) = document.storage_mut() else { return };
-				self.host(document_id, gdd, preferences, environment.url, responses);
+				let Some(gsd) = document.storage_mut() else { return };
+				self.host(document_id, gsd, preferences, environment.url, responses);
 			}
 			SyncMessage::Join { token } => {
 				let token = token.trim();
@@ -160,16 +160,16 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 			}
 			SyncMessage::ResumeJoin { document_id, token } => {
 				let Ok(token) = token.parse::<SessionToken>() else { return };
-				let Some(gdd) = documents.get(&document_id).and_then(|document| document.storage()) else { return };
+				let Some(gsd) = documents.get(&document_id).and_then(|document| document.storage()) else { return };
 
 				// Until the host's state arrives, the document's own id names another room
-				let still_joining = token != SessionToken::for_document(gdd.manifest().document_id);
-				if gdd.is_shared() && still_joining {
+				let still_joining = token != SessionToken::for_document(gsd.manifest().document_id);
+				if gsd.is_shared() && still_joining {
 					self.pending_joins.insert(document_id, token);
 				}
 			}
 			SyncMessage::StorageMounted { document_id, local_guest } => {
-				let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
+				let Some(gsd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
 					return;
 				};
 				// Every document polls, shared or not, since retirement runs on the frame tick
@@ -177,16 +177,16 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 				if local_guest {
 					let channel = document_store.rooms().join(document_id);
 					let incoming = channel.incoming();
-					gdd.join_locally(channel, UserId(preferences.user_id));
-					announce_name(gdd, &preferences.user_name);
+					gsd.join_locally(channel, UserId(preferences.user_id));
+					announce_name(gsd, &preferences.user_name);
 					self.local_guests.insert(document_id);
 					self.attach(document_id, incoming, None, responses);
 				} else {
 					self.local_guests.remove(&document_id);
 					if let Some(token) = self.pending_joins.remove(&document_id) {
-						self.join_session(document_id, gdd, token, preferences, responses);
-					} else if gdd.is_shared() && gdd.role().is_none() {
-						self.connect_document(document_id, gdd, preferences, responses);
+						self.join_session(document_id, gsd, token, preferences, responses);
+					} else if gsd.is_shared() && gsd.role().is_none() {
+						self.connect_document(document_id, gsd, preferences, responses);
 					} else {
 						responses.add(SyncMessage::RefreshPanel);
 					}
@@ -201,35 +201,35 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 					log::warn!("Ignoring a malformed session from another window");
 					return;
 				};
-				let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
+				let Some(gsd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
 					return;
 				};
-				gdd.disconnect();
+				gsd.disconnect();
 				self.detach(document_id);
-				self.join_session(document_id, gdd, token, preferences, responses);
+				self.join_session(document_id, gsd, token, preferences, responses);
 			}
 			SyncMessage::LocalWake { document_id } => {
-				let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
+				let Some(gsd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
 					self.listening.0.remove(&document_id);
 					return;
 				};
 				// Alone, the writer hosts the windows joining it
-				if !gdd.is_shared() {
+				if !gsd.is_shared() {
 					let Some(channel) = self.listening.0.remove(&document_id) else { return };
 					// Already hosting the windows in its room, which leaving empty brings listening back
-					if gdd.role().is_some() {
+					if gsd.role().is_some() {
 						return;
 					}
 					let incoming = channel.incoming();
-					gdd.host_locally(channel, UserId(preferences.user_id));
-					announce_name(gdd, &preferences.user_name);
+					gsd.host_locally(channel, UserId(preferences.user_id));
+					announce_name(gsd, &preferences.user_name);
 					self.local_hosts.insert(document_id);
 					self.attach(document_id, incoming, None, responses);
 					refresh_session_views(responses);
 					return;
 				}
 
-				let token = self.session_token(document_id, gdd).to_string();
+				let token = self.session_token(document_id, gsd).to_string();
 				let Some(channel) = self.listening.0.get_mut(&document_id) else { return };
 				for event in channel.poll() {
 					if let TransportEvent::PeerConnected(peer) = event
@@ -245,30 +245,30 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 					self.local_hosts.insert(document_id);
 				}
 				// A document in a local room listens once the room empties
-				if documents.get(&document_id).and_then(|document| document.storage()).is_some_and(|gdd| gdd.is_shared()) {
+				if documents.get(&document_id).and_then(|document| document.storage()).is_some_and(|gsd| gsd.is_shared()) {
 					self.listen(document_id, document_store, responses);
 				}
 				responses.add(SyncMessage::LeaveEmptyLocalRoom { document_id });
 				refresh_session_views(responses);
 			}
 			SyncMessage::LeaveEmptyLocalRoom { document_id } => {
-				let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
+				let Some(gsd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
 					return;
 				};
-				if !self.local_hosts.contains(&document_id) || gdd.peers().next().is_some() {
+				if !self.local_hosts.contains(&document_id) || gsd.peers().next().is_some() {
 					return;
 				}
-				gdd.disconnect();
+				gsd.disconnect();
 				self.detach(document_id);
 				self.listen(document_id, document_store, responses);
 				refresh_session_views(responses);
 			}
 			SyncMessage::Leave => {
 				let Some(document_id) = active_document_id else { return };
-				let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
+				let Some(gsd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
 					return;
 				};
-				gdd.leave();
+				gsd.leave();
 				self.detach(document_id);
 				self.joined.remove(&document_id);
 				refresh_session_views(responses);
@@ -277,17 +277,17 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 				let Some(document_id) = active_document_id else { return };
 				let Some(document) = documents.get_mut(&document_id) else { return };
 				document.stage_name_attribute();
-				let Some(gdd) = document.storage_mut() else { return };
-				gdd.leave();
+				let Some(gsd) = document.storage_mut() else { return };
+				gsd.leave();
 				self.detach(document_id);
 				self.joined.remove(&document_id);
 				// The room derives from the manifest's document id, so a fresh id is a fresh room
-				if let Err(error) = gdd.update_manifest(|manifest| manifest.document_id = generate_uuid()) {
+				if let Err(error) = gsd.update_manifest(|manifest| manifest.document_id = generate_uuid()) {
 					log::error!("Forking the session failed: {error}");
 					refresh_session_views(responses);
 					return;
 				}
-				self.host(document_id, gdd, preferences, environment.url, responses);
+				self.host(document_id, gsd, preferences, environment.url, responses);
 			}
 			SyncMessage::JoinRendered { document_id } => {
 				self.building.remove(&document_id);
@@ -298,8 +298,8 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 				}
 				self.detach(document_id);
 				// The document stays shared, so it reconnects after a pause and on reopen
-				if let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) {
-					gdd.disconnect();
+				if let Some(gsd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) {
+					gsd.disconnect();
 					self.reconnect_at.insert(document_id, now_ms() + RECONNECT_AFTER_MS);
 				}
 				refresh_session_views(responses);
@@ -346,10 +346,10 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 			}
 			SyncMessage::ResourceLoaded { document_id, to, hash, bytes } => {
 				log::debug!("Sending resource {hash} ({} bytes)", bytes.len());
-				let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
+				let Some(gsd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
 					return;
 				};
-				if let Err(error) = gdd.send_resource(to, hash, bytes) {
+				if let Err(error) = gsd.send_resource(to, hash, bytes) {
 					log::warn!("Failed to send resource {hash} to a peer: {error}");
 				}
 			}
@@ -360,23 +360,23 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 }
 
 impl SyncMessageHandler {
-	fn host(&mut self, document_id: DocumentId, gdd: &mut GddV1, preferences: &PreferencesMessageHandler, url: &str, responses: &mut VecDeque<Message>) {
-		let Some(token) = self.connect_document(document_id, gdd, preferences, responses) else { return };
+	fn host(&mut self, document_id: DocumentId, gsd: &mut GsdV1, preferences: &PreferencesMessageHandler, url: &str, responses: &mut VecDeque<Message>) {
+		let Some(token) = self.connect_document(document_id, gsd, preferences, responses) else { return };
 		responses.add(ClipboardMessage::Write {
 			content: TransferData::Text(session_link(url, token)).into(),
 		});
 		responses.add(WorkspaceMessage::FocusPanel { panel_type: PanelType::Collaboration });
 	}
 
-	fn connect_document(&mut self, document_id: DocumentId, gdd: &mut GddV1, preferences: &PreferencesMessageHandler, responses: &mut VecDeque<Message>) -> Option<SessionToken> {
-		let token = self.session_token(document_id, gdd);
+	fn connect_document(&mut self, document_id: DocumentId, gsd: &mut GsdV1, preferences: &PreferencesMessageHandler, responses: &mut VecDeque<Message>) -> Option<SessionToken> {
+		let token = self.session_token(document_id, gsd);
 		let (room, driver) = Room::connect(&token.signaling_url(SIGNALING_SERVER));
 		let incoming = room.incoming();
-		if let Err(error) = gdd.connect(room, UserId(preferences.user_id)) {
+		if let Err(error) = gsd.connect(room, UserId(preferences.user_id)) {
 			log::error!("Connecting to the session failed: {error}");
 			return None;
 		}
-		announce_name(gdd, &preferences.user_name);
+		announce_name(gsd, &preferences.user_name);
 		self.undecided_since.insert(document_id, now_ms());
 		self.reconnect_at.remove(&document_id);
 		self.attach(document_id, incoming, Some(driver), responses);
@@ -385,27 +385,27 @@ impl SyncMessageHandler {
 	}
 
 	/// The session a document is in or joining, if it is shared.
-	pub fn session_of(&self, document_id: DocumentId, gdd: Option<&GddV1>) -> Option<SessionToken> {
+	pub fn session_of(&self, document_id: DocumentId, gsd: Option<&GsdV1>) -> Option<SessionToken> {
 		if let Some(token) = self.pending_joins.get(&document_id) {
 			return Some(*token);
 		}
-		let gdd = gdd.filter(|gdd| gdd.is_shared())?;
-		Some(self.session_token(document_id, gdd))
+		let gsd = gsd.filter(|gsd| gsd.is_shared())?;
+		Some(self.session_token(document_id, gsd))
 	}
 
 	/// The session of a document this window writes, which it is in or would host.
-	fn session_token(&self, document_id: DocumentId, gdd: &GddV1) -> SessionToken {
-		self.joined.get(&document_id).copied().unwrap_or_else(|| SessionToken::for_document(gdd.manifest().document_id))
+	fn session_token(&self, document_id: DocumentId, gsd: &GsdV1) -> SessionToken {
+		self.joined.get(&document_id).copied().unwrap_or_else(|| SessionToken::for_document(gsd.manifest().document_id))
 	}
 
-	fn join_session(&mut self, document_id: DocumentId, gdd: &mut GddV1, token: SessionToken, preferences: &PreferencesMessageHandler, responses: &mut VecDeque<Message>) {
+	fn join_session(&mut self, document_id: DocumentId, gsd: &mut GsdV1, token: SessionToken, preferences: &PreferencesMessageHandler, responses: &mut VecDeque<Message>) {
 		let (room, driver) = Room::connect(&token.signaling_url(SIGNALING_SERVER));
 		let incoming = room.incoming();
-		if let Err(error) = gdd.join(room, UserId(preferences.user_id)) {
+		if let Err(error) = gsd.join(room, UserId(preferences.user_id)) {
 			log::error!("Joining the session failed: {error}");
 			return;
 		}
-		announce_name(gdd, &preferences.user_name);
+		announce_name(gsd, &preferences.user_name);
 		self.joined.insert(document_id, token);
 		self.attach(document_id, incoming, Some(driver), responses);
 		refresh_session_views(responses);
@@ -528,8 +528,8 @@ impl SyncMessageHandler {
 			}
 
 			let joining = self.joined.contains_key(document_id) || self.local_guests.contains(document_id);
-			let gdd = document.storage().filter(|gdd| joining && gdd.role().is_some() && !gdd.is_synced())?;
-			Some(match gdd.incoming_transfer() {
+			let gsd = document.storage().filter(|gsd| joining && gsd.role().is_some() && !gsd.is_synced())?;
+			Some(match gsd.incoming_transfer() {
 				Some(Transfer { received, total }) => JoinStage::Receiving {
 					received: received as u32,
 					total: total as u32,
@@ -561,24 +561,24 @@ impl SyncMessageHandler {
 			self.dirty.insert(document_id);
 		}
 		let idle = document.network_interface.transaction_status() == TransactionStatus::Finished;
-		let Some(gdd) = document.storage_mut() else { return };
-		if let Err(error) = gdd.retire_due(now_ms(), idle) {
+		let Some(gsd) = document.storage_mut() else { return };
+		if let Err(error) = gsd.retire_due(now_ms(), idle) {
 			log::error!("Retirement failed: {error}");
 		}
-		record_profile(gdd, preferences);
+		record_profile(gsd, preferences);
 		if self.reconnect_at.get(&document_id).is_some_and(|&due| now_ms() >= due) {
 			self.reconnect_at.remove(&document_id);
-			if gdd.is_shared() && gdd.role().is_none() {
+			if gsd.is_shared() && gsd.role().is_none() {
 				log::info!("Reconnecting {document_id:?} to its session");
-				self.connect_document(document_id, gdd, preferences, responses);
+				self.connect_document(document_id, gsd, preferences, responses);
 			}
 		}
 
-		match gdd.role() {
+		match gsd.role() {
 			None => return,
 			Some(Role::Undecided) => {
 				let since = *self.undecided_since.entry(document_id).or_insert_with(now_ms);
-				if now_ms() - since >= ROLE_GRACE_MS && gdd.decide_role().is_some() {
+				if now_ms() - since >= ROLE_GRACE_MS && gsd.decide_role().is_some() {
 					self.undecided_since.remove(&document_id);
 					refresh_session_views(responses);
 				}
@@ -592,7 +592,7 @@ impl SyncMessageHandler {
 					&& !build.as_ref().is_some_and(PeerBuild::is_older)
 					&& now_ms() - refused_at >= ROLE_GRACE_MS
 				{
-					gdd.leave();
+					gsd.leave();
 					self.detach(document_id);
 					self.joined.remove(&document_id);
 					refresh_session_views(responses);
@@ -609,10 +609,10 @@ impl SyncMessageHandler {
 		}
 
 		document.stage_pending_edits(resources);
-		let Some(gdd) = document.storage_mut() else { return };
-		announce_name(gdd, &preferences.user_name);
+		let Some(gsd) = document.storage_mut() else { return };
+		announce_name(gsd, &preferences.user_name);
 		if self.last_cursor.get(&document_id) != Some(&cursor) {
-			match gdd.send_cursor(cursor.clone()) {
+			match gsd.send_cursor(cursor.clone()) {
 				Ok(()) => {
 					self.last_cursor.insert(document_id, cursor);
 				}
@@ -620,9 +620,9 @@ impl SyncMessageHandler {
 			}
 		}
 
-		let events = gdd.poll_peers();
+		let events = gsd.poll_peers();
 		// Taken on every poll, since a full sync can replace the registry without a change event
-		let changes = gdd.take_remote_changes();
+		let changes = gsd.take_remote_changes();
 		if !changes.is_empty() {
 			document.pending_remote.extend(changes);
 			self.dirty.insert(document_id);
@@ -666,6 +666,8 @@ impl SyncMessageHandler {
 				Event::RoleChanged { role } => {
 					log::debug!("Session role is now {role:?}");
 					refresh_session_views(responses);
+					// Which steps can be undone depends on the role
+					responses.add(MenuBarMessage::SendLayout);
 				}
 				// A new peer hasn't seen the pointer yet, even if it stayed put
 				Event::PeerJoined { .. } => {
@@ -695,8 +697,8 @@ impl SyncMessageHandler {
 			if self.retry_at.get(&document_id).is_some_and(|&due| now_ms() < due) {
 				continue;
 			}
-			let Some(gdd) = document.storage() else { continue };
-			let missing = SyncTarget::missing_resources(gdd).len();
+			let Some(gsd) = document.storage() else { continue };
+			let missing = SyncTarget::missing_resources(gsd).len();
 			let transaction = document.network_interface.transaction_status();
 			if missing > 0 || transaction != TransactionStatus::Finished {
 				self.wait(document_id, format!("missing {missing} transaction {transaction:?}"));
@@ -876,7 +878,7 @@ fn collaboration_panel_layout(
 	let Some(document) = active_document_id.and_then(|id| documents.get(&id)) else {
 		return Layout(vec![note("Open a document to share it.")]);
 	};
-	let Some(gdd) = document.storage() else {
+	let Some(gsd) = document.storage() else {
 		return Layout(vec![name_row(), cursors_row(), note("The document's working copy is still being mounted.")]);
 	};
 
@@ -888,7 +890,7 @@ fn collaboration_panel_layout(
 			note("Edits made here and in the other window appear in both. Share it from the window that opened it first."),
 		]);
 	}
-	let role = gdd.role().filter(|_| !local_host);
+	let role = gsd.role().filter(|_| !local_host);
 
 	let fork = || {
 		TextButton::new("Fork")
@@ -899,7 +901,7 @@ fn collaboration_panel_layout(
 	};
 	let leave_description = "Leaves the session for good, keeping this document as a local copy that won't reconnect when reopened.";
 	let (state, actions, detail) = match role {
-		None if gdd.is_shared() => (
+		None if gsd.is_shared() => (
 			"Disconnected, reconnecting",
 			vec![
 				TextButton::new("Reconnect")
@@ -948,7 +950,7 @@ fn collaboration_panel_layout(
 			note("The link appears once the document has arrived."),
 		),
 		Some(_) => {
-			let token = SessionToken::for_document(gdd.manifest().document_id);
+			let token = SessionToken::for_document(gsd.manifest().document_id);
 			let link = session_link(url, token);
 			let token = token.to_string();
 			let copy_token = token.clone();
@@ -993,7 +995,7 @@ fn collaboration_panel_layout(
 		}
 	};
 	let mut groups = vec![name_row(), cursors_row(), heading(state), LayoutGroup::row(actions), detail];
-	if role.is_none() && !gdd.is_shared() {
+	if role.is_none() && !gsd.is_shared() {
 		let join_description = "Opens the shared document in a new tab, following the session behind the link.";
 		groups.push(LayoutGroup::row(vec![
 			TextLabel::new("Join a session")
@@ -1012,8 +1014,8 @@ fn collaboration_panel_layout(
 		]));
 	}
 
-	if gdd.role().is_some() {
-		let mut peers: Vec<_> = gdd.peers().collect();
+	if gsd.role().is_some() {
+		let mut peers: Vec<_> = gsd.peers().collect();
 		peers.sort_by_key(|remote| remote.peer);
 		groups.push(heading(&format!("In the session ({})", peers.len() + 1)));
 		let me = match user_name.is_empty() {
@@ -1021,7 +1023,7 @@ fn collaboration_panel_layout(
 			false => user_name.to_string(),
 		};
 		groups.push(peer_row(&format!("{me} (you)"), user_name.is_empty()));
-		let metadata = gdd.metadata();
+		let metadata = gsd.metadata();
 		groups.extend(peers.iter().map(|remote| peer_row(&display_name(remote, metadata), is_anonymous(remote, metadata))));
 	}
 	Layout(groups)
@@ -1032,19 +1034,19 @@ fn peer_row(name: &str, anonymous: bool) -> LayoutGroup {
 }
 
 /// Records this user's name in the document. An empty name is recorded only to clear one.
-fn record_profile(gdd: &mut GddV1, preferences: &PreferencesMessageHandler) {
+fn record_profile(gsd: &mut GsdV1, preferences: &PreferencesMessageHandler) {
 	let name = preferences.user_name.trim();
 	let user = UserId(preferences.user_id);
-	if gdd.metadata().user_name(user).unwrap_or_default() == name {
+	if gsd.metadata().user_name(user).unwrap_or_default() == name {
 		return;
 	}
-	if let Err(error) = gdd.record(Subject::User(user), user_attr::NAME, serde_json::Value::from(name), now_ms()) {
+	if let Err(error) = gsd.record(Subject::User(user), user_attr::NAME, serde_json::Value::from(name), now_ms()) {
 		log::warn!("Recording the display name failed: {error}");
 	}
 }
 
-fn announce_name(gdd: &mut GddV1, name: &str) {
-	if let Err(error) = gdd.set_name(name) {
+fn announce_name(gsd: &mut GsdV1, name: &str) {
+	if let Err(error) = gsd.set_name(name) {
 		log::warn!("Announcing the display name failed: {error}");
 	}
 }
@@ -1091,12 +1093,12 @@ fn remote_cursors(document: &DocumentMessageHandler, preferences: &PreferencesMe
 	if !preferences.show_remote_cursors {
 		return Vec::new();
 	}
-	let Some(gdd) = document.storage().filter(|gdd| gdd.role().is_some()) else { return Vec::new() };
+	let Some(gsd) = document.storage().filter(|gsd| gsd.role().is_some()) else { return Vec::new() };
 	let Some((to_viewport, shown)) = shown_space(document) else { return Vec::new() };
-	gdd.peers()
+	gsd.peers()
 		.filter_map(|remote| {
 			let cursor = remote.cursor.as_ref().filter(|cursor| cursor.space == shown)?;
-			remote_cursor(remote, UserId(preferences.user_id), cursor, to_viewport, gdd.metadata())
+			remote_cursor(remote, UserId(preferences.user_id), cursor, to_viewport, gsd.metadata())
 		})
 		.collect()
 }

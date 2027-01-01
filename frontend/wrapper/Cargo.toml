@@ -12,36 +12,30 @@ readme = "./README.md"
 
 [features]
 default = ["web"]
-web = ["editor", "editor?/wasm"]
-editor = ["dep:editor", "dep:graphene-std", "dep:graph-craft", "dep:spin", "dep:wgpu"]
-native = []
+web = ["editor/wasm"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 # Local dependencies
-editor = { path = "../../editor", package = "graphite-editor", optional = true }
+editor = { path = "../../editor", package = "graphite-editor" }
 graphite-proc-macros = { workspace = true }
-graphene-std = { workspace = true, optional = true }
+graphene-std = { workspace = true }
 
 # Workspace dependencies
-base64 = { workspace = true }
-graph-craft = { workspace = true, optional = true }
+graph-craft = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true }
 wasm-bindgen = { workspace = true }
 serde-wasm-bindgen = { workspace = true }
 js-sys = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
-wgpu = { workspace = true, optional = true }
+wgpu = { workspace = true }
 web-sys = { workspace = true, features = ["Blob", "BlobPropertyBag", "ClipboardItem", "DataTransfer", "DataTransferItem", "DataTransferItemList", "File", "IdleDeadline", "Location", "PermissionState", "PermissionStatus", "Permissions"] }
 serde_json = { workspace = true }
-spin = { workspace = true, optional = true }
+spin = { workspace = true }
 tsify = { workspace = true }
-
-[dev-dependencies]
-serde_bytes = { workspace = true }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [

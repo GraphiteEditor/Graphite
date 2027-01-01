@@ -122,7 +122,7 @@ fn step_real_time<T>(
 	value: impl Node<Context<'static>, Output = T>,
 	/// The interval between steps, in seconds. An interval of 0 leaves the clock unstepped.
 	#[default(1)]
-	#[unit(" sec")]
+	#[unit(" s")]
 	interval: Item<f64>,
 ) -> Result<T, Interrupt> {
 	let time = ctx.try_real_time().unwrap_or_default();
@@ -137,7 +137,7 @@ fn step_real_time<T>(
 	value.eval(&Some(new_context.into()))
 }
 
-/// Makes everything upstream that reads the animation time see it in discrete steps, for a choppy, held-frame look like animating "on twos".
+/// Holds the animation time still between steps for every node upstream, so anything it animates only changes once per step. This limits how often nodes like **Get Request** send requests, and lets many animations move in steps together.
 ///
 /// The playback time is rounded to the nearest whole multiple of the interval, which means each change lands halfway between multiples. It affects nodes like **Animation Time** feeding into the value.
 #[node_macro::node(category("Value", "Animation", 2, 1), keywords("Retime", "Quantize Animation Time", "On Twos"), icon("NodeStepAnimationTime"), version(2))]
@@ -172,7 +172,7 @@ fn step_animation_time<T>(
 	value: impl Node<Context<'static>, Output = T>,
 	/// The interval between steps, in seconds of playback time. For example, 1/12 steps at 12 frames per second. An interval of 0 leaves the time unstepped.
 	#[default(1)]
-	#[unit(" sec")]
+	#[unit(" s")]
 	interval: Item<f64>,
 ) -> Result<T, Interrupt> {
 	let time = ctx.try_animation_time().unwrap_or_default();

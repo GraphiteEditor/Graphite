@@ -1,7 +1,7 @@
-//! Typed handle for `.gdd` documents.
+//! Typed handle for `.gsd` documents.
 //!
-//! [`Gdd`] owns a [`document_graph_storage::Session`] plus a working-copy [`document_container::AnyContainer`].
-//! Mutations flow through `Gdd` to keep the session and the on-disk working copy mirrored.
+//! [`Gsd`] owns a [`document_graph_storage::Session`] plus a working-copy [`document_container::AnyContainer`].
+//! Mutations flow through `Gsd` to keep the session and the on-disk working copy mirrored.
 //! Export is a separate, explicit operation — see [`export::ExportFormat`].
 //!
 //! See the "On-disk container" section of `node-graph/rfcs/document-format.md` for the format spec.
@@ -46,14 +46,14 @@ pub use document_graph_storage::SessionState;
 pub use error::Error;
 pub use export::{ExportFormat, ExportOptions};
 pub use io::ReadError;
-pub use layout::{GddV1Layout, Layout};
+pub use layout::{GsdV1Layout, Layout};
 pub use manifest::{Manifest, PayloadCodecs};
 pub use resource::ResourceProxy;
 
 use blob_store::BlobStore;
 
-/// The default [`Layout`], so callers write `GddV1` for the common `Gdd<GddV1Layout>` handle.
-pub type GddV1 = Gdd<GddV1Layout>;
+/// The default [`Layout`], so callers write `GsdV1` for the common `Gsd<GsdV1Layout>` handle.
+pub type GsdV1 = Gsd<GsdV1Layout>;
 
 /// The manifest is always JSON: it is the bootstrap file, read before any other payload's codec is
 /// known, so its own codec cannot itself be configurable.
@@ -89,11 +89,11 @@ pub const DEFAULT_HOT_LOG_CODEC: Codec = Codec::PostcardFrames;
 /// `Clone` shares the working-copy container (`AnyContainer` is a handle) so a cloned handle reads and writes
 /// the *same* on-disk/OPFS working copy — including any writes still queued on the OPFS backend. The
 /// `Session` is cloned as a snapshot copy. A clone is not connected to the room.
-pub struct Gdd<L: Layout = GddV1Layout> {
+pub struct Gsd<L: Layout = GsdV1Layout> {
 	pub(crate) session: Session,
 	pub(crate) working: AnyContainer,
 	pub(crate) layout: L,
-	/// In-memory copy of the manifest, kept authoritative since `Gdd` is its sole writer. Holds the
+	/// In-memory copy of the manifest, kept authoritative since `Gsd` is its sole writer. Holds the
 	/// per-payload codecs so the persist path never probes the filesystem, keeping it fully read-free
 	/// and synchronous.
 	pub(crate) manifest: Manifest,
@@ -156,7 +156,7 @@ pub(crate) struct PendingPersist {
 	pub(crate) snapshot: bool,
 }
 
-/// What [`Gdd::open_in_with`] passes on to node migrations.
+/// What [`Gsd::open_in_with`] passes on to node migrations.
 #[derive(Default)]
 struct MigrationInputs<'a> {
 	#[cfg(feature = "migrations")]
@@ -167,7 +167,7 @@ struct MigrationInputs<'a> {
 	_lifetime: std::marker::PhantomData<&'a ()>,
 }
 
-impl<L: Layout + Clone> Clone for Gdd<L> {
+impl<L: Layout + Clone> Clone for Gsd<L> {
 	fn clone(&self) -> Self {
 		Self {
 			view_settings: self.view_settings.clone(),
@@ -185,7 +185,7 @@ impl<L: Layout + Clone> Clone for Gdd<L> {
 	}
 }
 
-impl<L: Layout> Gdd<L> {
+impl<L: Layout> Gsd<L> {
 	/// A handle with no view settings, not shared, and no live state.
 	fn assemble(session: Session, working: AnyContainer, layout: L, manifest: Manifest, metadata: HistoryMetadata) -> Self {
 		Self {
@@ -215,9 +215,9 @@ impl<L: Layout> Gdd<L> {
 }
 
 /// Native folder-backed convenience constructors. On wasm the editor builds an OPFS-backed
-/// `AnyContainer` itself and uses [`Gdd::open_in`] / [`Gdd::create_in`] directly.
+/// `AnyContainer` itself and uses [`Gsd::open_in`] / [`Gsd::create_in`] directly.
 #[cfg(not(target_family = "wasm"))]
-impl<L: Layout + Default> Gdd<L> {
+impl<L: Layout + Default> Gsd<L> {
 	/// Open an existing working copy at `path`. Validates the manifest, materializes the session
 	/// from `registry.bin` (fast path) or by replaying `history.jsonl` (slow path), then applies
 	/// the persisted hot log on top.
@@ -228,7 +228,7 @@ impl<L: Layout + Default> Gdd<L> {
 	}
 
 	/// Create a fresh, empty working copy at `path` bound to `peer`. Writes a default manifest
-	/// and session state; the caller fills in editor metadata via [`Gdd::update_manifest`].
+	/// and session state; the caller fills in editor metadata via [`Gsd::update_manifest`].
 	pub fn create(path: &Path, peer: PeerId, user: UserId, document_uuid: u64, editor_version: String, stdlib_version: String) -> Result<Self, Error> {
 		let working = AnyContainer::Folder(FolderBackend::create(path)?);
 		let layout = L::default();
@@ -236,8 +236,8 @@ impl<L: Layout + Default> Gdd<L> {
 	}
 }
 
-impl<L: Layout> Gdd<L> {
-	/// Open a `.gdd` from archive bytes (xz or zip, auto-detected) by materializing it into `working`,
+impl<L: Layout> Gsd<L> {
+	/// Open a `.gsd` from archive bytes (xz or zip, auto-detected) by materializing it into `working`,
 	/// then opening it as a working copy. The archive is deserialized into an in-memory staging backend
 	/// (the archive reader is synchronous), then each entry is written into `working` via the sync
 	/// `write_non_blocking` surface — durable on folder/memory, eagerly enqueued on OPFS. `working` is
@@ -289,11 +289,14 @@ impl<L: Layout> Gdd<L> {
 	async fn open_stored(working: AnyContainer, layout: L, inputs: MigrationInputs<'_>) -> Result<Self, Error> {
 		persist::finish_staged_rewrite(&working, &layout).await?;
 
-		let manifest: Manifest = match io::read_single(&working, layout.manifest_basename(), MANIFEST_CODEC).await {
+		let mut manifest: Manifest = match io::read_single(&working, layout.manifest_basename(), MANIFEST_CODEC).await {
 			Ok(manifest) => manifest,
 			Err(io::ReadError::NotFound { .. }) => return Err(Error::MissingManifest),
 			Err(error) => return Err(error.into()),
 		};
+		if manifest.format == manifest::FORMER_FORMAT_MAGIC {
+			manifest.format = manifest::FORMAT_MAGIC.to_string();
+		}
 		validate_manifest(&manifest)?;
 		let codecs = manifest.codecs;
 
@@ -368,7 +371,7 @@ impl<L: Layout> Gdd<L> {
 			session.replay_hot_op(hot_op)?;
 		}
 
-		let mut gdd = Self {
+		let mut gsd = Self {
 			view_settings: session_state.view_settings,
 			network_view_settings: session_state.network_view_settings,
 			shared: session_state.shared,
@@ -377,31 +380,31 @@ impl<L: Layout> Gdd<L> {
 
 		#[cfg(feature = "migrations")]
 		if let Some(blobs) = migrated_blobs {
-			gdd.keep_blobs_durably(blobs).await?;
+			gsd.keep_blobs_durably(blobs).await?;
 		}
 		// Node migrations read values stored in blobs, so load them first
-		gdd.load_blobs().await;
-		gdd.drop_incomplete_hot_ops()?;
+		gsd.load_blobs().await;
+		gsd.drop_incomplete_hot_ops()?;
 
 		#[cfg(feature = "migrations")]
 		{
-			let migrated_nodes = gdd.migrate_nodes(inputs.byte_store, inputs.host).await?;
-			gdd.migrated = format_outcome.is_some() || migrated_nodes;
-			if gdd.migrated {
-				gdd.manifest.format_version = gdd.manifest.format_version.max(manifest::SUPPORTED_FORMAT_VERSION);
+			let migrated_nodes = gsd.migrate_nodes(inputs.byte_store, inputs.host).await?;
+			gsd.migrated = format_outcome.is_some() || migrated_nodes;
+			if gsd.migrated {
+				gsd.manifest.format_version = gsd.manifest.format_version.max(manifest::SUPPORTED_FORMAT_VERSION);
 			}
 		}
 
-		if bootstrapped || gdd.migrated {
-			gdd.persist_all().await?;
+		if bootstrapped || gsd.migrated {
+			gsd.persist_all().await?;
 		}
 
 		// TODO: Remove once documents that still hold the blob files of drag frames are no longer expected
-		if let Err(error) = gdd.remove_unnamed_blobs().await {
+		if let Err(error) = gsd.remove_unnamed_blobs().await {
 			log::warn!("Removing unnamed blobs failed: {error}");
 		}
 
-		Ok(gdd)
+		Ok(gsd)
 	}
 
 	/// Backend-agnostic create. Records the working-copy default codecs (see `DEFAULT_*_CODEC`) in
@@ -451,7 +454,7 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), Error> {
 	Ok(())
 }
 
-impl<L: Layout> Gdd<L> {
+impl<L: Layout> Gsd<L> {
 	pub fn session(&self) -> &Session {
 		&self.session
 	}
@@ -468,7 +471,7 @@ impl<L: Layout> Gdd<L> {
 		self.session.registry()
 	}
 
-	/// The in-memory manifest. `Gdd` is its sole writer, so this is authoritative without re-reading
+	/// The in-memory manifest. `Gsd` is its sole writer, so this is authoritative without re-reading
 	/// disk.
 	pub fn manifest(&self) -> &Manifest {
 		&self.manifest

@@ -4,7 +4,7 @@ use gungraun::prelude::*;
 use std::path::Path;
 
 fn open_demo_artwork(name: &str) -> NodeNetwork {
-	futures::executor::block_on(document_loader::open_document(Path::new(&format!("../../demo-artwork/{name}.graphite"))))
+	futures::executor::block_on(document_loader::open_document(Path::new(&format!("../../demo-artwork/{name}.gsd"))))
 		.unwrap()
 		.network
 }

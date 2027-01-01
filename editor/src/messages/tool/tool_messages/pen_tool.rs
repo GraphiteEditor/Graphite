@@ -42,7 +42,7 @@ pub struct PenOptions {
 impl Default for PenOptions {
 	fn default() -> Self {
 		Self {
-			drawing: DrawingToolState::new(true),
+			drawing: DrawingToolState::new(false),
 			pen_overlay_mode: PenOverlayMode::FrontierHandles,
 		}
 	}
@@ -276,7 +276,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for PenT
 
 		if matches!(&message, ToolMessage::Pen(PenToolMessage::SelectionChanged))
 			&& self.fsm_state == PenToolFsmState::Ready
-			&& sync_drawing_state(&mut self.options.drawing, true, true, context.global_tool_data, context.document)
+			&& sync_drawing_state(&mut self.options.drawing, false, true, context.global_tool_data, context.document)
 		{
 			self.send_layout(responses, LayoutTarget::ToolOptions);
 		}
@@ -460,7 +460,12 @@ struct PenToolData {
 	smoothness_tap_or_hold: TapOrHold,
 	grs_handles_smooth: bool,
 	alt_pressed: bool,
-	space_pressed: bool,
+	/// Holding the key as the pointer moves slides the anchor along with its handles, while tapping it is left to snapping.
+	anchor_tap_or_hold: TapOrHold,
+	/// Whether the anchor is being slid along with its handles.
+	sliding_anchor: bool,
+	/// Where the pointer last dragged the handle to, in the viewport.
+	handle_dragged_to: Option<DVec2>,
 	/// The dragged handle, its anchor, and any opposite handle, which Space slides together from where they were in document space.
 	anchor_slide: Vec<FeatureMap>,
 	/// Tracks whether to switch from `HandleSmoothness::Smooth` to `HandleSmoothness::Sharp`
@@ -2072,6 +2077,9 @@ impl Fsm for PenToolFsmState {
 				tool_data.handle_smoothness = HandleSmoothness::Sharp;
 				tool_data.smoothness_before_break = None;
 				tool_data.smoothness_tap_or_hold.begin_drag(tool_data.modifiers.smoothness_modifier);
+				tool_data.anchor_tap_or_hold.begin_drag(false);
+				tool_data.sliding_anchor = false;
+				tool_data.handle_dragged_to = None;
 
 				// Get the closest point and the segment it is on
 				let append = input.keyboard.key(append_to_selected);
@@ -2112,6 +2120,9 @@ impl Fsm for PenToolFsmState {
 				tool_data.remember_before_press();
 				tool_data.smoothness_before_break = None;
 				tool_data.smoothness_tap_or_hold.begin_drag(tool_data.modifiers.smoothness_modifier);
+				tool_data.anchor_tap_or_hold.begin_drag(false);
+				tool_data.sliding_anchor = false;
+				tool_data.handle_dragged_to = None;
 
 				// The anchor goes where its preview is shown for where the pointer is pressed
 				let pointer = tool_data.joined_viewport_position(document, shape_editor, input.mouse.position);
@@ -2266,13 +2277,22 @@ impl Fsm for PenToolFsmState {
 				tool_data.modifiers = tool_data.read_modifiers(input, snap_angle, smoothness_modifier, lock_angle, move_anchor_with_handles);
 
 				let tapped = tool_data.smoothness_tap_or_hold.update(tool_data.modifiers.smoothness_modifier, input.mouse.position);
+				tool_data.anchor_tap_or_hold.update(tool_data.modifiers.move_anchor_with_handles, input.mouse.position);
+				tool_data.modifiers.move_anchor_with_handles = tool_data.anchor_tap_or_hold.held();
+
 				let vector = layer.and_then(|layer| document.network_interface.compute_modified_vector(layer));
 				if tapped {
 					tool_data.toggle_handle_smoothness(vector.as_ref());
 				}
 				let Some(vector) = vector else { return self };
 
-				if tool_data.modifiers.move_anchor_with_handles && !tool_data.space_pressed {
+				// The handle waits while the key may be tapped, so that if it's held, the anchor slides by the whole move
+				if tool_data.anchor_tap_or_hold.may_be_tap() {
+					snap_session.follow_step_key(input);
+					return self;
+				}
+
+				if tool_data.modifiers.move_anchor_with_handles && !tool_data.sliding_anchor {
 					let reference_handle = if tool_data.path_closed {
 						TargetHandle::PreviewInHandle
 					} else {
@@ -2280,12 +2300,15 @@ impl Fsm for PenToolFsmState {
 					};
 					let layer_to_viewport = document.metadata().document_to_viewport * transform;
 					let handle_start = layer.map(|_| layer_to_viewport.transform_point2(tool_data.target_handle_position(reference_handle, &vector).unwrap()));
-					tool_data.handle_start_offset = handle_start.map(|start| start - input.mouse.position);
-					tool_data.space_pressed = true;
+
+					// The slide takes in the whole move since the key went down
+					let grip = tool_data.handle_dragged_to.unwrap_or(input.mouse.position);
+					tool_data.handle_start_offset = handle_start.map(|start| start - grip);
+					tool_data.sliding_anchor = true;
 				}
 
 				if !tool_data.modifiers.move_anchor_with_handles {
-					tool_data.space_pressed = false;
+					tool_data.sliding_anchor = false;
 					tool_data.anchor_slide.clear();
 				}
 
@@ -2295,6 +2318,7 @@ impl Fsm for PenToolFsmState {
 
 				// Don't end the path if the handle can't be resolved this frame
 				let state = tool_data.drag_handle(snap_session, view, transform, input.mouse.position, responses, layer).unwrap_or(self);
+				tool_data.handle_dragged_to = Some(input.mouse.position);
 
 				if tool_data.handle_swapped {
 					responses.add(FrontendMessage::UpdateMouseCursor { cursor: MouseCursorIcon::None });
@@ -2500,7 +2524,7 @@ impl Fsm for PenToolFsmState {
 		}
 	}
 
-	fn update_hints(&self, responses: &mut VecDeque<Message>) {
+	fn update_hints(&self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 		let hint_data = match self {
 			PenToolFsmState::Ready | PenToolFsmState::GRSHandle => HintData(vec![
 				HintGroup(vec![
@@ -2508,7 +2532,7 @@ impl Fsm for PenToolFsmState {
 					// TODO: Only show this if a single layer is selected and it's of a valid type (e.g. a vector path but not raster or artboard)
 					HintInfo::keys([Key::Shift], "Append to Selected Layer").prepend_plus(),
 				]),
-				snapping_hints(),
+				snapping_hints(document),
 			]),
 			PenToolFsmState::PlacingAnchor => HintData(vec![
 				HintGroup(vec![
@@ -2523,7 +2547,7 @@ impl Fsm for PenToolFsmState {
 					HintInfo::mouse(MouseMotion::LmbDrag, "Bend Prev. Point").prepend_slash(),
 					HintInfo::keys([Key::Control], "Lock Angle").prepend_plus(),
 				]),
-				snapping_hints(),
+				snapping_hints(document),
 			]),
 			PenToolFsmState::DraggingHandle(handle_smoothness) => {
 				let mut dragging_hint_data = HintData(Vec::new());
@@ -2551,7 +2575,7 @@ impl Fsm for PenToolFsmState {
 
 				dragging_hint_data.0.push(HintGroup(toggle_group));
 				dragging_hint_data.0.push(HintGroup(hold_group));
-				dragging_hint_data.0.push(snapping_hints());
+				dragging_hint_data.0.push(snapping_hints(document));
 				dragging_hint_data
 			}
 		};
@@ -2918,7 +2942,7 @@ mod test_pen_tool {
 
 	#[tokio::test]
 	async fn merging_layers_with_different_boolean_outputs() {
-		for operation in [BooleanOperation::Union, BooleanOperation::SubtractFront, BooleanOperation::Intersect, BooleanOperation::Difference] {
+		for operation in [BooleanOperation::Unite, BooleanOperation::SubtractFront, BooleanOperation::Intersect, BooleanOperation::Exclude] {
 			test_boolean_operation(operation).await;
 		}
 	}
@@ -4357,12 +4381,37 @@ mod test_pen_tool {
 		editor.move_mouse(handle.x, handle.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
 		editor.key_down(Key::Space, ModifierKeys::empty()).await;
 		let travel = DVec2::new(0., 50.);
-		editor.move_mouse(handle.x + travel.x, handle.y + travel.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		for portion in [0.08, 1.] {
+			let pointer = handle + travel * portion;
+			editor.move_mouse(pointer.x, pointer.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		}
 		editor.key_up(Key::Space, ModifierKeys::empty()).await;
 		editor.left_mouseup(handle.x + travel.x, handle.y + travel.y, ModifierKeys::empty()).await;
 		editor.press(Key::Enter, ModifierKeys::empty()).await;
 
 		assert_anchors(&editor, &[A, B + travel]);
+	}
+
+	#[tokio::test]
+	async fn space_tapped_mid_drag_leaves_the_anchor_where_it_was_placed() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		click_pen(&mut editor, A).await;
+
+		editor.move_mouse(B.x, B.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(B.x, B.y, ModifierKeys::empty()).await;
+		let handle = B + DVec2::new(60., 0.);
+		editor.move_mouse(handle.x, handle.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+
+		// The pointer drifts within a tap, then carries on once Space is let go
+		editor.key_down(Key::Space, ModifierKeys::empty()).await;
+		editor.move_mouse(handle.x, handle.y + 2., ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.key_up(Key::Space, ModifierKeys::empty()).await;
+		editor.move_mouse(handle.x, handle.y + 50., ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(handle.x, handle.y + 50., ModifierKeys::empty()).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+		assert_anchors(&editor, &[A, B]);
 	}
 
 	#[tokio::test]
@@ -4372,6 +4421,9 @@ mod test_pen_tool {
 
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
+		editor.select_tool(ToolType::Pen).await;
+		let options = super::PenOptionsUpdate::FillEnabled(true);
+		editor.handle_message(super::PenToolMessage::UpdateOptions { options }).await;
 		click_pen(&mut editor, A).await;
 		click_pen(&mut editor, B).await;
 		editor.press(Key::Escape, ModifierKeys::empty()).await;

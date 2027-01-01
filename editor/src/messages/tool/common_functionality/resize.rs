@@ -2,8 +2,21 @@ use crate::messages::input_mapper::utility_types::keyboard::Key;
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::prelude::*;
-use crate::messages::tool::common_functionality::snap_session::{BoxFeatures, Drawn, FeatureMap, Locus, Moving, PointOptions, SnapSession, SnapView};
+use crate::messages::tool::common_functionality::snap_session::{BoxFeatures, Drawn, FeatureMap, Kind, Locus, Moving, PointOptions, SnapSession, SnapView};
 use glam::{DAffine2, DVec2, Vec2Swizzles};
+use snapping::{Candidate, CandidateKey};
+
+/// How wide a box has to be for its height, or the other way around, for it to be offered a snap to equal width and height.
+const NEARLY_EVEN_RATIO: f64 = 0.92;
+
+/// Whether a box is drawn as wide as it is tall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ratio {
+	Free,
+	/// It snaps to that when it's close.
+	Offered,
+	Locked,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Resize {
@@ -57,22 +70,25 @@ impl Resize {
 		}
 
 		let keyboard = &view.input.keyboard;
-		Some(self.snap_box(snap_session, view, keyboard.key(center), keyboard.key(lock_ratio), false, shape_points))
+		let lock_ratio = if keyboard.key(lock_ratio) { Ratio::Locked } else { Ratio::Offered };
+		Some(self.snap_box(snap_session, view, keyboard.key(center), lock_ratio, false, shape_points))
 	}
 
 	/// Compute the drag start and end based on the current mouse position. Ignores the state of the layer.
 	/// If you want to only draw whilst a layer exists, use [`Resize::calculate_points`].
 	pub fn calculate_points_ignore_layer(&mut self, snap_session: &mut SnapSession, view: SnapView, center: Key, lock_ratio: Key, in_document: bool) -> [DVec2; 2] {
 		let keyboard = &view.input.keyboard;
-		self.snap_box(snap_session, view, keyboard.key(center), keyboard.key(lock_ratio), in_document, &[])
+		let ratio = if keyboard.key(lock_ratio) { Ratio::Locked } else { Ratio::Free };
+		self.snap_box(snap_session, view, keyboard.key(center), ratio, in_document, &[])
 	}
 
 	pub fn calculate_circle_points(&mut self, snap_session: &mut SnapSession, view: SnapView, center: Key) -> [DVec2; 2] {
-		self.snap_box(snap_session, view, view.input.keyboard.key(center), true, false, &[])
+		self.snap_box(snap_session, view, view.input.keyboard.key(center), Ratio::Locked, false, &[])
 	}
 
 	/// Snaps the box dragged out from the start of the drag to the pointer, and returns two of its opposite corners in viewport space.
-	fn snap_box(&self, snap_session: &mut SnapSession, view: SnapView, center: bool, lock_ratio: bool, in_document: bool, shape_points: &[DVec2]) -> [DVec2; 2] {
+	fn snap_box(&self, snap_session: &mut SnapSession, view: SnapView, center: bool, ratio: Ratio, in_document: bool, shape_points: &[DVec2]) -> [DVec2; 2] {
+		let lock_ratio = ratio == Ratio::Locked;
 		let document_to_viewport = view.document.metadata().document_to_viewport;
 		let viewport_to_document = document_to_viewport.inverse();
 		let start = self.drag_start;
@@ -142,13 +158,36 @@ impl Resize {
 			(features, shape_points.len() + 3, Some(shape_points.len() + 1), None)
 		};
 
+		// Dragged nearly along a diagonal, the pointer's corner can snap to it, which makes the box as wide as it is tall
+		let nearly_even = free.abs().min_element() >= free.abs().max_element() * NEARLY_EVEN_RATIO && free != DVec2::ZERO;
+		let diagonal = if ratio == Ratio::Offered && nearly_even {
+			Locus::line(start, along_axes(free.signum()))
+		} else {
+			None
+		};
+		let offered = diagonal.map(|diagonal| {
+			let key = CandidateKey {
+				kind: Kind::EvenRatio,
+				feature: lead as u32,
+				identity: [u64::from(free.x.signum() == free.y.signum()), 0, 0],
+			};
+			Candidate::track(key, diagonal).with_reference(start)
+		});
+
 		let options = PointOptions {
 			required,
 			snapping,
 			box_features,
+			offered,
 			..Default::default()
 		};
-		let snapped = snap_session.snap_features(view, &features, lead, free, options);
+		let mut snapped = snap_session.snap_features(view, &features, lead, free, options);
+
+		// Landing on the diagonal leaves the two extents equal but for rounding
+		let [narrower, wider] = [snapped.abs().min_element(), snapped.abs().max_element()];
+		if wider - narrower <= wider * 1e-9 {
+			snapped = snapped.signum() * wider;
+		}
 
 		// A drag catching nothing keeps the pointer's extents exactly, which projecting onto the required track would round
 		let extents = along_viewport_axes(if snap_session.caught() { snapped } else { free });
@@ -160,6 +199,13 @@ impl Resize {
 	pub fn cleanup(&mut self) {
 		self.layer = None;
 	}
+}
+
+/// The radius of a round shape drawn in a box of these dimensions, reaching its narrower sides, and the stretch that brings it out to the others.
+pub fn radius_and_aspect(dimensions: DVec2) -> (f64, DVec2) {
+	let narrower = dimensions.min_element();
+	let aspect = if narrower > 0. { dimensions / narrower } else { DVec2::ONE };
+	(narrower / 2., aspect)
 }
 
 /// The viewport zoom factor, taken from the document-to-viewport transform so it accounts for zoom snapping and canvas flipping.
@@ -292,6 +338,43 @@ mod test_resize {
 		// Squared up, its far corner comes a few pixels short of the other's top left corner, which lies along its diagonal
 		let square = draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(476., 470.), ModifierKeys::SHIFT).await;
 		assert_bounds(&editor, square, [DVec2::new(300., 300.), DVec2::new(480., 480.)]);
+	}
+
+	#[tokio::test]
+	async fn shapes_drawn_nearly_along_a_diagonal_snap_to_even_proportions_unless_snapping_is_off() {
+		// How much wider than tall the drag is stretched into, where the stretch is the box's for an ellipse or rectangle and the layer's own for the rest
+		let stretch = async |tool: ToolType, to: DVec2, modifier_keys: ModifierKeys, snapping_state: bool| {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			editor
+				.handle_message(DocumentMessage::SetSnapping {
+					closure: Some(|state| &mut state.snapping_enabled),
+					snapping_state,
+				})
+				.await;
+			editor.drag_tool(tool, 300., 300., to.x, to.y, modifier_keys).await;
+
+			let layer = editor.get_selected_layer().await.expect("the drawn shape should be selected");
+			if matches!(tool, ToolType::Rectangle | ToolType::Ellipse) {
+				let [min, max] = bounds(&editor, layer);
+				return (max - min).x / (max - min).y;
+			}
+			let transform = editor.active_document().metadata().transform_to_document(layer).matrix2;
+			transform.x_axis.length() / transform.y_axis.length()
+		};
+
+		let (none, center) = (ModifierKeys::empty(), ModifierKeys::ALT);
+		for tool in [ToolType::Rectangle, ToolType::Ellipse, ToolType::Shape] {
+			for (to, modifier_keys) in [((400., 394.), none), ((206., 400.), none), ((360., 357.), center)] {
+				let stretched = stretch(tool, to.into(), modifier_keys, true).await;
+				assert!((stretched - 1.).abs() < 1e-9, "{tool:?} dragged to {to:?} with {modifier_keys:?} is stretched by {stretched}");
+			}
+
+			let far_from_even = stretch(tool, DVec2::new(400., 370.), none, true).await;
+			assert!(far_from_even > 1.3, "{tool:?} is stretched by {far_from_even}");
+			let snapping_off = stretch(tool, DVec2::new(400., 394.), none, false).await;
+			assert!((snapping_off - 100. / 94.).abs() < 1e-6, "{tool:?} is stretched by {snapping_off}");
+		}
 	}
 
 	#[tokio::test]

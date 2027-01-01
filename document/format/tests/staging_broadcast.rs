@@ -2,17 +2,17 @@
 
 use document_container::AnyContainer;
 use document_container::backends::memory::MemoryBackend;
-use document_format::{GddV1, GddV1Layout};
+use document_format::{GsdV1, GsdV1Layout};
 use document_graph_storage::{HotOp, Network, NetworkId, PeerId, RegistryDelta, ResourceId, Session, TimeStamp, UserId};
 use graphene_resource::ResourceHash;
 use peer_transport::mock::MockNetwork;
 use peer_transport::{Event, SyncTarget};
 
-fn document(peer: u64) -> GddV1 {
-	GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(peer), UserId(peer), 1, "editor".into(), "stdlib".into()).expect("create")
+fn document(peer: u64) -> GsdV1 {
+	GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(peer), UserId(peer), 1, "editor".into(), "stdlib".into()).expect("create")
 }
 
-fn settle(network: &mut MockNetwork, peers: &mut [&mut GddV1]) {
+fn settle(network: &mut MockNetwork, peers: &mut [&mut GsdV1]) {
 	for _ in 0..16 {
 		for peer in peers.iter_mut() {
 			peer.poll_peers();

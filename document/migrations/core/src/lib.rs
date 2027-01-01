@@ -1,4 +1,4 @@
-//! Authoring surface for `.gdd` document migrations.
+//! Authoring surface for `.gsd` document migrations.
 //!
 //! Two tiers: a [`FormatMigration`] steps a document's serialized payloads from one format version
 //! to the next, and a [`NodeMigration`] (feature `typed`) steps one proto-node declaration to its
@@ -29,7 +29,7 @@ pub use connector::{InputConnector, NewNode, OutputConnector};
 #[cfg(feature = "typed")]
 pub use declaration::{Declaration, DeclarationKind, DeclarationResolver};
 #[cfg(feature = "typed")]
-pub use document_graph_storage::{NodeInput, Position, attr};
+pub use document_graph_storage::{Implementation, NodeInput, Position, attr};
 pub use error::MigrationError;
 pub use format::{DocumentPayloads, FormatMigration, HistoryPolicy, Upgrade};
 #[cfg(feature = "typed")]

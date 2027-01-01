@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - master
-    tags:
-      - latest-stable
   workflow_dispatch:
     inputs:
       web:
@@ -21,7 +19,7 @@ on:
         description: "Linux"
         type: boolean
       flatpak:
-        description: "Flatpak (with the Linux build)"
+        description: "Flatpak (with the Nix build)"
         type: boolean
       debug:
         description: "Debug build"
@@ -48,6 +46,14 @@ on:
         type: string
       merge_queue:
         type: boolean
+      # Makes the web version and signed downloads of a release with this version
+      version:
+        type: string
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        required: false
+      CLOUDFLARE_ACCOUNT_ID:
+        required: false
 
 jobs:
   web:
@@ -65,7 +71,7 @@ jobs:
       SCCACHE_GHA_ENABLED: "true"
       # Only master pushes write to the compilation cache, so unmerged code can't plant entries that later master builds reuse
       SCCACHE_GHA_RW_MODE: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/master') && 'READ_WRITE' || 'READ_ONLY' }}
-      # NOTICE: keep these tool versions in sync with the other jobs in this file, `check.yml` (sccache), `.devcontainer/devcontainer.json`, `.nix/pkgs/graphite.nix` (wasm-bindgen-cli), `tools/cargo-run/src/requirements.rs` (wasm-bindgen-cli, cargo-about), `tools/cargo-run/src/requirements/wasm_opt.rs` (Binaryen), and the `wasm-bindgen` crate in `Cargo.toml`
+      # NOTICE: keep these tool versions in sync with the other jobs in this file, `check.yml` (sccache), `.devcontainer/devcontainer.json`, `.nix/dev.nix` (wasm-bindgen-cli), `tools/cargo-run/src/requirements.rs` (wasm-bindgen-cli, cargo-about), `tools/cargo-run/src/requirements/wasm_opt.rs` (Binaryen), and the `wasm-bindgen` crate in `Cargo.toml`
       SCCACHE_VERSION: "v0.19.0"
       WASM_BINDGEN_CLI_VERSION: "0.2.129"
       BINARYEN_VERSION: "130"
@@ -127,18 +133,23 @@ jobs:
           fi
           echo "$CARGO_ABOUT_DIR" >> "$GITHUB_PATH"
 
-      - name: 🔀 Choose production deployment environment and insert template
-        id: production-env
+      - &set-release-version
+        name: 🔢 Set the release's version
+        if: inputs.version
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          # The Mac's version of this command only works with a backup suffix
+          sed -i.bak "s/^version = \"0\.0\.0\"/version = \"$VERSION\"/" Cargo.toml Cargo.lock
+          rm Cargo.toml.bak Cargo.lock.bak
+          grep --quiet "^version = \"$VERSION\"" Cargo.toml
+
+      - name: 🔀 Insert template
+        id: template
         if: github.event_name == 'push'
         run: |
-          if [[ "${{ github.ref }}" == "refs/tags/latest-stable" ]]; then
-            echo "cf_project=graphite-editor" >> $GITHUB_OUTPUT
-            DOMAIN="editor.graphite.art"
-          else
-            echo "cf_project=graphite-dev" >> $GITHUB_OUTPUT
-            DOMAIN="dev.graphite.art"
-          fi
-          TEMPLATE="<script defer data-domain=\"$DOMAIN\" data-api=\"https://graphite.art/visit/event\" src=\"https://graphite.art/visit/script.hash.js\"></script>"
+          TEMPLATE="<script defer data-domain=\"dev.graphite.art\" data-api=\"https://graphite.art/visit/event\" src=\"https://graphite.art/visit/script.hash.js\"></script>"
           echo "template=$TEMPLATE" >> $GITHUB_OUTPUT
           sed -i "s|<!-- INDEX_HTML_HEAD_REPLACEMENT -->|$TEMPLATE|" frontend/index.html
 
@@ -171,7 +182,7 @@ jobs:
           DELAY=15
           for ATTEMPT in $(seq 1 $MAX_ATTEMPTS); do
             echo "Attempt $ATTEMPT of $MAX_ATTEMPTS..."
-            npx wrangler@3.114.17 pages deploy "frontend/dist" --project-name="${{ steps.production-env.outputs.cf_project || 'graphite-dev' }}" --branch="$DEPLOY_BRANCH" --commit-dirty=true 2>&1 | tee /tmp/wrangler_output
+            npx wrangler@3.114.17 pages deploy "frontend/dist" --project-name="graphite-dev" --branch="$DEPLOY_BRANCH" --commit-dirty=true 2>&1 | tee /tmp/wrangler_output
             if [ ${PIPESTATUS[0]} -eq 0 ]; then
               URL=$(grep -oP 'https://[^\s]+\.pages\.dev' /tmp/wrangler_output | head -1)
               echo "url=$URL" >> "$GITHUB_OUTPUT"
@@ -189,7 +200,7 @@ jobs:
           exit 1
 
       - name: 🚀 Create a GitHub environment deployment
-        if: (inputs.checkout_repo == '' || inputs.checkout_repo == github.repository) && inputs.merge_queue == false
+        if: (inputs.checkout_repo == '' || inputs.checkout_repo == github.repository) && inputs.merge_queue == false && !inputs.version
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CF_URL: ${{ steps.cloudflare.outputs.url }}
@@ -200,19 +211,14 @@ jobs:
             echo "No Cloudflare URL available, skipping deployment."
             exit 0
           fi
-          if [ "${{ github.ref }}" = "refs/tags/latest-stable" ]; then
-            REF="latest-stable"
-            ENVIRONMENT="graphite-editor (Production)"
-            AUTO_INACTIVE="true"
-            TRANSIENT_ENVIRONMENT="false"
-          elif [ "${{ github.event_name }}" = "push" ]; then
+          if [ "${{ github.event_name }}" = "push" ]; then
             REF="master"
-            ENVIRONMENT="graphite-dev (Production)"
+            ENVIRONMENT="dev.graphite.art"
             AUTO_INACTIVE="true"
             TRANSIENT_ENVIRONMENT="false"
           else
             REF="$HEAD_BRANCH"
-            ENVIRONMENT="graphite-dev (Preview)"
+            ENVIRONMENT="preview"
             AUTO_INACTIVE="false"
             TRANSIENT_ENVIRONMENT="true"
           fi
@@ -243,11 +249,12 @@ jobs:
             -f environment_url="$CF_URL" \
             -f log_url="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
-      - name: 💬 Comment with the build link
-        if: github.event_name != 'pull_request' && inputs.merge_queue == false
+      - name: 💬 Report the build link and sizes
+        if: inputs.merge_queue == false
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CF_URL: ${{ steps.cloudflare.outputs.url }}
+          VERSION: ${{ inputs.version }}
         run: |
           if [ -z "$CF_URL" ]; then
             echo "No Cloudflare URL available, skipping comment."
@@ -262,23 +269,25 @@ jobs:
           IMAGE_SIZE=$(size_of \( -name '*.png' -o -name '*.jpg' -o -name '*.svg' \))
           ALL_SIZE=$(size_of -type f)
 
-          COMMENT_BODY="| 📦 **Web Build Complete for** $(git rev-parse HEAD) |
+          COMMIT=$(git rev-parse HEAD)
+          COMMENT_BODY="| 📦 **Web Build Complete for** $COMMIT |
           |-|
           | $CF_URL |
 
           Wasm: **$WASM_SIZE** — JS: **$JS_SIZE** — CSS: **$CSS_SIZE** — Fonts: **$FONT_SIZE** — Images: **$IMAGE_SIZE** — All Assets: **$ALL_SIZE**"
 
-          if [ "${{ github.ref }}" = "refs/tags/latest-stable" ]; then
-            # Push tag: skip commenting (commit was already commented on master merge)
-            echo "Tag push, skipping comment."
-          elif [ "${{ github.event_name }}" = "push" ]; then
+          # Only comments turn a commit's hash into a link by themselves
+          COMMIT_LINK="[\`${COMMIT::7}\`](https://github.com/${{ inputs.checkout_repo || github.repository }}/commit/$COMMIT)"
+          echo "${COMMENT_BODY/$COMMIT/"$COMMIT_LINK"}" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${{ github.event_name }}" = "push" ]; then
             # Push master: comment on the commit hash page
             gh api \
               -X POST \
               -H "Accept: application/vnd.github+json" \
               repos/${{ github.repository }}/commits/$(git rev-parse HEAD)/comments \
               -f body="$COMMENT_BODY"
-          elif [ "${{ github.event_name }}" != "pull_request" ]; then
+          elif [ "${{ github.event_name }}" != "pull_request" ] && [ -z "$VERSION" ]; then
             # Manual trigger (workflow_dispatch, !build): comment on the PR
             PR_NUMBER="${{ inputs.pr_number }}"
             if [ -z "$PR_NUMBER" ]; then
@@ -296,15 +305,29 @@ jobs:
       - name: ✂ Strip template from completed build for a clean artifact
         if: github.event_name == 'push'
         env:
-          TEMPLATE: ${{ steps.production-env.outputs.template }}
+          TEMPLATE: ${{ steps.template.outputs.template }}
         run: sed -i "s|$TEMPLATE||" frontend/dist/index.html
 
-      - name: 📦 Upload web bundle artifact
-        if: github.event_name != 'pull_request' && inputs.merge_queue == false
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - name: 📦 Zip web app
+        if: github.event_name != 'pull_request' && inputs.merge_queue == false && !inputs.version
+        run: cd frontend/dist && zip -qr ../Graphite_Dev_Web.zip .
+
+      - name: 📤 Upload web app
+        if: github.event_name != 'pull_request' && inputs.merge_queue == false && !inputs.version
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: graphite-web-bundle
+          path: frontend/Graphite_Dev_Web.zip
+          # Uploads the file itself rather than a zip of it
+          archive: false
+
+      - name: 📤 Upload web release files
+        if: inputs.version
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-web
           path: frontend/dist
+          # Otherwise files starting with a dot would be missing from the live site
+          include-hidden-files: true
 
       - name: 👕 Lint Graphite web formatting
         env:
@@ -314,7 +337,7 @@ jobs:
           npm run check
 
   windows:
-    if: (github.event_name == 'push' && github.ref != 'refs/tags/latest-stable') || inputs.windows
+    if: github.event_name == 'push' || inputs.windows
     runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'windows-latest' || vars.RUNNER_WINDOWS_DESKTOP || 'windows-latest' }}
     permissions:
       contents: read
@@ -322,13 +345,15 @@ jobs:
       pull-requests: write
 
     env:
-      # NOTICE: keep these tool versions in sync with the other jobs in this file, `.devcontainer/devcontainer.json`, `.nix/pkgs/graphite.nix` (wasm-bindgen-cli), `tools/cargo-run/src/requirements.rs` (wasm-bindgen-cli, cargo-about), `tools/cargo-run/src/requirements/wasm_opt.rs` (Binaryen), and the `wasm-bindgen` crate in `Cargo.toml`
-      WASM_BINDGEN_CLI_VERSION: "0.2.129"
-      BINARYEN_VERSION: "130"
+      # NOTICE: keep these tool versions in sync with the other jobs in this file, `.devcontainer/devcontainer.json`, and `tools/cargo-run/src/requirements.rs`
       CARGO_ABOUT_VERSION: "0.9.2"
       CARGO_BINSTALL_VERSION: "1.23.0"
-      CMAKE_VERSION: "4.4.4"
-      NINJA_VERSION: "1.13.2"
+      INNO_SETUP_VERSION: "7.1.1"
+      INNO_SETUP_SHA256: "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
+      # Releases update themselves, and other builds only say when there's a newer release
+      GRAPHITE_DISTRIBUTION: ${{ inputs.version && 'direct' || 'dev' }}
+      # The Visual C++ runtime isn't on every machine, so it's built in
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
 
     steps:
       - name: 📥 Clone repository
@@ -338,15 +363,16 @@ jobs:
           ref: ${{ inputs.checkout_ref || '' }}
 
       - name: 🦀 Install Rust
+        id: rust
         uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           override: true
           cache: false
           rustflags: ""
-          target: wasm32-unknown-unknown
 
-      - name: 💾 Restore Cargo cache
+      - &restore-desktop-cargo-cache
+        name: 💾 Restore Cargo cache
         id: cargo-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
@@ -354,18 +380,18 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          # Refresh the archive when shared crates change. The editor and its dependents already rebuild for each commit.
+          key: cargo-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', '.cargo/config.toml', 'document/**', 'libraries/**', 'node-graph/**', 'proc-macros/**', 'tools/**', 'desktop/bundle/**', 'desktop/ui-types/**') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-
+            cargo-${{ runner.os }}-${{ steps.rust.outputs.cachekey }}-
 
       - name: 🟢 Install Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            frontend/package-lock.json
 
-      - name: 📦 Install Cargo-binstall
+      - name: 🧰 Install Cargo-binstall
         uses: cargo-bins/cargo-binstall@b874e25ea559687bec77e281e9b271aa1367b624 # v1.23.0
         with:
           version: ${{ env.CARGO_BINSTALL_VERSION }}
@@ -379,25 +405,46 @@ jobs:
           # Stop at the first failed download rather than leaving a missing tool for the build to trip over later
           $PSNativeCommandUseErrorActionPreference = $true
 
-          # CMake and Ninja build CEF's C++ wrapper, and are downloaded since not every provider's runner image includes them or winget
-          # Windows' own `tar.exe` unzips them, since Git's GNU `tar` can't read zips and `Expand-Archive` takes minutes
-          $Unzip = "$env:SystemRoot\System32\tar.exe"
-
-          curl.exe -sSfL -o "$env:RUNNER_TEMP\cmake.zip" "https://github.com/Kitware/CMake/releases/download/v$env:CMAKE_VERSION/cmake-$env:CMAKE_VERSION-windows-x86_64.zip"
-          & $Unzip -xf "$env:RUNNER_TEMP\cmake.zip" -C $env:RUNNER_TEMP
-          "$env:RUNNER_TEMP\cmake-$env:CMAKE_VERSION-windows-x86_64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-
-          curl.exe -sSfL -o "$env:RUNNER_TEMP\ninja.zip" "https://github.com/ninja-build/ninja/releases/download/v$env:NINJA_VERSION/ninja-win.zip"
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\ninja" | Out-Null
-          & $Unzip -xf "$env:RUNNER_TEMP\ninja.zip" -C "$env:RUNNER_TEMP\ninja"
-          "$env:RUNNER_TEMP\ninja" | Out-File -FilePath $env:GITHUB_PATH -Append
-
-          curl.exe -sSfL -o "$env:RUNNER_TEMP\binaryen.tar.gz" "https://github.com/WebAssembly/binaryen/releases/download/version_$env:BINARYEN_VERSION/binaryen-version_$env:BINARYEN_VERSION-x86_64-windows.tar.gz"
-          tar -xzf "$env:RUNNER_TEMP\binaryen.tar.gz" -C $env:RUNNER_TEMP
-          "$env:RUNNER_TEMP\binaryen-version_$env:BINARYEN_VERSION\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-
           cargo binstall --no-confirm --force "cargo-about@$env:CARGO_ABOUT_VERSION"
-          cargo binstall --no-confirm --force "wasm-bindgen-cli@$env:WASM_BINDGEN_CLI_VERSION"
+
+      - &restore-workspace-timestamps
+        name: 🕒 Restore timestamps for unchanged workspace files
+        shell: bash
+        run: |
+          node <<'NODE'
+          const { execFileSync } = require("node:child_process");
+          const { hash } = require("node:crypto");
+          const fs = require("node:fs");
+
+          // A fresh checkout makes every source newer than Cargo's cached build outputs
+          const manifest = "target/source-timestamps.json";
+          const previous = fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, "utf8")) : {};
+          const current = Object.create(null);
+          let restored = 0;
+
+          // Leave the build scripts that read Git metadata and the downloaded Windows icon fresh
+          const paths = execFileSync("git", ["ls-files", "-z", "--", ":!editor/build.rs", ":!document/peer-transport/build.rs", ":!desktop/platform/windows/build.rs"], { encoding: "utf8" });
+          for (const path of paths.split("\0").filter(Boolean)) {
+            const stats = fs.lstatSync(path);
+            if (!stats.isFile()) continue;
+
+            const digest = hash("sha256", fs.readFileSync(path));
+            if (previous[path]?.digest === digest) {
+              current[path] = previous[path];
+              fs.utimesSync(path, stats.atime, current[path].mtime);
+              restored++;
+            } else {
+              // The cache archive stores timestamps in whole seconds
+              current[path] = { digest, mtime: Math.floor(stats.mtimeMs / 1000) };
+            }
+          }
+
+          fs.mkdirSync("target", { recursive: true });
+          fs.writeFileSync(manifest, JSON.stringify(current));
+          console.log(`Restored timestamps for ${restored} of ${Object.keys(current).length} tracked files`);
+          NODE
+
+      - *set-release-version
 
       - name: 🏗 Build Windows bundle
         shell: bash
@@ -405,7 +452,8 @@ jobs:
           CARGO_TERM_COLOR: always
         run: cargo run build desktop${{ inputs.debug && ' debug' || '' }}
 
-      - name: 💾 Save Cargo cache
+      - &save-desktop-cargo-cache
+        name: 💾 Save Cargo cache
         # Only master pushes save, since `!build` runs build unmerged PR code yet would save into master's cache scope
         if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -424,38 +472,11 @@ jobs:
           mkdir -p target/artifacts
           cp -R target/$PROFILE/Graphite target/artifacts/Graphite
 
-      - name: 📦 Upload Windows bundle
-        if: github.event_name != 'push'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: graphite-windows-bundle
-          path: target/artifacts
-
-      - name: 💬 Comment artifact link on PR
-        if: github.event_name != 'push'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ARTIFACT_ID=$(gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts --jq '.artifacts[] | select(.name == "graphite-windows-bundle") | .id')
-          ARTIFACT_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/$ARTIFACT_ID"
-          PR_NUMBER="${{ inputs.pr_number }}"
-          if [ -z "$PR_NUMBER" ]; then
-            BRANCH=$(git rev-parse --abbrev-ref HEAD)
-            PR_NUMBER=$(gh pr list --repo ${{ github.repository }} --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || true)
-          fi
-          if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_ID" ]; then
-            BODY="| 📦 **Windows Build Complete for** $(git rev-parse HEAD) |"$'\n'
-            BODY+="|-|"$'\n'
-            BODY+="| [Download binary]($ARTIFACT_URL) |"
-            gh pr comment "$PR_NUMBER" --repo ${{ github.repository }} --body "$BODY"
-          fi
-
       # Azure login and signing occasionally fail on a brief outage of Azure's sign-in endpoints or the PowerShell Gallery (which the signing action installs its module from),
       # so each is retried twice, after waiting 30 seconds and then 2 minutes
       - name: 🔑 Azure login
         id: azure-login
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || inputs.version
         continue-on-error: true
         uses: azure/login@cb79c773a3cfa27f31f25eb3f677781210c9ce3d # v1.6.1
         with: &azure-login-inputs
@@ -488,7 +509,7 @@ jobs:
 
       - name: 🔏 Sign
         id: sign
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || inputs.version
         continue-on-error: true
         uses: azure/artifact-signing-action@b443cf8ea4124818d2ea9f043cba29fc3ec47b16 # v1.2.0
         with: &signing-inputs
@@ -497,11 +518,6 @@ jobs:
           certificate-profile-name: Graphite
           files: |
             ${{ github.workspace }}\target\artifacts\Graphite\Graphite.exe
-            ${{ github.workspace }}\target\artifacts\Graphite\libcef.dll
-            ${{ github.workspace }}\target\artifacts\Graphite\chrome_elf.dll
-            ${{ github.workspace }}\target\artifacts\Graphite\vulkan-1.dll
-            ${{ github.workspace }}\target\artifacts\Graphite\dxcompiler.dll
-            ${{ github.workspace }}\target\artifacts\Graphite\vk_swiftshader.dll
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
@@ -530,7 +546,7 @@ jobs:
         with: *signing-inputs
 
       - name: ✅ Verify signatures
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || inputs.version
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -576,26 +592,150 @@ jobs:
                   Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
 
-      - name: 📦 Upload signed Windows bundle
-        if: github.event_name == 'push'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - name: 📦 Zip Windows app
+        if: ${{ !inputs.version }}
+        shell: pwsh
+        run: Compress-Archive -Path target\artifacts\Graphite\Graphite.exe -DestinationPath target\Graphite_Dev_Windows.zip
+
+      - name: 📤 Upload Windows app
+        id: upload
+        if: ${{ !inputs.version }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: graphite-windows-bundle-signed
-          path: target/artifacts
+          path: target/Graphite_Dev_Windows.zip
+          archive: false
+
+      - name: 💬 Comment artifact link on PR
+        if: github.event_name != 'push' && !inputs.version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          PR_NUMBER="${{ inputs.pr_number }}"
+          if [ -z "$PR_NUMBER" ]; then
+            BRANCH=$(git rev-parse --abbrev-ref HEAD)
+            PR_NUMBER=$(gh pr list --repo ${{ github.repository }} --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || true)
+          fi
+          if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_URL" ]; then
+            BODY="| 📦 **Windows Build Complete for** $(git rev-parse HEAD) |"$'\n'
+            BODY+="|-|"$'\n'
+            BODY+="| [Download binary]($ARTIFACT_URL) |"
+            gh pr comment "$PR_NUMBER" --repo ${{ github.repository }} --body "$BODY"
+          fi
+
+      - name: 🏗 Make Windows uninstaller
+        if: inputs.version
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          $InnoInstaller = "$env:RUNNER_TEMP\innosetup.exe"
+          $Tag = "is-" + $env:INNO_SETUP_VERSION.Replace(".", "_")
+          curl.exe -sSfL -o $InnoInstaller "https://github.com/jrsoftware/issrc/releases/download/$Tag/innosetup-$env:INNO_SETUP_VERSION-x64.exe"
+          if ((Get-FileHash $InnoInstaller -Algorithm SHA256).Hash -ne $env:INNO_SETUP_SHA256) { throw "Inno Setup's download has the wrong hash" }
+          Start-Process -Wait $InnoInstaller -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$env:RUNNER_TEMP\InnoSetup`""
+
+          # This fails once it has written out the uninstaller, which has to be signed before it's built into the installer
+          $PSNativeCommandUseErrorActionPreference = $false
+          & "$env:RUNNER_TEMP\InnoSetup\ISCC.exe" "/DVersion=$env:VERSION" "/DSourceFolder=$(Get-Location)\target\artifacts\Graphite" "/O$(Get-Location)\target\installer" desktop\bundle\installer\windows.iss
+          if (-not (Test-Path target\installer\uninst-*)) { throw "There is no uninstaller to sign" }
+          exit 0
+
+      - name: 🔏 Sign uninstaller
+        id: sign-uninstaller
+        if: inputs.version
+        continue-on-error: true
+        uses: azure/artifact-signing-action@b443cf8ea4124818d2ea9f043cba29fc3ec47b16 # v1.2.0
+        with: &installer-signing-inputs
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: Graphite
+          certificate-profile-name: Graphite
+          files-folder: ${{ github.workspace }}\target\installer
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          correlation-id: ${{ github.sha }}
+
+      - name: ⏳ Wait to retry signing the uninstaller
+        if: steps.sign-uninstaller.outcome == 'failure'
+        shell: pwsh
+        run: Start-Sleep -Seconds 60
+
+      - name: 🔏 Sign uninstaller (retry)
+        if: steps.sign-uninstaller.outcome == 'failure'
+        uses: azure/artifact-signing-action@b443cf8ea4124818d2ea9f043cba29fc3ec47b16 # v1.2.0
+        with: *installer-signing-inputs
+
+      - name: 🏗 Build Windows installer
+        if: inputs.version
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          & "$env:RUNNER_TEMP\InnoSetup\ISCC.exe" "/DVersion=$env:VERSION" "/DSourceFolder=$(Get-Location)\target\artifacts\Graphite" "/O$(Get-Location)\target\installer" desktop\bundle\installer\windows.iss
+          Remove-Item target\installer\uninst-*
+
+      - name: 🔏 Sign installer
+        id: sign-installer
+        if: inputs.version
+        continue-on-error: true
+        uses: azure/artifact-signing-action@b443cf8ea4124818d2ea9f043cba29fc3ec47b16 # v1.2.0
+        with: *installer-signing-inputs
+
+      - name: ⏳ Wait to retry signing the installer
+        if: steps.sign-installer.outcome == 'failure'
+        shell: pwsh
+        run: Start-Sleep -Seconds 60
+
+      - name: 🔏 Sign installer (retry)
+        if: steps.sign-installer.outcome == 'failure'
+        uses: azure/artifact-signing-action@b443cf8ea4124818d2ea9f043cba29fc3ec47b16 # v1.2.0
+        with: *installer-signing-inputs
+
+      - name: ✅ Verify installer signature
+        if: inputs.version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $Status = (Get-AuthenticodeSignature target\installer\Graphite_Windows_Setup.exe).Status
+          if ($Status -ne "Valid") { throw "The installer's signature is $Status" }
+
+      - name: 📦 Add portable app
+        if: inputs.version
+        shell: pwsh
+        run: Copy-Item target\artifacts\Graphite\Graphite.exe target\installer
+
+      - name: 📤 Upload Windows release files
+        if: inputs.version
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: target/installer
 
   mac:
-    if: (github.event_name == 'push' && github.ref != 'refs/tags/latest-stable') || inputs.mac
+    if: github.event_name == 'push' || inputs.mac
     runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'macos-latest' || vars.RUNNER_MACOS_DESKTOP || 'macos-latest' }}
     permissions:
       contents: read
       pull-requests: write
 
     env:
-      # NOTICE: keep these tool versions in sync with the other jobs in this file, `.devcontainer/devcontainer.json`, `.nix/pkgs/graphite.nix` (wasm-bindgen-cli), `tools/cargo-run/src/requirements.rs` (wasm-bindgen-cli, cargo-about), `tools/cargo-run/src/requirements/wasm_opt.rs` (Binaryen), and the `wasm-bindgen` crate in `Cargo.toml`
-      WASM_BINDGEN_CLI_VERSION: "0.2.129"
-      BINARYEN_VERSION: "130"
+      # NOTICE: keep these tool versions in sync with the other jobs in this file, `.devcontainer/devcontainer.json`, and `tools/cargo-run/src/requirements.rs`
       CARGO_ABOUT_VERSION: "0.9.2"
       CARGO_BINSTALL_VERSION: "1.23.0"
+      # Without this, C libraries are built for the runner's own macOS version
+      # NOTICE: keep in sync with the minimum version in `desktop/bundle/src/mac.rs`
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # Releases update themselves, and other builds only say when there's a newer release
+      GRAPHITE_DISTRIBUTION: ${{ inputs.version && 'direct' || 'dev' }}
 
     steps:
       - name: 📥 Clone repository
@@ -605,34 +745,22 @@ jobs:
           ref: ${{ inputs.checkout_ref || '' }}
 
       - name: 🦀 Install Rust
+        id: rust
         uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           override: true
           cache: false
           rustflags: ""
-          target: wasm32-unknown-unknown
 
-      - name: 💾 Restore Cargo cache
-        id: cargo-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+      - *restore-desktop-cargo-cache
 
       - name: 🟢 Install Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            frontend/package-lock.json
 
-      - name: 📦 Install Cargo-binstall
+      - name: 🧰 Install Cargo-binstall
         uses: cargo-bins/cargo-binstall@b874e25ea559687bec77e281e9b271aa1367b624 # v1.23.0
         with:
           version: ${{ env.CARGO_BINSTALL_VERSION }}
@@ -652,31 +780,18 @@ jobs:
           echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig" >> $GITHUB_ENV
           echo "$(brew --prefix llvm)/bin" >> $GITHUB_PATH
 
-          BINARYEN_DIR="$HOME/.cache/binaryen-version_$BINARYEN_VERSION"
-          if [ ! -x "$BINARYEN_DIR/bin/wasm-opt" ]; then
-            mkdir -p "$BINARYEN_DIR"
-            curl -sSfL "https://github.com/WebAssembly/binaryen/releases/download/version_$BINARYEN_VERSION/binaryen-version_$BINARYEN_VERSION-arm64-macos.tar.gz" | tar xz -C "$BINARYEN_DIR" --strip-components=1
-          fi
-          echo "$BINARYEN_DIR/bin" >> "$GITHUB_PATH"
-
           cargo binstall --no-confirm --force "cargo-about@${CARGO_ABOUT_VERSION}"
-          cargo binstall --no-confirm --force "wasm-bindgen-cli@${WASM_BINDGEN_CLI_VERSION}"
+
+      - *restore-workspace-timestamps
+
+      - *set-release-version
 
       - name: 🏗 Build Mac bundle
         env:
           CARGO_TERM_COLOR: always
         run: cargo run build desktop${{ inputs.debug && ' debug' || '' }}
 
-      - name: 💾 Save Cargo cache
-        # Only master pushes save, since `!build` runs build unmerged PR code yet would save into master's cache scope
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cargo-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      - *save-desktop-cargo-cache
 
       - name: 📁 Stage artifacts
         shell: bash
@@ -686,34 +801,8 @@ jobs:
           mkdir -p target/artifacts
           cp -R target/$PROFILE/Graphite.app target/artifacts/Graphite.app
 
-      - name: 📦 Upload Mac bundle
-        if: github.event_name != 'push'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: graphite-mac-bundle
-          path: target/artifacts
-
-      - name: 💬 Comment artifact link on PR
-        if: github.event_name != 'push'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ARTIFACT_ID=$(gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts --jq '.artifacts[] | select(.name == "graphite-mac-bundle") | .id')
-          ARTIFACT_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/$ARTIFACT_ID"
-          PR_NUMBER="${{ inputs.pr_number }}"
-          if [ -z "$PR_NUMBER" ]; then
-            BRANCH=$(git rev-parse --abbrev-ref HEAD)
-            PR_NUMBER=$(gh pr list --repo ${{ github.repository }} --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || true)
-          fi
-          if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_ID" ]; then
-            BODY="| 📦 **Mac Build Complete for** $(git rev-parse HEAD) |"$'\n'
-            BODY+="|-|"$'\n'
-            BODY+="| [Download binary]($ARTIFACT_URL) |"
-            gh pr comment "$PR_NUMBER" --repo ${{ github.repository }} --body "$BODY"
-          fi
-
       - name: 🔏 Sign and notarize (preparation)
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || inputs.version
         env:
           APPLE_CERT_BASE64: ${{ secrets.APPLE_CERT_BASE64 }}
           APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
@@ -729,25 +818,8 @@ jobs:
           security import .sign/certificate.p12 -k .sign/main.keychain -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productsign
           security set-key-partition-list -S apple-tool:,apple: -s -k "" .sign/main.keychain
 
-          cat > .sign/entitlements.plist <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-              <key>com.apple.security.cs.allow-jit</key>
-              <true/>
-              <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-              <true/>
-              <key>com.apple.security.cs.disable-executable-page-protection</key>
-              <true/>
-              <key>com.apple.security.cs.disable-library-validation</key>
-              <true/>
-          </dict>
-          </plist>
-          EOF
-
       - name: 🔏 Sign and notarize
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || inputs.version
         env:
           APPLE_EMAIL: ${{ secrets.APPLE_EMAIL }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -755,16 +827,10 @@ jobs:
           APPLE_CERT_NAME: ${{ secrets.APPLE_CERT_NAME }}
         run: |
           CERTIFICATE="$APPLE_CERT_NAME"
-          ENTITLEMENTS=".sign/entitlements.plist"
           APP_PATH="target/artifacts/Graphite.app"
           ZIP_PATH=".sign/Graphite.zip"
 
-          codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$CERTIFICATE" "$APP_PATH/Contents/Frameworks/Graphite Helper.app"
-          codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$CERTIFICATE" "$APP_PATH/Contents/Frameworks/Graphite Helper (GPU).app"
-          codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$CERTIFICATE" "$APP_PATH/Contents/Frameworks/Graphite Helper (Renderer).app"
-          find "$APP_PATH/Contents/Frameworks/Chromium Embedded Framework.framework/Libraries" -name "*.dylib" -exec codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$CERTIFICATE" {} \;
-          codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$CERTIFICATE" "$APP_PATH/Contents/Frameworks/Chromium Embedded Framework.framework"
-          codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$CERTIFICATE" "$APP_PATH" --deep
+          codesign --force --options runtime --sign "$CERTIFICATE" "$APP_PATH" --deep
 
           codesign --verify --deep --strict --verbose=4 "$APP_PATH"
 
@@ -782,15 +848,184 @@ jobs:
 
           spctl -a -vv "$APP_PATH"
 
-      - name: 📦 Upload signed Mac bundle
-        if: github.event_name == 'push'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: graphite-mac-bundle-signed
-          path: target/artifacts
+      - name: 🔏 Sign without a certificate
+        if: github.event_name != 'push' && !inputs.version
+        # The compiler only signs the executable, and macOS calls a downloaded app damaged unless the whole bundle is signed
+        run: codesign --force --deep --sign - target/artifacts/Graphite.app
 
+      - name: 📦 Zip Mac app
+        if: ${{ !inputs.version }}
+        run: ditto -c -k --keepParent target/artifacts/Graphite.app target/Graphite_Dev_Mac.zip
+
+      - name: 📤 Upload Mac app
+        id: upload
+        if: ${{ !inputs.version }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/Graphite_Dev_Mac.zip
+          archive: false
+
+      - name: 💬 Comment artifact link on PR
+        if: github.event_name != 'push' && !inputs.version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          PR_NUMBER="${{ inputs.pr_number }}"
+          if [ -z "$PR_NUMBER" ]; then
+            BRANCH=$(git rev-parse --abbrev-ref HEAD)
+            PR_NUMBER=$(gh pr list --repo ${{ github.repository }} --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || true)
+          fi
+          if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_URL" ]; then
+            BODY="| 📦 **Mac Build Complete for** $(git rev-parse HEAD) |"$'\n'
+            BODY+="|-|"$'\n'
+            BODY+="| [Download binary]($ARTIFACT_URL) |"
+            gh pr comment "$PR_NUMBER" --repo ${{ github.repository }} --body "$BODY"
+          fi
+
+      - name: 🏗 Build Mac disk image and update archive
+        if: inputs.version
+        env:
+          APPLE_EMAIL: ${{ secrets.APPLE_EMAIL }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_CERT_NAME: ${{ secrets.APPLE_CERT_NAME }}
+        run: |
+          mkdir -p target/release-files target/disk-image
+          # Archived here since uploading loose files as an artifact loses their permissions
+          COPYFILE_DISABLE=1 tar -cJf target/release-files/updater-internal-payload-macos-aarch64.tar.xz -C target/artifacts Graphite.app
+
+          DISK_IMAGE="target/release-files/Graphite_Mac.dmg"
+          ditto target/artifacts/Graphite.app target/disk-image/Graphite.app
+          ln -s /Applications target/disk-image/Applications
+          # The layout has the icon positions and the path to the background, and is made by the script beside it
+          mkdir target/disk-image/.background
+          tiffutil -cathidpicheck branding/installers/mac-dmg-background.png branding/installers/mac-dmg-background@2x.png -out target/disk-image/.background/background.tiff
+          unzip -q branding/installers/mac-dmg-layout.zip -d target/disk-image
+          # Fails now and then with "Resource busy" while the system still scans the copied app
+          for attempt in 1 2 3 4 5; do
+            hdiutil create -ov -volname Graphite -srcfolder target/disk-image -format UDZO "$DISK_IMAGE" && break
+            [ "$attempt" -lt 5 ] || exit 1
+            sleep 10
+          done
+
+          codesign --force --timestamp --sign "$APPLE_CERT_NAME" "$DISK_IMAGE"
+          xcrun notarytool submit "$DISK_IMAGE" --wait --apple-id "$APPLE_EMAIL" --team-id "$APPLE_TEAM_ID" --password "$APPLE_PASSWORD"
+          # Fails unless notarization was accepted
+          xcrun stapler staple -v "$DISK_IMAGE"
+
+      - name: 📤 Upload Mac release files
+        if: inputs.version
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-mac
+          path: target/release-files
+          compression-level: 0
+
+  # The Linux download that updates itself, built on an old distro since it runs on that one's C library or newer, while Nix builds need the newest
   linux:
-    if: (github.event_name == 'push' && github.ref != 'refs/tags/latest-stable') || inputs.linux || inputs.flatpak
+    if: github.event_name == 'push' || inputs.linux || inputs.version
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'ubuntu-latest' || vars.RUNNER_LINUX_DESKTOP || vars.RUNNER_LINUX || 'ubuntu-latest' }}
+    # AlmaLinux 8 with newer compilers and tools
+    container: quay.io/pypa/manylinux_2_28_x86_64:2026.12.31-1@sha256:25f75f7332e4b98ba5076ee23a4214d7e4234a558dd926fc547dac0b6f7400be
+    permissions:
+      contents: read
+      pull-requests: write
+
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_DEBUG: "false"
+      CARGO_ABOUT_VERSION: "0.9.2"
+      CARGO_BINSTALL_VERSION: "1.23.0"
+      # Releases update themselves, and other builds only say when there's a newer release
+      GRAPHITE_DISTRIBUTION: ${{ inputs.version && 'direct' || 'dev' }}
+      # Finds the system's Fontconfig when run, rather than needing it to start
+      RUST_FONTCONFIG_DLOPEN: "1"
+
+    steps:
+      - name: 🚧 Trust the repository's folder
+        run: git config --global --add safe.directory '*'
+
+      - name: 📥 Clone repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: ${{ inputs.checkout_repo || github.repository }}
+          ref: ${{ inputs.checkout_ref || '' }}
+
+      - name: 🦀 Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: stable
+          override: true
+          cache: false
+          rustflags: ""
+
+      - name: 🧰 Install Cargo-binstall
+        uses: cargo-bins/cargo-binstall@b874e25ea559687bec77e281e9b271aa1367b624 # v1.23.0
+        with:
+          version: ${{ env.CARGO_BINSTALL_VERSION }}
+
+      - name: 🧰 Install Cargo About
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BINSTALL_DISABLE_TELEMETRY: "true"
+        run: cargo binstall --no-confirm --force "cargo-about@$CARGO_ABOUT_VERSION"
+
+      - *set-release-version
+
+      - name: 🏗 Build Linux app
+        run: |
+          cargo run build desktop${{ inputs.debug && ' debug' || '' }}
+          mkdir -p target/release-files
+          tar -cJf target/release-files/Graphite${{ !inputs.version && '_Dev' || '' }}_Linux.tar.xz -C target/${{ inputs.debug && 'debug' || 'release' }} Graphite
+
+      - name: ✅ Check that the app only needs standard libraries
+        run: |
+          # These come with the C library and compiler of every supported distro, while others may not be installed
+          if objdump -p target/${{ inputs.debug && 'debug' || 'release' }}/Graphite/graphite | grep NEEDED | grep -vE " (ld-linux-x86-64|libc|libdl|libgcc_s|libm|libpthread|librt)\.so\."; then
+            echo "::error::The app needs the libraries above, which not every user has"
+            exit 1
+          fi
+
+      - name: 📤 Upload Linux app
+        id: upload
+        if: ${{ !inputs.version }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/release-files/Graphite_Dev_Linux.tar.xz
+          archive: false
+
+      # The container has no GitHub CLI
+      - name: 💬 Comment artifact link on PR
+        if: inputs.pr_number && !inputs.version
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        with:
+          script: |
+            const { stdout } = await exec.getExecOutput("git", ["rev-parse", "HEAD"]);
+            await github.rest.issues.createComment({
+              ...context.repo,
+              issue_number: Number(process.env.PR_NUMBER),
+              body: `| 📦 **Linux Build Complete for** ${stdout.trim()} |\n|-|\n| [Download binary](${process.env.ARTIFACT_URL}) |`,
+            });
+
+      - name: 🏗 Build Linux update archive
+        if: inputs.version
+        run: tar -cJf target/release-files/updater-internal-payload-linux-x86_64.tar.xz -C target/release/Graphite graphite
+
+      - name: 📤 Upload Linux release files
+        if: inputs.version
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux
+          path: target/release-files
+          compression-level: 0
+
+  nix:
+    if: github.event_name == 'push' || inputs.linux || inputs.flatpak
     runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'ubuntu-latest' || vars.RUNNER_LINUX_DESKTOP || vars.RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -806,12 +1041,15 @@ jobs:
       - name: ❄ Install Nix
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         with:
+          summarize: false
           extra-conf: |
             extra-substituters = https://graphite.cachix.org https://graphite-dev.cachix.org
             extra-trusted-public-keys = graphite.cachix.org-1:B7Il1yMpkquN/dXM+5GRmz+4Xmu2aaCS1GcWNfFhsOo= graphite-dev.cachix.org-1:RppXYpiV1qO2TYKTkXXGHsAEQDOB5G51b3VlrN9QmbI=
 
       - name: 🗑 Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+
+      - *set-release-version
 
       - name: 📦 Build Nix package
         run: nix build .#graphite${{ inputs.debug && '-dev' || '' }} --no-link --print-out-paths --print-build-logs
@@ -835,31 +1073,32 @@ jobs:
           nix run nixpkgs#cachix -- authtoken $NIX_CACHE_AUTH_TOKEN
           nix build .#graphite.deps --no-link --print-out-paths | nix run nixpkgs#cachix -- push $NIX_CACHE_NAME
 
-      - name: 🏗 Build Linux bundle
-        run: nix build .#graphite-bundle${{ inputs.debug && '-dev' || '' }}.tar.xz && cp ./result ./graphite-linux-bundle.tar.xz
+      - name: 🏗 Build Nix bundle
+        if: ${{ !inputs.version }}
+        run: nix build .#graphite-bundle${{ inputs.debug && '-dev' || '' }}.tar.xz && cp ./result ./Graphite_Dev_Nix.tar.xz
 
-      - name: 📦 Upload Linux bundle
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - name: 📤 Upload Nix bundle
+        id: upload
+        if: ${{ !inputs.version }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: graphite-linux-bundle
-          path: graphite-linux-bundle.tar.xz
-          compression-level: 0
+          path: Graphite_Dev_Nix.tar.xz
+          archive: false
 
       - name: 💬 Comment artifact link on PR
-        id: linux-comment
-        if: github.event_name != 'push'
+        id: nix-comment
+        if: github.event_name != 'push' && !inputs.version
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
         run: |
-          ARTIFACT_ID=$(gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts --jq '.artifacts[] | select(.name == "graphite-linux-bundle") | .id')
-          ARTIFACT_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/$ARTIFACT_ID"
           PR_NUMBER="${{ inputs.pr_number }}"
           if [ -z "$PR_NUMBER" ]; then
             BRANCH=$(git rev-parse --abbrev-ref HEAD)
             PR_NUMBER=$(gh pr list --repo ${{ github.repository }} --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || true)
           fi
-          if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_ID" ]; then
-            BODY="| 📦 **Linux Build Complete for** $(git rev-parse HEAD) |"$'\n'
+          if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_URL" ]; then
+            BODY="| 📦 **Nix Build Complete for** $(git rev-parse HEAD) |"$'\n'
             BODY+="|-|"$'\n'
             BODY+="| [Download binary]($ARTIFACT_URL) |"
             COMMENT_ID=$(gh api repos/${{ github.repository }}/issues/$PR_NUMBER/comments -f body="$BODY" --jq '.id')
@@ -888,25 +1127,24 @@ jobs:
 
           flatpak-builder --user --force-clean --install-deps-from=flathub --repo=repo build ./manifest.json
 
-          flatpak build-bundle repo Graphite.flatpak art.graphite.Graphite --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
+          flatpak build-bundle repo Graphite_Dev_Linux.flatpak art.graphite.Graphite --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
 
-      - name: 📦 Upload Flatpak package
+      - name: 📤 Upload Flatpak package
+        id: flatpak-upload
         if: github.event_name == 'push' || inputs.flatpak
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: graphite-flatpak
-          path: .flatpak/Graphite.flatpak
-          compression-level: 0
+          path: .flatpak/Graphite_Dev_Linux.flatpak
+          archive: false
 
       - name: 💬 Update PR comment with Flatpak artifact link
-        if: inputs.flatpak && steps.linux-comment.outputs.comment_id
+        if: inputs.flatpak && steps.nix-comment.outputs.comment_id
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_URL: ${{ steps.flatpak-upload.outputs.artifact-url }}
         run: |
-          ARTIFACT_ID=$(gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts --jq '.artifacts[] | select(.name == "graphite-flatpak") | .id')
-          ARTIFACT_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/$ARTIFACT_ID"
-          COMMENT_ID="${{ steps.linux-comment.outputs.comment_id }}"
-          if [ -n "$ARTIFACT_ID" ]; then
+          COMMENT_ID="${{ steps.nix-comment.outputs.comment_id }}"
+          if [ -n "$ARTIFACT_URL" ]; then
             EXISTING_BODY=$(gh api repos/${{ github.repository }}/issues/comments/$COMMENT_ID --jq '.body')
             BODY="$EXISTING_BODY"$'\n'
             BODY+="| [Download Flatpak]($ARTIFACT_URL) |"

@@ -22,7 +22,7 @@ pub enum Role {
 	Operator,
 	/// A grouping delimiter: a parenthesis, a brace, or a magnitude bar.
 	Bracket,
-	/// A matrix literal's brackets and separators, and a range's `..`.
+	/// The brackets and separators of a matrix or range literal.
 	MatrixLiteral,
 	Error,
 }
@@ -49,7 +49,7 @@ pub struct Highlight {
 	pub subscript: Option<usize>,
 	/// The index among the highlights of the delimiter that opens or closes the group this one closes or opens.
 	pub partner: Option<usize>,
-	/// For a comma or semicolon, the index among the highlights of the opener of the group whose parts it separates.
+	/// For a comma, semicolon, or `..`, the index among the highlights of the opener of the group whose parts it separates.
 	pub separates: Option<usize>,
 	/// The documentation of a builtin, constant, keyword, operator, or lone reducer, or the drawing of a matrix or range literal.
 	pub tooltip: Option<Tooltip>,
@@ -204,7 +204,11 @@ pub fn highlight(source: &str, accepts_reducers: bool) -> Vec<Highlight> {
 					..plain(start, end, role)
 				});
 			}
-			Token::DotDot => highlights.push(plain(start, end, Role::MatrixLiteral)),
+			// A range's `..` separates its ends, which only square brackets hold
+			Token::DotDot => highlights.push(Highlight {
+				separates: open.last().filter(|(_, closer, _)| *closer == Token::RBracket).map(|(opener, ..)| *opener),
+				..plain(start, end, Role::MatrixLiteral)
+			}),
 			Token::Error(_) => highlights.push(plain(start, end, Role::Error)),
 			_ => highlights.push(Highlight {
 				tooltip: operator,
@@ -256,62 +260,32 @@ fn operator(token: &Token, after_operand: bool) -> Option<Operator> {
 	})
 }
 
-/// Gives a closed matrix literal's brackets and separators the tooltip drawing its matrix, and a range's `..` the one drawing its map.
+/// Gives a closed matrix literal's brackets and separators the tooltip drawing its matrix, and a range's the one drawing its map.
 fn draw_literals(source: &str, highlights: &mut [Highlight]) {
 	let text = |highlight: &Highlight| &source[highlight.start..highlight.end];
 
 	for index in 0..highlights.len() {
-		match text(&highlights[index]) {
-			"[" => {
-				let Some(closer) = highlights[index].partner else { continue };
-				let separators = (index..closer).filter(|&separator| highlights[separator].separates == Some(index)).collect::<Vec<_>>();
+		if text(&highlights[index]) != "[" {
+			continue;
+		}
+		let Some(closer) = highlights[index].partner else { continue };
+		let separators = (index..closer).filter(|&separator| highlights[separator].separates == Some(index)).collect::<Vec<_>>();
 
-				// The entries between the separators, which are all commas or all semicolons in a literal that parses
-				let bounds = [index].into_iter().chain(separators.iter().copied()).chain([closer]).collect::<Vec<_>>();
-				let entries = bounds.windows(2).map(|pair| &source[highlights[pair[0]].end..highlights[pair[1]].start]).collect::<Vec<_>>();
-				let semicolons = separators.iter().filter(|&&separator| text(&highlights[separator]) == ";").count();
-				if semicolons != 0 && semicolons != separators.len() {
-					continue;
-				}
+		// What stands between the separators, which are all commas, all semicolons, or a range's lone `..` in a literal that parses
+		let bounds = [index].into_iter().chain(separators.iter().copied()).chain([closer]).collect::<Vec<_>>();
+		let entries = bounds.windows(2).map(|pair| &source[highlights[pair[0]].end..highlights[pair[1]].start]).collect::<Vec<_>>();
+		let all_are = |spelling: &str| separators.iter().all(|&separator| text(&highlights[separator]) == spelling);
 
-				let tooltip = matrix_literal_tooltip(&entries, semicolons == separators.len());
-				for part in [index, closer].into_iter().chain(separators) {
-					highlights[part].tooltip = Some(tooltip.clone());
-				}
-			}
-			".." => {
-				if let (Some(from), Some(to)) = (range_corner(source, highlights, index, false), range_corner(source, highlights, index, true)) {
-					highlights[index].tooltip = Some(range_tooltip(from, to));
-				}
-			}
-			_ => {}
+		let tooltip = match entries.as_slice() {
+			[from, to] if all_are("..") => range_tooltip(from, to),
+			entries if all_are(";") => matrix_literal_tooltip(entries, true),
+			entries if all_are(",") => matrix_literal_tooltip(entries, false),
+			_ => continue,
+		};
+		for part in [index, closer].into_iter().chain(separators) {
+			highlights[part].tooltip = Some(tooltip.clone());
 		}
 	}
-}
-
-/// The source of a range's corner before or after its `..`, out to whatever binds looser than a range or to the enclosing group's
-/// delimiter, crossing any group within it whole.
-fn range_corner<'src>(source: &'src str, highlights: &[Highlight], dots: usize, forward: bool) -> Option<&'src str> {
-	const LOOSER: [&str; 18] = [",", ";", "<", "<=", ">", ">=", "==", "!=", "≠", "≤", "≥", "&&", "||", "∧", "∨", "=", "..", "|"];
-	let text = |highlight: &Highlight| &source[highlight.start..highlight.end];
-	let step = |index: usize| if forward { index.checked_add(1) } else { index.checked_sub(1) };
-
-	let mut reached = dots;
-	while let Some(next) = step(reached)
-		&& let Some(highlight) = highlights.get(next)
-		&& highlight.role != Role::Keyword
-		&& (!LOOSER.contains(&text(highlight)) || highlight.partner.is_some())
-	{
-		reached = match highlight.partner {
-			Some(partner) if (partner > next) == forward => partner,
-			Some(_) => break,
-			None if ["(", "[", "{", ")", "]", "}"].contains(&text(highlight)) => break,
-			None => next,
-		};
-	}
-
-	let (first, last) = if forward { (dots + 1, reached) } else { (reached, dots.checked_sub(1)?) };
-	(reached != dots).then(|| &source[highlights[first].start..highlights[last].end])
 }
 
 /// Where a name's subscript begins: at its first underscore, at a variable's or matrix's trailing digits, or after the `log`
@@ -428,7 +402,7 @@ mod tests {
 
 		// A matrix's name applied to an argument is its product, and a matrix literal's separators are told from a call's
 		assert_eq!(
-			read("[a, b; c] max(a, b) M(v) 1..5 \\pi θ Δx m@"),
+			read("[a, b; c] max(a, b) M(v) [1..5] \\pi θ Δx m@"),
 			[
 				("[", MatrixLiteral, 0, None),
 				("a", Variable, 0, None),
@@ -447,9 +421,11 @@ mod tests {
 				("(", Bracket, 0, None),
 				("v", Variable, 0, None),
 				(")", Bracket, 0, None),
+				("[", MatrixLiteral, 0, None),
 				("1", Number, 0, None),
 				("..", MatrixLiteral, 0, None),
 				("5", Number, 0, None),
+				("]", MatrixLiteral, 0, None),
 				("\\pi", Variable, 0, None),
 				("θ", Variable, 0, None),
 				("Δx", Matrix, 0, None),
@@ -602,7 +578,7 @@ mod tests {
 	fn separators_belong_to_the_innermost_group() {
 		let separators = |source: &str| {
 			let highlights = highlight(source, false);
-			let separator = |highlight: &Highlight| matches!(&source[highlight.start..highlight.end], "," | ";");
+			let separator = |highlight: &Highlight| matches!(&source[highlight.start..highlight.end], "," | ";" | "..");
 			highlights
 				.into_iter()
 				.enumerate()
@@ -611,9 +587,11 @@ mod tests {
 				.collect::<Vec<_>>()
 		};
 
-		// A call's arguments, a matrix literal's entries and rows, and a piecewise's cases each separate their own group
+		// A call's arguments, a matrix literal's entries and rows, a range's ends, and a piecewise's cases each separate their own group
 		assert_eq!(separators("f(a, [b, c; d], e)"), [(3, Some(1)), (6, Some(4)), (8, Some(4)), (11, Some(1))]);
 		assert_eq!(separators("{a if b, c otherwise}"), [(4, Some(0))]);
+		assert_eq!(separators("clamp(x, [a..b])"), [(3, Some(1)), (6, Some(4))]);
+		assert_eq!(separators("a..b"), [(1, None)], "a range is only read within its brackets");
 
 		// A `where` clause's definitions separate no group's parts, wherever the clause stands, though a group within them has its own
 		assert_eq!(separators("a where a = 1, b = 2"), [(5, None)]);
@@ -664,14 +642,14 @@ mod tests {
 			.map(|(text, label)| (text, label.to_string()))
 		);
 
-		// A matrix literal's brackets and separators draw its matrix, and a range's `..` its map from the corners on either side
+		// A matrix literal's brackets and separators draw its matrix, and a range's draw its map, even with an end yet to be typed
 		let tooltips = |source: &str| highlight(source, false).into_iter().filter_map(|highlight| highlight.tooltip).collect::<Vec<_>>();
 		assert_eq!(tooltips("[1, 2x]"), vec![matrix_literal_tooltip(&["1", " 2x"], false); 3]);
-		assert_eq!(tooltips("within(0, 1 + 1..2 (3))")[1..], [Operator::Add.tooltip(), range_tooltip("2", "6")]);
-		assert_eq!(
-			tooltips("x < -1..1 && y"),
-			[Operator::Less.tooltip(), Operator::Negate.tooltip(), range_tooltip("-1", "1"), Operator::And.tooltip()]
-		);
+		let range = || range_tooltip("2", "6");
+		assert_eq!(tooltips("within(0, [1 + 1..2 (3)])")[1..], [range(), Operator::Add.tooltip(), range(), range()]);
+		assert_eq!(tooltips("[a..]"), vec![range_tooltip("a", ""); 3]);
+		assert!(tooltips("[0..1, 2]").is_empty() && tooltips("[0..1..2]").is_empty(), "brackets hold one range or a list");
+		assert!(tooltips("0..1").is_empty(), "a range is only read within its brackets");
 	}
 
 	#[test]

@@ -116,7 +116,7 @@ impl WgpuExecutor {
 		}
 	}
 
-	/// Reads back the `renders`, putting each in `svg` in place of its placeholder. Images drawn to canvases are added to `image_data`.
+	/// Reads back the `renders`, putting each in `svg` in place of its placeholder. Images referenced by their IDs are added to `image_data`.
 	/// Fails with the first map or image that failed to render, even in part, or to read back, after putting in place all it can.
 	pub async fn substitute_svg_placeholders(&self, svg: &mut String, image_data: &mut Vec<(u64, CanvasImage)>, renders: SvgPlaceholderRenders) -> Result<(), SvgPlaceholderError> {
 		let SvgPlaceholderRenders {
@@ -158,7 +158,7 @@ impl WgpuExecutor {
 		self.render_svg_placeholders(&[], deferred_images, footprint).deferred_images
 	}
 
-	/// Reads back the images of deferred content, putting each in `svg` in place of the markup standing in for its content. Images drawn to canvases are added to `image_data`.
+	/// Reads back the images of deferred content, putting each in `svg` in place of the markup standing in for its content. Images referenced by their IDs are added to `image_data`.
 	/// Fails with the first that fails to read back, after putting in place all that didn't.
 	pub async fn resolve_deferred_svg_images(&self, svg: &mut String, image_data: &mut Vec<(u64, CanvasImage)>, images: Vec<(DeferredImagePlacement, Texture)>) -> Result<(), SvgPlaceholderError> {
 		let mut failure = None;

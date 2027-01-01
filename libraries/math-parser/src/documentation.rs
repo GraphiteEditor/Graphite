@@ -17,12 +17,12 @@ pub struct Tooltip {
 	/// How it's written, like `sin(θ)`, `a + b`, or `π`, which an editor shows beside the label.
 	pub form: Option<String>,
 	pub description: String,
-	/// The signature of a call or matrix literal, which its form shows, for an editor to mark the argument or entry being typed in it.
+	/// The signature of a call, matrix literal, or range, which its form shows, for an editor to mark the part being typed in it.
 	pub signature: Option<Signature>,
 }
 
-/// A call's or matrix literal's parameters between its delimiters, like `sin(` and `)` or `[` and `]`, where `?` marks an optional
-/// one and `…` any count of them.
+/// A call's, matrix literal's, or range's parameters between its delimiters, like `sin(` and `)` or `[` and `]`, where `?` marks an
+/// optional one and `…` any count of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
 	pub opening: String,
@@ -46,7 +46,7 @@ pub struct Pointer {
 }
 
 impl Signature {
-	/// The signature as it's written, like `log(x, b?) → [−∞, ∞]` or `[x; y]`.
+	/// The signature as it's written, like `log(x, b?) → [−∞, ∞]`, `[x; y]`, or `[a..b]`.
 	pub fn text(&self) -> String {
 		let range = if self.range.is_empty() { String::new() } else { format!(" → {}", self.range) };
 		format!("{}{}{}{range}", self.opening, self.parameters.join(self.separator), self.closing)
@@ -673,7 +673,7 @@ pub static BUILTIN_FUNCTIONS: &[DocumentedFunction] = &[
 		],
 		"values",
 		doc(
-			"The value a fraction `t` of the way from `a` to `b`, `a + (b - a) t`. A `t` outside `0..1` carries on past `a` or `b`.",
+			"The value a fraction `t` of the way from `a` to `b`, `a + (b - a) t`. A `t` outside `[0..1]` carries on past `a` or `b`.",
 			&[("lerp(10, 20, 0.25)", "12.5"), ("lerp(0, 3i + 4j, 0.5)", "1.5i + 2j")],
 		),
 	),
@@ -934,7 +934,7 @@ pub static BUILTIN_FUNCTIONS: &[DocumentedFunction] = &[
 		"bools",
 		doc(
 			"Whether `p` lies in the range or region `R`, edges included.",
-			&[("within(0.5, 0..1)", "true"), ("within(2i, 0..1)", "false")],
+			&[("within(0.5, [0..1])", "true"), ("within(2i, [0..1])", "false")],
 		),
 	),
 	function(
@@ -945,7 +945,7 @@ pub static BUILTIN_FUNCTIONS: &[DocumentedFunction] = &[
 		"values",
 		doc(
 			"The value `x` held within the range or region `R`. A part that `R` doesn't span goes to 0.",
-			&[("clamp(5, 0..1)", "1"), ("clamp(3 + 3i, 1..2)", "2")],
+			&[("clamp(5, [0..1])", "1"), ("clamp(3 + 3i, [1..2])", "2")],
 		),
 	),
 	function(
@@ -958,7 +958,7 @@ pub static BUILTIN_FUNCTIONS: &[DocumentedFunction] = &[
 			parameter("B", "ranges", "the range it's carried to"),
 		],
 		"values",
-		doc("The value `x` carried from the range `A` to the range `B`, `B A^-1 x`.", &[("remap(5, 0..10, 0..1)", "0.5")]),
+		doc("The value `x` carried from the range `A` to the range `B`, `B A^-1 x`.", &[("remap(5, [0..10], [0..1])", "0.5")]),
 	),
 	function(
 		"smoothstep",
@@ -976,7 +976,7 @@ pub static BUILTIN_FUNCTIONS: &[DocumentedFunction] = &[
 		"values",
 		doc(
 			"The eased fraction of the way `x` is across the range `R`, from 0 to 1 on each axis `R` spans and 0 on the others.",
-			&[("smoothstep(0.5, 0..1)", "0.5"), ("smoothstep(0.25, 0..1)", "0.15625"), ("smoothstep(0.5 + 3j, 0..1)", "0.5")],
+			&[("smoothstep(0.5, [0..1])", "0.5"), ("smoothstep(0.25, [0..1])", "0.15625"), ("smoothstep(0.5 + 3j, [0..1])", "0.5")],
 		),
 	),
 ];
@@ -1515,12 +1515,21 @@ pub fn matrix_literal_tooltip(entries: &[&str], by_rows: bool) -> Tooltip {
 /// The hover text for a range literal, drawing the map it makes, `p ↦ M p + c`, where both corners are constant.
 pub fn range_tooltip(from: &str, to: &str) -> Tooltip {
 	let summary = "The map taking `0` to `a` and `1` to `b` on each axis the corners span, a box for vector corners.";
+	let signature = Signature {
+		opening: "[".to_string(),
+		parameters: vec!["a", "b"],
+		separator: "..",
+		closing: "]",
+		range: "",
+		pointers: Vec::new(),
+		lines: Vec::new(),
+	};
 	let (Some(a), Some(b)) = (constant_value(from), constant_value(to)) else {
 		return Tooltip {
 			label: "Range".to_string(),
-			form: Some("a..b".to_string()),
+			form: Some(signature.text()),
 			description: format!("{summary} It maps `p` to `a + (b - a) p`."),
-			signature: None,
+			signature: Some(signature),
 		};
 	};
 
@@ -1546,9 +1555,9 @@ pub fn range_tooltip(from: &str, to: &str) -> Tooltip {
 
 	Tooltip {
 		label: "Range".to_string(),
-		form: Some("a..b".to_string()),
+		form: Some(signature.text()),
 		description: format!("{summary}\n{}{untouched}", code_block(&lines.collect::<Vec<_>>())),
-		signature: None,
+		signature: Some(signature),
 	}
 }
 
@@ -1938,6 +1947,6 @@ mod tests {
 			"     w\n   ┌   ┐     ┌   ┐\nw  │ 3 │ p + │ 2 │\n   └   ┘     └   ┘\n```\nThe other parts pass through unchanged."
 		);
 		assert!(range_tooltip("a", "b").description.contains("`a + (b - a) p`"));
-		assert_eq!(range_tooltip("0", "1").form.as_deref(), Some("a..b"));
+		assert_eq!(range_tooltip("0", "1").form.as_deref(), Some("[a..b]"));
 	}
 }

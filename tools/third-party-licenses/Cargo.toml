@@ -14,7 +14,9 @@ publish.workspace = true
 workspace = true
 
 [features]
-desktop = ["dep:cef-dll-sys", "dep:scraper", "dep:lzma-rust2"]
+default = ["npm"]
+npm = []
+desktop = ["dep:lzma-rust2"]
 
 [dependencies]
 # Workspace dependencies
@@ -23,6 +25,4 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 # Optional workspace dependencies
-cef-dll-sys = { workspace = true, optional = true }
-scraper = { workspace = true, optional = true }
 lzma-rust2 = { workspace = true, optional = true }

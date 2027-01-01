@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+pub mod archives;
+pub mod assets;
 pub mod branding;
 pub mod cmd;
 pub mod frontend;
@@ -129,4 +131,7 @@ pub enum Error {
 	/// Used by the duct-based `cmd` module; folds in `Command` once call sites are migrated.
 	#[error("{0}")]
 	Command(#[source] std::io::Error),
+
+	#[error("The Wasm build failed")]
+	WasmBuild,
 }

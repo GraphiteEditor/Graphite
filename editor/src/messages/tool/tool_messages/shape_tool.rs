@@ -594,6 +594,10 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Shap
 			// the control bar's `shape_type` into that and pull the shape's parameters into the matching control bar fields.
 			needs_refresh |= sync_shape_options_from_selection(&mut self.options, &mut self.tool_data, context.document);
 
+			if self.tool_data.current_shape != current_shape {
+				update_dynamic_hints(&self.fsm_state, context.document, responses, &self.tool_data);
+			}
+
 			if needs_refresh {
 				self.send_layout(responses, LayoutTarget::ToolOptions);
 			}
@@ -609,7 +613,12 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Shap
 
 		let ToolMessage::Shape(ShapeToolMessage::UpdateOptions { options }) = message else {
 			let previous_state = self.fsm_state;
+			let hints_requested = matches!(message, ToolMessage::UpdateHints);
 			self.fsm_state.process_event(message, &mut self.tool_data, context, &self.options, responses, true);
+
+			if hints_requested || self.fsm_state != previous_state {
+				update_dynamic_hints(&self.fsm_state, context.document, responses, &self.tool_data);
+			}
 
 			// However one of these drags ends, its snapping gesture ends with it
 			let in_gesture = matches!(
@@ -714,7 +723,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Shap
 			}
 		}
 
-		update_dynamic_hints(&self.fsm_state, responses, &self.tool_data);
+		update_dynamic_hints(&self.fsm_state, context.document, responses, &self.tool_data);
 		self.send_layout(responses, LayoutTarget::ToolOptions);
 	}
 
@@ -1291,7 +1300,7 @@ impl Fsm for ShapeToolFsmState {
 					ShapeType::Heart => Heart::update_shape(view, snap_session, layer, tool_data, modifier, responses),
 					ShapeType::Circle => Circle::update_shape(view, snap_session, layer, tool_data, modifier, responses),
 					ShapeType::Arc => Arc::update_shape(view, snap_session, layer, tool_data, modifier, responses),
-					ShapeType::Spiral => Spiral::update_shape(view, snap_session, layer, tool_data, responses),
+					ShapeType::Spiral => Spiral::update_shape(view, snap_session, layer, tool_data, modifier, responses),
 					ShapeType::Grid => Grid::update_shape(view, snap_session, layer, tool_options.grid_type, tool_data, modifier, responses),
 					ShapeType::Arrow => Arrow::update_shape(view, snap_session, layer, tool_data, modifier, responses),
 					ShapeType::Line => Line::update_shape(view, snap_session, layer, tool_data, modifier, responses),
@@ -1481,9 +1490,9 @@ impl Fsm for ShapeToolFsmState {
 				self
 			}
 			// The Line, Rectangle, and Ellipse tools set their own shape (without updating options.shape_type)
-			(_, ShapeToolMessage::SetShape { shape }) => switch_shape(self, shape, tool_data, snap_session, responses),
+			(_, ShapeToolMessage::SetShape { shape }) => switch_shape(self, shape, tool_data, document, snap_session, responses),
 			// Returning to the Shape tool from one of those draws the dropdown's shape again
-			(_, ShapeToolMessage::SyncShapeWithOptions) => switch_shape(self, tool_options.shape_type, tool_data, snap_session, responses),
+			(_, ShapeToolMessage::SyncShapeWithOptions) => switch_shape(self, tool_options.shape_type, tool_data, document, snap_session, responses),
 			(_, ShapeToolMessage::HideShapeTypeWidget { hide }) => {
 				tool_data.hide_shape_option_widget = hide;
 				responses.add(ToolMessage::RefreshToolOptions);
@@ -1493,7 +1502,7 @@ impl Fsm for ShapeToolFsmState {
 		}
 	}
 
-	fn update_hints(&self, _responses: &mut VecDeque<Message>) {
+	fn update_hints(&self, _document: &DocumentMessageHandler, _responses: &mut VecDeque<Message>) {
 		// Moved logic to update_dynamic_hints
 	}
 
@@ -1522,7 +1531,14 @@ fn cancel_drag(tool_data: &mut ShapeToolData, snap_session: &mut SnapSession, re
 }
 
 /// Switches to drawing another shape. Mid-drag, this cancels the drag as changing tools does, unless the shape is the one already being drawn, whose key is ignored as other tools ignore their own.
-fn switch_shape(state: ShapeToolFsmState, shape: ShapeType, tool_data: &mut ShapeToolData, snap_session: &mut SnapSession, responses: &mut VecDeque<Message>) -> ShapeToolFsmState {
+fn switch_shape(
+	state: ShapeToolFsmState,
+	shape: ShapeType,
+	tool_data: &mut ShapeToolData,
+	document: &DocumentMessageHandler,
+	snap_session: &mut SnapSession,
+	responses: &mut VecDeque<Message>,
+) -> ShapeToolFsmState {
 	if !matches!(state, ShapeToolFsmState::Ready(_)) {
 		if shape == tool_data.current_shape {
 			return state;
@@ -1531,11 +1547,11 @@ fn switch_shape(state: ShapeToolFsmState, shape: ShapeType, tool_data: &mut Shap
 	}
 
 	tool_data.current_shape = shape;
-	update_dynamic_hints(&ShapeToolFsmState::Ready(shape), responses, tool_data);
+	update_dynamic_hints(&ShapeToolFsmState::Ready(shape), document, responses, tool_data);
 	ShapeToolFsmState::Ready(shape)
 }
 
-fn update_dynamic_hints(state: &ShapeToolFsmState, responses: &mut VecDeque<Message>, tool_data: &ShapeToolData) {
+fn update_dynamic_hints(state: &ShapeToolFsmState, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>, tool_data: &ShapeToolData) {
 	let hint_data = match state {
 		ShapeToolFsmState::Ready(_) => {
 			let mut hint_groups = match tool_data.current_shape {
@@ -1562,7 +1578,11 @@ fn update_dynamic_hints(state: &ShapeToolFsmState, responses: &mut VecDeque<Mess
 					HintInfo::keys([Key::Alt], "From Center").prepend_plus(),
 				])],
 				ShapeType::Spiral => vec![
-					HintGroup(vec![HintInfo::mouse(MouseMotion::LmbDrag, "Draw Spiral")]),
+					HintGroup(vec![
+						HintInfo::mouse(MouseMotion::LmbDrag, "Draw Spiral"),
+						HintInfo::keys([Key::Shift], "Constrain Regular").prepend_plus(),
+						HintInfo::keys([Key::Alt], "From Center").prepend_plus(),
+					]),
 					HintGroup(vec![HintInfo::multi_keys([[Key::BracketLeft], [Key::BracketRight]], "Decrease/Increase Turns")]),
 				],
 				ShapeType::Grid => vec![HintGroup(vec![
@@ -1593,18 +1613,16 @@ fn update_dynamic_hints(state: &ShapeToolFsmState, responses: &mut VecDeque<Mess
 					HintInfo::keys([Key::Alt], "From Center").prepend_plus(),
 				])],
 			};
-			hint_groups.push(snapping_hints());
+			hint_groups.push(snapping_hints(document));
 			HintData(hint_groups)
 		}
 		ShapeToolFsmState::Drawing(shape) => {
 			let mut common_hint_group = vec![HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()])];
 			let tool_hint_group = match shape {
-				ShapeType::Polygon | ShapeType::Star | ShapeType::Heart | ShapeType::Arc => {
+				ShapeType::Polygon | ShapeType::Star | ShapeType::Heart | ShapeType::Arc | ShapeType::Spiral | ShapeType::Grid => {
 					HintGroup(vec![HintInfo::keys([Key::Shift], "Constrain Regular"), HintInfo::keys([Key::Alt], "From Center")])
 				}
 				ShapeType::Circle => HintGroup(vec![HintInfo::keys([Key::Alt], "From Center")]),
-				ShapeType::Spiral => HintGroup(vec![]),
-				ShapeType::Grid => HintGroup(vec![HintInfo::keys([Key::Shift], "Constrain Regular"), HintInfo::keys([Key::Alt], "From Center")]),
 				ShapeType::Arrow => HintGroup(vec![
 					HintInfo::keys([Key::Shift], "15° Increments"),
 					HintInfo::keys([Key::Alt], "From Center"),
@@ -1631,7 +1649,7 @@ fn update_dynamic_hints(state: &ShapeToolFsmState, responses: &mut VecDeque<Mess
 				common_hint_group.push(HintGroup(vec![HintInfo::multi_keys([[Key::BracketLeft], [Key::BracketRight]], "Decrease/Increase Turns")]));
 			}
 
-			common_hint_group.push(snapping_hints());
+			common_hint_group.push(snapping_hints(document));
 			HintData(common_hint_group)
 		}
 		ShapeToolFsmState::DraggingLineEndpoints => HintData(vec![
@@ -1641,26 +1659,26 @@ fn update_dynamic_hints(state: &ShapeToolFsmState, responses: &mut VecDeque<Mess
 				HintInfo::keys([Key::Alt], "From Center"),
 				HintInfo::keys([Key::Control], "Lock Angle"),
 			]),
-			snapping_hints(),
+			snapping_hints(document),
 		]),
 		ShapeToolFsmState::ResizingBounds => HintData(vec![
 			HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
 			HintGroup(vec![HintInfo::keys([Key::Alt], "From Pivot"), HintInfo::keys([Key::Shift], "Preserve Aspect Ratio")]),
-			snapping_hints(),
+			snapping_hints(document),
 		]),
 		ShapeToolFsmState::RotatingBounds => HintData(vec![
 			HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
 			HintGroup(vec![HintInfo::keys([Key::Shift], "15° Increments")]),
-			snapping_hints(),
+			snapping_hints(document),
 		]),
 		ShapeToolFsmState::SkewingBounds { .. } => HintData(vec![
 			HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
 			HintGroup(vec![HintInfo::keys([Key::Control], "Unlock Slide")]),
-			snapping_hints(),
+			snapping_hints(document),
 		]),
 		ShapeToolFsmState::ModifyingGizmo => HintData(vec![
 			HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
-			snapping_hints(),
+			snapping_hints(document),
 		]),
 	};
 	hint_data.send_layout(responses);
@@ -1670,6 +1688,7 @@ fn update_dynamic_hints(state: &ShapeToolFsmState, responses: &mut VecDeque<Mess
 mod test_shape_tool {
 	use super::ShapeOptionsUpdate;
 	use crate::consts::{HEART_ANGLE_HANDLE_DISTANCE, HEART_SLIDER_DRAG_DISTANCE};
+	use crate::messages::layout::utility_types::layout_widget::LayoutTarget;
 	use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 	use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 	use crate::messages::portfolio::document::utility_types::misc::{GridSnapping, GridType};
@@ -1933,6 +1952,29 @@ mod test_shape_tool {
 		assert_bounds(&editor, layer, [DVec2::new(300., 300.), DVec2::new(480., 380.)]);
 	}
 
+	#[tokio::test]
+	async fn pressing_semicolon_while_drawing_says_what_pressing_it_again_would_do() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		press_drawing(&mut editor, ShapeType::Ellipse, DVec2::new(100., 100.), ModifierKeys::empty()).await;
+		editor.move_mouse(200., 200., ModifierKeys::empty(), MouseKeys::LEFT).await;
+
+		for label in ["Enable Snapping", "Disable Snapping"] {
+			let (key, modifier_keys, key_repeat, time) = (Key::Semicolon, ModifierKeys::empty(), false, None);
+			let sent = editor.handle_message(InputPreprocessorMessage::KeyDown { key, modifier_keys, key_repeat, time }).await;
+			let latest_hints = sent.iter().rev().find_map(|message| match message {
+				FrontendMessage::UpdateLayout {
+					layout_target: LayoutTarget::StatusBarHints,
+					diff,
+				} => Some(format!("{diff:?}")),
+				_ => None,
+			});
+			assert!(latest_hints.is_some_and(|hints| hints.contains(label)), "the hints should say {label}");
+
+			editor.key_up(key, modifier_keys).await;
+		}
+	}
+
 	/// Draws a shape between two viewport positions, and returns its layer.
 	async fn draw_shape(editor: &mut EditorTestUtils, shape: ShapeType, from: DVec2, to: DVec2) -> LayerNodeIdentifier {
 		press_drawing(editor, shape, from, ModifierKeys::empty()).await;
@@ -2030,7 +2072,7 @@ mod test_shape_tool {
 	async fn a_spiral_with_its_end_turned_to_just_short_of_a_whole_number_of_turns_lands_on_it() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(300., 300.), DVec2::new(360., 300.)).await;
+		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(240., 240.), DVec2::new(360., 360.)).await;
 
 		let document = editor.active_document();
 		let turns_of = |document: &DocumentMessageHandler| extract_spiral_parameters(layer, document).expect("the spiral should have its parameters").4;
@@ -2074,7 +2116,7 @@ mod test_shape_tool {
 	async fn a_spiral_with_its_start_turned_well_short_of_a_half_turn_keeps_the_turns_it_was_turned_to() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(300., 300.), DVec2::new(360., 300.)).await;
+		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(240., 240.), DVec2::new(360., 360.)).await;
 		let turns_of = |document: &DocumentMessageHandler| extract_spiral_parameters(layer, document).expect("the spiral should have its parameters").4;
 		let turns = turns_of(editor.active_document());
 
@@ -2093,7 +2135,7 @@ mod test_shape_tool {
 	async fn a_spiral_with_its_start_turned_to_just_past_a_whole_number_of_turns_lands_on_it_and_marks_the_start_where_it_went() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(300., 300.), DVec2::new(360., 300.)).await;
+		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(240., 240.), DVec2::new(360., 360.)).await;
 		let turns_of = |document: &DocumentMessageHandler| extract_spiral_parameters(layer, document).expect("the spiral should have its parameters").4;
 		let turns = turns_of(editor.active_document());
 
@@ -2241,7 +2283,7 @@ mod test_shape_tool {
 				options: ShapeOptionsUpdate::SpiralType(SpiralType::Logarithmic),
 			})
 			.await;
-		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(300., 300.), DVec2::new(360., 300.)).await;
+		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(240., 240.), DVec2::new(360., 360.)).await;
 
 		let turns_and_growth_factor_of = |document: &DocumentMessageHandler| {
 			let (spiral_type, start_angle, inner_radius, outer_radius, turns, _) = extract_spiral_parameters(layer, document).expect("the spiral should have its parameters");
@@ -2269,6 +2311,44 @@ mod test_shape_tool {
 		assert!(dragged_end.distance(end) < 1e-6, "the far end moved from {end} to {dragged_end}");
 
 		editor.left_mouseup(last.x, last.y, ModifierKeys::empty()).await;
+	}
+
+	#[tokio::test]
+	async fn grids_and_spirals_fill_the_box_they_are_dragged_out_to_which_snaps_to_even_proportions() {
+		let (none, regular, center) = (ModifierKeys::empty(), ModifierKeys::SHIFT, ModifierKeys::ALT);
+		let from = DVec2::new(300., 300.);
+		let drags = [
+			((400., 350.), none, [(300., 300.), (400., 350.)]),
+			((200., 250.), none, [(200., 250.), (300., 300.)]),
+			((400., 394.), none, [(300., 300.), (397., 397.)]),
+			((400., 350.), regular, [(300., 300.), (400., 400.)]),
+			((400., 350.), center, [(200., 250.), (400., 350.)]),
+			((400., 394.), center, [(203., 203.), (397., 397.)]),
+		];
+
+		for shape in [ShapeType::Grid, ShapeType::Spiral] {
+			for (to, modifier_keys, expected) in drags {
+				let mut editor = EditorTestUtils::create();
+				editor.new_document().await;
+				press_drawing(&mut editor, shape, from, modifier_keys).await;
+				editor.move_mouse(to.0, to.1, modifier_keys, MouseKeys::LEFT).await;
+				editor.left_mouseup(to.0, to.1, modifier_keys).await;
+				let layer = editor.get_selected_layer().await.expect("the shape drawn should be selected");
+
+				// A spiral only winds out to the ellipse in the box, so that's measured by its radius
+				let document = editor.active_document();
+				let [min, max] = if shape == ShapeType::Spiral {
+					let to_viewport = document.metadata().transform_to_viewport(layer);
+					let radius = extract_spiral_parameters(layer, document).expect("the spiral should have its parameters").3;
+					[-radius, radius].map(|radius| to_viewport.transform_point2(DVec2::splat(radius)))
+				} else {
+					document.metadata().bounding_box_viewport(layer).expect("the grid should have a bounding box")
+				};
+				let [expected_min, expected_max] = expected.map(DVec2::from);
+				let matches = min.distance(expected_min) < 1. && max.distance(expected_max) < 1.;
+				assert!(matches, "a {shape:?} dragged to {to:?} with {modifier_keys:?} spans {min} to {max}");
+			}
+		}
 	}
 
 	#[tokio::test]

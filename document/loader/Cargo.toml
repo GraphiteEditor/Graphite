@@ -1,6 +1,6 @@
 [package]
 name = "document-loader"
-description = "Opens .gdd archives and legacy documents through the format steps and node migrations of this build"
+description = "Opens .gsd archives and legacy documents through the format steps and node migrations of this build"
 version.workspace = true
 license.workspace = true
 authors.workspace = true

@@ -1,6 +1,5 @@
 use core_types::Poll;
 use core_types::runtime::{AsyncRuntime, Spawn, Task};
-use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
 use graph_craft::document::{DocumentNodeImplementation, NodeId, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
@@ -21,12 +20,11 @@ fn host() -> HostValues {
 	HostValues {
 		editor_api: Arc::default(),
 		runtime: AsyncRuntime::new(Arc::new(NoSpawner)).handle(),
-		resources: ResourceTable::default(),
 	}
 }
 
 fn open_demo(name: &str) -> (NodeNetwork, Vec<Vec<NodeId>>) {
-	let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demo-artwork").join(format!("{name}.graphite"));
+	let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demo-artwork").join(format!("{name}.gsd"));
 	let document = futures::executor::block_on(document_loader::open_document(&path)).unwrap_or_else(|error| panic!("{name}: {error}"));
 	(document.network, document.layers)
 }
@@ -41,6 +39,7 @@ fn rendered(executor: &dyn GraphExecutor, graph: &graph_executor::GraphHandle) -
 	let Ok(Poll::Final(TaggedValue::RenderOutput(RenderOutput {
 		data: RenderOutputType::Svg { svg, .. },
 		metadata,
+		..
 	}))) = executor.execute(graph, RenderConfig::default().into_context())
 	else {
 		panic!("the graph should render an SVG in one evaluation");
@@ -95,7 +94,7 @@ fn the_overlay_writes_the_layer_paths_the_legacy_network_changes_write() {
 
 	for name in DEMO_ART {
 		let (network, layers) = open_demo(name);
-		let overlay = DocumentOverlay { layers, previews: Vec::new() };
+		let overlay = DocumentOverlay { layers, ..Default::default() };
 
 		let legacy = render_document(&mut LegacyGraphExecutor::default(), network.clone(), &overlay);
 		let overlaid = render_document(&mut GraphRuntimeExecutor::default(), network, &overlay);
@@ -120,7 +119,7 @@ fn hiding_a_layer_through_a_delta_renders_as_a_fresh_compile_of_the_hidden_layer
 			let Some(&layer) = layers.iter().find(|path| path.len() == 1).and_then(|path| path.first()) else {
 				continue;
 			};
-			let overlay = DocumentOverlay { layers, previews: Vec::new() };
+			let overlay = DocumentOverlay { layers, ..Default::default() };
 			let hide = RuntimeDelta::SetVisibility {
 				network: None,
 				node_id: layer,
@@ -148,7 +147,7 @@ fn hiding_a_layer_through_a_delta_renders_as_a_fresh_compile_of_the_hidden_layer
 #[test]
 fn a_wire_to_a_missing_node_fails_to_compile_until_the_node_arrives() {
 	let (network, layers) = open_demo(DEMO_ART[0]);
-	let overlay = DocumentOverlay { layers, previews: Vec::new() };
+	let overlay = DocumentOverlay { layers, ..Default::default() };
 
 	// The nodes that the document and the definition of its last layer are exported from
 	let exported = |network: &NodeNetwork| network.exports[0].as_node().expect("the network exports a node");

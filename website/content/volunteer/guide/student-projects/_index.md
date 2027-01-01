@@ -21,7 +21,7 @@ Be sure to familiarize yourself with our [AI contribution policy](../starting-a-
 
 GSoC is a program offering students a [stipend](https://developers.google.com/open-source/gsoc/help/student-stipends) for successful completion of an internship-style experience with an open source organization. Read about [how it works](https://summerofcode.withgoogle.com/how-it-works/).
 
-Graphite participated in GSoC [2024](https://summerofcode.withgoogle.com/programs/2024/organizations/graphite) and [2025](https://summerofcode.withgoogle.com/programs/2025/organizations/graphite) and we anticipate doing so again in [2026](https://developers.google.com/open-source/gsoc/timeline) if our organization is accepted back. We accept year-round contributions; getting involved early is a great way to have a head start and stand out in your application in the upcoming program.
+Graphite participated in GSoC [2024](https://summerofcode.withgoogle.com/programs/2024/organizations/graphite), [2025](https://summerofcode.withgoogle.com/programs/2025/organizations/graphite), and [2026](https://summerofcode.withgoogle.com/programs/2026/organizations/graphite). Information about potential future programs will be announced as it becomes available.
 
 ### Writing a proposal
 

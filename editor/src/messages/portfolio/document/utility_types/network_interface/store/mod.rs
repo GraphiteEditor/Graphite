@@ -699,8 +699,8 @@ impl NodeNetworkInterface {
 		!self.deltas.is_empty()
 	}
 
-	/// Takes what the writes since the last drain changed, in write order, leaving the buffer empty
-	/// after reading it for the nodes an open transaction has written to.
+	/// Takes what the writes since the last drain changed, in write order except that a value written
+	/// again keeps its first place, leaving the buffer empty after reading it for the nodes an open transaction has written to.
 	pub(crate) fn take_deltas(&mut self) -> Vec<EditorDelta> {
 		self.scan_transaction_edited_nodes();
 		self.transaction_edited_nodes_scanned = 0;
@@ -760,7 +760,7 @@ impl NodeNetworkInterface {
 		self.transaction_status = checkpoint.status;
 		self.transaction_edited_nodes_changed |= self.transaction_edited_nodes != checkpoint.edited_nodes;
 		self.transaction_edited_nodes = checkpoint.edited_nodes;
-		self.transaction_edited_nodes_scanned = self.deltas.len();
+		self.transaction_edited_nodes_scanned = self.deltas.seal();
 	}
 
 	/// Reads the open transaction's writes since the last call, returning whether that changed which nodes it has written to.

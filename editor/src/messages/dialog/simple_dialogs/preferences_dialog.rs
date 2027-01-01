@@ -1,0 +1,332 @@
+use crate::application::is_release;
+use crate::consts::{VIEWPORT_ZOOM_WHEEL_RATE, VIEWPORT_ZOOM_WHEEL_RATE_CHANGE};
+use crate::messages::layout::utility_types::widget_prelude::*;
+use crate::messages::preferences::SelectionMode;
+use crate::messages::prelude::*;
+
+/// A dialog to allow users to customize Graphite editor options
+pub struct PreferencesDialog {
+	pub preferences: PreferencesMessageHandler,
+}
+
+impl DialogLayoutHolder for PreferencesDialog {
+	const ICON: &'static str = "Settings";
+	const TITLE: &'static str = "Editor Preferences";
+
+	fn layout_buttons(&self) -> Layout {
+		let widgets = vec![
+			TextButton::new("OK").emphasized(true).on_update(|_| DialogMessage::Close.into()).widget_instance(),
+			TextButton::new("Reset to Defaults")
+				.tooltip_description("Restores every preference to its default right away, except your name for live sessions.")
+				.on_update(|_| PreferencesMessage::ResetToDefaults.into())
+				.widget_instance(),
+		];
+
+		Layout(vec![LayoutGroup::row(widgets)])
+	}
+}
+
+impl LayoutHolder for PreferencesDialog {
+	fn layout(&self) -> Layout {
+		let Self { preferences } = self;
+		let mut rows = Vec::new();
+
+		// ==========
+		// NAVIGATION
+		// ==========
+		{
+			let header = vec![TextLabel::new("Navigation").italic(true).widget_instance()];
+
+			let zoom_rate_description = "
+				Adjust how fast zooming occurs when using the scroll wheel or pinch gesture.\n\
+				\n\
+				*Default: 50.*
+				"
+			.trim();
+			let zoom_rate_label = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				TextLabel::new("Zoom Rate").tooltip_label("Zoom Rate").tooltip_description(zoom_rate_description).widget_instance(),
+			];
+			let zoom_rate = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				NumberInput::new(Some(map_zoom_rate_to_display(preferences.viewport_zoom_wheel_rate)))
+					.tooltip_label("Zoom Rate")
+					.tooltip_description(zoom_rate_description)
+					.mode_range()
+					.int()
+					.min(1.)
+					.max(100.)
+					.on_update(|number_input: &NumberInput| {
+						if let Some(display_value) = number_input.value {
+							let actual_rate = map_display_to_zoom_rate(display_value);
+							PreferencesMessage::ViewportZoomWheelRate { rate: actual_rate }.into()
+						} else {
+							PreferencesMessage::ViewportZoomWheelRate { rate: VIEWPORT_ZOOM_WHEEL_RATE }.into()
+						}
+					})
+					.widget_instance(),
+			];
+
+			let checkbox_id = CheckboxId::new();
+			let zoom_with_scroll_description = "
+				Use the scroll wheel for zooming instead of vertically panning (not recommended for trackpads).\n\
+				\n\
+				*Default: Off.*
+				"
+			.trim();
+			let zoom_with_scroll = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				CheckboxInput::new(preferences.zoom_with_scroll)
+					.tooltip_label("Zoom with Scroll")
+					.tooltip_description(zoom_with_scroll_description)
+					.on_update(|checkbox_input: &CheckboxInput| {
+						PreferencesMessage::ModifyLayout {
+							zoom_with_scroll: checkbox_input.checked,
+						}
+						.into()
+					})
+					.for_label(checkbox_id)
+					.widget_instance(),
+				TextLabel::new("Zoom with Scroll")
+					.tooltip_label("Zoom with Scroll")
+					.tooltip_description(zoom_with_scroll_description)
+					.for_checkbox(checkbox_id)
+					.widget_instance(),
+			];
+
+			rows.extend_from_slice(&[header, zoom_rate_label, zoom_rate, zoom_with_scroll]);
+		}
+
+		// =======
+		// EDITING
+		// =======
+		{
+			let header = vec![TextLabel::new("Editing").italic(true).widget_instance()];
+
+			let selection_label_description = "
+				Choose how targets are selected within dragged rectangular and lasso areas.\n\
+				\n\
+				*Default: Touched.*
+				"
+			.trim();
+			let selection_label = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				TextLabel::new("Selection")
+					.tooltip_label("Selection")
+					.tooltip_description(selection_label_description)
+					.widget_instance(),
+			];
+
+			let selection_mode = RadioInput::new(vec![
+				RadioEntryData::new(SelectionMode::Touched.to_string())
+					.label(SelectionMode::Touched.to_string())
+					.tooltip_label(SelectionMode::Touched.to_string())
+					.tooltip_description(SelectionMode::Touched.tooltip_description())
+					.on_update(move |_| {
+						PreferencesMessage::SelectionMode {
+							selection_mode: SelectionMode::Touched,
+						}
+						.into()
+					}),
+				RadioEntryData::new(SelectionMode::Enclosed.to_string())
+					.label(SelectionMode::Enclosed.to_string())
+					.tooltip_label(SelectionMode::Enclosed.to_string())
+					.tooltip_description(SelectionMode::Enclosed.tooltip_description())
+					.on_update(move |_| {
+						PreferencesMessage::SelectionMode {
+							selection_mode: SelectionMode::Enclosed,
+						}
+						.into()
+					}),
+				RadioEntryData::new(SelectionMode::Directional.to_string())
+					.label(SelectionMode::Directional.to_string())
+					.tooltip_label(SelectionMode::Directional.to_string())
+					.tooltip_description(SelectionMode::Directional.tooltip_description())
+					.on_update(move |_| {
+						PreferencesMessage::SelectionMode {
+							selection_mode: SelectionMode::Directional,
+						}
+						.into()
+					}),
+			])
+			.selected_index(Some(preferences.selection_mode as u32))
+			.sizing(WidgetSizing::default().shrink(false))
+			.widget_instance();
+			let selection_mode = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				selection_mode,
+			];
+
+			rows.extend_from_slice(&[header, selection_label, selection_mode]);
+		}
+
+		// =========
+		// INTERFACE
+		// =========
+		#[cfg(not(target_family = "wasm"))]
+		{
+			let header = vec![TextLabel::new("Interface").italic(true).widget_instance()];
+
+			let scale_description = "
+				Adjust the scale of the entire user interface.\n\
+				\n\
+				*Default: 100%.*
+				"
+			.trim();
+			let scale_label = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				TextLabel::new("Scale").tooltip_label("Scale").tooltip_description(scale_description).widget_instance(),
+			];
+			let scale = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				NumberInput::new(Some(ui_scale_to_display(preferences.ui_scale)))
+					.tooltip_label("Scale")
+					.tooltip_description(scale_description)
+					.mode_range()
+					.int()
+					.min(ui_scale_to_display(crate::consts::UI_SCALE_MIN))
+					.max(ui_scale_to_display(crate::consts::UI_SCALE_MAX))
+					.unit("%")
+					.on_update(|number_input: &NumberInput| {
+						if let Some(display_value) = number_input.value {
+							let scale = map_display_to_ui_scale(display_value);
+							PreferencesMessage::UIScale { scale }.into()
+						} else {
+							PreferencesMessage::UIScale {
+								scale: crate::consts::UI_SCALE_DEFAULT,
+							}
+							.into()
+						}
+					})
+					.widget_instance(),
+			];
+
+			rows.extend_from_slice(&[header, scale_label, scale]);
+		}
+
+		// =========
+		// DOCUMENTS
+		// =========
+		{
+			let header = vec![TextLabel::new("Documents").italic(true).widget_instance()];
+
+			let save_with_history_description = "
+				Include the document's edit history in saved files.\n\
+				\n\
+				*Default: Off.*
+				"
+			.trim();
+			let save_with_history_checkbox_id = CheckboxId::new();
+			let save_with_history = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				CheckboxInput::new(preferences.save_with_history)
+					.tooltip_label("Save with History")
+					.tooltip_description(save_with_history_description)
+					.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::SaveWithHistory { enabled: checkbox_input.checked }.into())
+					.for_label(save_with_history_checkbox_id)
+					.widget_instance(),
+				TextLabel::new("Save with History")
+					.tooltip_label("Save with History")
+					.tooltip_description(save_with_history_description)
+					.for_checkbox(save_with_history_checkbox_id)
+					.widget_instance(),
+			];
+
+			rows.extend_from_slice(&[header, save_with_history]);
+		}
+
+		// ============
+		// EXPERIMENTAL
+		// ============
+		if !is_release() {
+			let header = vec![TextLabel::new("Experimental").italic(true).widget_instance()];
+
+			let checkbox_id = CheckboxId::new();
+			let brush_tool_description = "
+				Enable the Brush tool to support basic layer painting.\n\
+				\n\
+				*Default: Off.*
+				"
+			.trim();
+			let brush_tool = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				CheckboxInput::new(preferences.brush_tool)
+					.tooltip_label("Brush Tool")
+					.tooltip_description(brush_tool_description)
+					.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::BrushTool { enabled: checkbox_input.checked }.into())
+					.for_label(checkbox_id)
+					.widget_instance(),
+				TextLabel::new("Brush Tool")
+					.tooltip_label("Brush Tool")
+					.tooltip_description(brush_tool_description)
+					.for_checkbox(checkbox_id)
+					.widget_instance(),
+			];
+
+			let checkbox_id = CheckboxId::new();
+			let new_compiler_description = "
+				Compile and run node graphs with the new incremental graph compiler instead of the current one.\n\
+				\n\
+				*Default: Off.*
+				"
+			.trim();
+			let new_compiler = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				CheckboxInput::new(preferences.new_compiler)
+					.tooltip_label("New Graph Compiler")
+					.tooltip_description(new_compiler_description)
+					.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::NewCompiler { enabled: checkbox_input.checked }.into())
+					.for_label(checkbox_id)
+					.widget_instance(),
+				TextLabel::new("New Graph Compiler")
+					.tooltip_label("New Graph Compiler")
+					.tooltip_description(new_compiler_description)
+					.for_checkbox(checkbox_id)
+					.widget_instance(),
+			];
+
+			rows.extend_from_slice(&[header, brush_tool, new_compiler]);
+		}
+
+		Layout(rows.into_iter().map(LayoutGroup::row).collect())
+	}
+}
+
+/// Maps display values (1-100) to actual zoom rates.
+fn map_display_to_zoom_rate(display: f64) -> f64 {
+	// Calculate the relative distance from the reference point (50)
+	let distance_from_reference = display - 50.;
+	let scaling_factor = (VIEWPORT_ZOOM_WHEEL_RATE_CHANGE * distance_from_reference / 50.).exp();
+	VIEWPORT_ZOOM_WHEEL_RATE * scaling_factor
+}
+
+/// Maps actual zoom rates back to display values (1-100).
+fn map_zoom_rate_to_display(rate: f64) -> f64 {
+	// Calculate the scaling factor from the reference rate
+	let scaling_factor = rate / VIEWPORT_ZOOM_WHEEL_RATE;
+	let distance_from_reference = 50. * scaling_factor.ln() / VIEWPORT_ZOOM_WHEEL_RATE_CHANGE;
+	let display = 50. + distance_from_reference;
+	display.clamp(1., 100.).round()
+}
+
+/// Maps display values in percent to actual ui scale.
+#[cfg(not(target_family = "wasm"))]
+fn map_display_to_ui_scale(display: f64) -> f64 {
+	display / 100.
+}
+
+/// Maps actual ui scale back to display values in percent.
+#[cfg(not(target_family = "wasm"))]
+fn ui_scale_to_display(scale: f64) -> f64 {
+	scale * 100.
+}

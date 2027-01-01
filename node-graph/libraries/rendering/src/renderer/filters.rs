@@ -830,6 +830,6 @@ mod tests {
 
 		// The gradient spans its own unit square rather than the 64 units in view
 		let defs = &render.svg_defs;
-		assert!(defs.contains("<mask") && defs.contains(r#"x1="0" y1="0" x2="1" y2="0">"#), "{defs}");
+		assert!(defs.contains("<mask") && defs.contains(r#"x1="0" y1="0" x2="1" y2="0""#), "{defs}");
 	}
 }

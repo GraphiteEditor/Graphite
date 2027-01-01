@@ -14,7 +14,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-wasm = ["graphene-std/wasm", "interpreted-executor/wasm", "graph-ui/wasm", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:tsify"]
+wasm = ["graphene-std/wasm", "interpreted-executor/wasm", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:tsify"]
 
 [dependencies]
 # Local dependencies
@@ -47,6 +47,8 @@ serde = { workspace = true }
 serde_bytes = { workspace = true }
 serde_json = { workspace = true }
 kurbo = { workspace = true }
+parley = { workspace = true }
+skrifa = { workspace = true }
 futures = { workspace = true }
 glam = { workspace = true }
 graph-layout = { workspace = true }

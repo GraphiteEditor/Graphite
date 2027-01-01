@@ -21,6 +21,8 @@ pub struct MenuAvailability {
 	pub has_selected_groups: bool,
 	/// Whether every clippable selected layer is already clipped, or `None` if none of the selected layers can be clipped.
 	pub selected_layers_all_clipped: Option<bool>,
+	/// Whether there are document steps to undo and redo.
+	pub has_document_history: (bool, bool),
 	/// Whether there are selections to step back and forward to.
 	pub has_selection_history: (bool, bool),
 	pub make_path_editable_is_allowed: bool,
@@ -58,6 +60,7 @@ impl MenuAvailability {
 					.selected_layers(layer_metadata)
 					.any(|layer| layer.has_children(layer_metadata) && !network_interface.is_artboard(&layer.to_node(), &[])),
 			selected_layers_all_clipped: if in_document_network { document.selected_layers_all_clipped() } else { None },
+			has_document_history: (document.can_undo(), document.can_redo()),
 			has_selection_history: (!metadata.selection_undo_history.is_empty(), !metadata.selection_redo_history.is_empty()),
 			make_path_editable_is_allowed: false,
 		};
@@ -86,13 +89,13 @@ pub fn history_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
 			.icon("HistoryUndo")
 			.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::Undo))
 			.on_commit(|_| DocumentMessage::Undo.into())
-			.disabled(no_active_document),
+			.disabled(no_active_document || !availability.has_document_history.0),
 		MenuListEntry::new("Redo")
 			.label("Redo")
 			.icon("HistoryRedo")
 			.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::Redo))
 			.on_commit(|_| DocumentMessage::Redo.into())
-			.disabled(no_active_document),
+			.disabled(no_active_document || !availability.has_document_history.1),
 	]
 }
 
@@ -465,11 +468,11 @@ pub fn arrange_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
 			.icon("BooleanSubtractFront")
 			.disabled(no_active_document || !has_selected_layers)
 			.children(vec![vec![
-				MenuListEntry::new("Union")
-					.label("Union")
-					.icon("BooleanUnion")
+				MenuListEntry::new("Unite")
+					.label("Unite")
+					.icon("BooleanUnite")
 					.on_commit(|_| {
-						let group_folder_type = GroupFolderType::BooleanOperation(BooleanOperation::Union);
+						let group_folder_type = GroupFolderType::BooleanOperation(BooleanOperation::Unite);
 						DocumentMessage::GroupSelectedLayers { group_folder_type }.into()
 					})
 					.disabled(no_active_document || !has_selected_layers),
@@ -497,11 +500,11 @@ pub fn arrange_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
 						DocumentMessage::GroupSelectedLayers { group_folder_type }.into()
 					})
 					.disabled(no_active_document || !has_selected_layers),
-				MenuListEntry::new("Difference")
-					.label("Difference")
-					.icon("BooleanDifference")
+				MenuListEntry::new("Exclude")
+					.label("Exclude")
+					.icon("BooleanExclude")
 					.on_commit(|_| {
-						let group_folder_type = GroupFolderType::BooleanOperation(BooleanOperation::Difference);
+						let group_folder_type = GroupFolderType::BooleanOperation(BooleanOperation::Exclude);
 						DocumentMessage::GroupSelectedLayers { group_folder_type }.into()
 					})
 					.disabled(no_active_document || !has_selected_layers),

@@ -82,6 +82,41 @@ impl<T: Clampable + Clone> Clampable for List<T> {
 	}
 }
 
+/// Parses JSON where NaN or infinity was saved as `null`, which serde_json rejects as a float, by replacing each rejected `null` with `0.0` until it parses.
+#[cfg(feature = "serde")]
+pub fn deserialize_replacing_null_floats_with_zero<T: serde::de::DeserializeOwned>(serialized_content: &str) -> serde_json::Result<T> {
+	let mut content = std::borrow::Cow::Borrowed(serialized_content);
+
+	// O(n) reparse per replaced `null`, which only happens for content that would otherwise fail to load
+	loop {
+		let error = match serde_json::from_str(&content) {
+			Ok(value) => return Ok(value),
+			Err(error) => error,
+		};
+
+		// serde_json reports the position just past the `null` it read in place of a float
+		if !error.to_string().starts_with("invalid type: null, expected f") {
+			return Err(error);
+		}
+		let Some(preceding_lines) = error.line().checked_sub(1) else { return Err(error) };
+		let line_start = content.split_inclusive('\n').take(preceding_lines).map(str::len).sum::<usize>();
+		let null_end = line_start + error.column();
+		let Some(null_start) = null_end.checked_sub("null".len()).filter(|&start| content.get(start..null_end) == Some("null")) else {
+			return Err(error);
+		};
+
+		log::warn!("Loading a `null` in place of a number as 0 (line {}, column {})", error.line(), error.column());
+		content.to_mut().replace_range(null_start..null_end, "0.0");
+	}
+}
+
+/// Like [`deserialize_replacing_null_floats_with_zero`], for an already parsed value, which carries no error positions until it's reparsed from text.
+/// A value stored in several shapes tries each with this in turn, since trying them together (as an untagged enum does) reports no position either.
+#[cfg(feature = "serde")]
+pub fn deserialize_value_replacing_null_floats_with_zero<T: serde::de::DeserializeOwned>(value: &serde_json::Value) -> serde_json::Result<T> {
+	T::deserialize(value).or_else(|_| deserialize_replacing_null_floats_with_zero(&value.to_string()))
+}
+
 #[cfg(feature = "serde")]
 #[derive(serde::Deserialize)]
 struct LegacyTable<T> {
@@ -93,6 +128,7 @@ struct LegacyTable<T> {
 pub fn migrate_to_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<crate::color::Color, D::Error> {
 	use crate::color::Color;
 	use serde::Deserialize;
+	use serde::de::Error;
 
 	#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 	#[cfg_attr(feature = "serde", serde(untagged))]
@@ -101,7 +137,15 @@ pub fn migrate_to_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Re
 		List(LegacyTable<Color>),
 	}
 
-	Ok(match ColorFormat::deserialize(deserializer)? {
+	let value = serde_json::Value::deserialize(deserializer)?;
+	let format = ColorFormat::deserialize(&value).or_else(|error| {
+		deserialize_value_replacing_null_floats_with_zero(&value)
+			.map(ColorFormat::OptionalColor)
+			.or_else(|_| deserialize_value_replacing_null_floats_with_zero(&value).map(ColorFormat::List))
+			.map_err(|_| error)
+	});
+
+	Ok(match format.map_err(D::Error::custom)? {
 		ColorFormat::OptionalColor(color) => color.unwrap_or(Color::TRANSPARENT),
 		ColorFormat::List(list) => list.element.into_iter().next().unwrap_or(Color::TRANSPARENT),
 	})
@@ -110,6 +154,7 @@ pub fn migrate_to_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Re
 // TODO: Eventually remove this document upgrade code
 pub fn migrate_to_numbers<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
 	use serde::Deserialize;
+	use serde::de::Error;
 
 	#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 	#[cfg_attr(feature = "serde", serde(untagged))]
@@ -123,7 +168,15 @@ pub fn migrate_to_numbers<'de, D: serde::Deserializer<'de>>(deserializer: D) -> 
 		},
 	}
 
-	Ok(match NumbersFormat::deserialize(deserializer)? {
+	let value = serde_json::Value::deserialize(deserializer)?;
+	let format = NumbersFormat::deserialize(&value).or_else(|error| {
+		deserialize_value_replacing_null_floats_with_zero(&value)
+			.map(NumbersFormat::Array)
+			.or_else(|_| deserialize_value_replacing_null_floats_with_zero(&value).map(NumbersFormat::List))
+			.map_err(|_| error)
+	});
+
+	Ok(match format.map_err(D::Error::custom)? {
 		NumbersFormat::Array(values) => values,
 		NumbersFormat::List(list) => list.element,
 		// A `null` saved in place of a NaN or infinite number loads as 0, like elsewhere

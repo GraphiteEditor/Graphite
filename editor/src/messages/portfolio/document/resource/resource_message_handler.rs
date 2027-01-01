@@ -37,6 +37,7 @@ impl MessageHandler<ResourceMessage, ResourceMessageContext<'_>> for ResourceMes
 				self.registry.push_source_back(&resource_id, DataSource::Embedded);
 				self.registry.resolve(&resource_id, hash);
 				responses.add(ResourceStorageMessage::Store { data });
+				responses.add(TextToolMessage::RefreshEditingFontData { hash });
 			}
 			ResourceMessage::StoreFont { resource_id, font, data } => {
 				let hash = ResourceHash::from(data.as_ref());
@@ -50,6 +51,7 @@ impl MessageHandler<ResourceMessage, ResourceMessageContext<'_>> for ResourceMes
 				);
 				self.registry.resolve(&resource_id, hash);
 				responses.add(ResourceStorageMessage::Store { data });
+				responses.add(TextToolMessage::RefreshEditingFontData { hash });
 				responses.add(FontsMessage::ResourceResolved { font, hash });
 			}
 			ResourceMessage::AddFont { resource_id, font } => {
@@ -59,17 +61,35 @@ impl MessageHandler<ResourceMessage, ResourceMessageContext<'_>> for ResourceMes
 				self.registry.push_source_back(
 					&resource_id,
 					DataSource::Font {
-						family: font.font_family,
+						family: font.font_family.clone(),
 						style: Some(style_name),
 					},
 				);
+
+				// A font that's already stored is resolved right away, so the undo step adding it also stores which data it uses
+				let cached_hash = fonts.cached_hash(&font).filter(|hash| resource_storage.resources_mut().contains(hash));
+				if let Some(hash) = cached_hash {
+					self.registry.resolve(&resource_id, hash);
+					responses.add(TextToolMessage::RefreshEditingFontData { hash });
+					responses.add(NodeGraphMessage::RunDocumentGraph);
+					return;
+				}
+
 				let message = ResourceMessage::Resolve { resource_id }.into();
 				responses.add(PortfolioMessage::DocumentPassMessage { document_id, message });
 			}
 			ResourceMessage::ResolveAll => {
 				let storage = resource_storage.resources_mut();
-				let ids: Vec<ResourceId> = self.registry.ids().filter(|id| !self.registry.hash(id).is_some_and(|hash| storage.contains(&hash))).collect();
-				for id in ids {
+				for id in self.registry.ids() {
+					if let Some(hash) = self.registry.hash(&id).filter(|hash| storage.contains(hash)) {
+						// New text layers start from a font name. Reuse stored fonts without another download.
+						if let Some(font) = fonts.id_font(self, id)
+							&& fonts.cached_hash(&font).is_none()
+						{
+							responses.add(FontsMessage::ResourceResolved { font, hash });
+						}
+						continue;
+					}
 					if self.pending_resolves.contains(&id) {
 						continue;
 					}
@@ -118,12 +138,12 @@ impl MessageHandler<ResourceMessage, ResourceMessageContext<'_>> for ResourceMes
 							let hash = ResourceHash::from(data.as_ref());
 							Some(Message::Batched {
 								messages: Box::new([
+									ResourceStorageMessage::Store { data: Arc::from(data) }.into(),
 									PortfolioMessage::DocumentPassMessage {
 										document_id,
 										message: ResourceMessage::Resolved { resource_id, source, hash }.into(),
 									}
 									.into(),
-									ResourceStorageMessage::Store { data: Arc::from(data) }.into(),
 								]),
 							})
 						}
@@ -204,6 +224,7 @@ impl MessageHandler<ResourceMessage, ResourceMessageContext<'_>> for ResourceMes
 				}
 
 				self.registry.resolve(&resource_id, hash);
+				responses.add(TextToolMessage::RefreshEditingFontData { hash });
 
 				if let DataSource::Font { family, style } = source {
 					let font = match style {
@@ -251,12 +272,14 @@ impl ResourceMessageHandler {
 		self.embedded = EmbeddedResources::from_iter(futures::future::join_all(embedded).await.into_iter().flatten());
 	}
 
-	pub fn collect_garbage(&mut self, used: &[ResourceId]) {
+	/// Forgets the resources that aren't used, and returns whether there were any.
+	pub fn collect_garbage(&mut self, used: &[ResourceId]) -> bool {
 		let used = HashSet::<ResourceId>::from_iter(used.iter().cloned());
 		let unused = self.registry.ids().filter(|id| !used.contains(id)).collect::<Vec<_>>();
-		unused.into_iter().for_each(|id| {
-			self.registry.delete(&id);
+		unused.iter().for_each(|id| {
+			self.registry.delete(id);
 		});
+		!unused.is_empty()
 	}
 
 	pub fn awaiting_resources(&self) -> bool {
@@ -379,6 +402,16 @@ mod tests {
 		};
 		assert!(resolve_requested(evicted), "a resource whose bytes are gone should be resolved again");
 		assert!(!resolve_requested(cached), "a resource whose bytes are in storage should be left alone");
+		assert!(
+			responses.contains(
+				&FontsMessage::ResourceResolved {
+					font: Font::new("Lato".into(), "Regular (400)".into()),
+					hash: cached_hash
+				}
+				.into()
+			),
+			"new text layers can reuse the stored font after a restart"
+		);
 		assert_eq!(handler.registry.hash(&evicted), Some(evicted_hash), "the hash keeps naming the content");
 	}
 

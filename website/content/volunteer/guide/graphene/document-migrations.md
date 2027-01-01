@@ -5,7 +5,7 @@ title = "Document migrations"
 order = 2 # Page number after chapter intro
 +++
 
-A document saved today has to open after you change the node it uses. A migration is the code that upgrades it. When a `.gdd` opens, the format steps run on its stored bytes first. Then node migrations rewrite its history, including undo, so that replaying the history gives the upgraded document at every step. The design and its reasoning are in the [migrations RFC](https://github.com/GraphiteEditor/Graphite/blob/master/node-graph/rfcs/document-format-migrations.md), which also describes parts that don't exist yet. This page covers what you can use now.
+A document saved today has to open after you change the node it uses. A migration is the code that upgrades it. When a `.gsd` opens, the format steps run on its stored bytes first. Then node migrations rewrite its history, including undo, so that replaying the history gives the upgraded document at every step. The design and its reasoning are in the [migrations RFC](https://github.com/GraphiteEditor/Graphite/blob/master/node-graph/rfcs/document-format-migrations.md), which also describes parts that don't exist yet. This page covers what you can use now.
 
 Most changes need a node migration, written as a function in `document/migrations/nodes`. If you changed a type under `document/graph-storage/src/schema`, you need a format step instead, and the tooling writes most of it for you (see [format steps](#format-steps)).
 
@@ -288,7 +288,7 @@ For specific cases, `migration_runner::testing::Fixture` builds a small graph yo
 To try it on a real document, export one with `-v`, which logs `Migrated nodes from <identifier>@<version>` as it opens:
 
 ```sh
-cargo run --package graphene-cli -- -v export document.gdd -o result.png
+cargo run --package graphene-cli -- -v export document.gsd -o result.png
 ```
 
 ## Format steps
@@ -327,7 +327,7 @@ The [corpus](https://github.com/GraphiteEditor/document-corpus) is a separate re
 cargo run regression --corpus <directory> check
 ```
 
-On a mismatch, the render and a diff image go to `target/regression`. Setting `GRAPHITE_REGRESSION_CORPUS` saves passing `--corpus` every time. To add a document, put the `.gdd` in the corpus's `ingest` folder, run `ingest`, and commit the result. Its images are stored with Git LFS, so you need `git-lfs` installed. After an intended visual change, `bless <name>` accepts the new render.
+On a mismatch, the render and a diff image go to `target/regression`. Setting `GRAPHITE_REGRESSION_CORPUS` saves passing `--corpus` every time. To add a document, put the `.graphite` file in the corpus's `ingest` folder, run `ingest`, and commit the result. Its images are stored with Git LFS, so you need `git-lfs` installed. After an intended visual change, `bless <name>` accepts the new render.
 
 Leave corpus documents as they were added. They're there to prove that old files still upgrade.
 

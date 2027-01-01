@@ -32,7 +32,8 @@ pub(super) fn intercept_frontend_message(dispatcher: &mut DesktopWrapperMessageD
 		} => {
 			let content = content.into_vec();
 			if let Some(path) = path {
-				dispatcher.respond(DesktopFrontendMessage::WriteFile { path, content });
+				let document_id = Some(document_id);
+				dispatcher.respond(DesktopFrontendMessage::WriteFile { path, content, document_id });
 			} else {
 				dispatcher.respond(DesktopFrontendMessage::SaveFileDialog {
 					title: "Save Document".to_string(),
@@ -43,6 +44,9 @@ pub(super) fn intercept_frontend_message(dispatcher: &mut DesktopWrapperMessageD
 				});
 			}
 		}
+		FrontendMessage::TriggerRenameDocumentFile { document_id, path, new_path } => {
+			dispatcher.respond(DesktopFrontendMessage::RenameDocumentFile { document_id, path, new_path });
+		}
 		FrontendMessage::TriggerSaveFile { name, folder, filters, content } => {
 			let content = content.into_vec();
 			dispatcher.respond(DesktopFrontendMessage::SaveFileDialog {
@@ -52,6 +56,18 @@ pub(super) fn intercept_frontend_message(dispatcher: &mut DesktopWrapperMessageD
 				filters,
 				context: SaveFileDialogContext::File { content },
 			});
+		}
+		FrontendMessage::TriggerChooseExportFolder { export_id, name, folder } => {
+			dispatcher.respond(DesktopFrontendMessage::ChooseExportFolder {
+				export_id,
+				title: format!("Choose Where to Save the \"{name}\" Folder"),
+				name,
+				default_folder: folder,
+			});
+		}
+		FrontendMessage::TriggerWriteExportFrame { export_id, path, content } => {
+			let content = content.into_vec();
+			dispatcher.respond(DesktopFrontendMessage::WriteExportFrame { export_id, path, content });
 		}
 		FrontendMessage::TriggerVisitLink { url } => {
 			dispatcher.respond(DesktopFrontendMessage::OpenUrl(url));
@@ -93,8 +109,9 @@ pub(super) fn intercept_frontend_message(dispatcher: &mut DesktopWrapperMessageD
 				_ => {}
 			}
 		}
-		FrontendMessage::TriggerClipboardRead => {
-			dispatcher.respond(DesktopFrontendMessage::ClipboardRead);
+		FrontendMessage::TriggerClipboardRead { text_only } => {
+			let action = if text_only { IngestAction::PasteText } else { IngestAction::Paste };
+			dispatcher.respond(DesktopFrontendMessage::ClipboardRead { action });
 		}
 		FrontendMessage::TriggerClipboardWrite { content } => {
 			dispatcher.respond(DesktopFrontendMessage::ClipboardWrite(content));
@@ -134,6 +151,9 @@ pub(super) fn intercept_frontend_message(dispatcher: &mut DesktopWrapperMessageD
 		}
 		FrontendMessage::WindowRestart => {
 			dispatcher.respond(DesktopFrontendMessage::Restart);
+		}
+		FrontendMessage::WindowAllowUpdateInHomeFolder => {
+			dispatcher.respond(DesktopFrontendMessage::AllowUpdateInHomeFolder);
 		}
 		FrontendMessage::TriggerDisplayThirdPartyLicensesDialog => {
 			dispatcher.respond(DesktopFrontendMessage::LoadThirdPartyLicenses);

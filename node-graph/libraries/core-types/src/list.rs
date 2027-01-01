@@ -87,12 +87,14 @@ pub const ATTR_MIDPOINT: &str = "midpoint";
 /// Item's ordered list of paint passes, of type `Appearance`. Earlier coverages paint first, compositing below later ones.
 pub const ATTR_APPEARANCE: &str = "appearance";
 /// Item's ordered list of effects, of type `Effects`, which the renderer applies in turn to the pixels the item renders to.
-/// Unlike the appearance, it doesn't cascade to descendants.
 pub const ATTR_EFFECTS: &str = "effects";
 // TODO: Add a "fill_rule" attribute as a sibling of "paint" on the coverage list (uniform across covers) once a FillRule type ships
 /// Coverage's `Graphic` paint (implicit default `Graphic::None`, painting nothing), on the
 /// `List<Coverage>` inside an `Appearance`.
 pub const ATTR_PAINT: &str = "paint";
+/// Coverage's `bool` (implicit default `false`) for whether it's kept from being replaced by paint nodes further downstream,
+/// on the `List<Coverage>` inside an `Appearance`.
+pub const ATTR_PROTECTED: &str = "protected";
 /// Stroke coverage's line thickness (`f64`, implicit default `0.`), on the `Item<Cover>` inside a `Coverage`.
 pub const ATTR_WEIGHT: &str = "weight";
 /// Stroke coverage's `DashPattern` (implicit default empty, a solid line), on the `Item<Cover>` inside a `Coverage`.

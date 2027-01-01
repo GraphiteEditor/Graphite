@@ -105,7 +105,7 @@ impl Session {
 	/// pushed onto the hot log. The caller persists the returned hot frames and then calls `retire`
 	/// to promote them into durable history.
 	///
-	/// Only for tests because it does not store the blob bytes. `Gdd::stage_runtime_snapshot` does.
+	/// Only for tests because it does not store the blob bytes. `Gsd::stage_runtime_snapshot` does.
 	#[cfg(test)]
 	pub fn stage_from_runtime<M: NodeMetadataSource>(
 		&mut self,
@@ -1164,7 +1164,7 @@ impl Session {
 
 	/// Low-level: set a local annotation attribute (e.g. a commit message) on a retired delta in place.
 	/// Excluded from the delta's content-addressed `Rev`, so identity is unchanged. Returns whether the
-	/// delta was found. The `Gdd` layer re-persists the affected history frame after calling this.
+	/// delta was found. The `Gsd` layer re-persists the affected history frame after calling this.
 	pub fn annotate_delta(&mut self, rev: Rev, key: &str, value: Value) -> bool {
 		let timestamp = self.document.clock.tick();
 		self.document.history.annotate(rev, key, value, timestamp)

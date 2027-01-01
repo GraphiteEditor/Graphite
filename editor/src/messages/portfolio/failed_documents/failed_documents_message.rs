@@ -1,3 +1,4 @@
+use crate::messages::frontend::utility_types::DocumentInfo;
 use crate::messages::prelude::*;
 
 #[impl_message(Message, PortfolioMessage, FailedDocuments)]
@@ -9,4 +10,8 @@ pub enum FailedDocumentsMessage {
 	DiscardFailedToLoadDocuments,
 	// TODO: Eventually remove this document upgrade code
 	DownloadFailedToLoadDocuments,
+	/// Saves a copy of the stored document as it is, without opening it.
+	DownloadDocument {
+		document: DocumentInfo,
+	},
 }

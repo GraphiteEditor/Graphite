@@ -5,7 +5,7 @@ mod watch;
 use clap::{Args, Parser, Subcommand};
 use document_container::archive::ArchiveFormat;
 use document_live::{DEFAULT_SIGNALING_SERVER, SessionToken};
-use document_loader::open_gdd;
+use document_loader::open_gsd;
 use fern::colors::{Color, ColoredLevelConfig};
 use graphene_cli::{GraphCompiler, compile_document, compile_proto_network, dump, export, open_document};
 use std::error::Error;
@@ -41,12 +41,12 @@ enum Command {
 		#[clap(long, requires = "filter")]
 		depth: Option<usize>,
 
-		/// Path to the .graphite document
+		/// Path to the .gsd document
 		document: PathBuf,
 	},
-	/// Export a .graphite document to a file (SVG, PDF, PNG, JPG, WebP, TIFF, BMP, TGA, ICO, or GIF).
+	/// Export a .gsd document to a file (SVG, PDF, PNG, JPG, WebP, TIFF, BMP, TGA, ICO, or GIF).
 	Export {
-		/// Path to the .graphite document
+		/// Path to the .gsd document
 		document: PathBuf,
 
 		/// Output file path (extension determines format: .svg, .pdf, .png, .jpg, .webp, .tiff, .bmp, .tga, .ico, .gif)
@@ -83,11 +83,11 @@ enum Command {
 	},
 	ListNodeIdentifiers,
 
-	/// Extract embedded legacy .graphite file from the new .gdd file
+	/// Extract embedded legacy .graphite file from the new .gsd file
 	ExtractLegacyDoc {
 		document: PathBuf,
 	},
-	/// Host a collaborative session on a .gdd document, or an empty one, driven from stdin.
+	/// Host a collaborative session on a .gsd document, or an empty one, driven from stdin.
 	Host {
 		document: Option<PathBuf>,
 		#[clap(long, default_value = DEFAULT_SIGNALING_SERVER)]
@@ -148,15 +148,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
 	if let Command::ExtractLegacyDoc { document: path } = &app.command {
 		let archive = std::fs::read(path).map_err(|error| format!("Failed to read document {}: {error}", path.display()))?;
 		if ArchiveFormat::detect(&archive).is_none() {
-			return Err("ExtractLegacyDoc requires a .gdd document".into());
+			return Err("ExtractLegacyDoc requires a .gsd document".into());
 		}
 
-		let gdd = open_gdd(&archive).await?;
-		let Some(legacy_doc) = gdd.read_legacy_document().await else {
-			return Err("gdd file did not contain a legacy .graphite document".into());
+		let gsd = open_gsd(&archive).await?;
+		let Some(legacy_doc) = gsd.read_legacy_document().await else {
+			return Err("gsd file did not contain a legacy .graphite document".into());
 		};
 
-		// Saved documents carry the `.graphite` extension too, so the extracted file is named apart from its source
+		// Older saved documents have the `.graphite` extension too, so the extracted file is named apart from its source
 		let new_path = path.with_extension("legacy.graphite");
 		std::fs::write(&new_path, legacy_doc).map_err(|error| format!("Failed to write .graphite file: {error}"))?;
 		eprintln!("Saved file to {}", new_path.to_string_lossy());

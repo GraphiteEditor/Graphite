@@ -1,6 +1,8 @@
+use crate::running::Running;
 use crate::{DocumentOverlay, GraphExecutor, GraphHandle, Graphs, HostValues, NodeErrorTrace, NodeKey, NodePaths, Wrapping};
 use core_types::registry::Any;
 use core_types::{Context, ContextFeatures, NodeError, Poll, SourceId};
+use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::{CompileError, CompiledNetwork, Compiler};
@@ -46,21 +48,8 @@ impl LegacyGraphExecutor {
 	pub fn output(&self, graph: &GraphHandle) -> Option<&OutputHandle> {
 		self.graphs.get(graph)?.current.as_ref()
 	}
-}
 
-impl GraphExecutor for LegacyGraphExecutor {
-	fn register_graph(&mut self, wrapping: Wrapping) -> GraphHandle {
-		self.graphs.release_dropped();
-		self.graphs.add(LegacyGraph {
-			wrapping,
-			current: None,
-			previous: None,
-			compiled_network: None,
-			document: None,
-		})
-	}
-
-	fn compile(&mut self, graph: &GraphHandle, network: NodeNetwork, host: &HostValues) -> Result<GraphErrors, CompileError> {
+	fn compile_with_resources(&mut self, graph: &GraphHandle, network: NodeNetwork, resources: &ResourceTable, host: &HostValues) -> Result<GraphErrors, CompileError> {
 		self.graphs.release_dropped();
 		let state = self
 			.graphs
@@ -76,13 +65,30 @@ impl GraphExecutor for LegacyGraphExecutor {
 			Wrapping::Raw => wrap_network_in_scope(network, host.editor_api.clone(), host.runtime.clone()),
 		};
 		self.preprocessor
-			.preprocess(&mut network, &|resource_id| host.resources.hash(resource_id))
+			.preprocess(&mut network, &|resource_id| resources.hash(resource_id))
 			.map_err(|error| CompileError::Message(error.to_string()))?;
 
 		let CompiledNetwork { network, warnings } = Compiler {}.compile_single(network)?;
 		state.current = Some(self.executor.insert(network).map_err(CompileError::Graph)?);
 		state.compiled_network = Some(document);
 		Ok(warnings)
+	}
+}
+
+impl GraphExecutor for LegacyGraphExecutor {
+	fn register_graph(&mut self, wrapping: Wrapping) -> GraphHandle {
+		self.graphs.release_dropped();
+		self.graphs.add(LegacyGraph {
+			wrapping,
+			current: None,
+			previous: None,
+			compiled_network: None,
+			document: None,
+		})
+	}
+
+	fn compile(&mut self, graph: &GraphHandle, network: NodeNetwork, host: &HostValues) -> Result<GraphErrors, CompileError> {
+		self.compile_with_resources(graph, network, &ResourceTable::default(), host)
 	}
 
 	fn compile_document(&mut self, graph: &GraphHandle, network: NodeNetwork, overlay: &DocumentOverlay, host: &HostValues) -> Result<GraphErrors, CompileError> {
@@ -92,7 +98,7 @@ impl GraphExecutor for LegacyGraphExecutor {
 			state.document = Some(network);
 		}
 
-		self.compile(graph, prepared, host)
+		self.compile_with_resources(graph, prepared, &overlay.resources, host)
 	}
 
 	fn apply_deltas(&mut self, graph: &GraphHandle, deltas: &[RuntimeDelta], overlay: &DocumentOverlay, host: &HostValues) -> Result<GraphErrors, CompileError> {
@@ -105,7 +111,7 @@ impl GraphExecutor for LegacyGraphExecutor {
 
 		let mut prepared = document.clone();
 		overlay.prepare(&mut prepared);
-		self.compile(graph, prepared, host)
+		self.compile_with_resources(graph, prepared, &overlay.resources, host)
 	}
 
 	fn document(&self, graph: &GraphHandle) -> Option<&NodeNetwork> {
@@ -118,6 +124,7 @@ impl GraphExecutor for LegacyGraphExecutor {
 
 	fn execute(&self, graph: &GraphHandle, context: Context<'static>) -> Result<Poll<TaggedValue>, Box<dyn Error>> {
 		let output = self.output(graph).ok_or("The graph is not compiled")?;
+		let _running = Running::start();
 		self.executor.execute(output, context)
 	}
 
@@ -177,6 +184,7 @@ impl GraphExecutor for LegacyGraphExecutor {
 	}
 
 	fn evaluate(&self, _graph: &GraphHandle, node: NodeKey, context: &Context<'static>) -> Option<Poll<Any>> {
+		let _running = Running::start();
 		self.tree().evaluate(NodeId(node.0), context).ok()
 	}
 

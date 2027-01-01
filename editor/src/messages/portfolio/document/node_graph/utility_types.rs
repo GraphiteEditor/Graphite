@@ -131,6 +131,15 @@ pub struct ContextMenuInformation {
 pub struct NodeEvaluationError {
 	pub node_path: Vec<NodeId>,
 	pub message: String,
+	pub cause: IncompleteCause,
+}
+
+/// Why a node has no complete result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum IncompleteCause {
+	Failed,
+	/// The user stopped its work.
+	Stopped,
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]

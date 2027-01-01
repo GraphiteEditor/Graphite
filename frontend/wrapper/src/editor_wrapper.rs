@@ -1,31 +1,20 @@
-//! JS-facing editor handle. Owns the callback that delivers `FrontendMessage`s to JS; on web `dispatch` runs
-//! messages through the in-process editor, on native `send` forwards them as `EditorCommand`s.
+//! JS-facing editor handle. Owns the callback that delivers `FrontendMessage`s to JS; `dispatch` runs
+//! messages through the in-process editor.
 
-#[cfg(not(feature = "native"))]
 use crate::EDITOR;
-#[cfg(not(feature = "native"))]
 use crate::MESSAGE_BUFFER;
-#[cfg(all(feature = "native", target_family = "wasm"))]
-use crate::editor_commands::EditorCommand;
-#[cfg(not(feature = "native"))]
+use crate::helpers::request_animation_frame;
 use crate::helpers::run_node_runtime;
-#[cfg(any(not(feature = "native"), target_family = "wasm"))]
+use crate::helpers::set_timeout;
 use crate::helpers::wrapper;
-use crate::helpers::{request_animation_frame, set_timeout};
-#[cfg(not(feature = "native"))]
 use crate::intercept_frontend_message::intercept_frontend_message;
 use crate::{EDITOR_HAS_CRASHED, FRONTEND_READY};
-#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 use editor::application::{Environment, Host, Platform};
-#[cfg(not(feature = "native"))]
 use editor::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
-#[cfg(not(feature = "native"))]
 use editor::messages::portfolio::ingest::utility_types::IngestAction;
-#[cfg(feature = "editor")]
 use editor::messages::prelude::*;
-#[cfg(not(feature = "native"))]
 use graph_craft::document::NodeId;
-#[cfg(feature = "editor")]
 use serde::Serialize;
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
@@ -40,7 +29,7 @@ pub struct EditorWrapper {
 }
 
 impl EditorWrapper {
-	#[cfg(any(feature = "native", target_family = "wasm"))]
+	#[cfg(target_family = "wasm")]
 	fn initialize_wrapper(frontend_message_handler_callback: js_sys::Function) -> EditorWrapper {
 		use crate::{EDITOR_WRAPPER, PANIC_DIALOG_MESSAGE_CALLBACK};
 
@@ -56,7 +45,7 @@ impl EditorWrapper {
 
 #[wasm_bindgen]
 impl EditorWrapper {
-	#[cfg(all(not(feature = "native"), target_family = "wasm"))]
+	#[cfg(target_family = "wasm")]
 	pub async fn create(platform: String, uuid_random_seed: u64, frontend_message_handler_callback: js_sys::Function) -> Result<EditorWrapper, JsError> {
 		use editor::builder::{Builder, EditorBuilder, RuntimeBuilder};
 		use graph_craft::application_io::resource::*;
@@ -65,7 +54,7 @@ impl EditorWrapper {
 		let application_io = PlatformApplicationIo::new().await;
 		if application_io.gpu_executor().is_none() {
 			return Err(JsError::new(
-				"Graphite renders with WebGL 2, which this browser couldn't provide. Make sure hardware acceleration is turned on in the browser's settings. Updating the browser or graphics driver, or switching to a different browser, may also help.",
+				"WebGL 2 is unavailable. Make sure hardware acceleration is enabled, then restart or update your browser. If that doesn't help, switch to a different one or update your graphics driver.",
 			));
 		}
 
@@ -112,13 +101,8 @@ impl EditorWrapper {
 
 		Ok(Self::initialize_wrapper(frontend_message_handler_callback))
 	}
-	#[cfg(feature = "native")]
-	pub fn create(_platform: String, _uuid_random_seed: u64, frontend_message_handler_callback: js_sys::Function) -> EditorWrapper {
-		Self::initialize_wrapper(frontend_message_handler_callback)
-	}
 
 	// Sends a message to the dispatcher in the Editor Backend
-	#[cfg(not(feature = "native"))]
 	pub(crate) fn dispatch<T: Into<Message>>(&self, message: T) {
 		// Process no further messages after a crash to avoid spamming the console
 		if EDITOR_HAS_CRASHED.load(Ordering::SeqCst) {
@@ -143,7 +127,6 @@ impl EditorWrapper {
 		}
 	}
 
-	#[cfg(feature = "editor")]
 	pub(crate) fn send_frontend_message_to_js(&self, message: FrontendMessage) {
 		let message_type = message.to_discriminant().local_name();
 
@@ -156,28 +139,6 @@ impl EditorWrapper {
 			error!("While handling FrontendMessage {:?}, JavaScript threw an error:\n{:?}", message.to_discriminant().local_name(), error,)
 		}
 	}
-
-	pub(crate) fn forward_serialized_frontend_message_to_js(&self, name: &str, data: crate::wasm_value::WasmValue) {
-		let js_return_value = self.frontend_message_handler_callback.call2(&JsValue::null(), &JsValue::from(name), &data.into());
-
-		if let Err(error) = js_return_value {
-			error!("While handling FrontendMessage {name:?}, JavaScript threw an error:\n{error:?}")
-		}
-	}
-
-	#[cfg(all(feature = "native", target_family = "wasm"))]
-	pub(crate) fn send(&self, command: EditorCommand) {
-		// Process no further commands after a crash to avoid spamming the console
-		if EDITOR_HAS_CRASHED.load(Ordering::SeqCst) {
-			return;
-		}
-
-		let Ok(serialized) = serde_json::to_string(&command) else {
-			log::error!("Failed to serialize editor command");
-			return;
-		};
-		crate::native_communication::send_message_to_cef(serialized)
-	}
 }
 
 #[wasm_bindgen]
@@ -188,9 +149,6 @@ impl EditorWrapper {
 		if FRONTEND_READY.swap(true, Ordering::SeqCst) {
 			return;
 		}
-
-		#[cfg(feature = "native")]
-		crate::native_communication::initialize_native_communication();
 
 		#[cfg(target_family = "wasm")]
 		self.init_portfolio();
@@ -205,18 +163,13 @@ impl EditorWrapper {
 					return;
 				}
 
-				#[cfg(not(feature = "native"))]
 				wasm_bindgen_futures::spawn_local(run_node_runtime(true));
 
-				#[cfg(any(not(feature = "native"), target_family = "wasm"))]
 				wrapper(|wrapper| {
-					// On web, flush the messages that queued up while the editor was locked before this frame's tick
-					#[cfg(not(feature = "native"))]
-					{
-						let messages = MESSAGE_BUFFER.take();
-						if !messages.is_empty() {
-							wrapper.dispatch(Message::Batched { messages: messages.into() });
-						}
+					// Flush the messages that queued up while the editor was locked before this frame's tick
+					let messages = MESSAGE_BUFFER.take();
+					if !messages.is_empty() {
+						wrapper.dispatch(Message::Batched { messages: messages.into() });
 					}
 					#[cfg(target_family = "wasm")]
 					wrapper.animation_frame(js_sys::Date::now() as u64);
@@ -264,8 +217,8 @@ impl EditorWrapper {
 		cfg!(debug_assertions)
 	}
 
-	/// Load persisted browser storage state (web only; on desktop, persistence is handled natively and this is never triggered)
-	#[cfg(all(feature = "web", not(feature = "native")))]
+	/// Load persisted browser storage state.
+	#[cfg(feature = "web")]
 	#[wasm_bindgen(js_name = loadPersistedState)]
 	pub fn load_persisted_state(&self, state: tsify::Ts<editor::messages::frontend::utility_types::PersistedState>) {
 		let state = match state.to_rust() {
@@ -277,13 +230,7 @@ impl EditorWrapper {
 		};
 		self.dispatch(PersistentStateMessage::LoadState { state });
 	}
-	#[cfg(feature = "native")]
-	#[wasm_bindgen(js_name = loadPersistedState)]
-	pub fn load_persisted_state(&self, _state: JsValue) {
-		log::error!("loadPersistedState is unavailable on desktop; persistence is handled natively");
-	}
 
-	#[cfg(not(feature = "native"))]
 	pub fn ingest(&self, data: &web_sys::DataTransfer, mouse_x: Option<f64>, mouse_y: Option<f64>, insert_parent_id: Option<u64>, insert_index: Option<u32>) {
 		let action = match (insert_parent_id.zip(insert_index), mouse_x.zip(mouse_y)) {
 			(Some((parent, insert_index)), _) => IngestAction::DropOnLayers {
@@ -294,9 +241,5 @@ impl EditorWrapper {
 			(None, None) => IngestAction::Paste,
 		};
 		crate::data_transfer::ingest(data, action);
-	}
-	#[cfg(feature = "native")]
-	pub fn ingest(&self, _data: JsValue, _mouse_x: Option<f64>, _mouse_y: Option<f64>, _insert_parent_id: Option<u64>, _insert_index: Option<u32>) {
-		log::error!("ingest is unavailable on desktop; drops and pastes are handled natively");
 	}
 }

@@ -1,4 +1,4 @@
-//! Resource I/O on the [`Gdd`] handle: the content-addressed byte store that backs raster images,
+//! Resource I/O on the [`Gsd`] handle: the content-addressed byte store that backs raster images,
 //! fonts, embedded WASM, and proto-node declarations. Registration goes through the session as an
 //! `AddResource` delta; the bytes live in the working copy's `resources/<hash>` directory.
 
@@ -12,11 +12,11 @@ use document_graph_storage::blob::{BlobBytes, NewBlobs};
 use graphene_resource::ResourceFuture;
 use graphene_resource::{LoadResource, Resource, ResourceHash, ResourceStorage};
 
-use crate::Gdd;
+use crate::Gsd;
 use crate::error::Error;
 use crate::layout::Layout;
 
-impl<L: Layout> Gdd<L> {
+impl<L: Layout> Gsd<L> {
 	pub async fn read_resource(&self, hash: &ResourceHash) -> Result<ByteHolder, ContainerError> {
 		self.working.read(&self.layout.resource_path(hash)).await
 	}
@@ -221,7 +221,7 @@ impl<L: Layout> Gdd<L> {
 	}
 }
 
-impl<L: Layout + Send + Sync> LoadResource for Gdd<L> {
+impl<L: Layout + Send + Sync> LoadResource for Gsd<L> {
 	fn load(&self, hash: ResourceHash) -> ResourceFuture<'_> {
 		Box::pin(async move {
 			let bytes = self.working.read(&self.layout.resource_path(&hash)).await.ok()?;
@@ -241,7 +241,7 @@ impl<L: Layout + Send + Sync> LoadResource for ResourceProxy<L> {
 	}
 }
 
-impl<L: Layout + Send + Sync> ResourceStorage for Gdd<L> {
+impl<L: Layout + Send + Sync> ResourceStorage for Gsd<L> {
 	fn store(&self, data: &[u8]) -> ResourceHash {
 		let hash = ResourceHash::from(data);
 		if let Err(error) = self.working.write_non_blocking(&self.layout.resource_path(&hash), data) {
@@ -257,12 +257,12 @@ impl<L: Layout + Send + Sync> ResourceStorage for Gdd<L> {
 	fn garbage_collect(&self, used: &[ResourceHash]) {
 		// `garbage_collect` is synchronous but listing resources is async, so the native path blocks on
 		// it. That's unavailable on wasm (single-threaded; `block_on` would deadlock). The editor never
-		// uses `Gdd` as the runtime `ResourceStorage` on wasm (it GCs the app-global cache instead), so
+		// uses `Gsd` as the runtime `ResourceStorage` on wasm (it GCs the app-global cache instead), so
 		// this is an unreachable configuration there rather than a missing feature.
 		#[cfg(target_family = "wasm")]
 		{
 			let _ = used;
-			log::error!("ResourceStorage::garbage_collect is not supported for Gdd on wasm");
+			log::error!("ResourceStorage::garbage_collect is not supported for Gsd on wasm");
 		}
 		#[cfg(not(target_family = "wasm"))]
 		{

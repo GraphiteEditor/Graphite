@@ -19,7 +19,7 @@ pub use vector_types;
 
 // Re-export commonly used types at the crate root
 pub use adjustment::Adjustment;
-pub use appearance::{Appearance, Cover, CoverPlacement, Coverage, FillAndStroke, stamp_coverage};
+pub use appearance::{Appearance, Cover, CoverPlacement, Coverage, FillAndStroke, Protection, stamp_coverage};
 pub use artboard::Artboard;
 pub use blend_if::BlendIfChannel;
 pub use effects::{
@@ -193,7 +193,9 @@ pub mod migrations {
 	pub fn migrate_to_optional_vector<'de, D: serde::Deserializer<'de>>(
 		deserializer: D,
 	) -> Result<Option<(Vector, core_types::list::List<vector_types::vector::Path>, std::collections::HashSet<vector_types::vector::SegmentId>)>, D::Error> {
+		use core_types::misc::deserialize_value_replacing_null_floats_with_zero as replacing_null_floats;
 		use serde::Deserialize;
+		use serde::de::Error;
 
 		#[derive(serde::Deserialize)]
 		#[serde(untagged)]
@@ -205,7 +207,16 @@ pub mod migrations {
 			List(legacy::Table),
 		}
 
-		Ok(match VectorFormat::deserialize(deserializer)? {
+		let value = serde_json::Value::deserialize(deserializer)?;
+		let format = VectorFormat::deserialize(&value).or_else(|error| {
+			replacing_null_floats(&value)
+				.map(VectorFormat::OldVectorData)
+				.or_else(|_| replacing_null_floats(&value).map(VectorFormat::Vector))
+				.or_else(|_| replacing_null_floats(&value).map(VectorFormat::List))
+				.map_err(|_| error)
+		});
+
+		Ok(match format.map_err(D::Error::custom)? {
 			VectorFormat::OldVectorData(old) => {
 				let vector = legacy::LegacyVector {
 					colinear_manipulators: old.colinear_manipulators,
@@ -224,7 +235,9 @@ pub mod migrations {
 	/// that preceded it, or the ancient position-color tuple list (whose even positions elide back to absence).
 	/// The pre-ramp shapes come from documents that rendered in gamma, so they carry that space explicitly.
 	pub fn migrate_to_gradient_ramp<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<GradientRamp, D::Error> {
+		use core_types::misc::deserialize_value_replacing_null_floats_with_zero as replacing_null_floats;
 		use serde::Deserialize;
+		use serde::de::Error;
 
 		#[derive(serde::Deserialize)]
 		#[serde(untagged)]
@@ -234,7 +247,16 @@ pub mod migrations {
 			Tuples(Vec<(f64, Color)>),
 		}
 
-		Ok(match GradientRampFormat::deserialize(deserializer)? {
+		let value = serde_json::Value::deserialize(deserializer)?;
+		let format = GradientRampFormat::deserialize(&value).or_else(|error| {
+			replacing_null_floats(&value)
+				.map(GradientRampFormat::Ramp)
+				.or_else(|_| replacing_null_floats(&value).map(GradientRampFormat::FlatStops))
+				.or_else(|_| replacing_null_floats(&value).map(GradientRampFormat::Tuples))
+				.map_err(|_| error)
+		});
+
+		Ok(match format.map_err(D::Error::custom)? {
 			GradientRampFormat::Ramp(ramp) => ramp,
 			GradientRampFormat::FlatStops(stops) => GradientRamp {
 				gradient_space: GradientSpace::RgbGamma,

@@ -10,7 +10,7 @@ use super::node_graph_message_handler::NodeGraphMessageHandler;
 use super::utility_types::FrontendGraphDataType;
 use crate::messages::portfolio::document::DocumentMessageHandler;
 use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, NetworkConnectorKey, NodeNetworkInterface, OutputConnector, Previewing};
-use crate::messages::prelude::{Message, PortfolioMessage, Responses};
+use crate::messages::prelude::{Message, PortfolioMessage, Responses, ViewportMessageHandler};
 use glam::DVec2;
 use graph_craft::document::NodeId;
 use graph_ui::GraphUiConfig;
@@ -25,7 +25,7 @@ use graph_ui::network_connector::{NetworkConnector, NetworkConnectorKind, networ
 use graph_ui::placed::Placed;
 use graph_ui::replicated_map::{Keyed, ReplicatedMap, ReplicatedMapEdit};
 use graph_ui::scene::GraphUiSceneEdit;
-use graph_ui::wire::{InputKey, OutputKey, Wire, WireInProgress, WireKey, WireStyle};
+use graph_ui::wire::{InputKey, OutputKey, Wire, WireInProgress, WireKey};
 use pointer::TooltipTarget;
 use reveal::GraphReveal;
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -493,12 +493,19 @@ impl GraphUiState {
 	}
 }
 
-pub fn config(document: &DocumentMessageHandler, wire_style: WireStyle) -> Option<GraphUiConfig> {
+pub fn config(document: &DocumentMessageHandler, viewport: &ViewportMessageHandler) -> Option<GraphUiConfig> {
 	let node_graph_handler = &document.node_graph_handler;
 	let graph_metadata = document.network_interface.network_metadata(document.breadcrumb_network_path());
 	let visible = document.graph_view_overlay_open || node_graph_handler.graph_ui.reveal.animation().is_some();
 	graph_metadata.filter(|_| visible).map(|metadata| {
-		let view = metadata.persistent_metadata.navigation_metadata.node_graph_to_viewport;
+		let navigation = &metadata.persistent_metadata.navigation_metadata;
+		// The stored transform isn't kept up to date while the closed graph fades out, as the rulers return and move the viewport
+		let view = match document.graph_view_overlay_open {
+			true => navigation.node_graph_to_viewport,
+			false => document
+				.navigation_handler
+				.calculate_offset_transform(viewport.center_in_viewport_space().into(), &navigation.node_graph_ptz),
+		};
 		GraphUiConfig {
 			view,
 			fade_artwork: document.graph_fade_artwork_percentage / 100.,
@@ -509,7 +516,6 @@ pub fn config(document: &DocumentMessageHandler, wire_style: WireStyle) -> Optio
 				.filter(|(_, dragged)| *dragged)
 				.map(|(corners, _)| corners.map(|corner| view.transform_point2(corner).max(DVec2::ZERO).floor())),
 			highlights: node_graph_handler.graph_ui.highlights.clone(),
-			wire_style,
 			glides: node_graph_handler.graph_ui.glides.clone(),
 			reveal: node_graph_handler.graph_ui.reveal.animation(),
 		}

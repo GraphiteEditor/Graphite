@@ -199,7 +199,6 @@ pub fn is_lone_anonymous_leaf(content: &List<Graphic>) -> bool {
 		&& content.attribute::<DAffine2>(ATTR_TRANSFORM, 0).is_none()
 		&& content.attribute::<f64>(ATTR_OPACITY, 0).is_none()
 		&& content.attribute::<f64>(ATTR_OPACITY_FILL, 0).is_none()
-		&& content.attribute::<Appearance>(ATTR_APPEARANCE, 0).is_none()
 		&& content.attribute::<NodeIdPath>(ATTR_EDITOR_LAYER_PATH, 0).is_none()
 }
 
@@ -222,7 +221,6 @@ fn flatten_graphic_list<T: Clone>(content: List<Graphic>, extract_variant: fn(Gr
 			let parent_has_opacity = current_graphic_item.attribute::<f64>(ATTR_OPACITY).is_some();
 			let parent_has_fill = current_graphic_item.attribute::<f64>(ATTR_OPACITY_FILL).is_some();
 			let parent_has_layer_path = current_graphic_item.attribute::<NodeIdPath>(ATTR_EDITOR_LAYER_PATH).is_some();
-			let parent_appearance = current_graphic_item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::declared).cloned();
 
 			let layer_path: NodeIdPath = current_graphic_item.attribute_cloned_or_default(ATTR_EDITOR_LAYER_PATH);
 			let current_transform: DAffine2 = current_graphic_item.attribute_cloned_or_default(ATTR_TRANSFORM);
@@ -260,14 +258,6 @@ fn flatten_graphic_list<T: Clone>(content: List<Graphic>, extract_variant: fn(Gr
 							*v *= current_fill;
 						}
 					}
-					// Appearance cascades into each child whose own is undeclared, since a declared child wins wholesale
-					if let Some(appearance) = &parent_appearance {
-						for v in sub_list.iter_attribute_values_mut_or_default::<Appearance>(ATTR_APPEARANCE) {
-							if v.is_empty() {
-								*v = appearance.clone();
-							}
-						}
-					}
 
 					flatten_recursive(output, sub_list, extract_variant);
 				}
@@ -291,11 +281,6 @@ fn flatten_graphic_list<T: Clone>(content: List<Graphic>, extract_variant: fn(Gr
 							}
 							if parent_has_layer_path {
 								item.set_attribute(ATTR_EDITOR_LAYER_PATH, layer_path.clone());
-							}
-							if let Some(appearance) = &parent_appearance
-								&& item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::declared).is_none()
-							{
-								item.set_attribute(ATTR_APPEARANCE, appearance.clone());
 							}
 
 							output.push(item);
@@ -630,17 +615,17 @@ impl Graphic {
 		}
 	}
 
-	/// Whether this graphic clips as its outline would, with `inherited_appearance` cascading from an ancestor to vectors lacking their own.
-	pub fn can_reduce_to_clip_path(&self, inherited_appearance: Option<&Appearance>) -> bool {
+	/// Whether this graphic clips as its outline would.
+	pub fn can_reduce_to_clip_path(&self) -> bool {
 		// Effects (like a mask, which shapes a clip) are more than an outline can express
 		match self {
 			Graphic::Vector(item) => {
-				let appearance = Appearance::cascade(item.attribute(ATTR_APPEARANCE), inherited_appearance);
-				item.attribute::<Effects>(ATTR_EFFECTS).is_none_or(Effects::change_nothing) && vector_can_reduce_to_clip_path(item.attribute_cloned_or(ATTR_OPACITY, 1.), appearance)
+				item.attribute::<Effects>(ATTR_EFFECTS).is_none_or(Effects::change_nothing)
+					&& vector_can_reduce_to_clip_path(item.attribute_cloned_or(ATTR_OPACITY, 1.), item.attribute(ATTR_APPEARANCE))
 			}
 			Graphic::VectorList(list) => (0..list.len()).all(|index| {
-				let appearance = Appearance::cascade(list.attribute(ATTR_APPEARANCE, index), inherited_appearance);
-				list.attribute::<Effects>(ATTR_EFFECTS, index).is_none_or(Effects::change_nothing) && vector_can_reduce_to_clip_path(list.attribute_cloned_or(ATTR_OPACITY, index, 1.), appearance)
+				list.attribute::<Effects>(ATTR_EFFECTS, index).is_none_or(Effects::change_nothing)
+					&& vector_can_reduce_to_clip_path(list.attribute_cloned_or(ATTR_OPACITY, index, 1.), list.attribute(ATTR_APPEARANCE, index))
 			}),
 			_ => false,
 		}
@@ -1169,33 +1154,6 @@ mod tests {
 		group.set_attribute(ATTR_OPACITY, 0, 0.5_f64);
 		let flattened: List<Vector> = group.into_flattened_list();
 		assert_eq!(flattened.attribute_cloned_or_default::<f64>(ATTR_OPACITY, 0), 0.5);
-	}
-
-	// A padded (empty) appearance cell is undeclared, so the parent's appearance cascades into it while a declared sibling keeps its own
-	#[test]
-	fn flatten_cascades_into_padded_empty_appearance_items() {
-		use core_types::Color;
-
-		let solid = |color: Color| Graphic::ColorList(List::new_from_element(color));
-
-		// Declaring an appearance on item 0 forces the attribute, padding item 1 with the empty appearance
-		let mut inner = List::new();
-		inner.push(Item::new_from_element(Vector::default()));
-		inner.push(Item::new_from_element(Vector::default()));
-		inner.set_attribute(ATTR_APPEARANCE, 0, Appearance::new_single(Coverage::new_fill(), solid(Color::BLACK)));
-
-		let mut outer = List::new_from_element(Graphic::VectorList(inner));
-		outer.set_attribute(ATTR_APPEARANCE, 0, Appearance::new_single(Coverage::new_fill(), solid(Color::WHITE)));
-
-		let flattened: List<Vector> = outer.into_flattened_list();
-		let color_of = |index: usize| {
-			let appearance = flattened.attribute::<Appearance>(ATTR_APPEARANCE, index)?;
-			let Graphic::ColorList(colors) = appearance.paint_at(0)? else { return None };
-			colors.element(0).copied()
-		};
-
-		assert_eq!(color_of(0), Some(Color::BLACK), "a declared item should keep its own appearance");
-		assert_eq!(color_of(1), Some(Color::WHITE), "a padded item should inherit the parent appearance");
 	}
 
 	#[test]

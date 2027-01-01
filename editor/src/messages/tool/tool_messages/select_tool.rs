@@ -282,19 +282,29 @@ impl SelectTool {
 			})
 	}
 
-	fn boolean_widgets(&self, selected_count: usize) -> impl Iterator<Item = WidgetInstance> + use<> {
+	fn boolean_widgets(&self, disabled: bool) -> Vec<WidgetInstance> {
 		let list = <BooleanOperation as graphene_std::choice_type::ChoiceTypeStatic>::list();
-		list.iter().flat_map(|i| i.iter()).map(move |(operation, info)| {
+		let mut buttons = list.iter().flat_map(|section| section.iter()).map(|(operation, info)| {
 			IconButton::new(info.icon.unwrap(), 24)
 				.tooltip_label(info.label)
 				.tooltip_description(info.description.unwrap_or_default())
-				.disabled(selected_count == 0)
+				.disabled(disabled)
 				.on_update(move |_| {
 					let group_folder_type = GroupFolderType::BooleanOperation(*operation);
 					DocumentMessage::GroupSelectedLayers { group_folder_type }.into()
 				})
 				.widget_instance()
-		})
+		});
+
+		let mut toolbar = buttons.by_ref().take(4).collect::<Vec<_>>();
+		toolbar.push(
+			PopoverButton::new()
+				.popover_layout(Layout(vec![LayoutGroup::row(buttons.collect())]))
+				.tooltip_label("More Boolean Operations")
+				.disabled(disabled)
+				.widget_instance(),
+		);
+		toolbar
 	}
 }
 
@@ -401,7 +411,7 @@ impl LayoutHolder for SelectTool {
 
 		// Boolean
 		widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
-		widgets.extend(self.boolean_widgets(self.tool_data.selected_layers_count));
+		widgets.extend(self.boolean_widgets(disabled));
 
 		Layout(vec![LayoutGroup::row(widgets)])
 	}
@@ -1003,7 +1013,6 @@ impl Fsm for SelectToolFsmState {
 			document_id,
 			input,
 			viewport,
-			fonts,
 			snap_session,
 			..
 		} = tool_action_data;
@@ -1029,9 +1038,9 @@ impl Fsm for SelectToolFsmState {
 					{
 						draw_layer_outline(&mut overlay_context, document, layer, None);
 
-						if document.metadata().is_text_layer(layer) {
+						if let Some(text_box) = text_bounding_box(layer, document) {
 							let layer_to_viewport = document.metadata().transform_to_viewport(layer);
-							let transformed_quad = layer_to_viewport * text_bounding_box(layer, document, fonts, responses);
+							let transformed_quad = layer_to_viewport * text_box;
 							overlay_context.follow_layer(layer, layer_to_viewport, move |overlay_context, movement| {
 								overlay_context.dashed_quad(movement * transformed_quad, None, None, Some(7.), Some(5.), None);
 							});
@@ -1622,6 +1631,10 @@ impl Fsm for SelectToolFsmState {
 				SelectToolMessage::PointerMove { modifier_keys },
 			) => {
 				if !has_dragged {
+					// A key pressed without the pointer moving leaves this a click
+					if input.mouse.position == tool_data.drag_start {
+						return self;
+					}
 					responses.add(ToolMessage::UpdateHints);
 				}
 				tool_data.follow_canvas(document);
@@ -2080,7 +2093,7 @@ impl Fsm for SelectToolFsmState {
 					// Check that only one layer is selected
 					if selected_layers.next().is_none() && document.metadata().is_text_layer(layer) {
 						responses.add_front(ToolMessage::ActivateTool { tool_type: ToolType::Text });
-						responses.add(TextToolMessage::EditSelected);
+						responses.add(TextToolMessage::EditSelected { double_clicked: false });
 					}
 				}
 
@@ -2173,11 +2186,11 @@ impl Fsm for SelectToolFsmState {
 		}
 	}
 
-	fn standard_tool_messages(&self, message: &ToolMessage, responses: &mut VecDeque<Message>) -> bool {
+	fn standard_tool_messages(&self, message: &ToolMessage, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) -> bool {
 		// Check for standard hits or cursor events
 		match message {
 			ToolMessage::UpdateHints => {
-				self.update_hints(responses);
+				self.update_hints(document, responses);
 				true
 			}
 			ToolMessage::UpdateCursor => {
@@ -2188,7 +2201,7 @@ impl Fsm for SelectToolFsmState {
 		}
 	}
 
-	fn update_hints(&self, responses: &mut VecDeque<Message>) {
+	fn update_hints(&self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 		match self {
 			SelectToolFsmState::Ready { selection } => {
 				let hint_data = HintData(vec![
@@ -2233,7 +2246,7 @@ impl Fsm for SelectToolFsmState {
 				if !(*using_compass && axis.is_constraint()) {
 					hint_data.push(HintGroup(vec![HintInfo::keys([Key::Shift], "Constrain to Axis")]));
 				};
-				hint_data.push(snapping_hints());
+				hint_data.push(snapping_hints(document));
 				let hint_data = HintData(hint_data);
 				hint_data.send_layout(responses);
 			}
@@ -2252,7 +2265,7 @@ impl Fsm for SelectToolFsmState {
 				let hint_data = HintData(vec![
 					HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
 					HintGroup(vec![HintInfo::keys([Key::Alt], "From Pivot"), HintInfo::keys([Key::Shift], "Preserve Aspect Ratio")]),
-					snapping_hints(),
+					snapping_hints(document),
 				]);
 				hint_data.send_layout(responses);
 			}
@@ -2260,7 +2273,7 @@ impl Fsm for SelectToolFsmState {
 				let hint_data = HintData(vec![
 					HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
 					HintGroup(vec![HintInfo::keys([Key::Shift], "15° Increments")]),
-					snapping_hints(),
+					snapping_hints(document),
 				]);
 				hint_data.send_layout(responses);
 			}
@@ -2268,14 +2281,14 @@ impl Fsm for SelectToolFsmState {
 				let hint_data = HintData(vec![
 					HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
 					HintGroup(vec![HintInfo::keys([Key::Control], "Unlock Slide")]),
-					snapping_hints(),
+					snapping_hints(document),
 				]);
 				hint_data.send_layout(responses);
 			}
 			SelectToolFsmState::DraggingPivot => {
 				let hint_data = HintData(vec![
 					HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
-					snapping_hints(),
+					snapping_hints(document),
 				]);
 				hint_data.send_layout(responses);
 			}
@@ -2451,7 +2464,7 @@ fn edit_layer_shallowest_manipulation(document: &DocumentMessageHandler, layer: 
 fn edit_layer_deepest_manipulation(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface, responses: &mut VecDeque<Message>) {
 	if network_interface.document_metadata().is_text_layer(layer) {
 		responses.add_front(ToolMessage::ActivateTool { tool_type: ToolType::Text });
-		responses.add(TextToolMessage::EditSelected);
+		responses.add(TextToolMessage::EditSelected { double_clicked: true });
 	}
 }
 
@@ -3294,7 +3307,7 @@ mod test_select_tool {
 	}
 
 	#[tokio::test]
-	async fn holding_q_through_a_drag_lets_the_rectangle_follow_the_pointer_until_q_is_let_go() {
+	async fn pressing_semicolon_during_a_drag_lets_the_rectangle_follow_the_pointer_until_it_is_pressed_again() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(200., 180.)).await;
@@ -3308,16 +3321,16 @@ mod test_select_tool {
 		move_to(&mut editor, pointer, ModifierKeys::empty()).await;
 		assert_bounds(&editor, layer, on_the_corner);
 
-		// Putting Q down lets go of the corner at once, and the rectangle follows the pointer exactly while Q is held
-		editor.key_down(Key::KeyQ, ModifierKeys::empty()).await;
+		// Pressing it lets go of the corner at once, and the rectangle then follows the pointer exactly
+		editor.press(Key::Semicolon, ModifierKeys::empty()).await;
 		assert_bounds(&editor, layer, [DVec2::new(203., 178.), DVec2::new(263., 228.)]);
 		pointer += DVec2::X;
 		move_to(&mut editor, pointer, ModifierKeys::empty()).await;
 		assert_bounds(&editor, layer, [DVec2::new(204., 178.), DVec2::new(264., 228.)]);
 		assert!(!snap_session(&editor).caught());
 
-		// Letting Q go snaps it back onto the corner, where it stays as the pointer moves on
-		editor.key_up(Key::KeyQ, ModifierKeys::empty()).await;
+		// Pressing it again snaps the rectangle back onto the corner, where it stays as the pointer moves on
+		editor.press(Key::Semicolon, ModifierKeys::empty()).await;
 		assert_bounds(&editor, layer, on_the_corner);
 		pointer += DVec2::X;
 		move_to(&mut editor, pointer, ModifierKeys::empty()).await;
@@ -3329,7 +3342,28 @@ mod test_select_tool {
 	}
 
 	#[tokio::test]
-	async fn tapping_w_through_a_drag_steps_on_to_another_snap_within_reach_once_per_tap_and_holds_it() {
+	async fn a_click_during_which_semicolon_is_pressed_still_selects_only_the_layer_clicked() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(200., 180.)).await;
+		let clicked = draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(360., 350.)).await;
+		editor.select_tool(ToolType::Select).await;
+		let options = super::SelectOptionsUpdate::NestedSelectionBehavior(super::NestedSelectionBehavior::Deepest);
+		editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
+		editor.handle_message(DocumentMessage::SelectAllLayers).await;
+
+		let pointer = DVec2::new(330., 320.);
+		press_at(&mut editor, pointer).await;
+		editor.press(Key::Semicolon, ModifierKeys::empty()).await;
+		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::empty()).await;
+
+		let document = editor.active_document();
+		let selected: Vec<_> = document.network_interface.selected_nodes().selected_layers(document.metadata()).collect();
+		assert_eq!(selected, [clicked]);
+	}
+
+	#[tokio::test]
+	async fn tapping_space_through_a_drag_steps_on_to_another_snap_within_reach_while_holding_it_does_not() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(200., 180.)).await;
@@ -3343,25 +3377,45 @@ mod test_select_tool {
 		let natural = engaged(&editor);
 		assert!(natural.alternatives >= 2 && !natural.pinned, "there should be more than one snap to step through");
 
-		// W steps on as soon as it goes down, and staying down as the pointer moves steps no further
-		editor.key_down(Key::KeyW, ModifierKeys::empty()).await;
+		// Space steps on once it comes back up, even if the pointer drifted a little
+		editor.key_down(Key::Space, ModifierKeys::empty()).await;
+		assert_eq!(engaged(&editor).key, natural.key);
+		pointer += DVec2::X;
+		move_to(&mut editor, pointer, ModifierKeys::empty()).await;
+		assert_eq!(engaged(&editor).key, natural.key);
+		editor.key_up(Key::Space, ModifierKeys::empty()).await;
 		let stepped = engaged(&editor);
 		assert_ne!(stepped.key, natural.key);
 		assert!(stepped.pinned);
-		pointer += DVec2::X;
-		move_to(&mut editor, pointer, ModifierKeys::empty()).await;
-		assert_eq!(engaged(&editor).key, stepped.key);
-		editor.key_up(Key::KeyW, ModifierKeys::empty()).await;
 
 		// Another tap steps on again, and what it reaches holds as the pointer moves on
-		editor.press(Key::KeyW, ModifierKeys::empty()).await;
+		editor.press(Key::Space, ModifierKeys::empty()).await;
 		pointer += DVec2::X;
 		move_to(&mut editor, pointer, ModifierKeys::empty()).await;
 		let stepped_again = engaged(&editor);
 		assert_ne!(stepped_again.key, stepped.key);
 		assert!(stepped_again.pinned);
 
-		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::empty()).await;
+		// Held while the pointer goes away and comes back, Space steps no further
+		editor.key_down(Key::Space, ModifierKeys::empty()).await;
+		move_to(&mut editor, pointer + DVec2::splat(60.), ModifierKeys::empty()).await;
+		move_to(&mut editor, pointer, ModifierKeys::empty()).await;
+		let before_release = engaged(&editor);
+		editor.key_up(Key::Space, ModifierKeys::empty()).await;
+		assert_eq!(engaged(&editor).key, before_release.key);
+
+		// Tapped with Shift held, it leaves the animation stopped until the drag is over
+		let is_playing = |editor: &EditorTestUtils| {
+			let handlers = &editor.editor.dispatcher.message_handlers;
+			handlers.animation_message_handler.is_playing(handlers.portfolio_message_handler.active_document_id)
+		};
+		editor.key_down(Key::Shift, ModifierKeys::SHIFT).await;
+		editor.press(Key::Space, ModifierKeys::SHIFT).await;
+		assert!(!is_playing(&editor));
+		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::SHIFT).await;
+		editor.press(Key::Space, ModifierKeys::SHIFT).await;
+		assert!(is_playing(&editor));
+		editor.key_up(Key::Shift, ModifierKeys::empty()).await;
 	}
 
 	#[tokio::test]

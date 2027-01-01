@@ -1,4 +1,4 @@
-use crate::consts::{FILE_EXTENSION, GDD_FILE_EXTENSION};
+use crate::consts::{FILE_EXTENSION, LEGACY_FILE_EXTENSION};
 use crate::messages::frontend::utility_types::FileFilter;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::{ChainNodeCopy, CopiedDefinition, NodeTemplate};
@@ -15,7 +15,7 @@ use image::ImageFormat;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-const GDD_MIME: &str = "application/vnd.graphite.document";
+const GSD_MIME: &str = "application/vnd.graphite.document";
 const GRAPHITE_LEGACY_MIME: &str = "application/graphite+json";
 const SVG_MIME: &str = "image/svg+xml";
 const TEXT_MIME: &str = "text/plain";
@@ -33,6 +33,8 @@ pub enum IngestAction {
 	OpenUnique,
 	Import,
 	Paste,
+	/// Only takes text, for the text field that has focus.
+	PasteText,
 	DropOnCanvas {
 		mouse: (f64, f64),
 	},
@@ -65,7 +67,7 @@ impl IngestAction {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DataType {
 	GraphiteLegacy,
-	Gdd,
+	Gsd,
 	Svg,
 	Raster(ImageFormat),
 	Font,
@@ -82,6 +84,14 @@ impl DataType {
 				Self::Unknown => path.map_or(Self::Unknown, Self::from_path),
 				data_type => data_type,
 			},
+			// Many other formats are also JSON or zip, so file extensions that all name something else rule out a Graphite document.
+			// It may have several, like `.gsd.zip` for an exported archive or `.graphite.migrated` for a backup.
+			document @ (Self::GraphiteLegacy | Self::Gsd) => {
+				let file_name = path.and_then(Path::file_name).and_then(OsStr::to_str).unwrap_or_default();
+				let mut extensions = file_name.split('.').skip(1).map(Self::from_extension);
+				let named_otherwise = Path::new(file_name).extension().is_some() && !extensions.any(|extension| matches!(extension, Self::GraphiteLegacy | Self::Gsd));
+				if named_otherwise { Self::Unknown } else { document }
+			}
 			data_type => data_type,
 		}
 	}
@@ -89,7 +99,7 @@ impl DataType {
 	pub fn from_mime(mime: &str) -> Self {
 		match mime.to_ascii_lowercase().as_str() {
 			GRAPHITE_LEGACY_MIME => Self::GraphiteLegacy,
-			GDD_MIME => Self::Gdd,
+			GSD_MIME => Self::Gsd,
 			SVG_MIME => Self::Svg,
 			TEXT_MIME => Self::Text,
 			mime => ImageFormat::from_mime_type(mime).map_or(Self::Unknown, Self::Raster),
@@ -98,8 +108,8 @@ impl DataType {
 
 	pub fn from_extension(extension: &str) -> Self {
 		match extension.trim_start_matches('.').to_ascii_lowercase().as_str() {
-			FILE_EXTENSION => Self::GraphiteLegacy,
-			GDD_FILE_EXTENSION => Self::Gdd,
+			LEGACY_FILE_EXTENSION => Self::GraphiteLegacy,
+			FILE_EXTENSION => Self::Gsd,
 			"svg" => Self::Svg,
 			extension if LUT_FILE_EXTENSIONS.contains(&extension) => Self::Lut,
 			extension if FONT_FILE_EXTENSIONS.contains(&extension) => Self::Font,
@@ -113,7 +123,7 @@ impl DataType {
 
 	pub fn from_content(data: &[u8]) -> Self {
 		if ArchiveFormat::detect(data).is_some() {
-			return Self::Gdd;
+			return Self::Gsd;
 		}
 		if let Ok(format) = image::guess_format(data) {
 			return Self::Raster(format);
@@ -143,7 +153,7 @@ impl DataType {
 	pub fn mime(self) -> Option<&'static str> {
 		Some(match self {
 			Self::GraphiteLegacy => GRAPHITE_LEGACY_MIME,
-			Self::Gdd => GDD_MIME,
+			Self::Gsd => GSD_MIME,
 			Self::Svg => SVG_MIME,
 			Self::Raster(format) => format.to_mime_type(),
 			Self::Text => TEXT_MIME,
@@ -153,8 +163,8 @@ impl DataType {
 
 	pub fn extensions(self) -> &'static [&'static str] {
 		match self {
-			Self::GraphiteLegacy => &[FILE_EXTENSION],
-			Self::Gdd => &[GDD_FILE_EXTENSION],
+			Self::GraphiteLegacy => &[LEGACY_FILE_EXTENSION],
+			Self::Gsd => &[FILE_EXTENSION],
 			Self::Svg => &["svg"],
 			Self::Raster(format) => format.extensions_str(),
 			Self::Lut => LUT_FILE_EXTENSIONS,
@@ -174,7 +184,7 @@ impl TypeFilter {
 	pub fn documents() -> Self {
 		Self {
 			name: "Graphite Document".into(),
-			types: vec![DataType::Gdd, DataType::GraphiteLegacy],
+			types: vec![DataType::Gsd, DataType::GraphiteLegacy],
 		}
 	}
 
@@ -245,7 +255,7 @@ impl TransferData {
 		match self {
 			Self::Svg(_) => DataType::Svg,
 			Self::Raster { format, .. } => DataType::Raster(*format),
-			Self::Document(_) => DataType::Gdd,
+			Self::Document(_) => DataType::Gsd,
 			Self::LegacyDocument(_) => DataType::GraphiteLegacy,
 			Self::Lut(_) => DataType::Lut,
 			Self::Font(_) => DataType::Font,
@@ -308,7 +318,7 @@ impl DataTransferItem {
 		let text = |data: Vec<u8>, into: fn(String) -> TransferData| String::from_utf8(data).map_or_else(|error| TransferData::Other(error.into_bytes()), into);
 		let data = match DataType::detect(&data, mime, Some(&path)) {
 			DataType::GraphiteLegacy => text(data, TransferData::LegacyDocument),
-			DataType::Gdd => TransferData::Document(data),
+			DataType::Gsd => TransferData::Document(data),
 			DataType::Svg => text(data, TransferData::Svg),
 			DataType::Raster(format) => TransferData::Raster { format, data },
 			DataType::Lut => TransferData::Lut(data),
@@ -321,7 +331,7 @@ impl DataTransferItem {
 	pub fn into_raw(self) -> Option<(DataType, RawData)> {
 		match self.data {
 			TransferData::Text(text) => Some((DataType::Text, RawData::Text(text))),
-			TransferData::ApplicationData(items) => match serde_json::to_string(&items) {
+			TransferData::ApplicationData(items) => match serde_json::to_string(&document_graph_storage::FiniteFloats(&items)) {
 				Ok(json) => Some((DataType::Text, RawData::Text(format!("{GRAPHITE_PREFIX}{json}")))),
 				Err(error) => {
 					log::error!("Failed to serialize application data: {error}");
@@ -416,7 +426,7 @@ mod tests {
 	#[test]
 	fn data_type_from_content() {
 		assert_eq!(DataType::from_content(&PixelGrid::new(1, 1, Color::WHITE).to_png()), DataType::Raster(ImageFormat::Png));
-		assert_eq!(DataType::from_content(b"PK\x03\x04"), DataType::Gdd);
+		assert_eq!(DataType::from_content(b"PK\x03\x04"), DataType::Gsd);
 		assert_eq!(DataType::from_content(b"{\"network_interface\":{}}"), DataType::GraphiteLegacy);
 		assert_eq!(
 			DataType::from_content("\u{feff}<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>".as_bytes()),
@@ -443,7 +453,7 @@ mod tests {
 		assert_eq!(detect(None, "photo.JPEG"), DataType::Raster(ImageFormat::Jpeg));
 		assert_eq!(detect(Some("image/svg+xml"), ""), DataType::Svg);
 		assert_eq!(detect(Some("application/graphite+json"), ""), DataType::GraphiteLegacy);
-		assert_eq!(detect(Some("image/png"), "document.gdd"), DataType::Raster(ImageFormat::Png));
+		assert_eq!(detect(Some("image/png"), "document.gsd"), DataType::Raster(ImageFormat::Png));
 		assert_eq!(detect(None, "grade.CUBE"), DataType::Lut);
 		assert_eq!(detect(None, "Custom.TTF"), DataType::Font);
 		assert_eq!(detect(Some("application/vnd.iccprofile"), "profile.icm"), DataType::Lut);
@@ -452,6 +462,27 @@ mod tests {
 
 		let png = PixelGrid::new(1, 1, Color::WHITE).to_png();
 		assert_eq!(DataType::detect(&png, Some("image/svg+xml"), Some(Path::new("drawing.svg"))), DataType::Raster(ImageFormat::Png));
+	}
+
+	#[test]
+	fn data_type_detect_takes_json_and_archives_named_as_something_else_for_unknown() {
+		let json = b"{\"theme\":\"dark\"}";
+		let zip = b"PK\x03\x04";
+
+		assert_eq!(DataType::detect(json, Some("application/json"), Some(Path::new("settings.json"))), DataType::Unknown);
+		assert_eq!(DataType::detect(zip, Some("application/zip"), Some(Path::new("archive.zip"))), DataType::Unknown);
+		assert_eq!(DataType::detect(zip, None, Some(Path::new("report.docx"))), DataType::Unknown);
+
+		assert_eq!(DataType::detect(json, None, Some(Path::new("drawing.graphite"))), DataType::GraphiteLegacy);
+		assert_eq!(DataType::detect(zip, None, Some(Path::new("drawing.gsd"))), DataType::Gsd);
+		assert_eq!(DataType::detect(zip, None, Some(Path::new("drawing.graphite"))), DataType::Gsd);
+		assert_eq!(DataType::detect(json, None, Some(Path::new("drawing"))), DataType::GraphiteLegacy);
+		assert_eq!(DataType::detect(json, None, Some(Path::new(".draft"))), DataType::GraphiteLegacy);
+		assert_eq!(DataType::detect(zip, None, None), DataType::Gsd);
+
+		// An exported archive, and the backup the desktop app makes of a document it migrates
+		assert_eq!(DataType::detect(zip, None, Some(Path::new("drawing.gsd.zip"))), DataType::Gsd);
+		assert_eq!(DataType::detect(json, None, Some(Path::new("1234.graphite.migrated"))), DataType::GraphiteLegacy);
 	}
 
 	#[test]
@@ -503,7 +534,7 @@ mod tests {
 		assert_eq!(file.path, Some(PathBuf::from("photo.jpg")));
 
 		assert_eq!(
-			DataTransferItem::from_file("document.gdd".into(), None, b"PK\x03\x04".to_vec()).data,
+			DataTransferItem::from_file("document.gsd".into(), None, b"PK\x03\x04".to_vec()).data,
 			TransferData::Document(b"PK\x03\x04".to_vec())
 		);
 		assert_eq!(DataTransferItem::from_file("grade.cube".into(), None, b"LUT".to_vec()).data, TransferData::Lut(b"LUT".to_vec()));

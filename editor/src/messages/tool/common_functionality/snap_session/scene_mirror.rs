@@ -12,13 +12,13 @@ pub fn layer_id(layer: LayerNodeIdentifier) -> LayerId {
 }
 
 /// Brings a scene up to date with the document's layers as its latest render reported them, and returns the layers that changed or went.
-/// O(n) in all the geometry of the document.
-pub fn mirror(scene: &mut Scene, document: &DocumentMessageHandler) -> HashSet<LayerId> {
+/// With `text_boxes`, text layers have the boxes that their text is laid out in rather than the bounds of their letters. O(n) in all the geometry of the document.
+pub fn mirror(scene: &mut Scene, document: &DocumentMessageHandler, text_boxes: bool) -> HashSet<LayerId> {
 	let mut present = HashSet::new();
 	let mut changed = HashSet::new();
 
 	for layer in document.metadata().all_layers() {
-		let Some(mirrored) = mirror_layer(document, layer) else { continue };
+		let Some(mirrored) = mirror_layer(document, layer, text_boxes) else { continue };
 		let id = layer_id(layer);
 		present.insert(id);
 
@@ -73,7 +73,7 @@ fn control_points(curve: &Curve) -> [DVec2; 4] {
 }
 
 /// Everything about one layer that can be snapped to, in document space. Returns `None` for a layer that offers nothing itself, such as a hidden one or a group.
-fn mirror_layer(document: &DocumentMessageHandler, layer: LayerNodeIdentifier) -> Option<SceneLayer> {
+fn mirror_layer(document: &DocumentMessageHandler, layer: LayerNodeIdentifier, text_boxes: bool) -> Option<SceneLayer> {
 	let (metadata, network_interface) = (document.metadata(), &document.network_interface);
 	if !network_interface.is_layer_visible(layer) {
 		return None;
@@ -102,9 +102,10 @@ fn mirror_layer(document: &DocumentMessageHandler, layer: LayerNodeIdentifier) -
 		return None;
 	}
 
-	let local_bounds = metadata.bounding_box_with_transform(layer, DAffine2::IDENTITY);
-	let quad = local_bounds
-		.map(|bounds| (to_document * Quad::from_box(bounds)).0)
+	let text_box = metadata.text_frames.get(&layer).filter(|_| text_boxes).map(|&frame| frame * Quad::from_box([DVec2::ZERO, DVec2::ONE]));
+	let quad = text_box
+		.or_else(|| metadata.bounding_box_with_transform(layer, DAffine2::IDENTITY).map(Quad::from_box))
+		.map(|local_quad| (to_document * local_quad).0)
 		.filter(|corners| corners.iter().all(|corner| corner.is_finite()));
 
 	// What the layer draws

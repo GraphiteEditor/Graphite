@@ -10,8 +10,13 @@
 
 	const editor = getContext<EditorWrapper>("editor");
 
-	// Show the snow through January 7, 2027
-	const snowy = new Date() < new Date(2027, 0, 8);
+	// Shown at the bottom of the panel, if set
+	const message = ""; // "Message of the day"
+
+	const today = new Date();
+	const month = today.getMonth() + 1;
+	const day = today.getDate();
+	const snowy = (month === 12 && day >= 15) || (month === 1 && day <= 15);
 	const snowflakes = Array.from({ length: snowy ? 55 : 0 }, () => ({
 		position: Math.random(),
 		// From 0 (far) to 1 (near), with more of them far
@@ -50,16 +55,8 @@
 		</LayoutCol>
 	</LayoutCol>
 	<LayoutCol class="bottom-message">
-		{#if import.meta.env.MODE === "native"}
-			<TextLabel italic={true} disabled={true}>
-				You are testing Release Candidate 6 of the 1.0 desktop release. Please regularly check Discord for the next testing build and report issues you encounter.
-			</TextLabel>
-		{:else if new Date() < new Date(2026, 10, 1)}
-			<TextLabel italic={true} disabled={true}>
-				May 2026 release — <a href="https://youtube.com/watch?v=U3E-sWo2H_M" target="_blank">What's new? (video)</a>
-				— Note: Some nodes are renamed; Some older documents may render differently and require manual fixes.
-				<a href="https://57130155.graphite.pages.dev/" target="_blank">Need the old version?</a>
-			</TextLabel>
+		{#if message}
+			<TextLabel italic={true} disabled={true}>{message}</TextLabel>
 		{/if}
 	</LayoutCol>
 </LayoutCol>

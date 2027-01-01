@@ -1,6 +1,6 @@
 //! Unified error type for the `document-format` crate.
 //!
-//! Every fallible [`crate::Gdd`] method returns [`Result<T>`]. Variants are grouped by failure
+//! Every fallible [`crate::Gsd`] method returns [`Result<T>`]. Variants are grouped by failure
 //! domain (container I/O, codec, CRDT, format validation, export)
 
 use document_container::ContainerError;
@@ -15,7 +15,7 @@ use crate::io::ReadError;
 /// Crate-wide result alias.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Anything that can go wrong reading, mutating, or exporting a `.gdd` document. Per the format's
+/// Anything that can go wrong reading, mutating, or exporting a `.gsd` document. Per the format's
 /// load-time policy, any unexpected condition is a hard error rather than a silent fallback.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -38,8 +38,8 @@ pub enum Error {
 	/// The container has no manifest, cannot be opened.
 	#[error("container has no manifest")]
 	MissingManifest,
-	/// The manifest's `format` field is not the `.gdd` magic, so this is not a `.gdd` document.
-	#[error("not a .gdd document (manifest format = {found:?}, expected {expected:?})")]
+	/// The manifest's `format` field is not the `.gsd` magic, so this is not a `.gsd` document.
+	#[error("not a .gsd document (manifest format = {found:?}, expected {expected:?})")]
 	WrongFormat { found: String, expected: &'static str },
 	/// The manifest declares a format version newer than this build can open.
 	#[error("unsupported format version: found {found}, max supported {max_supported}")]

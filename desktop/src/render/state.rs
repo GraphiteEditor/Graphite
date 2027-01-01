@@ -1,5 +1,6 @@
 use wgpu::PresentMode;
 
+use super::viewport_placement::{ViewportBounds, ViewportPlacement};
 use crate::window::Window;
 use crate::wrapper::{Texture, WgpuCurrentSurfaceTexture, WgpuExecutor, WgpuSurface};
 
@@ -14,12 +15,12 @@ pub(crate) struct RenderState {
 	sampler: wgpu::Sampler,
 	desired_width: u32,
 	desired_height: u32,
-	viewport_scale: [f32; 2],
-	viewport_offset: [f32; 2],
+	viewport_placement: ViewportPlacement,
 	viewport_texture: Option<Texture>,
 	ui_texture: Option<wgpu::Texture>,
 	bind_group: Option<wgpu::BindGroup>,
 	surface_outdated: bool,
+	interface_presented: bool,
 }
 
 impl RenderState {
@@ -30,6 +31,7 @@ impl RenderState {
 
 		let surface_caps = surface.get_capabilities(&context.adapter);
 		let surface_format = surface_caps.formats.iter().find(|f| f.is_srgb()).copied().unwrap_or(surface_caps.formats[0]);
+		let present_mode = default_present_mode(&surface_caps.present_modes);
 
 		let config = wgpu::SurfaceConfiguration {
 			usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -37,10 +39,10 @@ impl RenderState {
 			color_space: wgpu::SurfaceColorSpace::Auto,
 			width: size.width,
 			height: size.height,
-			present_mode: surface_caps.present_modes[0],
+			present_mode,
 			alpha_mode: surface_caps.alpha_modes[0],
 			view_formats: vec![],
-			desired_maximum_frame_latency: 1,
+			desired_maximum_frame_latency: frame_latency(present_mode),
 		};
 
 		surface.configure(&context.device, &config);
@@ -159,12 +161,12 @@ impl RenderState {
 			sampler,
 			desired_width: size.width,
 			desired_height: size.height,
-			viewport_scale: [1., 1.],
-			viewport_offset: [0., 0.],
+			viewport_placement: ViewportPlacement::default(),
 			viewport_texture: None,
 			ui_texture: None,
 			bind_group: None,
 			surface_outdated: true,
+			interface_presented: false,
 		}
 	}
 
@@ -178,7 +180,12 @@ impl RenderState {
 		self.surface_outdated = true;
 	}
 
+	pub(crate) fn surface_outdated(&self) -> bool {
+		self.surface_outdated
+	}
+
 	pub(crate) fn bind_viewport_texture(&mut self, viewport_texture: Texture) {
+		self.viewport_placement.frame_arrived(viewport_texture.width(), viewport_texture.height());
 		self.viewport_texture = Some(viewport_texture);
 		self.update_bindgroup();
 	}
@@ -192,21 +199,13 @@ impl RenderState {
 		self.update_bindgroup();
 	}
 
-	pub(crate) fn set_viewport_scale(&mut self, scale: [f32; 2]) {
-		self.surface_outdated = true;
-		self.viewport_scale = scale;
+	/// Whether the window has shown the interface since the app started.
+	pub(crate) fn interface_presented(&self) -> bool {
+		self.interface_presented
 	}
 
-	pub(crate) fn set_viewport_offset(&mut self, offset: [f32; 2]) {
-		self.surface_outdated = true;
-		self.viewport_offset = offset;
-	}
-
-	pub(crate) fn set_present_mode(&mut self, present_mode: Option<PresentMode>) {
-		let context = self.executor.context();
-		self.config.present_mode = present_mode.unwrap_or(self.surface.get_capabilities(&context.adapter).present_modes[0]);
-		self.surface.configure(&context.device, &self.config);
-		self.surface_outdated = true;
+	pub(crate) fn set_viewport_bounds(&mut self, bounds: ViewportBounds) {
+		self.surface_outdated |= self.viewport_placement.set_bounds(bounds);
 	}
 
 	pub(crate) fn render(&mut self, window: &Window) -> Result<(), RenderError> {
@@ -243,6 +242,10 @@ impl RenderState {
 			WgpuCurrentSurfaceTexture::Validation => return Err(RenderError::SurfaceValidation),
 		};
 
+		let window_size = [self.config.width as f64, self.config.height as f64];
+		let viewport = self.viewport_placement.shown();
+		let window_per_viewport = |window: f64, viewport: f64| if viewport > 0. { (window / viewport) as f32 } else { 1. };
+
 		let view = surface_texture.texture.create_view(&wgpu::TextureViewDescriptor::default());
 
 		let mut encoder = self.executor.context().device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Render Encoder") });
@@ -269,8 +272,8 @@ impl RenderState {
 			render_pass.set_immediates(
 				0,
 				bytemuck::bytes_of(&Immediates {
-					viewport_scale: self.viewport_scale,
-					viewport_offset: self.viewport_offset,
+					viewport_scale: [window_per_viewport(window_size[0], viewport.width), window_per_viewport(window_size[1], viewport.height)],
+					viewport_offset: [(viewport.x / window_size[0]) as f32, (viewport.y / window_size[1]) as f32],
 					ui_scale: ui_scale.unwrap_or([1., 1.]),
 					_pad: [0., 0.],
 					background_color: [0x22 as f32 / 0xff as f32, 0x22 as f32 / 0xff as f32, 0x22 as f32 / 0xff as f32, 1.], // #222222
@@ -286,6 +289,7 @@ impl RenderState {
 		surface_texture.queue.submit(std::iter::once(encoder.finish()));
 		window.pre_present_notify();
 		surface_texture.present();
+		self.interface_presented |= self.bind_group.is_some() && self.ui_texture.is_some();
 
 		if suboptimal {
 			self.surface.configure(&self.executor.context().device, &self.config);
@@ -351,4 +355,12 @@ struct Immediates {
 	ui_scale: [f32; 2],
 	_pad: [f32; 2],
 	background_color: [f32; 4],
+}
+
+fn default_present_mode(offered: &[PresentMode]) -> PresentMode {
+	if offered.contains(&PresentMode::Mailbox) { PresentMode::Mailbox } else { PresentMode::Fifo }
+}
+
+fn frame_latency(present_mode: PresentMode) -> u32 {
+	if matches!(present_mode, PresentMode::Fifo | PresentMode::FifoRelaxed) { 1 } else { 2 }
 }
