@@ -893,6 +893,10 @@ jobs:
           DISK_IMAGE="target/release-files/Graphite_Mac.dmg"
           ditto target/artifacts/Graphite.app target/disk-image/Graphite.app
           ln -s /Applications target/disk-image/Applications
+          # The layout has the icon positions and the path to the background, and is made by the script beside it
+          mkdir target/disk-image/.background
+          tiffutil -cathidpicheck branding/installers/mac-dmg-background.png branding/installers/mac-dmg-background@2x.png -out target/disk-image/.background/background.tiff
+          unzip -q branding/installers/mac-dmg-layout.zip -d target/disk-image
           # Fails now and then with "Resource busy" while the system still scans the copied app
           for attempt in 1 2 3 4 5; do
             hdiutil create -ov -volname Graphite -srcfolder target/disk-image -format UDZO "$DISK_IMAGE" && break
