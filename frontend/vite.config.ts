@@ -138,7 +138,7 @@ function staticAssets(): PluginOption {
 
 	// MIME types for all file extensions found in the static asset directories
 	const MIME_TYPES: Record<string, string> = {
-		".graphite": "application/json",
+		".gsd": "application/vnd.graphite.document",
 		".ico": "image/x-icon",
 		".png": "image/png",
 		".svg": "image/svg+xml",

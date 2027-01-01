@@ -1,7 +1,7 @@
 use graphite_desktop_ui_egui::DropTarget;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use winit::data_transfer::{DataTransferId, DataTransferSend, DataTransferSendBuilder, SendData, TypeHint, TypedData};
 use winit::error::FetchError;
 use winit::event_loop::{ActiveEventLoop, AsyncRequestSerial};
@@ -119,6 +119,13 @@ pub(crate) fn read_files(paths: impl IntoIterator<Item = PathBuf>) -> Vec<DataTr
 		.collect()
 }
 
+pub(crate) fn rename_without_replacing(path: &Path, new_path: &Path) -> io::Result<()> {
+	if fs::symlink_metadata(new_path).is_ok() {
+		return Err(io::ErrorKind::AlreadyExists.into());
+	}
+	fs::rename(path, new_path)
+}
+
 #[derive(Default)]
 pub(crate) struct TransferReads(Vec<TransferRead>);
 
@@ -222,6 +229,24 @@ mod tests {
 	#[test]
 	fn a_widget_takes_nothing_from_dropped_text() {
 		assert_eq!(first_file(DataTransfer(vec![text("words")])), None);
+	}
+
+	#[test]
+	fn renaming_a_file_never_replaces_another() {
+		let folder = std::env::temp_dir().join(format!("graphite-rename-{}", std::process::id()));
+		fs::create_dir_all(&folder).unwrap();
+		let (old, new) = (folder.join("drawing.graphite"), folder.join("drawing.gsd"));
+
+		fs::write(&old, "old").unwrap();
+		fs::write(&new, "new").unwrap();
+		assert!(rename_without_replacing(&old, &new).is_err());
+		assert_eq!((fs::read(&old).unwrap(), fs::read(&new).unwrap()), (b"old".to_vec(), b"new".to_vec()));
+
+		fs::remove_file(&new).unwrap();
+		rename_without_replacing(&old, &new).unwrap();
+		assert!(!old.exists() && fs::read(&new).unwrap() == b"old");
+
+		fs::remove_dir_all(&folder).unwrap();
 	}
 
 	#[test]

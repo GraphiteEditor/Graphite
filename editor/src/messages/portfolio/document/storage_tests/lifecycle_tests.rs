@@ -124,7 +124,7 @@ async fn legacy_only_container_gets_storage() {
 }
 
 #[tokio::test]
-async fn saving_writes_a_zip_archive_with_the_graphite_extension() {
+async fn saving_writes_a_zip_archive_with_the_gsd_extension() {
 	let mut editor = EditorTestUtils::create();
 	let id = new_document(&mut editor, "Saved");
 	let container = container(&editor, id).await;
@@ -138,7 +138,7 @@ async fn saving_writes_a_zip_archive_with_the_graphite_extension() {
 			_ => None,
 		})
 		.expect("the save is sent to the frontend");
-	assert_eq!(name, "Saved.graphite");
+	assert_eq!(name, "Saved.gsd");
 	assert_eq!(ArchiveFormat::detect(&content), Some(ArchiveFormat::Zip));
 }
 
@@ -187,7 +187,7 @@ async fn opening_a_file_moves_its_resources_into_the_resource_storage() {
 
 #[tokio::test]
 async fn an_opened_demo_reloads_before_its_first_edit() {
-	let content = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../demo-artwork/procedural-string-lights.graphite")).unwrap();
+	let content = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../demo-artwork/procedural-string-lights.gsd")).unwrap();
 	let mut editor = EditorTestUtils::create();
 	editor
 		.handle_message(PortfolioMessage::OpenDocumentFile {
@@ -441,7 +441,36 @@ fn saved_file(responses: Vec<FrontendMessage>) -> Option<Vec<u8>> {
 
 /// Reports the save underway as written, the way the desktop does.
 fn finish_save(editor: &mut EditorTestUtils, document_id: DocumentId) -> Option<Vec<u8>> {
-	send(editor, document_id, DocumentMessage::SavedDocument { path: Some("Saved.graphite".into()) })
+	send(editor, document_id, DocumentMessage::SavedDocument { path: Some("Saved.gsd".into()) })
+}
+
+#[tokio::test]
+async fn a_legacy_file_is_renamed_before_the_document_saves_to_it() {
+	let mut editor = EditorTestUtils::create();
+	let open = |path: &str| PortfolioMessage::OpenLegacyDocumentFile {
+		document_name: None,
+		document_path: Some(path.into()),
+		document_serialized_content: DocumentMessageHandler::default().serialize_document(),
+	};
+	let rename = |messages: Vec<FrontendMessage>| {
+		messages.into_iter().find_map(|message| match message {
+			FrontendMessage::TriggerRenameDocumentFile { document_id, path, new_path } => Some((document_id, path, new_path)),
+			_ => None,
+		})
+	};
+
+	let (document_id, path, new_path) = rename(dispatch(&mut editor, open("folder/Drawing.graphite"))).expect("the file is renamed");
+	assert_eq!((path, new_path.clone()), ("folder/Drawing.graphite".into(), "folder/Drawing.gsd".into()));
+	assert_eq!(editor.active_document().path, None, "it has no file until then");
+
+	send(&mut editor, document_id, DocumentMessage::FileRenamed { path: new_path.clone() });
+	assert_eq!(editor.active_document().path, Some(new_path));
+
+	assert!(rename(dispatch(&mut editor, open("folder/Other.gsd"))).is_none());
+	assert_eq!(editor.active_document().path, Some("folder/Other.gsd".into()));
+
+	dispatch(&mut editor, open("folder/Backup.graphite.migrated"));
+	assert_eq!(editor.active_document().path, None, "a save would replace the backup");
 }
 
 fn rename_first_layer(editor: &mut EditorTestUtils) {

@@ -815,10 +815,10 @@ async fn demo_artwork_edit_autosaves_and_round_trips() {
 	let mut editor = EditorTestUtils::create();
 
 	// Open a real demo artwork through the normal open path and let it render.
-	let data = std::fs::read("../demo-artwork/changing-seasons.graphite").expect("read demo artwork");
+	let data = std::fs::read("../demo-artwork/changing-seasons.gsd").expect("read demo artwork");
 	editor
 		.handle_message(IngestMessage::Ingest {
-			content: DataTransferItem::from_file("changing-seasons.graphite".into(), None, data).into(),
+			content: DataTransferItem::from_file("changing-seasons.gsd".into(), None, data).into(),
 			action: IngestAction::Open,
 		})
 		.await;
@@ -862,10 +862,10 @@ async fn demo_artwork_vector_modifications_still_apply() {
 	for name in ["red-dress", "isometric-fountain", "valley-of-spires"] {
 		let mut editor = EditorTestUtils::create();
 
-		let data = std::fs::read(format!("../demo-artwork/{name}.graphite")).expect("read demo artwork");
+		let data = std::fs::read(format!("../demo-artwork/{name}.gsd")).expect("read demo artwork");
 		editor
 			.handle_message(IngestMessage::Ingest {
-				content: DataTransferItem::from_file(format!("{name}.graphite").into(), None, data).into(),
+				content: DataTransferItem::from_file(format!("{name}.gsd").into(), None, data).into(),
 				action: IngestAction::Open,
 			})
 			.await;

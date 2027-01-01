@@ -24,7 +24,7 @@ fn host() -> HostValues {
 }
 
 fn open_demo(name: &str) -> (NodeNetwork, Vec<Vec<NodeId>>) {
-	let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demo-artwork").join(format!("{name}.graphite"));
+	let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demo-artwork").join(format!("{name}.gsd"));
 	let document = futures::executor::block_on(document_loader::open_document(&path)).unwrap_or_else(|error| panic!("{name}: {error}"));
 	(document.network, document.layers)
 }

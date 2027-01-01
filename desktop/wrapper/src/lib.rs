@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 pub use graph_craft::application_io::resource::MmapResourceStorage;
 pub use graphite_editor::application::{GRAPHITE_GIT_COMMIT_DATE, GRAPHITE_GIT_COMMIT_HASH, set_uuid_seed};
-pub use graphite_editor::consts::{DOUBLE_CLICK_MILLISECONDS, FILE_EXTENSION};
+pub use graphite_editor::consts::{DOUBLE_CLICK_MILLISECONDS, LEGACY_FILE_EXTENSION};
 pub use graphite_editor::document_store::{DocumentStore, FolderStore};
 pub use graphite_editor::task::{Spawn, Task};
 pub use wgpu_executor::Texture;

@@ -47,7 +47,7 @@ pub(crate) async fn ingest(corpus: &mut Corpus) -> Result<bool, Box<dyn Error>> 
 }
 
 async fn add(corpus: &mut Corpus, path: &Path) -> Result<String, Box<dyn Error>> {
-	// Legacy JSON documents share the extension, but only the editor can upgrade them
+	// Legacy JSON documents can have the extension too, but only the editor can upgrade them
 	if ArchiveFormat::detect(&std::fs::read(path)?).is_none() {
 		return Err("the document isn't in the current format. Open it in the editor and save it again".into());
 	}

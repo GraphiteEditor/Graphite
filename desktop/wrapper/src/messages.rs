@@ -47,6 +47,12 @@ pub enum DesktopFrontendMessage {
 		/// The document this file saves, which is told how the write went.
 		document_id: Option<DocumentId>,
 	},
+	/// Renames the file a document was opened from, unless a file already has the new name.
+	RenameDocumentFile {
+		document_id: DocumentId,
+		path: PathBuf,
+		new_path: PathBuf,
+	},
 	OpenUrl(String),
 	UpdateViewportPhysicalBounds {
 		x: f64,
@@ -99,6 +105,7 @@ pub enum DesktopWrapperMessage {
 	ExportFolderCreated { export_id: u64, result: Result<Option<PathBuf>, String> },
 	ExportFrameWriteFailed { export_id: u64, error: String },
 	DocumentWriteResult { document_id: DocumentId, result: Result<PathBuf, String> },
+	DocumentFileRenamed { document_id: DocumentId, path: PathBuf },
 	UpdateMaximized { maximized: bool },
 	UpdateFullscreen { fullscreen: bool },
 	LoadPersistedState { state: PersistedState },

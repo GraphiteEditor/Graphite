@@ -1,4 +1,4 @@
-use crate::consts::FILE_EXTENSION;
+use crate::consts::LEGACY_FILE_EXTENSION;
 use crate::messages::dialog::simple_dialogs;
 use crate::messages::frontend::utility_types::{DocumentInfo, FileFilter};
 use crate::messages::layout::utility_types::layout_widget::DialogLayoutHolder;
@@ -94,6 +94,7 @@ fn download_stored_documents<'a>(store: DocumentStoreHandle, documents: impl Ite
 	});
 }
 
+/// These are in the legacy format, which the older release that the dialog links to only opens by its legacy extension.
 fn recovery_file_names<'a>(infos: impl Iterator<Item = &'a DocumentInfo>) -> Vec<(DocumentId, String)> {
 	let mut used_names = HashSet::new();
 	infos
@@ -101,10 +102,10 @@ fn recovery_file_names<'a>(infos: impl Iterator<Item = &'a DocumentInfo>) -> Vec
 			let stem = sanitize_filename_stem(&info.name).unwrap_or_else(|| format!("document-{:x}", info.id.0));
 
 			// A name that was already given out, even as another document's numbered copy, takes the next free number
-			let mut unique = format!("{stem}.{FILE_EXTENSION}");
+			let mut unique = format!("{stem}.{LEGACY_FILE_EXTENSION}");
 			let mut copy_number = 1;
 			while !used_names.insert(unique.clone()) {
-				unique = format!("{stem} ({copy_number}).{FILE_EXTENSION}");
+				unique = format!("{stem} ({copy_number}).{LEGACY_FILE_EXTENSION}");
 				copy_number += 1;
 			}
 
@@ -131,7 +132,7 @@ fn recovery_download(files: Vec<(String, Vec<u8>)>) -> Message {
 			folder: None,
 			filters: vec![FileFilter {
 				name: "Graphite Document".into(),
-				extensions: vec![FILE_EXTENSION.into()],
+				extensions: vec![LEGACY_FILE_EXTENSION.into()],
 				mime_types: Vec::new(),
 			}],
 			content: serde_bytes::ByteBuf::from(content),

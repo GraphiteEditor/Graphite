@@ -9,7 +9,7 @@ use interpreted_executor::util::wrap_network_with_render_node_in_scope;
 use std::path::Path;
 
 pub fn setup_network(name: &str) -> (DynamicExecutor, OutputHandle, ProtoNetwork) {
-	let network = futures::executor::block_on(document_loader::open_document(Path::new(&format!("../../demo-artwork/{name}.graphite"))))
+	let network = futures::executor::block_on(document_loader::open_document(Path::new(&format!("../../demo-artwork/{name}.gsd"))))
 		.unwrap()
 		.network;
 	let editor_api = std::sync::Arc::new(EditorApi::default());

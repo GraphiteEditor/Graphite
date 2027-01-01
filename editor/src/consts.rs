@@ -211,9 +211,9 @@ pub const COLOR_OVERLAY_BLACK: &str = "#000000";
 pub const COLOR_OVERLAY_BLACK_75: &str = "#000000bf";
 
 // DOCUMENT
-pub const FILE_EXTENSION: &str = "graphite";
-/// The document format's own extension. Opened and imported, while saves use [`FILE_EXTENSION`].
-pub const GSD_FILE_EXTENSION: &str = "gsd";
+pub const FILE_EXTENSION: &str = "gsd";
+/// The extension that documents used to have. They still open, and then their files are renamed to [`FILE_EXTENSION`].
+pub const LEGACY_FILE_EXTENSION: &str = "graphite";
 pub const DEFAULT_DOCUMENT_NAME: &str = "Untitled Document";
 pub const MAX_UNDO_HISTORY_LEN: usize = 100; // TODO: Add this to user preferences
 pub const AUTO_SAVE_TIMEOUT_SECONDS: u64 = 1;

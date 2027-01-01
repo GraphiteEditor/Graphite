@@ -52,11 +52,11 @@ export async function loadDemoArtwork(editor: EditorWrapper) {
 	if (!demoArtwork) return;
 
 	try {
-		const url = new URL(`/demo-artwork/${demoArtwork}.graphite`, document.location.href);
+		const url = new URL(`/demo-artwork/${demoArtwork}.gsd`, document.location.href);
 		const response = await fetch(url);
 		if (!response.ok) throw new Error();
 
-		const filename = url.pathname.split("/").pop() || "Untitled.graphite";
+		const filename = url.pathname.split("/").pop() || "Untitled.gsd";
 		const content = await response.bytes();
 		editor.ingestPicked(filename, "", content, "OpenUnique");
 

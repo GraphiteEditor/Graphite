@@ -745,7 +745,7 @@ async fn closing_a_loading_document_closes_it_for_a_waiting_window() {
 
 /// Saves the document from its closing dialog, with its file reported as written.
 fn save_then_close(window: &mut Window, document_id: DocumentId) {
-	let messages = [DocumentMessage::SaveDocumentThenClose, DocumentMessage::SavedDocument { path: Some("Saved.graphite".into()) }];
+	let messages = [DocumentMessage::SaveDocumentThenClose, DocumentMessage::SavedDocument { path: Some("Saved.gsd".into()) }];
 	for message in messages {
 		window.editor.dispatch(PortfolioMessage::DocumentPassMessage { document_id, message });
 		while window.editor.run_queued_task(&window.spawner).is_some() {}

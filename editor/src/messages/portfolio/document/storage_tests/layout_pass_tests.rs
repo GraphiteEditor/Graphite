@@ -9,14 +9,14 @@ use graphene_std::uuid::NodeId;
 use std::time::Instant;
 
 const DEMOS: [&str; 8] = [
-	"changing-seasons.graphite",
-	"isometric-fountain.graphite",
-	"marbled-mandelbrot.graphite",
-	"painted-dreams.graphite",
-	"parametric-dunescape.graphite",
-	"procedural-string-lights.graphite",
-	"red-dress.graphite",
-	"valley-of-spires.graphite",
+	"changing-seasons.gsd",
+	"isometric-fountain.gsd",
+	"marbled-mandelbrot.gsd",
+	"painted-dreams.gsd",
+	"parametric-dunescape.gsd",
+	"procedural-string-lights.gsd",
+	"red-dress.gsd",
+	"valley-of-spires.gsd",
 ];
 const REPETITIONS: u32 = 200;
 

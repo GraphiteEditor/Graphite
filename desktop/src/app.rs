@@ -429,6 +429,10 @@ impl App {
 					self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(message));
 				}
 			}
+			DesktopFrontendMessage::RenameDocumentFile { document_id, path, new_path } => match data_transfer::rename_without_replacing(&path, &new_path) {
+				Ok(()) => responses.push(DesktopWrapperMessage::DocumentFileRenamed { document_id, path: new_path }),
+				Err(error) => tracing::warn!("Failed to rename {} to {}: {error}", path.display(), new_path.display()),
+			},
 			DesktopFrontendMessage::OpenUrl(url) => {
 				let _ = thread::spawn(move || {
 					if let Err(e) = open::that(&url) {

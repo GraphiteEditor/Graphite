@@ -4,7 +4,7 @@ use super::status_bar::StatusBarInfo;
 use super::tab_sync::{TabPacket, TabRoom};
 use super::utility_types::PanelType;
 use crate::application::{Environment, generate_uuid};
-use crate::consts::DEFAULT_DOCUMENT_NAME;
+use crate::consts::{DEFAULT_DOCUMENT_NAME, FILE_EXTENSION, LEGACY_FILE_EXTENSION};
 use crate::messages::animation::TimingInformation;
 use crate::messages::dialog::simple_dialogs;
 use crate::messages::frontend::utility_types::{DocumentInfo, PersistedState, SessionStatus};
@@ -33,7 +33,7 @@ use glam::{DAffine2, DVec2};
 use graph_craft::document::NodeId;
 use graphene_std::renderer::Quad;
 use peer_transport::SessionToken;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::vec;
 
 #[derive(ExtractField)]
@@ -757,7 +757,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 						} else {
 							info.name
 						};
-						document.path = info.path;
+						document.path = current_document_path(document_id, info.path, responses);
 						document.set_save_state(info.is_saved && saved_state.is_some_and(|saved_state| saved_state == document.saved_state_hash()));
 						self.load_document(document, document_id, resource_storage.resources_mut(), responses);
 						self.attach_storage(document_id, gsd, declarations, resource_storage, preferences, responses);
@@ -832,7 +832,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				let document_id = DocumentId(generate_uuid());
 				document.set_save_state(true);
 				document.name = self.resolve_document_name(opened_document_name(document_name, document_path.as_deref()), None);
-				document.path = document_path;
+				document.path = current_document_path(document_id, document_path, responses);
 
 				self.load_document(document, document_id, resource_storage.resources_mut(), responses);
 				responses.add(PortfolioMessage::SelectDocument { document_id });
@@ -1016,7 +1016,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				};
 				document.set_save_state(true);
 				document.name = self.resolve_document_name(opened_document_name(document_name, document_path.as_deref()), None);
-				document.path = document_path;
+				document.path = current_document_path(document_id, document_path, responses);
 
 				self.load_document(document, document_id, resource_storage.resources_mut(), responses);
 				if !is_stored {
@@ -2096,6 +2096,19 @@ fn refresh_transaction_edited_nodes(document: &mut DocumentMessageHandler, is_ac
 }
 
 /// The name an opened file gets: the given name, else the file stem of its path, else empty so the portfolio generates one.
+/// The file that an opened document saves to. A legacy file is renamed first. Until then, or if it can't be, the document has no file and so asks where to save, as it does for a backup or an exported archive.
+fn current_document_path(document_id: DocumentId, path: Option<PathBuf>, responses: &mut VecDeque<Message>) -> Option<PathBuf> {
+	let path = path?;
+	let has_extension = |expected| path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(expected));
+
+	if has_extension(LEGACY_FILE_EXTENSION) {
+		let new_path = path.with_extension(FILE_EXTENSION);
+		responses.add(FrontendMessage::TriggerRenameDocumentFile { document_id, path, new_path });
+		return None;
+	}
+	has_extension(FILE_EXTENSION).then_some(path)
+}
+
 fn opened_document_name(name: Option<String>, path: Option<&Path>) -> String {
 	name.filter(|name| !name.trim().is_empty())
 		.or_else(|| path.and_then(Path::file_stem).map(|stem| stem.to_string_lossy().into_owned()))

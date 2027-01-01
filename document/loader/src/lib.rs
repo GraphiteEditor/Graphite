@@ -53,13 +53,14 @@ pub async fn open_gsd(archive: &[u8]) -> Result<GsdV1, Box<dyn Error>> {
 	Ok(gsd)
 }
 
-/// Open `path` as a `.gsd` if it is named `.gsd` or starts with archive magic bytes, otherwise as a legacy JSON document.
+/// Open `path` as a `.gsd` if it starts with archive magic bytes, or is named `.gsd` without being JSON, and otherwise as a legacy JSON document.
 pub async fn open_document(path: &Path) -> Result<LoadedDocument, Box<dyn Error>> {
 	let bytes = std::fs::read(path).map_err(|error| format!("Failed to read document {}: {error}", path.display()))?;
 
-	// A file named `.gsd` stays on the archive path, so a damaged one reports the archive error
+	// The editor renames legacy documents to `.gsd`. Anything else with that name stays on the archive path, so a damaged one reports the archive error.
 	let named_gsd = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("gsd"));
-	if !named_gsd && ArchiveFormat::detect(&bytes).is_none() {
+	let is_json = bytes.trim_ascii_start().starts_with(b"{");
+	if (is_json || !named_gsd) && ArchiveFormat::detect(&bytes).is_none() {
 		let document_string = String::from_utf8(bytes).map_err(|error| format!("Document {} is neither a .gsd archive nor text: {error}", path.display()))?;
 		let parse_error = |error| format!("Failed to parse legacy document {}: {error}", path.display());
 		let document: serde_json::Value = serde_json::from_str(&document_string).map_err(parse_error)?;

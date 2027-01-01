@@ -127,7 +127,7 @@ fn migrate_documents() -> std::io::Result<()> {
 
 fn migrate_document(root: &std::path::Path, entry: &std::fs::DirEntry) -> std::io::Result<()> {
 	let path = entry.path();
-	if !entry.file_type()?.is_file() || path.extension().and_then(|s| s.to_str()) != Some(graphite_desktop_wrapper::FILE_EXTENSION) {
+	if !entry.file_type()?.is_file() || path.extension().and_then(|s| s.to_str()) != Some(graphite_desktop_wrapper::LEGACY_FILE_EXTENSION) {
 		return Ok(());
 	}
 	let Some(id) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| u64::from_str_radix(s, 16).ok()) else {
@@ -140,7 +140,7 @@ fn migrate_document(root: &std::path::Path, entry: &std::fs::DirEntry) -> std::i
 		std::fs::copy(&path, &staging)?;
 		std::fs::rename(staging, destination.join("legacy.graphite"))?;
 	}
-	let backup = path.with_extension(format!("{}.migrated", graphite_desktop_wrapper::FILE_EXTENSION));
+	let backup = path.with_extension(format!("{}.migrated", graphite_desktop_wrapper::LEGACY_FILE_EXTENSION));
 	if backup.exists() {
 		return Ok(());
 	}
