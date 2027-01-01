@@ -111,7 +111,7 @@ jobs:
 
           # The same app is offered as a download and as the update
           zip -9 --junk-paths files/Graphite_Windows.zip files/Graphite.exe
-          tar -cJf files/update-windows-x86_64.tar.xz -C files Graphite.exe
+          tar -cJf files/updater-internal-payload-windows-x86_64.tar.xz -C files Graphite.exe
           rm files/Graphite.exe
 
       - name: 🔏 Sign the update
@@ -143,22 +143,28 @@ jobs:
           // Opened by copies that can't install the update themselves
           const download_page = "https://graphite.art/download/";
 
-          const archives = fs.readdirSync("files").filter((name) => /^update-.+\.tar\.xz$/.test(name));
-          if (archives.length === 0) throw new Error("There are no updates to sign");
-          archives.forEach((name) => {
+          const PAYLOAD = /^updater-internal-payload-(.+)\.tar\.xz$/;
+          const payloads = fs.readdirSync("files").filter((name) => PAYLOAD.test(name));
+          if (payloads.length === 0) throw new Error("There are no updates to sign");
+          const descriptions = payloads.map((name) => {
             const contents = fs.readFileSync(`files/${name}`);
-            const platform = name.slice("update-".length, -".tar.xz".length);
+            const [, platform] = name.match(PAYLOAD);
             const url = `https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/${name}`;
             const download = { urls: [url], size: contents.length, sha256: crypto.hash("sha256", contents) };
 
             // Kept as text, since the signatures cover its exact bytes
             const release = JSON.stringify({ version: VERSION, commit_date, platform, download, download_page });
             const signatures = { ed25519: sign(release, ed25519), ml_dsa_87: sign(release, mlDsa87) };
-            fs.writeFileSync(`files/update-${platform}.json`, JSON.stringify({ release, signatures }));
             console.log(`Signed ${VERSION} for ${platform}`);
+            return { release, signatures };
           });
 
-      - name: 🚀 Publish the release
+          // Signed as a whole so our API only takes it from here
+          const message = JSON.stringify(descriptions);
+          fs.writeFileSync("descriptions.json", message);
+          fs.writeFileSync("descriptions-signature.txt", sign(message, ed25519));
+
+      - name: 🔖 Create the tag
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
@@ -171,9 +177,27 @@ jobs:
             echo "::error::$HIGHEST was already released"
             exit 1
           fi
+          # Another run may have released it, and its update mustn't be replaced in the next step
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" > /dev/null; then
+            echo "::error::$VERSION was already released"
+            exit 1
+          fi
 
           git push origin "$GITHUB_SHA:refs/tags/v$VERSION"
-          gh release create "v$VERSION" --verify-tag --latest --title "Graphite $VERSION" --notes "" files/*
+
+      # Copies are only told of it once it's the latest release
+      - name: 📨 Send the signed descriptions to our API
+        run: |
+          curl --fail-with-body --silent --show-error --retry 5 --retry-all-errors \
+            --header "X-Signature: $(cat descriptions-signature.txt)" \
+            --data-binary @descriptions.json \
+            https://api.graphite.art/releases
+
+      - name: 🚀 Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: gh release create "v$VERSION" --verify-tag --latest --title "Graphite $VERSION" --notes "" files/*
 
   web:
     # Separate from the job above, so the tools that npm downloads here can't reach the signing key

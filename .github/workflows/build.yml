@@ -885,7 +885,7 @@ jobs:
         run: |
           mkdir -p target/release-files target/disk-image
           # Archived here since uploading loose files as an artifact loses their permissions
-          COPYFILE_DISABLE=1 tar -cJf target/release-files/update-macos-aarch64.tar.xz -C target/artifacts Graphite.app
+          COPYFILE_DISABLE=1 tar -cJf target/release-files/updater-internal-payload-macos-aarch64.tar.xz -C target/artifacts Graphite.app
 
           DISK_IMAGE="target/release-files/Graphite_Mac.dmg"
           ditto target/artifacts/Graphite.app target/disk-image/Graphite.app
@@ -1002,7 +1002,7 @@ jobs:
 
       - name: 🏗 Build Linux update archive
         if: inputs.version
-        run: tar -cJf target/release-files/update-linux-x86_64.tar.xz -C target/release/Graphite graphite
+        run: tar -cJf target/release-files/updater-internal-payload-linux-x86_64.tar.xz -C target/release/Graphite graphite
 
       - name: 📤 Upload Linux release files
         if: inputs.version
