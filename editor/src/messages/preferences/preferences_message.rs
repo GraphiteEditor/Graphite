@@ -5,41 +5,17 @@ use crate::messages::prelude::*;
 #[derive(PartialEq, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum PreferencesMessage {
 	// Management messages
-	Load {
-		preferences: PreferencesMessageHandler,
-	},
+	Load { preferences: PreferencesMessageHandler },
 	ResetToDefaults,
 
 	// Per-preference messages
-	SelectionMode {
-		selection_mode: SelectionMode,
-	},
-	BrushTool {
-		enabled: bool,
-	},
-	NewCompiler {
-		enabled: bool,
-	},
-	ModifyLayout {
-		zoom_with_scroll: bool,
-	},
-	ViewportZoomWheelRate {
-		rate: f64,
-	},
-	UIScale {
-		scale: f64,
-	},
-	SaveWithHistory {
-		enabled: bool,
-	},
-	UserName {
-		name: String,
-	},
-	ShowRemoteCursors {
-		enabled: bool,
-	},
-	#[cfg(target_os = "macos")]
-	VSync {
-		vsync: bool,
-	},
+	SelectionMode { selection_mode: SelectionMode },
+	BrushTool { enabled: bool },
+	NewCompiler { enabled: bool },
+	ModifyLayout { zoom_with_scroll: bool },
+	ViewportZoomWheelRate { rate: f64 },
+	UIScale { scale: f64 },
+	SaveWithHistory { enabled: bool },
+	UserName { name: String },
+	ShowRemoteCursors { enabled: bool },
 }

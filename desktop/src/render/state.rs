@@ -208,14 +208,6 @@ impl RenderState {
 		self.surface_outdated |= self.viewport_placement.set_bounds(bounds);
 	}
 
-	pub(crate) fn set_present_mode(&mut self, present_mode: Option<PresentMode>) {
-		let context = self.executor.context();
-		self.config.present_mode = present_mode.unwrap_or_else(|| default_present_mode(&self.surface.get_capabilities(&context.adapter).present_modes));
-		self.config.desired_maximum_frame_latency = frame_latency(self.config.present_mode);
-		self.surface.configure(&context.device, &self.config);
-		self.surface_outdated = true;
-	}
-
 	pub(crate) fn render(&mut self, window: &Window) -> Result<(), RenderError> {
 		if !self.surface_outdated {
 			return Ok(());

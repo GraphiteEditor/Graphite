@@ -9,8 +9,6 @@ pub enum DialogMessage {
 	ExportDialog(ExportDialogMessage),
 	#[child]
 	NewDocumentDialog(NewDocumentDialogMessage),
-	#[child]
-	PreferencesDialog(PreferencesDialogMessage),
 
 	// Messages
 	Display {
@@ -49,9 +47,6 @@ pub enum DialogMessage {
 	},
 	RequestNewDocumentDialog,
 	RequestPreferencesDialog,
-	RequestConfirmRestartDialog {
-		preferences_requiring_restart: Vec<String>,
-	},
 	RequestInstallUpdateInHomeFolderDialog,
 	RequestUpdateAvailableDialog {
 		joining: bool,
