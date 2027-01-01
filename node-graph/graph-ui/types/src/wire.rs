@@ -47,15 +47,6 @@ pub struct WireInProgress {
 	pub data_type: DataType,
 }
 
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Copy, Clone, Debug, PartialEq, Default, CacheHash, DynAny)]
-pub enum WireStyle {
-	#[default]
-	Direct = 0,
-	GridAligned = 1,
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;

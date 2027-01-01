@@ -14,7 +14,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-wasm = ["graphene-std/wasm", "interpreted-executor/wasm", "graph-ui/wasm", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:tsify"]
+wasm = ["graphene-std/wasm", "interpreted-executor/wasm", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:tsify"]
 
 [dependencies]
 # Local dependencies

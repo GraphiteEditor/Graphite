@@ -12,7 +12,6 @@ use crate::test_utils::test_prelude::*;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeImplementation, NodeInput};
 use graph_layout::OnContact;
-use graph_ui::wire::WireStyle;
 use graphene_std::uuid::NodeId;
 
 fn assert_invariants(editor: &EditorTestUtils, context: &str) {
@@ -2474,22 +2473,18 @@ fn a_node_dragged_over_exactly_one_wire_previews_being_inserted_onto_it() {
 	// Level with the wire between the other two
 	network_interface.set_absolute_position(&dragged, IVec2::new(8, 0), &[]);
 	assert_eq!(
-		NodeGraphMessageHandler::wire_to_insert_on(&mut network_interface, WireStyle::Direct, &[]),
+		NodeGraphMessageHandler::wire_to_insert_on(&mut network_interface, &[]),
 		Some((dragged, 0, InputConnector::node_at_index(consumer, 0))),
 		"the wire it overlaps is the one a drop would insert it onto"
 	);
 
 	network_interface.set_absolute_position(&dragged, IVec2::new(8, 10), &[]);
-	assert_eq!(
-		NodeGraphMessageHandler::wire_to_insert_on(&mut network_interface, WireStyle::Direct, &[]),
-		None,
-		"clear of every wire it previews nothing"
-	);
+	assert_eq!(NodeGraphMessageHandler::wire_to_insert_on(&mut network_interface, &[]), None, "clear of every wire it previews nothing");
 
 	// With a node already taking its output, a drop would not insert it
 	network_interface.set_absolute_position(&dragged, IVec2::new(8, 0), &[]);
 	network_interface.set_input(&InputConnector::node_at_index(source, 0), NodeInput::node(dragged, 0), &[]);
-	assert_eq!(NodeGraphMessageHandler::wire_to_insert_on(&mut network_interface, WireStyle::Direct, &[]), None);
+	assert_eq!(NodeGraphMessageHandler::wire_to_insert_on(&mut network_interface, &[]), None);
 }
 
 fn passthrough_definition() -> DefinitionIdentifier {
@@ -2893,7 +2888,7 @@ async fn double_click_in_graph(editor: &mut EditorTestUtils, point: DVec2, secon
 fn wire_middle(network_interface: &NodeNetworkInterface, input: InputConnector) -> DVec2 {
 	use kurbo::ParamCurveArclen;
 
-	let (wire, _) = network_interface.vector_wire_from_input(&input, WireStyle::Direct, &[]).expect("the wire should have a path");
+	let (wire, _) = network_interface.vector_wire_from_input(&input, &[]).expect("the wire should have a path");
 	let longest_segment = wire
 		.segments()
 		.max_by(|a, b| a.arclen(kurbo::DEFAULT_ACCURACY).total_cmp(&b.arclen(kurbo::DEFAULT_ACCURACY)))
@@ -3740,8 +3735,8 @@ fn a_wire_is_found_near_its_path_but_not_away_from_it() {
 	let input = InputConnector::node_at_index(consumer, 0);
 	let on_wire = wire_middle(&network_interface, input);
 
-	assert_eq!(network_interface.wire_input_from_point(on_wire, 6., WireStyle::Direct, &[]), Some(input));
-	assert_eq!(network_interface.wire_input_from_point(on_wire + DVec2::new(0., 200.), 6., WireStyle::Direct, &[]), None);
+	assert_eq!(network_interface.wire_input_from_point(on_wire, 6., &[]), Some(input));
+	assert_eq!(network_interface.wire_input_from_point(on_wire + DVec2::new(0., 200.), 6., &[]), None);
 }
 
 #[tokio::test]

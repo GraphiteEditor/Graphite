@@ -31,7 +31,6 @@ use ::graph_ui::animation::Glided;
 use ::graph_ui::geometry::WireEnd;
 use ::graph_ui::highlights::NodePart;
 use ::graph_ui::metrics::{INPUT_CONNECTOR_LEFT, OUTPUT_CONNECTOR_RIGHT};
-use ::graph_ui::wire::WireStyle;
 use glam::{DVec2, IVec2};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeImplementation, NodeId, NodeInput};
@@ -55,7 +54,6 @@ pub struct NodeGraphMessageContext<'a> {
 	pub graph_view_overlay_open: bool,
 	pub graph_fade_artwork_percentage: f64,
 	pub navigation_handler: &'a NavigationMessageHandler,
-	pub preferences: &'a PreferencesMessageHandler,
 	pub layers_panel_open: bool,
 	pub tool_edit_target: &'a EditTarget,
 	pub viewport: &'a ViewportMessageHandler,
@@ -163,7 +161,6 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			graph_view_overlay_open,
 			graph_fade_artwork_percentage,
 			navigation_handler,
-			preferences,
 			layers_panel_open,
 			tool_edit_target,
 			viewport,
@@ -451,7 +448,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					responses.add(DocumentMessage::EndTransaction);
 				}
 			}
-			NodeGraphMessage::InsertPlacedNode => self.insert_placed_node(network_interface, preferences.graph_wire_style, responses),
+			NodeGraphMessage::InsertPlacedNode => self.insert_placed_node(network_interface, responses),
 			NodeGraphMessage::CancelPlacingNode => {
 				self.cancel_placing_node(responses);
 			}
@@ -1399,7 +1396,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				// The second press of a double-click on a wire splits it with a redirect dot, which the press goes on to drag
 				if is_double_press
 					&& !read_only
-					&& let Some(input_connector) = Self::wire_at_point(node_graph_point, network_interface, preferences.graph_wire_style, selection_network_path)
+					&& let Some(input_connector) = Self::wire_at_point(node_graph_point, network_interface, selection_network_path)
 				{
 					let dot = NodeId::new();
 					let center = (node_graph_point / GRID_SIZE as f64).round().as_ivec2();
@@ -1417,8 +1414,8 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				}
 
 				if !read_only
-					&& let Some(wire) = Self::wire_at_point(node_graph_point, network_interface, preferences.graph_wire_style, selection_network_path)
-					&& network_interface.can_pick_up_wire_at(&wire, node_graph_point, preferences.graph_wire_style, selection_network_path)
+					&& let Some(wire) = Self::wire_at_point(node_graph_point, network_interface, selection_network_path)
+					&& network_interface.can_pick_up_wire_at(&wire, node_graph_point, selection_network_path)
 				{
 					self.pressed_wire = Some(wire);
 					return;
@@ -1796,7 +1793,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 
 					// Check if a single node was dragged onto a wire and that the node was dragged onto the wire
 					if !self.begin_dragging
-						&& let Some((selected_node_id, insert_node_input_index, overlapping_wire)) = Self::wire_to_insert_on(network_interface, preferences.graph_wire_style, selection_network_path)
+						&& let Some((selected_node_id, insert_node_input_index, overlapping_wire)) = Self::wire_to_insert_on(network_interface, selection_network_path)
 					{
 						responses.add(NodeGraphMessage::InsertNodeBetween {
 							node_id: selected_node_id,
@@ -2512,11 +2509,9 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			NodeGraphMessage::UpdateWireInsertionPreview => {
 				// Only a drag in progress inserts anything on drop, and one that hasn't started moving yet inserts nothing
 				let target = if let Some(placing_node) = &self.placing_node {
-					placing_node
-						.wire_to_insert_on(network_interface, preferences.graph_wire_style)
-						.map(|(_, input_connector)| input_connector)
+					placing_node.wire_to_insert_on(network_interface).map(|(_, input_connector)| input_connector)
 				} else if self.drag_start.is_some() && !self.begin_dragging {
-					Self::wire_to_insert_on(network_interface, preferences.graph_wire_style, selection_network_path).map(|(_, _, input_connector)| input_connector)
+					Self::wire_to_insert_on(network_interface, selection_network_path).map(|(_, _, input_connector)| input_connector)
 				} else {
 					None
 				};
@@ -2726,7 +2721,7 @@ impl NodeGraphMessageHandler {
 	}
 
 	/// The wire a press at the point (in node graph space) lands on, within a few pixels at the graph's zoom.
-	fn wire_at_point(point: DVec2, network_interface: &NodeNetworkInterface, wire_style: WireStyle, network_path: &[NodeId]) -> Option<InputConnector> {
+	fn wire_at_point(point: DVec2, network_interface: &NodeNetworkInterface, network_path: &[NodeId]) -> Option<InputConnector> {
 		let zoom = network_interface
 			.network_metadata(network_path)?
 			.persistent_metadata
@@ -2735,7 +2730,7 @@ impl NodeGraphMessageHandler {
 			.matrix2
 			.x_axis
 			.x;
-		network_interface.wire_input_from_point(point, 6. / zoom.max(f64::EPSILON), wire_style, network_path)
+		network_interface.wire_input_from_point(point, 6. / zoom.max(f64::EPSILON), network_path)
 	}
 
 	fn pick_up_wire(&mut self, wire: InputConnector, output_connector: OutputConnector, network_interface: &NodeNetworkInterface, network_path: &[NodeId]) {
@@ -3174,7 +3169,7 @@ impl NodeGraphMessageHandler {
 	/// The wire a single dragged node would be inserted onto if dropped where it is, with the node and the index of its input the wire would feed.
 	/// A node is only inserted when it's alone in the selection, has nothing wired out of its primary output, has a free first exposed input, and overlaps exactly one fitting wire.
 	// O(wires), since each wire's path is intersected with the node's bounds
-	pub(crate) fn wire_to_insert_on(network_interface: &mut NodeNetworkInterface, graph_wire_style: WireStyle, selection_network_path: &[NodeId]) -> Option<(NodeId, usize, InputConnector)> {
+	pub(crate) fn wire_to_insert_on(network_interface: &mut NodeNetworkInterface, selection_network_path: &[NodeId]) -> Option<(NodeId, usize, InputConnector)> {
 		let selected_nodes = network_interface.selected_nodes_in_nested_network(selection_network_path)?;
 		let [selected_node_id] = *selected_nodes.selected_nodes_ref().as_slice() else { return None };
 
@@ -3207,7 +3202,7 @@ impl NodeGraphMessageHandler {
 		}
 
 		let is_layer = network_interface.is_layer(&selected_node_id, selection_network_path);
-		let wire = Self::wire_beneath(network_interface, graph_wire_style, selection_network_path, node_bbox, is_layer, wires_to_check)?;
+		let wire = Self::wire_beneath(network_interface, selection_network_path, node_bbox, is_layer, wires_to_check)?;
 		Some((selected_node_id, insert_node_input_index, wire))
 	}
 
@@ -3218,14 +3213,7 @@ impl NodeGraphMessageHandler {
 	}
 
 	/// The one wire, of those given, that a node or layer with the given bounds overlaps and could be inserted onto.
-	pub(super) fn wire_beneath(
-		network_interface: &NodeNetworkInterface,
-		graph_wire_style: WireStyle,
-		network_path: &[NodeId],
-		[min, max]: [DVec2; 2],
-		is_layer: bool,
-		wires: HashSet<InputConnector>,
-	) -> Option<InputConnector> {
+	pub(super) fn wire_beneath(network_interface: &NodeNetworkInterface, network_path: &[NodeId], [min, max]: [DVec2; 2], is_layer: bool, wires: HashSet<InputConnector>) -> Option<InputConnector> {
 		let bounds = kurbo::Rect::new(min.x, min.y, max.x, max.y).to_path(DEFAULT_ACCURACY);
 
 		let overlapping_wires = wires.into_iter().filter_map(|input| {
@@ -3234,7 +3222,7 @@ impl NodeGraphMessageHandler {
 				return None;
 			}
 
-			let (wire, is_stack) = network_interface.vector_wire_from_input(&input, graph_wire_style, network_path)?;
+			let (wire, is_stack) = network_interface.vector_wire_from_input(&input, network_path)?;
 
 			let inside = bezpath_is_inside_bezpath(&wire, &bounds, None);
 			let intersect = wire

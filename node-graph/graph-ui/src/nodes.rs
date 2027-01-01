@@ -24,7 +24,7 @@ use crate::replicated_map::ReplicatedMap;
 use crate::router::{build_thick_wire_center_line, route};
 use crate::scene::Rows;
 use crate::text::{Labels, error_text_size, paragraph_outline};
-use crate::wire::{InputKey, OutputKey, Wire, WireInProgress, WireKey, WireStyle};
+use crate::wire::{InputKey, OutputKey, Wire, WireInProgress, WireKey};
 use core_types::color::SRGBA8;
 use core_types::list::{ATTR_GRADIENT_INTERPOLATION, ATTR_GRADIENT_SPREAD, ATTR_OPACITY, ATTR_TRANSFORM, Item, List};
 use core_types::transform::ApplyTransform;
@@ -295,20 +295,20 @@ fn draw_connectors_of_card(card: &Placed<Card>) -> List<Vector> {
 }
 
 #[node_macro::node(transient, memoize)]
-fn draw_thick_wires(_: impl Ctx, #[scope(inputs::SETTLED)] rows: Item<Rows>, #[scope(inputs::WIRE_STYLE)] wire_style: Item<WireStyle>) -> List<Vector> {
-	settled_wires(rows.element(), wire_style.into_element(), true)
+fn draw_thick_wires(_: impl Ctx, #[scope(inputs::SETTLED)] rows: Item<Rows>) -> List<Vector> {
+	settled_wires(rows.element(), true)
 }
 
 #[node_macro::node(transient, memoize)]
-fn draw_wires(_: impl Ctx, #[scope(inputs::SETTLED)] rows: Item<Rows>, #[scope(inputs::WIRE_STYLE)] wire_style: Item<WireStyle>) -> List<Vector> {
-	settled_wires(rows.element(), wire_style.into_element(), false)
+fn draw_wires(_: impl Ctx, #[scope(inputs::SETTLED)] rows: Item<Rows>) -> List<Vector> {
+	settled_wires(rows.element(), false)
 }
 
-fn settled_wires(rows: &Rows, wire_style: WireStyle, thick: bool) -> List<Vector> {
+fn settled_wires(rows: &Rows, thick: bool) -> List<Vector> {
 	let settled = [rows];
 	let no_imports_or_exports = ReplicatedMap::default();
 	let wires = wires_with_ends(&rows.wires, &settled, &no_imports_or_exports).filter(|(_, ends)| is_thick_wire(*ends) == thick);
-	wires.flat_map(|(wire, ends)| draw_wire(wire, ends, wire_style)).collect()
+	wires.flat_map(|(wire, ends)| draw_wire(wire, ends)).collect()
 }
 
 #[node_macro::node(transient, memoize)]
@@ -318,14 +318,13 @@ fn draw_loose_wires(
 	#[scope(inputs::SETTLED)] settled: Item<Rows>,
 	#[scope(inputs::NETWORK_CONNECTORS)] network_connectors: Item<ReplicatedMap<NetworkConnector>>,
 	#[scope(inputs::WIRE_IN_PROGRESS)] wire_in_progress: Item<Option<WireInProgress>>,
-	#[scope(inputs::WIRE_STYLE)] wire_style: Item<WireStyle>,
 	#[scope(inputs::GLIDES)] glides: Item<Glides>,
 ) -> List<Vector> {
-	let (wire_style, glides) = (wire_style.into_element(), glides.element());
+	let glides = glides.element();
 	let rows = [moving.element(), settled.element()];
 	let loose = wires_with_ends(&moving.element().wires, &rows, network_connectors.element()).filter(|(wire, _)| !glides_an_end(wire, glides));
 	let mut graphic = wire_in_progress.into_element().map_or_else(List::new, draw_wire_in_progress);
-	graphic.extend(loose.flat_map(|(wire, ends)| draw_wire(wire, ends, wire_style)).collect());
+	graphic.extend(loose.flat_map(|(wire, ends)| draw_wire(wire, ends)).collect());
 	graphic
 }
 
@@ -335,16 +334,15 @@ fn draw_gliding_wires(
 	#[scope(inputs::MOVING)] moving: Item<Rows>,
 	#[scope(inputs::SETTLED)] settled: Item<Rows>,
 	#[scope(inputs::NETWORK_CONNECTORS)] network_connectors: Item<ReplicatedMap<NetworkConnector>>,
-	#[scope(inputs::WIRE_STYLE)] wire_style: Item<WireStyle>,
 	#[scope(inputs::GLIDES)] glides: Item<Glides>,
 ) -> List<Vector> {
-	let (wire_style, glides, time) = (wire_style.into_element(), glides.element(), ctx.try_real_time().unwrap_or_default());
+	let (glides, time) = (glides.element(), ctx.try_real_time().unwrap_or_default());
 	let rows = [moving.element(), settled.element()];
 	let gliding = wires_with_ends(&moving.element().wires, &rows, network_connectors.element()).filter(|(wire, _)| glides_an_end(wire, glides));
 	let glided = gliding.flat_map(|(wire, [mut from, mut to])| {
 		from.position += glides.offset(wire.from, time);
 		to.position += glides.offset(wire.to, time);
-		draw_wire(wire, [from, to], wire_style)
+		draw_wire(wire, [from, to])
 	});
 	glided.collect()
 }
@@ -357,15 +355,15 @@ fn wires_with_ends<'a>(wires: &'a ReplicatedMap<Wire>, rows: &'a [&'a Rows], net
 	wires.iter().filter_map(move |wire| Some((wire, wire_ends(wire, rows, network_connectors)?)))
 }
 
-fn draw_wire(wire: &Wire, ends: [WireEnd; 2], wire_style: WireStyle) -> List<Vector> {
+fn draw_wire(wire: &Wire, ends: [WireEnd; 2]) -> List<Vector> {
 	let [bright, dim] = data_type_colors(wire.data_type);
 	let previewed = wire.key == WireKey::Preview;
 	let color = if previewed || wire.insertion_target { bright } else { dim };
 	let stroke = |path: &BezPath, width: f64, color: SRGBA8| painted(Vector::item_from_bezpath(path), Coverage::new_stroke(&Stroke::new(width)), color.into());
 	let drawn = |path: &BezPath| if previewed { flattened(&dashed(path, WIRE_DASHES)) } else { flattened(path) };
-	let path = drawn(&route(ends, wire_style));
+	let path = drawn(&route(ends));
 	if is_thick_wire(ends) {
-		let center_line = build_thick_wire_center_line(ends, wire_style);
+		let center_line = build_thick_wire_center_line(ends);
 		List::from_iter([stroke(&path, THICK_WIRE_WIDTH, color), stroke(&drawn(&center_line), WIRE_WIDTH, WIRE_SPLIT)])
 	} else if wire.list {
 		List::from_iter([stroke(&path, LIST_WIRE_WIDTH, color), stroke(&path, WIRE_WIDTH, WIRE_SPLIT)])
@@ -375,7 +373,7 @@ fn draw_wire(wire: &Wire, ends: [WireEnd; 2], wire_style: WireStyle) -> List<Vec
 }
 
 fn draw_wire_in_progress(wire: WireInProgress) -> List<Vector> {
-	let path = route(wire.ends, WireStyle::Direct);
+	let path = route(wire.ends);
 	if path.elements().len() != 4 {
 		return List::new();
 	}
@@ -807,6 +805,6 @@ mod tests {
 	fn wires_into_one_input_are_each_routed() {
 		let rows = two_wires_into_one_input();
 
-		assert_eq!(settled_wires(&rows, WireStyle::Direct, false).len(), 2);
+		assert_eq!(settled_wires(&rows, false).len(), 2);
 	}
 }

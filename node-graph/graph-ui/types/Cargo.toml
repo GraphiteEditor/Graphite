@@ -16,7 +16,6 @@ workspace = true
 
 [features]
 serde = ["dep:serde"]
-wasm = ["dep:tsify", "dep:wasm-bindgen"]
 
 [dependencies]
 # Local dependencies
@@ -29,5 +28,3 @@ graphic-types = { workspace = true }
 # Workspace dependencies
 glam = { workspace = true }
 serde = { workspace = true, optional = true }
-tsify = { workspace = true, optional = true }
-wasm-bindgen = { workspace = true, optional = true }

@@ -4,7 +4,6 @@ use graph_ui_types::GraphUiConfig;
 use graph_ui_types::animation::Glides;
 use graph_ui_types::highlights::Highlights;
 use graph_ui_types::scene::GraphUiScene;
-use graph_ui_types::wire::WireStyle;
 use graphene_compiler_executor::{GraphRuntime, HostValues, Wrapping, registry_preprocessor};
 use std::sync::Arc;
 
@@ -23,7 +22,6 @@ fn the_node_graph_ui_compiles() {
 		reorder_bar: None,
 		box_selection: None,
 		highlights: Highlights::default(),
-		wire_style: WireStyle::default(),
 		glides: Glides::default(),
 		reveal: None,
 	};
