@@ -23,6 +23,8 @@ pub struct Resize {
 	/// Stored as a document position so the start doesn't move if the canvas is panned.
 	pub drag_start: DVec2,
 	pub layer: Option<LayerNodeIdentifier>,
+	/// Inverts the center key.
+	pub centered_by_default: bool,
 }
 
 impl Resize {
@@ -71,7 +73,7 @@ impl Resize {
 
 		let keyboard = &view.input.keyboard;
 		let lock_ratio = if keyboard.key(lock_ratio) { Ratio::Locked } else { Ratio::Offered };
-		Some(self.snap_box(snap_session, view, keyboard.key(center), lock_ratio, false, shape_points))
+		Some(self.snap_box(snap_session, view, keyboard.key(center) != self.centered_by_default, lock_ratio, false, shape_points))
 	}
 
 	/// Compute the drag start and end based on the current mouse position. Ignores the state of the layer.
@@ -80,10 +82,6 @@ impl Resize {
 		let keyboard = &view.input.keyboard;
 		let ratio = if keyboard.key(lock_ratio) { Ratio::Locked } else { Ratio::Free };
 		self.snap_box(snap_session, view, keyboard.key(center), ratio, in_document, &[])
-	}
-
-	pub fn calculate_circle_points(&mut self, snap_session: &mut SnapSession, view: SnapView, center: Key) -> [DVec2; 2] {
-		self.snap_box(snap_session, view, view.input.keyboard.key(center), Ratio::Locked, false, &[])
 	}
 
 	/// Snaps the box dragged out from the start of the drag to the pointer, and returns two of its opposite corners in viewport space.
@@ -198,6 +196,7 @@ impl Resize {
 
 	pub fn cleanup(&mut self) {
 		self.layer = None;
+		self.centered_by_default = false;
 	}
 }
 

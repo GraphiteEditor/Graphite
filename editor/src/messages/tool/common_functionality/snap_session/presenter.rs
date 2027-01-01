@@ -197,6 +197,7 @@ fn name(kind: Kind) -> &'static str {
 		Kind::EqualSize => "Equal Size",
 		Kind::EvenRatio => "1:1 Ratio",
 		Kind::EqualRadius => "Equal Radius",
+		Kind::Diameter => "Diameter",
 		Kind::WholeValue => "Whole Number",
 	}
 }
