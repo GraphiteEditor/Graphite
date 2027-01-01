@@ -1830,6 +1830,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				responses.add(PortfolioMessage::UpdateDocumentWidgets);
 				// A guide or the ruler origin held still mid-drag snaps again under the new options
 				responses.add(GuideDragMessage::Refresh);
+				responses.add(ToolMessage::UpdateHints);
 			}
 			DocumentMessage::SetSnappingAngleStep { degrees } => {
 				if !degrees.is_nan() {
@@ -2080,6 +2081,10 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				self.snapping_state.snapping_enabled = !self.snapping_state.snapping_enabled;
 				responses.add(PortfolioMessage::UpdateDocumentWidgets);
 				responses.add(GuideDragMessage::Refresh);
+
+				// A drag under way catches or lets go of its snap at once, rather than when the pointer next moves
+				responses.add(InputMapperMessage::PointerMove);
+				responses.add(ToolMessage::UpdateHints);
 			}
 			DocumentMessage::UpdateUpstreamTransforms {
 				upstream_footprints,

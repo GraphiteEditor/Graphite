@@ -1772,7 +1772,7 @@ impl Fsm for GradientToolFsmState {
 		}
 	}
 
-	fn update_hints(&self, responses: &mut VecDeque<Message>) {
+	fn update_hints(&self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 		let hint_data = match self {
 			GradientToolFsmState::Ready { hovering, selected } => {
 				let mut groups = Vec::new();
@@ -1820,7 +1820,7 @@ impl Fsm for GradientToolFsmState {
 
 				// The approach snap is shown only where a press would not take hold of a handle
 				if matches!(hovering, GradientHoverTarget::None | GradientHoverTarget::InsertionPoint) {
-					groups.push(snapping_hints());
+					groups.push(snapping_hints(document));
 				}
 
 				HintData(groups)
@@ -1847,7 +1847,7 @@ impl Fsm for GradientToolFsmState {
 					_ => {}
 				}
 
-				groups.push(snapping_hints());
+				groups.push(snapping_hints(document));
 
 				HintData(groups)
 			}

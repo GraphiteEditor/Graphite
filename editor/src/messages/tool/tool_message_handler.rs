@@ -174,7 +174,7 @@ impl ToolMessageHandler {
 
 						if update_hints_and_cursor {
 							if self.transform_layer_handler.is_transforming() {
-								self.transform_layer_handler.hints(responses);
+								self.transform_layer_handler.hints(data.document, responses);
 							} else {
 								tool.process_message(ToolMessage::UpdateHints, responses, &mut data);
 							}
@@ -475,9 +475,9 @@ impl ToolMessageHandler {
 								// When graph view is open, forward the hint update to the node graph handler
 								responses.add(NodeGraphMessage::UpdateHints);
 							} else if self.transform_layer_handler.is_transforming() {
-								self.transform_layer_handler.hints(responses);
+								self.transform_layer_handler.hints(data.document, responses);
 							} else if self.guide_drag_handler.is_dragging() {
-								self.guide_drag_handler.hints(responses);
+								self.guide_drag_handler.hints(data.document, responses);
 							} else {
 								tool.process_message(ToolMessage::UpdateHints, responses, &mut data)
 							}

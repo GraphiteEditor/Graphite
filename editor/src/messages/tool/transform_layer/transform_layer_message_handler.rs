@@ -709,8 +709,8 @@ impl TransformLayerMessageHandler {
 		self.transform_operation != TransformOperation::None
 	}
 
-	pub fn hints(&self, responses: &mut VecDeque<Message>) {
-		self.transform_operation.hints(responses, self.state.is_transforming_in_local_space, self.state.is_snapping);
+	pub fn hints(&self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+		self.transform_operation.hints(document, responses, self.state.is_transforming_in_local_space, self.state.is_snapping);
 	}
 
 	/// Ends the snapping gesture of the transform, if it began one, and takes down what it showed.
