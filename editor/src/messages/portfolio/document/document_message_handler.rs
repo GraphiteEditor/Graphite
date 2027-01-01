@@ -499,6 +499,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				}
 			}
 			DocumentMessage::RemoveArtboards => {
+				responses.add(DocumentMessage::AddTransaction);
 				responses.add(GraphOperationMessage::RemoveArtboards);
 			}
 			DocumentMessage::ClearLayersPanel => {
@@ -5891,6 +5892,41 @@ mod document_message_handler_tests {
 		let background = root_layers[1].to_node();
 		assert_eq!(network_interface.display_name(&background, &[]), "Background");
 		assert!(network_interface.is_locked(&background, &[]), "The background should be locked");
+	}
+
+	#[tokio::test]
+	async fn converting_to_an_infinite_canvas_could_be_done_cleanly() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor
+			.handle_message(GraphOperationMessage::NewArtboard {
+				id: NodeId::new(),
+				location: DVec2::ZERO,
+				dimensions: DVec2::splat(200.),
+				background: Color::WHITE,
+				clip: true,
+			})
+			.await;
+
+		editor
+			.handle_message(GraphOperationMessage::NewArtboard {
+				id: NodeId::new(),
+				location: DVec2::new(300., 0.),
+				dimensions: DVec2::splat(200.),
+				background: Color::WHITE,
+				clip: true,
+			})
+			.await;
+
+		editor.draw_rect(0., 0., 100., 100.).await;
+
+		let node_count_before = editor.active_document().network_interface.document_network().nodes.len();
+
+		editor.handle_message(DocumentMessage::RemoveArtboards).await;
+		editor.handle_message(DocumentMessage::Undo).await;
+
+		let node_count_after = editor.active_document().network_interface.document_network().nodes.len();
+		assert_eq!(node_count_before, node_count_after, "It should no longer leave the stray trail of node behind");
 	}
 
 	/// Draws a rectangle between two positions, which are the same in the viewport and the document, then turns on snapping to grid lines 10 apart.
