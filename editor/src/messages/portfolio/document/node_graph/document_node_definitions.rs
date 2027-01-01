@@ -3,6 +3,7 @@ mod document_node_derive;
 use super::node_inspector::choice::enum_choice;
 use super::node_inspector::{self, ParameterWidgetsInfo, SliderRange};
 use super::utility_types::{FrontendNodeType, InputTypeConstraint};
+use crate::application::is_release;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::utility_types::network_interface::{
 	InputMetadata, NodeNetworkInterface, NodeNetworkTemplate, NodeTemplate, NodeTemplateImplementation, NodeTypePersistentMetadata, Vec2InputSettings, WidgetOverride,
@@ -1607,10 +1608,13 @@ impl InputTypeConstraint {
 
 /// The node catalog's entries, ordered by category and then by their positions within it.
 pub fn collect_node_types() -> Vec<FrontendNodeType> {
+	let vectorize = DefinitionIdentifier::ProtoNode(vectorize_nodes::vectorize::IDENTIFIER);
+
 	let mut node_types: Vec<FrontendNodeType> = DOCUMENT_NODE_TYPES
 		.iter()
 		.filter(|(_, definition)| !registry::is_hidden_category(definition.category))
 		.filter(|(_, definition)| cfg!(debug_assertions) || !registry::is_development_category(definition.category))
+		.filter(|(identifier, _)| !is_release() || **identifier != vectorize)
 		.map(|(identifier, definition)| {
 			let mut name = definition.node_template.display_name.clone();
 			if name.is_empty() {
