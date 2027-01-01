@@ -616,8 +616,10 @@ struct SelectToolData {
 	bounding_box_manager: Option<BoundingBoxManager>,
 	cursor: MouseCursorIcon,
 	pivot_gizmo: PivotGizmo,
-	/// The pivot as it was when a drag of it began, restored if the drag is aborted.
+	/// The pivot as it was when a drag of it or a box/lasso selection began, restored if aborted.
 	pivot_before_drag: Option<Pivot>,
+	/// The nodes selected before a box/lasso drag cleared the selection, restored if aborted.
+	selection_before_drawing: Option<Vec<NodeId>>,
 	pivot_gizmo_start: Option<DVec2>,
 	pivot_gizmo_shift: Option<DVec2>,
 	compass_rose: CompassRose,
@@ -632,6 +634,20 @@ struct SelectToolData {
 }
 
 impl SelectToolData {
+	fn restore_pivot_before_drag(&mut self, responses: &mut VecDeque<Message>) {
+		if let Some(pivot) = self.pivot_before_drag.take() {
+			let reported = self.pivot_gizmo.pivot.old_pivot_position;
+			self.pivot_gizmo.pivot = pivot;
+
+			let pivot_gizmo = self.pivot_gizmo();
+			responses.add(TransformLayerMessage::SetPivotGizmo { pivot_gizmo });
+			responses.add(OverlaysMessage::Draw);
+
+			// Only the tool keeps its last reported reference point, which makes the control bar refresh
+			self.pivot_gizmo.pivot.old_pivot_position = reported;
+		}
+	}
+
 	/// Readies the dragged layers to slide together from where the pointer took hold.
 	fn prepare_slide(&mut self, document: &DocumentMessageHandler, input: &InputPreprocessorMessageHandler) {
 		let grip = document.metadata().document_to_viewport.inverse().transform_point2(input.mouse.position);
@@ -1556,7 +1572,10 @@ impl Fsm for SelectToolFsmState {
 				else {
 					tool_data.layers_dragging = selected;
 					let extend = input.keyboard.key(extend_selection);
-					if !extend && !input.keyboard.key(remove_from_selection) {
+					let deselecting = !extend && !input.keyboard.key(remove_from_selection);
+					let prior_nodes = deselecting.then(|| document.network_interface.selected_nodes().selected_nodes().copied().collect::<Vec<_>>());
+					let prior_pivot = (deselecting && !tool_data.pivot_gizmo.pivot.pinned).then(|| tool_data.pivot_gizmo.pivot.clone());
+					if deselecting {
 						responses.add(DocumentMessage::DeselectAllLayers);
 
 						if !tool_data.pivot_gizmo.pivot.pinned {
@@ -1588,6 +1607,8 @@ impl Fsm for SelectToolFsmState {
 							remove: input.keyboard.key(extend_selection),
 						}
 					} else {
+						tool_data.selection_before_drawing = prior_nodes;
+						tool_data.pivot_before_drag = prior_pivot;
 						let selection_shape = if input.keyboard.key(lasso_select) { SelectionShapeType::Lasso } else { SelectionShapeType::Box };
 						SelectToolFsmState::Drawing { selection_shape, has_drawn: false }
 					}
@@ -1605,17 +1626,7 @@ impl Fsm for SelectToolFsmState {
 				responses.add(DocumentMessage::AbortTransaction);
 
 				// The pivot lives in the tool rather than the document, so aborting the transaction doesn't put it back
-				if let Some(pivot) = tool_data.pivot_before_drag.take() {
-					let reported = tool_data.pivot_gizmo.pivot.old_pivot_position;
-					tool_data.pivot_gizmo.pivot = pivot;
-
-					let pivot_gizmo = tool_data.pivot_gizmo();
-					responses.add(TransformLayerMessage::SetPivotGizmo { pivot_gizmo });
-					responses.add(OverlaysMessage::Draw);
-
-					// Only the tool keeps its last reported reference point, which makes the control bar refresh
-					tool_data.pivot_gizmo.pivot.old_pivot_position = reported;
-				}
+				tool_data.restore_pivot_before_drag(responses);
 
 				let selection = tool_data.nested_selection_behavior;
 				SelectToolFsmState::Ready { selection }
@@ -2078,6 +2089,8 @@ impl Fsm for SelectToolFsmState {
 					});
 				}
 
+				tool_data.selection_before_drawing = None;
+				tool_data.pivot_before_drag = None;
 				tool_data.lasso_polygon.clear();
 
 				responses.add(OverlaysMessage::Draw);
@@ -2103,6 +2116,19 @@ impl Fsm for SelectToolFsmState {
 			(SelectToolFsmState::Dragging { .. }, SelectToolMessage::Abort) => {
 				responses.add(DocumentMessage::AbortTransaction);
 				tool_data.axis_align = false;
+				tool_data.lasso_polygon.clear();
+				responses.add(OverlaysMessage::Draw);
+
+				let selection = tool_data.nested_selection_behavior;
+				SelectToolFsmState::Ready { selection }
+			}
+			(SelectToolFsmState::Drawing { .. }, SelectToolMessage::Abort) => {
+				if let Some(mut nodes) = tool_data.selection_before_drawing.take() {
+					let network = document.network_interface.document_network();
+					nodes.retain(|node_id| network.nodes.contains_key(node_id));
+					responses.add(NodeGraphMessage::SelectedNodesSet { nodes });
+				}
+				tool_data.restore_pivot_before_drag(responses);
 				tool_data.lasso_polygon.clear();
 				responses.add(OverlaysMessage::Draw);
 
@@ -2525,6 +2551,7 @@ pub fn filter_nested_selection(metadata: &DocumentMetadata, new_selected: &HashS
 mod test_select_tool {
 	use super::SelectOptionsUpdate;
 	use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
+	use crate::messages::input_mapper::utility_types::pointer::EditorPointerState;
 	use crate::messages::portfolio::document::utility_types::misc::{GridSnapping, GridType};
 	use crate::messages::tool::common_functionality::snap_session::{SnapSession, WAKE_DWELL_ON_APPROACH};
 	use crate::test_utils::test_prelude::*;
@@ -3535,5 +3562,105 @@ mod test_select_tool {
 		assert!(!snap_session(&editor).caught());
 		hover(&mut editor, DVec2::new(600., 142.)).await;
 		assert_aligned_with(&editor, woken[1], DVec2::new(600., 140.));
+	}
+
+	#[tokio::test]
+	async fn aborting_box_select_with_right_click_restores_prior_selection() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let first = draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(160., 160.)).await;
+		let second = draw_rectangle(&mut editor, DVec2::new(220., 100.), DVec2::new(280., 160.)).await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![first.to_node(), second.to_node()] }).await;
+
+		editor.select_tool(ToolType::Select).await;
+		editor.move_mouse(500., 500., ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(500., 500., ModifierKeys::empty()).await;
+		move_to(&mut editor, DVec2::new(400., 400.), ModifierKeys::empty()).await;
+		assert!(editor.active_document().network_interface.selected_nodes().selected_nodes().next().is_none());
+
+		editor.mousedown(
+			EditorPointerState {
+				editor_position: (400., 400.).into(),
+				mouse_keys: MouseKeys::LEFT | MouseKeys::RIGHT,
+				..Default::default()
+			},
+			ModifierKeys::empty(),
+		).await;
+		editor.left_mouseup(400., 400., ModifierKeys::empty()).await;
+
+		let selected: HashSet<_> = editor.active_document().network_interface.selected_nodes().selected_layers(editor.active_document().metadata()).collect();
+		assert_eq!(selected, HashSet::from([first, second]));
+	}
+
+	#[tokio::test]
+	async fn aborting_lasso_select_with_right_click_restores_prior_selection() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(160., 160.)).await;
+
+		editor.select_tool(ToolType::Select).await;
+		editor.move_mouse(500., 500., ModifierKeys::CONTROL, MouseKeys::empty()).await;
+		editor.left_mousedown(500., 500., ModifierKeys::CONTROL).await;
+		move_to(&mut editor, DVec2::new(420., 460.), ModifierKeys::CONTROL).await;
+		assert!(editor.active_document().network_interface.selected_nodes().selected_nodes().next().is_none());
+
+		editor.mousedown(
+			EditorPointerState {
+				editor_position: (420., 460.).into(),
+				mouse_keys: MouseKeys::LEFT | MouseKeys::RIGHT,
+				..Default::default()
+			},
+			ModifierKeys::CONTROL,
+		).await;
+		editor.left_mouseup(420., 460., ModifierKeys::CONTROL).await;
+
+		let selected: Vec<_> = editor.active_document().network_interface.selected_nodes().selected_layers(editor.active_document().metadata()).collect();
+		assert_eq!(selected, vec![layer]);
+	}
+
+	#[tokio::test]
+	async fn completing_empty_box_select_clears_saved_selection() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let _layer = draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(160., 160.)).await;
+
+		drag(&mut editor, DVec2::new(500., 500.), DVec2::new(600., 600.), ModifierKeys::empty()).await;
+		assert!(editor.active_document().network_interface.selected_nodes().selected_nodes().next().is_none());
+
+		editor.press(Key::Escape, ModifierKeys::empty()).await;
+		assert!(editor.active_document().network_interface.selected_nodes().selected_nodes().next().is_none());
+	}
+
+	#[tokio::test]
+	async fn aborting_box_select_with_escape_restores_prior_selection_and_pivot() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(160., 160.)).await;
+		turn_on_the_pivot(&mut editor).await;
+
+		// Drag pivot to a custom unpinned spot first, then cancel a box select with Escape
+		let start_pivot = DVec2::new(130., 130.);
+		let moved_pivot = DVec2::new(200., 130.);
+		drag_pivot(&mut editor, start_pivot, moved_pivot).await;
+
+		editor.select_tool(ToolType::Select).await;
+		editor.move_mouse(500., 500., ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(500., 500., ModifierKeys::empty()).await;
+		move_to(&mut editor, DVec2::new(400., 400.), ModifierKeys::empty()).await;
+		assert!(editor.active_document().network_interface.selected_nodes().selected_nodes().next().is_none());
+
+		editor.press(Key::Escape, ModifierKeys::empty()).await;
+		editor.left_mouseup(400., 400., ModifierKeys::empty()).await;
+
+		let selected: Vec<_> = editor.active_document().network_interface.selected_nodes().selected_layers(editor.active_document().metadata()).collect();
+		assert_eq!(selected, vec![layer]);
+
+		editor.handle_message(SelectToolMessage::Overlays { context: OverlayContext::default() }).await;
+		editor.handle_message(TransformLayerMessage::BeginRotate).await;
+		for digit in [9, 0] {
+			editor.handle_message(TransformLayerMessage::TypeDigit { digit }).await;
+		}
+		editor.handle_message(TransformLayerMessage::ApplyTransformOperation { final_transform: true }).await;
+		assert_bounds(&editor, layer, turned_bounds([DVec2::new(100., 100.), DVec2::new(160., 160.)], moved_pivot, FRAC_PI_2));
 	}
 }

@@ -801,6 +801,8 @@ struct PathToolData {
 	sliding_point_info: Option<SlidingPointInfo>,
 	started_drawing_from_inside: bool,
 	first_selected_with_single_click: bool,
+	/// The nodes selected before entering box/lasso selection changed the selection, restored if aborted.
+	selection_before_drawing: Option<Vec<NodeId>>,
 	stored_selection: Option<HashMap<LayerNodeIdentifier, SelectedLayerState>>,
 	last_drill_through_click_position: Option<DVec2>,
 	drill_through_cycle_index: usize,
@@ -814,6 +816,19 @@ struct PathToolData {
 }
 
 impl PathToolData {
+	fn abort_drawing(&mut self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+		if let Some(mut nodes) = self.selection_before_drawing.take() {
+			let network = document.network_interface.document_network();
+			nodes.retain(|node_id| network.nodes.contains_key(node_id));
+			responses.add(NodeGraphMessage::SelectedNodesSet { nodes });
+			self.first_selected_with_single_click = false;
+			self.last_drill_through_click_position = None;
+		}
+		self.started_drawing_from_inside = false;
+		self.lasso_polygon.clear();
+		responses.add(OverlaysMessage::Draw);
+	}
+
 	fn save_points_before_anchor_toggle(&mut self, points: HashMap<LayerNodeIdentifier, Vec<ManipulatorPointId>>) -> PathToolFsmState {
 		self.saved_points_before_anchor_select_toggle = points;
 		PathToolFsmState::Dragging(self.dragging_state)
@@ -1117,10 +1132,13 @@ impl PathToolData {
 		// If no other layers are selected and this is a single-click, then also select the layer (exception)
 		else if let Some(layer) = document.click(input, viewport) {
 			if shape_editor.selected_shape_state.is_empty() {
+				self.selection_before_drawing = Some(document.network_interface.selected_nodes().selected_nodes().copied().collect());
 				self.first_selected_with_single_click = true;
 				// This ensures we don't need to double click a second time to get the drill through to work
 				self.last_drill_through_click_position = Some(input.mouse.position);
 				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] });
+			} else {
+				self.selection_before_drawing = None;
 			}
 
 			self.started_drawing_from_inside = true;
@@ -1133,6 +1151,7 @@ impl PathToolData {
 		}
 		// Start drawing
 		else {
+			self.selection_before_drawing = None;
 			self.drag_start_pos = input.mouse.position;
 			self.previous_mouse_position = document.metadata().document_to_viewport.inverse().transform_point2(input.mouse.position);
 
@@ -2589,6 +2608,7 @@ impl Fsm for PathToolFsmState {
 					}
 				}
 
+				tool_data.selection_before_drawing = None;
 				responses.add(OverlaysMessage::Draw);
 
 				PathToolFsmState::Ready
@@ -2613,7 +2633,7 @@ impl Fsm for PathToolFsmState {
 				PathToolFsmState::Ready
 			}
 			(PathToolFsmState::Drawing { .. }, PathToolMessage::Escape | PathToolMessage::RightClick) => {
-				responses.add(OverlaysMessage::Draw);
+				tool_data.abort_drawing(document, responses);
 				PathToolFsmState::Ready
 			}
 			(PathToolFsmState::Ready, PathToolMessage::Escape) => {
@@ -2693,6 +2713,7 @@ impl Fsm for PathToolFsmState {
 						),
 					}
 				}
+				tool_data.selection_before_drawing = None;
 				responses.add(OverlaysMessage::Draw);
 				responses.add(PathToolMessage::SelectedPointUpdated);
 
@@ -3389,6 +3410,10 @@ impl Fsm for PathToolFsmState {
 					responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![] });
 				}
 
+				PathToolFsmState::Ready
+			}
+			(PathToolFsmState::Drawing { .. }, PathToolMessage::Abort) => {
+				tool_data.abort_drawing(document, responses);
 				PathToolFsmState::Ready
 			}
 			(_, PathToolMessage::Abort) => {
@@ -5460,5 +5485,61 @@ mod test_path_tool {
 				"{handle:?} moved by {handle_moved} while its anchor moved by {anchor_moved}"
 			);
 		}
+	}
+
+	#[tokio::test]
+	async fn aborting_box_select_inside_unselected_layer_restores_empty_selection() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(100., 100., 260., 260.).await;
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		editor.select_tool(ToolType::Path).await;
+
+		let start = DVec2::new(180., 180.);
+		let end = DVec2::new(320., 320.);
+		editor.move_mouse(start.x, start.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(start.x, start.y, ModifierKeys::empty()).await;
+		move_to(&mut editor, end, ModifierKeys::empty()).await;
+		assert!(editor.get_selected_layer().await.is_some());
+
+		editor.mousedown(
+			EditorPointerState {
+				editor_position: end,
+				mouse_keys: MouseKeys::LEFT | MouseKeys::RIGHT,
+				..Default::default()
+			},
+			ModifierKeys::empty(),
+		).await;
+		editor.left_mouseup(end.x, end.y, ModifierKeys::empty()).await;
+
+		assert!(editor.get_selected_layer().await.is_none());
+	}
+
+	#[tokio::test]
+	async fn aborting_lasso_select_inside_unselected_layer_restores_empty_selection() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(100., 100., 260., 260.).await;
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		editor.select_tool(ToolType::Path).await;
+
+		let start = DVec2::new(180., 180.);
+		let end = DVec2::new(320., 320.);
+		editor.move_mouse(start.x, start.y, ModifierKeys::CONTROL, MouseKeys::empty()).await;
+		editor.left_mousedown(start.x, start.y, ModifierKeys::CONTROL).await;
+		move_to(&mut editor, end, ModifierKeys::CONTROL).await;
+		assert!(editor.get_selected_layer().await.is_some());
+
+		editor.mousedown(
+			EditorPointerState {
+				editor_position: end,
+				mouse_keys: MouseKeys::LEFT | MouseKeys::RIGHT,
+				..Default::default()
+			},
+			ModifierKeys::CONTROL,
+		).await;
+		editor.left_mouseup(end.x, end.y, ModifierKeys::CONTROL).await;
+
+		assert!(editor.get_selected_layer().await.is_none());
 	}
 }
