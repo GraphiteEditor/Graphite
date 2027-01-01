@@ -125,6 +125,7 @@ pub enum MenuItem {
 	Action {
 		id: String,
 		text: String,
+		icon: Option<String>,
 		enabled: bool,
 		shortcut: Option<Shortcut>,
 	},
@@ -138,6 +139,7 @@ pub enum MenuItem {
 	SubMenu {
 		id: String,
 		text: String,
+		icon: Option<String>,
 		enabled: bool,
 		items: Vec<MenuItem>,
 	},

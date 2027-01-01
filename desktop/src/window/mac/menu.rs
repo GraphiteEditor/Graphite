@@ -2,11 +2,13 @@ use muda::Menu as MudaMenu;
 use muda::accelerator::Accelerator;
 use muda::{CheckMenuItem, IsMenuItem, MenuEvent, MenuItem, MenuItemKind, PredefinedMenuItem, Result, Submenu};
 
+use super::menu_icons::MenuIcons;
 use crate::event::{AppEvent, AppEventScheduler};
 use crate::wrapper::messages::MenuItem as WrapperMenuItem;
 
 pub(super) struct Menu {
 	inner: MudaMenu,
+	icons: MenuIcons,
 }
 
 impl Menu {
@@ -34,11 +36,11 @@ impl Menu {
 			event_scheduler.schedule(AppEvent::MenuEvent { id });
 		}));
 
-		Menu { inner: menu }
+		Menu { inner: menu, icons: MenuIcons::new() }
 	}
 
 	pub(super) fn update(&self, entries: Vec<WrapperMenuItem>) {
-		let new_entries = menu_items_from_wrapper(entries);
+		let new_entries = menu_items_from_wrapper(&entries);
 		let existing_entries = self.inner.items();
 
 		let mut new_entries_iter = new_entries.iter();
@@ -58,21 +60,39 @@ impl Menu {
 			// Fallback to full replace
 			replace_children(&self.inner, new_entries);
 		}
+
+		self.update_icons(&entries);
+	}
+
+	/// Sets the icons on the native items because muda can't have them follow the menu's text color or stay visible on macOS 27.
+	fn update_icons(&self, entries: &[WrapperMenuItem]) {
+		let mtm = objc2::MainThreadMarker::new().expect("only ever called from main thread");
+		let Some(main_menu) = objc2_app_kit::NSApplication::sharedApplication(mtm).mainMenu() else {
+			return;
+		};
+
+		for (item, entry) in main_menu.itemArray().iter().zip(entries) {
+			if let WrapperMenuItem::SubMenu { items, .. } = entry
+				&& let Some(submenu) = item.submenu()
+			{
+				self.icons.apply(&submenu, items);
+			}
+		}
 	}
 }
 
-fn menu_items_from_wrapper(entries: Vec<WrapperMenuItem>) -> Vec<MenuItemKind> {
+fn menu_items_from_wrapper(entries: &[WrapperMenuItem]) -> Vec<MenuItemKind> {
 	let mut menu_items: Vec<MenuItemKind> = Vec::new();
 	for entry in entries {
 		match entry {
-			WrapperMenuItem::Action { id, text, enabled, shortcut } => {
-				let accelerator = shortcut.map(|s| Accelerator::new(Some(s.modifiers), s.key));
-				let item = MenuItem::with_id(id, text, enabled, accelerator);
+			WrapperMenuItem::Action { id, text, enabled, shortcut, .. } => {
+				let accelerator = shortcut.as_ref().map(|s| Accelerator::new(Some(s.modifiers), s.key));
+				let item = MenuItem::with_id(id, text, *enabled, accelerator);
 				menu_items.push(MenuItemKind::MenuItem(item));
 			}
 			WrapperMenuItem::Checkbox { id, text, enabled, shortcut, checked } => {
-				let accelerator = shortcut.map(|s| Accelerator::new(Some(s.modifiers), s.key));
-				let check = CheckMenuItem::with_id(id, text, enabled, checked, accelerator);
+				let accelerator = shortcut.as_ref().map(|s| Accelerator::new(Some(s.modifiers), s.key));
+				let check = CheckMenuItem::with_id(id, text, *enabled, *checked, accelerator);
 				menu_items.push(MenuItemKind::Check(check));
 			}
 			WrapperMenuItem::SubMenu { text: name, items, .. } => {

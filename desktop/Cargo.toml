@@ -74,9 +74,18 @@ windows-core = "0.62.2" # Named by the code that `windows::core::implement` gene
 
 # macOS-specific dependencies
 [target.'cfg(target_os = "macos")'.dependencies]
+graph-ui-icons = { workspace = true }
+resvg = { workspace = true }
 objc2 = { version = "0.6.1", default-features = false }
-objc2-foundation = { version = "0.3.2", default-features = false }
-objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSEnumerator"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+	"NSBitmapImageRep",
+	"NSGraphics",
+	"NSImage",
+	"NSImageRep",
+	"NSMenu",
+	"NSMenuItem",
+] }
 objc2-core-foundation = { version = "0.3.2", default-features = false }
 objc2-core-video = { version = "0.3.2", default-features = false, features = [
 	"std",

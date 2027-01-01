@@ -7,6 +7,7 @@ use crate::wrapper::messages::MenuItem;
 
 mod app;
 mod menu;
+mod menu_icons;
 
 pub(super) struct NativeWindowImpl {
 	menu: menu::Menu,
