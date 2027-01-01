@@ -19,7 +19,7 @@ on:
         description: "Linux"
         type: boolean
       flatpak:
-        description: "Flatpak (with the Linux build)"
+        description: "Flatpak (with the Nix build)"
         type: boolean
       debug:
         description: "Debug build"
@@ -187,7 +187,6 @@ jobs:
               URL=$(grep -oP 'https://[^\s]+\.pages\.dev' /tmp/wrangler_output | head -1)
               echo "url=$URL" >> "$GITHUB_OUTPUT"
               echo "Published successfully: $URL"
-              echo "Web: $URL" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             echo "Attempt $ATTEMPT failed."
@@ -250,11 +249,12 @@ jobs:
             -f environment_url="$CF_URL" \
             -f log_url="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
-      - name: 💬 Comment with the build link
-        if: github.event_name != 'pull_request' && inputs.merge_queue == false && !inputs.version
+      - name: 💬 Report the build link and sizes
+        if: inputs.merge_queue == false
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CF_URL: ${{ steps.cloudflare.outputs.url }}
+          VERSION: ${{ inputs.version }}
         run: |
           if [ -z "$CF_URL" ]; then
             echo "No Cloudflare URL available, skipping comment."
@@ -275,6 +275,8 @@ jobs:
 
           Wasm: **$WASM_SIZE** — JS: **$JS_SIZE** — CSS: **$CSS_SIZE** — Fonts: **$FONT_SIZE** — Images: **$IMAGE_SIZE** — All Assets: **$ALL_SIZE**"
 
+          echo "$COMMENT_BODY" >> "$GITHUB_STEP_SUMMARY"
+
           if [ "${{ github.event_name }}" = "push" ]; then
             # Push master: comment on the commit hash page
             gh api \
@@ -282,7 +284,7 @@ jobs:
               -H "Accept: application/vnd.github+json" \
               repos/${{ github.repository }}/commits/$(git rev-parse HEAD)/comments \
               -f body="$COMMENT_BODY"
-          elif [ "${{ github.event_name }}" != "pull_request" ]; then
+          elif [ "${{ github.event_name }}" != "pull_request" ] && [ -z "$VERSION" ]; then
             # Manual trigger (workflow_dispatch, !build): comment on the PR
             PR_NUMBER="${{ inputs.pr_number }}"
             if [ -z "$PR_NUMBER" ]; then
@@ -303,11 +305,23 @@ jobs:
           TEMPLATE: ${{ steps.template.outputs.template }}
         run: sed -i "s|$TEMPLATE||" frontend/dist/index.html
 
-      - name: 📤 Upload web bundle artifact
-        if: github.event_name != 'pull_request' && inputs.merge_queue == false
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - name: 📦 Zip web app
+        if: github.event_name != 'pull_request' && inputs.merge_queue == false && !inputs.version
+        run: cd frontend/dist && zip -qr ../Graphite_Dev_Web.zip .
+
+      - name: 📤 Upload web app
+        if: github.event_name != 'pull_request' && inputs.merge_queue == false && !inputs.version
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.version && 'release-web' || 'graphite-web-bundle' }}
+          path: frontend/Graphite_Dev_Web.zip
+          # Uploads the file itself rather than a zip of it
+          archive: false
+
+      - name: 📤 Upload web release files
+        if: inputs.version
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-web
           path: frontend/dist
           # Otherwise files starting with a dot would be missing from the live site
           include-hidden-files: true
@@ -455,33 +469,6 @@ jobs:
           mkdir -p target/artifacts
           cp -R target/$PROFILE/Graphite target/artifacts/Graphite
 
-      - name: 📤 Upload Windows bundle
-        if: github.event_name != 'push' && !inputs.version
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: graphite-windows-bundle
-          path: target/artifacts
-
-      - name: 💬 Comment artifact link on PR
-        if: github.event_name != 'push' && !inputs.version
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ARTIFACT_ID=$(gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts --jq '.artifacts[] | select(.name == "graphite-windows-bundle") | .id')
-          ARTIFACT_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/$ARTIFACT_ID"
-          PR_NUMBER="${{ inputs.pr_number }}"
-          if [ -z "$PR_NUMBER" ]; then
-            BRANCH=$(git rev-parse --abbrev-ref HEAD)
-            PR_NUMBER=$(gh pr list --repo ${{ github.repository }} --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || true)
-          fi
-          if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_ID" ]; then
-            BODY="| 📦 **Windows Build Complete for** $(git rev-parse HEAD) |"$'\n'
-            BODY+="|-|"$'\n'
-            BODY+="| [Download binary]($ARTIFACT_URL) |"
-            gh pr comment "$PR_NUMBER" --repo ${{ github.repository }} --body "$BODY"
-          fi
-
       # Azure login and signing occasionally fail on a brief outage of Azure's sign-in endpoints or the PowerShell Gallery (which the signing action installs its module from),
       # so each is retried twice, after waiting 30 seconds and then 2 minutes
       - name: 🔑 Azure login
@@ -602,12 +589,37 @@ jobs:
                   Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
 
-      - name: 📤 Upload signed Windows bundle
-        if: github.event_name == 'push'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - name: 📦 Zip Windows app
+        if: ${{ !inputs.version }}
+        shell: pwsh
+        run: Compress-Archive -Path target\artifacts\Graphite\Graphite.exe -DestinationPath target\Graphite_Dev_Windows.zip
+
+      - name: 📤 Upload Windows app
+        id: upload
+        if: ${{ !inputs.version }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: graphite-windows-bundle-signed
-          path: target/artifacts
+          path: target/Graphite_Dev_Windows.zip
+          archive: false
+
+      - name: 💬 Comment artifact link on PR
+        if: github.event_name != 'push' && !inputs.version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          PR_NUMBER="${{ inputs.pr_number }}"
+          if [ -z "$PR_NUMBER" ]; then
+            BRANCH=$(git rev-parse --abbrev-ref HEAD)
+            PR_NUMBER=$(gh pr list --repo ${{ github.repository }} --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || true)
+          fi
+          if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_URL" ]; then
+            BODY="| 📦 **Windows Build Complete for** $(git rev-parse HEAD) |"$'\n'
+            BODY+="|-|"$'\n'
+            BODY+="| [Download binary]($ARTIFACT_URL) |"
+            gh pr comment "$PR_NUMBER" --repo ${{ github.repository }} --body "$BODY"
+          fi
 
       - name: 🏗 Make Windows uninstaller
         if: inputs.version
@@ -690,7 +702,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          $Status = (Get-AuthenticodeSignature target\installer\Graphite-Windows-Setup.exe).Status
+          $Status = (Get-AuthenticodeSignature target\installer\Graphite_Windows_Setup.exe).Status
           if ($Status -ne "Valid") { throw "The installer's signature is $Status" }
 
       - name: 📦 Add portable app
@@ -700,7 +712,7 @@ jobs:
 
       - name: 📤 Upload Windows release files
         if: inputs.version
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows
           path: target/installer
@@ -786,32 +798,6 @@ jobs:
           mkdir -p target/artifacts
           cp -R target/$PROFILE/Graphite.app target/artifacts/Graphite.app
 
-      - name: 📤 Upload Mac bundle
-        if: github.event_name != 'push' && !inputs.version
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: graphite-mac-bundle
-          path: target/artifacts
-
-      - name: 💬 Comment artifact link on PR
-        if: github.event_name != 'push' && !inputs.version
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ARTIFACT_ID=$(gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts --jq '.artifacts[] | select(.name == "graphite-mac-bundle") | .id')
-          ARTIFACT_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/$ARTIFACT_ID"
-          PR_NUMBER="${{ inputs.pr_number }}"
-          if [ -z "$PR_NUMBER" ]; then
-            BRANCH=$(git rev-parse --abbrev-ref HEAD)
-            PR_NUMBER=$(gh pr list --repo ${{ github.repository }} --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || true)
-          fi
-          if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_ID" ]; then
-            BODY="| 📦 **Mac Build Complete for** $(git rev-parse HEAD) |"$'\n'
-            BODY+="|-|"$'\n'
-            BODY+="| [Download binary]($ARTIFACT_URL) |"
-            gh pr comment "$PR_NUMBER" --repo ${{ github.repository }} --body "$BODY"
-          fi
-
       - name: 🔏 Sign and notarize (preparation)
         if: github.event_name == 'push' || inputs.version
         env:
@@ -859,12 +845,35 @@ jobs:
 
           spctl -a -vv "$APP_PATH"
 
-      - name: 📤 Upload signed Mac bundle
-        if: github.event_name == 'push'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - name: 📦 Zip Mac app
+        if: ${{ !inputs.version }}
+        run: ditto -c -k --keepParent target/artifacts/Graphite.app target/Graphite_Dev_Mac.zip
+
+      - name: 📤 Upload Mac app
+        id: upload
+        if: ${{ !inputs.version }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: graphite-mac-bundle-signed
-          path: target/artifacts
+          path: target/Graphite_Dev_Mac.zip
+          archive: false
+
+      - name: 💬 Comment artifact link on PR
+        if: github.event_name != 'push' && !inputs.version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          PR_NUMBER="${{ inputs.pr_number }}"
+          if [ -z "$PR_NUMBER" ]; then
+            BRANCH=$(git rev-parse --abbrev-ref HEAD)
+            PR_NUMBER=$(gh pr list --repo ${{ github.repository }} --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || true)
+          fi
+          if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_URL" ]; then
+            BODY="| 📦 **Mac Build Complete for** $(git rev-parse HEAD) |"$'\n'
+            BODY+="|-|"$'\n'
+            BODY+="| [Download binary]($ARTIFACT_URL) |"
+            gh pr comment "$PR_NUMBER" --repo ${{ github.repository }} --body "$BODY"
+          fi
 
       - name: 🏗 Build Mac disk image and update archive
         if: inputs.version
@@ -876,9 +885,9 @@ jobs:
         run: |
           mkdir -p target/release-files target/disk-image
           # Archived here since uploading loose files as an artifact loses their permissions
-          COPYFILE_DISABLE=1 tar -cJf target/release-files/update-macos-aarch64.tar.xz -C target/artifacts Graphite.app
+          COPYFILE_DISABLE=1 tar -cJf target/release-files/updater-internal-payload-macos-aarch64.tar.xz -C target/artifacts Graphite.app
 
-          DISK_IMAGE="target/release-files/Graphite-Mac.dmg"
+          DISK_IMAGE="target/release-files/Graphite_Mac.dmg"
           ditto target/artifacts/Graphite.app target/disk-image/Graphite.app
           ln -s /Applications target/disk-image/Applications
           # Fails now and then with "Resource busy" while the system still scans the copied app
@@ -895,14 +904,14 @@ jobs:
 
       - name: 📤 Upload Mac release files
         if: inputs.version
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-mac
           path: target/release-files
           compression-level: 0
 
   # The Linux download that updates itself, built on an old distro since it runs on that one's C library or newer, while Nix builds need the newest
-  linux-portable:
+  linux:
     if: github.event_name == 'push' || inputs.linux || inputs.version
     runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'ubuntu-latest' || vars.RUNNER_LINUX_DESKTOP || vars.RUNNER_LINUX || 'ubuntu-latest' }}
     # AlmaLinux 8 with newer compilers and tools
@@ -953,11 +962,11 @@ jobs:
 
       - *set-release-version
 
-      - name: 🏗 Build portable Linux app
+      - name: 🏗 Build Linux app
         run: |
           cargo run build desktop${{ inputs.debug && ' debug' || '' }}
           mkdir -p target/release-files
-          tar -cJf target/release-files/Graphite-Linux.tar.xz -C target/${{ inputs.debug && 'debug' || 'release' }} Graphite
+          tar -cJf target/release-files/Graphite${{ !inputs.version && '_Dev' || '' }}_Linux.tar.xz -C target/${{ inputs.debug && 'debug' || 'release' }} Graphite
 
       - name: ✅ Check that the app only needs standard libraries
         run: |
@@ -967,14 +976,13 @@ jobs:
             exit 1
           fi
 
-      - name: 📤 Upload portable Linux app
+      - name: 📤 Upload Linux app
         id: upload
         if: ${{ !inputs.version }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: graphite-linux-portable
-          path: target/release-files/Graphite-Linux.tar.xz
-          compression-level: 0
+          path: target/release-files/Graphite_Dev_Linux.tar.xz
+          archive: false
 
       # The container has no GitHub CLI
       - name: 💬 Comment artifact link on PR
@@ -989,22 +997,22 @@ jobs:
             await github.rest.issues.createComment({
               ...context.repo,
               issue_number: Number(process.env.PR_NUMBER),
-              body: `| 📦 **Portable Linux Build Complete for** ${stdout.trim()} |\n|-|\n| [Download binary](${process.env.ARTIFACT_URL}) |`,
+              body: `| 📦 **Linux Build Complete for** ${stdout.trim()} |\n|-|\n| [Download binary](${process.env.ARTIFACT_URL}) |`,
             });
 
       - name: 🏗 Build Linux update archive
         if: inputs.version
-        run: tar -cJf target/release-files/update-linux-x86_64.tar.xz -C target/release/Graphite graphite
+        run: tar -cJf target/release-files/updater-internal-payload-linux-x86_64.tar.xz -C target/release/Graphite graphite
 
       - name: 📤 Upload Linux release files
         if: inputs.version
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-linux
           path: target/release-files
           compression-level: 0
 
-  linux:
+  nix:
     if: github.event_name == 'push' || inputs.linux || inputs.flatpak
     runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'ubuntu-latest' || vars.RUNNER_LINUX_DESKTOP || vars.RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
@@ -1053,33 +1061,32 @@ jobs:
           nix run nixpkgs#cachix -- authtoken $NIX_CACHE_AUTH_TOKEN
           nix build .#graphite.deps --no-link --print-out-paths | nix run nixpkgs#cachix -- push $NIX_CACHE_NAME
 
-      - name: 🏗 Build Linux bundle
+      - name: 🏗 Build Nix bundle
         if: ${{ !inputs.version }}
-        run: nix build .#graphite-bundle${{ inputs.debug && '-dev' || '' }}.tar.xz && cp ./result ./graphite-linux-bundle.tar.xz
+        run: nix build .#graphite-bundle${{ inputs.debug && '-dev' || '' }}.tar.xz && cp ./result ./Graphite_Dev_Nix.tar.xz
 
-      - name: 📤 Upload Linux bundle
+      - name: 📤 Upload Nix bundle
+        id: upload
         if: ${{ !inputs.version }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: graphite-linux-bundle
-          path: graphite-linux-bundle.tar.xz
-          compression-level: 0
+          path: Graphite_Dev_Nix.tar.xz
+          archive: false
 
       - name: 💬 Comment artifact link on PR
-        id: linux-comment
+        id: nix-comment
         if: github.event_name != 'push' && !inputs.version
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
         run: |
-          ARTIFACT_ID=$(gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts --jq '.artifacts[] | select(.name == "graphite-linux-bundle") | .id')
-          ARTIFACT_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/$ARTIFACT_ID"
           PR_NUMBER="${{ inputs.pr_number }}"
           if [ -z "$PR_NUMBER" ]; then
             BRANCH=$(git rev-parse --abbrev-ref HEAD)
             PR_NUMBER=$(gh pr list --repo ${{ github.repository }} --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || true)
           fi
-          if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_ID" ]; then
-            BODY="| 📦 **Linux Build Complete for** $(git rev-parse HEAD) |"$'\n'
+          if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_URL" ]; then
+            BODY="| 📦 **Nix Build Complete for** $(git rev-parse HEAD) |"$'\n'
             BODY+="|-|"$'\n'
             BODY+="| [Download binary]($ARTIFACT_URL) |"
             COMMENT_ID=$(gh api repos/${{ github.repository }}/issues/$PR_NUMBER/comments -f body="$BODY" --jq '.id')
@@ -1108,25 +1115,24 @@ jobs:
 
           flatpak-builder --user --force-clean --install-deps-from=flathub --repo=repo build ./manifest.json
 
-          flatpak build-bundle repo Graphite.flatpak art.graphite.Graphite --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
+          flatpak build-bundle repo Graphite_Dev_Linux.flatpak art.graphite.Graphite --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
 
       - name: 📤 Upload Flatpak package
+        id: flatpak-upload
         if: github.event_name == 'push' || inputs.flatpak
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: graphite-flatpak
-          path: .flatpak/Graphite.flatpak
-          compression-level: 0
+          path: .flatpak/Graphite_Dev_Linux.flatpak
+          archive: false
 
       - name: 💬 Update PR comment with Flatpak artifact link
-        if: inputs.flatpak && steps.linux-comment.outputs.comment_id
+        if: inputs.flatpak && steps.nix-comment.outputs.comment_id
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_URL: ${{ steps.flatpak-upload.outputs.artifact-url }}
         run: |
-          ARTIFACT_ID=$(gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts --jq '.artifacts[] | select(.name == "graphite-flatpak") | .id')
-          ARTIFACT_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/$ARTIFACT_ID"
-          COMMENT_ID="${{ steps.linux-comment.outputs.comment_id }}"
-          if [ -n "$ARTIFACT_ID" ]; then
+          COMMENT_ID="${{ steps.nix-comment.outputs.comment_id }}"
+          if [ -n "$ARTIFACT_URL" ]; then
             EXISTING_BODY=$(gh api repos/${{ github.repository }}/issues/comments/$COMMENT_ID --jq '.body')
             BODY="$EXISTING_BODY"$'\n'
             BODY+="| [Download Flatpak]($ARTIFACT_URL) |"

@@ -14,7 +14,7 @@ AppSupportURL=https://graphite.art
 UninstallDisplayName=Graphite
 UninstallDisplayIcon={app}\Graphite.exe
 VersionInfoVersion={#Version}
-OutputBaseFilename=Graphite-Windows-Setup
+OutputBaseFilename=Graphite_Windows_Setup
 SetupIconFile={#Branding}\app-icons\graphite.ico
 WizardStyle=modern
 ; The app updates itself, so it has to be installed where the user can write without administrator access
