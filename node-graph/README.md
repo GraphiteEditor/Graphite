@@ -25,8 +25,12 @@ Each `DocumentNode` is of a particular type, for example the "Opacity" node type
 ```rs
 pub struct DocumentNodeDefinition {
 	pub identifier: &'static str,
+	pub version: u32,
 	pub node_template: NodeTemplate,
 	pub category: &'static str,
+	pub catalog_position: Option<(u32, u32)>,
+	pub icon: Option<&'static str>,
+	pub keywords: &'static [&'static str],
 	pub description: Cow<'static, str>,
 	pub inspector: Option<&'static str>,
 }
@@ -78,7 +82,7 @@ fn test_opacity_node() {
 }
 ```
 
-The `graphene_core::value::ClonedNode` is a node that, when evaluated, clones `10_f64` and returns it.
+The `core_types::value::ClonedNode` is a node that, when evaluated, clones `10_f64` and returns it.
 
 ## Creating a new node
 
