@@ -1,3 +1,4 @@
+use crate::application::is_release;
 use crate::consts::{VIEWPORT_ZOOM_WHEEL_RATE, VIEWPORT_ZOOM_WHEEL_RATE_CHANGE};
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::preferences::SelectionMode;
@@ -267,7 +268,7 @@ impl PreferencesDialogMessageHandler {
 		// ============
 		// EXPERIMENTAL
 		// ============
-		{
+		if !is_release() {
 			let header = vec![TextLabel::new("Experimental").italic(true).widget_instance()];
 
 			let checkbox_id = CheckboxId::new();

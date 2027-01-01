@@ -78,11 +78,17 @@ pub const GRAPHITE_GIT_COMMIT_BRANCH: Option<&str> = option_env!("GRAPHITE_GIT_C
 pub const GRAPHITE_GIT_COMMIT_HASH: &str = env!("GRAPHITE_GIT_COMMIT_HASH");
 pub const GRAPHITE_GIT_COMMIT_DATE: &str = env!("GRAPHITE_GIT_COMMIT_DATE");
 
-/// The app's name with its version, which only releases are built with.
+/// Whether the Release workflow built this, since nothing else gives it a version. Experimental features are left out of releases.
+pub fn is_release() -> bool {
+	env!("CARGO_PKG_VERSION") != "0.0.0"
+}
+
+/// The app's name, with its version in releases.
 pub fn version_name() -> String {
-	match env!("CARGO_PKG_VERSION") {
-		"0.0.0" => "Graphite Dev".to_string(),
-		version => format!("Graphite {version}"),
+	if is_release() {
+		concat!("Graphite ", env!("CARGO_PKG_VERSION")).to_string()
+	} else {
+		"Graphite Dev".to_string()
 	}
 }
 

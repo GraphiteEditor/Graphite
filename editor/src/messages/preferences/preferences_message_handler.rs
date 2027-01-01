@@ -1,3 +1,4 @@
+use crate::application::is_release;
 use crate::consts::{UI_SCALE_DEFAULT, VIEWPORT_ZOOM_WHEEL_RATE};
 use crate::messages::input_mapper::key_mapping::MappingVariant;
 use crate::messages::preferences::SelectionMode;
@@ -40,6 +41,16 @@ impl PreferencesMessageHandler {
 
 	pub fn get_selection_mode(&self) -> SelectionMode {
 		self.selection_mode
+	}
+
+	/// The preference may be on from using a development build, which doesn't count in releases.
+	pub fn brush_tool_enabled(&self) -> bool {
+		self.brush_tool && !is_release()
+	}
+
+	/// The preference may be on from using a development build, which doesn't count in releases.
+	pub fn new_compiler_enabled(&self) -> bool {
+		self.new_compiler && !is_release()
 	}
 }
 
@@ -91,7 +102,7 @@ impl MessageHandler<PreferencesMessage, PreferencesMessageContext<'_>> for Prefe
 				#[cfg(not(target_family = "wasm"))]
 				responses.add(FrontendMessage::UpdateUIScale { scale: self.ui_scale });
 				responses.add(ToolMessage::RefreshToolShelf);
-				responses.add(PortfolioMessage::UseNewCompiler { enabled: self.new_compiler });
+				responses.add(PortfolioMessage::UseNewCompiler { enabled: self.new_compiler_enabled() });
 			}
 			PreferencesMessage::ResetToDefaults => {
 				// The identity isn't a setting, and documents would record the cleared name
