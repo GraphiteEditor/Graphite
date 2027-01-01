@@ -848,6 +848,11 @@ jobs:
 
           spctl -a -vv "$APP_PATH"
 
+      - name: 🔏 Sign without a certificate
+        if: github.event_name != 'push' && !inputs.version
+        # The compiler only signs the executable, and macOS calls a downloaded app damaged unless the whole bundle is signed
+        run: codesign --force --deep --sign - target/artifacts/Graphite.app
+
       - name: 📦 Zip Mac app
         if: ${{ !inputs.version }}
         run: ditto -c -k --keepParent target/artifacts/Graphite.app target/Graphite_Dev_Mac.zip

@@ -203,7 +203,7 @@ jobs:
     # Separate from the job above, so the tools that npm downloads here can't reach the signing key
     needs: publish
     runs-on: ubuntu-latest
-    environment: ${{ startsWith(inputs.version, '0.8.') && 'preview' || 'editor.graphite.art' }}
+    environment: editor.graphite.art
     permissions:
       actions: read
       contents: read
@@ -235,12 +235,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           VERSION: ${{ inputs.version }}
-          # The 0.8 versions only test how releases work, so they go to release-test.graphite-editor.pages.dev
-          BRANCH: ${{ startsWith(inputs.version, '0.8.') && 'release-test' || 'master' }}
         run: |
           # Cloudflare sometimes fails for a few minutes
           for DELAY in 0 15 30 60 120; do
             sleep $DELAY
-            if npx wrangler@3.114.17 pages deploy web --project-name=graphite-editor --branch="$BRANCH" --commit-hash="$GITHUB_SHA" --commit-message="Graphite $VERSION" --commit-dirty=true; then exit 0; fi
+            if npx wrangler@3.114.17 pages deploy web --project-name=graphite-editor --branch=master --commit-hash="$GITHUB_SHA" --commit-message="Graphite $VERSION" --commit-dirty=true; then exit 0; fi
           done
           exit 1

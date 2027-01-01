@@ -29,6 +29,7 @@ pub(crate) mod menu {
 				MenuItem::SubMenu {
 					id: widget.widget_id.to_string(),
 					text: text_button.label.clone(),
+					icon: None,
 					enabled: !text_button.disabled,
 					items: convert_menu_bar_entry_children_to_menu_items(&text_button.menu_list_children, widget.widget_id.0, Vec::new()),
 				}
@@ -80,7 +81,13 @@ pub(crate) mod menu {
 
 		if !children.is_empty() {
 			let items = convert_menu_bar_entry_children_to_menu_items(children, root_widget_id, path.clone());
-			return MenuItem::SubMenu { id, text, enabled, items };
+			return MenuItem::SubMenu {
+				id,
+				text,
+				icon: icon.clone(),
+				enabled,
+				items,
+			};
 		}
 
 		let shortcut = match tooltip_shortcut {
@@ -110,7 +117,13 @@ pub(crate) mod menu {
 			_ => {}
 		}
 
-		MenuItem::Action { id, text, shortcut, enabled }
+		MenuItem::Action {
+			id,
+			text,
+			icon: icon.clone(),
+			enabled,
+			shortcut,
+		}
 	}
 
 	fn convert_menu_bar_entry_children_to_menu_items(children: &[Vec<MenuListEntry>], root_widget_id: u64, path: Vec<String>) -> Vec<MenuItem> {
