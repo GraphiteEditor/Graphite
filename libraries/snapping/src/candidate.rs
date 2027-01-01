@@ -35,6 +35,7 @@ pub enum Kind {
 	/// As wide as it is tall.
 	EvenRatio,
 	EqualRadius,
+	Diameter,
 	WholeValue,
 }
 

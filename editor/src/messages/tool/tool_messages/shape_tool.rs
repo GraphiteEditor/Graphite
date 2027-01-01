@@ -1,5 +1,5 @@
 use super::tool_prelude::*;
-use crate::consts::{BOUNDS_SELECT_THRESHOLD, SNAP_POINT_TOLERANCE};
+use crate::consts::{BOUNDS_SELECT_THRESHOLD, COLOR_OVERLAY_WHITE, DRAG_THRESHOLD, SNAP_POINT_TOLERANCE};
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
@@ -14,7 +14,7 @@ use crate::messages::tool::common_functionality::graph_modification_utils;
 use crate::messages::tool::common_functionality::resize::Resize;
 use crate::messages::tool::common_functionality::shapes::arc_shape::Arc;
 use crate::messages::tool::common_functionality::shapes::arrow_shape::Arrow;
-use crate::messages::tool::common_functionality::shapes::circle_shape::Circle;
+use crate::messages::tool::common_functionality::shapes::circle_shape::{Circle, clicks_same_point};
 use crate::messages::tool::common_functionality::shapes::grid_shape::Grid;
 use crate::messages::tool::common_functionality::shapes::heart_shape::Heart;
 use crate::messages::tool::common_functionality::shapes::line_shape::LineToolData;
@@ -125,6 +125,7 @@ pub enum ShapeToolMessage {
 	// Tool-specific messages
 	DragStart,
 	DragStop,
+	StartPlacing,
 	HideShapeTypeWidget { hide: bool },
 	PointerMove { modifier: ShapeToolModifierKey },
 	PointerOutsideViewport { modifier: ShapeToolModifierKey },
@@ -366,7 +367,9 @@ fn sync_shape_options_from_selection(options: &mut ShapeToolOptions, tool_data: 
 
 	if options.shape_type != shape_type {
 		options.shape_type = shape_type;
-		tool_data.current_shape = shape_type;
+		if !tool_data.hide_shape_option_widget {
+			tool_data.current_shape = shape_type;
+		}
 		changed = true;
 	}
 
@@ -624,13 +627,14 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Shap
 			let in_gesture = matches!(
 				previous_state,
 				ShapeToolFsmState::Drawing(_)
+					| ShapeToolFsmState::Placing(_)
 					| ShapeToolFsmState::ResizingBounds
 					| ShapeToolFsmState::RotatingBounds
 					| ShapeToolFsmState::SkewingBounds { .. }
 					| ShapeToolFsmState::DraggingLineEndpoints
 					| ShapeToolFsmState::ModifyingGizmo
 			);
-			if in_gesture && self.fsm_state != previous_state {
+			if in_gesture && self.fsm_state != previous_state && !matches!(self.fsm_state, ShapeToolFsmState::Placing(_)) {
 				if let Some(bounds) = &mut self.tool_data.bounding_box_manager {
 					(bounds.turning, bounds.skewing) = (None, None);
 				}
@@ -679,7 +683,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Shap
 			}
 			ShapeOptionsUpdate::ShapeType(shape) => {
 				self.options.shape_type = shape;
-				self.tool_data.current_shape = shape;
+				self.fsm_state = switch_shape(self.fsm_state, shape, &mut self.tool_data, context.document, context.snap_session, responses);
 				handle_shape_mode_change(&mut self.options, shape, shape_before, context.global_tool_data, context.document);
 			}
 			ShapeOptionsUpdate::Vertices(vertices) => {
@@ -729,7 +733,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Shap
 
 	fn actions(&self) -> ActionList {
 		match self.fsm_state {
-			ShapeToolFsmState::Ready(_) => actions!(ShapeToolMessageDiscriminant;
+			ShapeToolFsmState::Ready(_) | ShapeToolFsmState::Placing(_) => actions!(ShapeToolMessageDiscriminant;
 				DragStart,
 				PointerMove,
 				SetShape,
@@ -796,7 +800,9 @@ impl ToolEditTarget for ShapeTool {
 			ShapeToolFsmState::DraggingLineEndpoints => EditTarget::FirstApplicable(endpoint_shapes().into()),
 			ShapeToolFsmState::ResizingBounds | ShapeToolFsmState::RotatingBounds | ShapeToolFsmState::SkewingBounds { .. } => EditTarget::transform(),
 			// A shape node with a gizmo or endpoints takes the shape-specific edits, while any other layer only has its transform cage
-			ShapeToolFsmState::Ready(_) | ShapeToolFsmState::Drawing(_) => EditTarget::FirstApplicable(gizmo_shapes().into_iter().chain(endpoint_shapes()).chain([EditTarget::transform()]).collect()),
+			ShapeToolFsmState::Ready(_) | ShapeToolFsmState::Drawing(_) | ShapeToolFsmState::Placing(_) => {
+				EditTarget::FirstApplicable(gizmo_shapes().into_iter().chain(endpoint_shapes()).chain([EditTarget::transform()]).collect())
+			}
 		}
 	}
 }
@@ -827,6 +833,8 @@ impl ToolTransition for ShapeTool {
 pub enum ShapeToolFsmState {
 	Ready(ShapeType),
 	Drawing(ShapeType),
+	// Drawing with the button up, until the next click
+	Placing(ShapeType),
 
 	// Gizmos
 	DraggingLineEndpoints,
@@ -849,6 +857,10 @@ pub struct ShapeToolData {
 	pub data: Resize,
 	auto_panning: AutoPanning,
 
+	// In document space
+	press_position: DVec2,
+	dragged: bool,
+
 	// In viewport space
 	pub last_mouse_position: DVec2,
 
@@ -867,6 +879,9 @@ pub struct ShapeToolData {
 	// Current shape which is being drawn
 	current_shape: ShapeType,
 
+	// In document space
+	pub circle_second_point: Option<DVec2>,
+
 	// Gizmos
 	gizmo_manager: GizmoManager,
 }
@@ -883,6 +898,31 @@ impl ShapeToolData {
 			let cursor_icon = bounds.get_cursor(input, true, dragging_bounds, Some(self.skew_edge));
 			if cursor_icon == MouseCursorIcon::Default { MouseCursorIcon::Crosshair } else { cursor_icon }
 		})
+	}
+
+	fn viewport_press_position(&self, document: &DocumentMessageHandler) -> DVec2 {
+		document.metadata().document_to_viewport.transform_point2(self.press_position)
+	}
+
+	/// Places the next point of a circle drawn through points, returning whether the circle awaits another.
+	fn place_circle_point(&mut self, document: &DocumentMessageHandler, input: &InputPreprocessorMessageHandler, snap_session: &SnapSession) -> bool {
+		if self.current_shape != ShapeType::Circle || (self.circle_second_point.is_none() && !input.keyboard.key(Key::Alt)) {
+			return false;
+		}
+		let Some(point) = snap_session.shown_position() else { return false };
+
+		let to_viewport = document.metadata().document_to_viewport;
+		let repeats = |placed: DVec2| clicks_same_point(to_viewport.transform_point2(placed), to_viewport.transform_point2(point));
+		let repeats_first = repeats(self.data.drag_start);
+
+		match self.circle_second_point {
+			None if !repeats_first => {
+				self.circle_second_point = Some(point);
+				true
+			}
+			Some(second) => repeats_first && !repeats(second),
+			None => false,
+		}
 	}
 
 	fn shape_tool_modifier_keys() -> [Key; 3] {
@@ -940,6 +980,12 @@ impl Fsm for ShapeToolFsmState {
 			.all(|layer| graph_modification_utils::get_line_id(layer, &document.network_interface).is_some() || graph_modification_utils::get_arrow_id(layer, &document.network_interface).is_some());
 
 		let ToolMessage::Shape(event) = event else { return self };
+
+		if matches!(event, ShapeToolMessage::PointerMove { .. } | ShapeToolMessage::DragStop) {
+			tool_data.dragged |= tool_data.viewport_press_position(document).distance(input.mouse.position) > DRAG_THRESHOLD;
+		}
+
+		let placing = matches!(event, ShapeToolMessage::StartPlacing);
 
 		match (self, event) {
 			(_, ShapeToolMessage::Overlays { context: mut overlay_context }) => {
@@ -1023,9 +1069,15 @@ impl Fsm for ShapeToolFsmState {
 					responses.add(FrontendMessage::UpdateMouseCursor { cursor });
 				}
 
-				if matches!(self, ShapeToolFsmState::Drawing(_) | ShapeToolFsmState::DraggingLineEndpoints) {
+				if matches!(self, ShapeToolFsmState::Drawing(_) | ShapeToolFsmState::Placing(_) | ShapeToolFsmState::DraggingLineEndpoints) {
 					Line::overlays(document, tool_data, input.mouse.position, &mut overlay_context);
 					Arrow::overlays(document, tool_data, input.mouse.position, &mut overlay_context);
+
+					if let Some(second_point) = tool_data.circle_second_point {
+						for point in [tool_data.data.drag_start, second_point] {
+							overlay_context.square(document.metadata().document_to_viewport.transform_point2(point), Some(6.), Some(COLOR_OVERLAY_WHITE), None);
+						}
+					}
 
 					if tool_options.shape_type == ShapeType::Circle {
 						tool_data.gizmo_manager.overlays(document, input, shape_editor, mouse_position, &mut overlay_context);
@@ -1081,7 +1133,7 @@ impl Fsm for ShapeToolFsmState {
 
 				self
 			}
-			(ShapeToolFsmState::Drawing(_), ShapeToolMessage::NudgeSelectedLayers { .. }) => {
+			(ShapeToolFsmState::Drawing(_) | ShapeToolFsmState::Placing(_), ShapeToolMessage::NudgeSelectedLayers { .. }) => {
 				let increase = input.keyboard.key(Key::ArrowUp);
 				let decrease = input.keyboard.key(Key::ArrowDown);
 
@@ -1096,15 +1148,25 @@ impl Fsm for ShapeToolFsmState {
 				}
 				self
 			}
-			(ShapeToolFsmState::Drawing(_), ShapeToolMessage::IncreaseSides) => {
+			(ShapeToolFsmState::Drawing(_) | ShapeToolFsmState::Placing(_), ShapeToolMessage::IncreaseSides) => {
 				tool_data.decrease_or_increase_sides(document, tool_options.shape_type, responses, false);
 				self
 			}
-			(ShapeToolFsmState::Drawing(_), ShapeToolMessage::DecreaseSides) => {
+			(ShapeToolFsmState::Drawing(_) | ShapeToolFsmState::Placing(_), ShapeToolMessage::DecreaseSides) => {
 				tool_data.decrease_or_increase_sides(document, tool_options.shape_type, responses, true);
 				self
 			}
-			(ShapeToolFsmState::Ready(_), ShapeToolMessage::DragStart) => {
+			(ShapeToolFsmState::Placing(_), ShapeToolMessage::DragStart) => {
+				// A tap may come without the pointer having moved there first
+				responses.add(ShapeToolMessage::PointerMove {
+					modifier: ShapeToolData::shape_tool_modifier_keys(),
+				});
+				responses.add(ShapeToolMessage::DragStop);
+				self
+			}
+			(ShapeToolFsmState::Ready(_), ShapeToolMessage::DragStart | ShapeToolMessage::StartPlacing) => {
+				tool_data.press_position = document.metadata().document_to_viewport.inverse().transform_point2(input.mouse.position);
+				tool_data.dragged = false;
 				tool_data.line_data.drag_start = input.mouse.position;
 
 				// Snapped position in viewport space
@@ -1116,7 +1178,7 @@ impl Fsm for ShapeToolFsmState {
 				tool_data.line_data.drag_current = mouse_pos;
 
 				// The modifiers are checked first in these, as the gizmo and line end checks mark what they find as being dragged
-				if !input.keyboard.key(Key::Accel) && tool_data.gizmo_manager.handle_click() {
+				if !placing && !input.keyboard.key(Key::Accel) && tool_data.gizmo_manager.handle_click() {
 					// A handle is held from where the pointer pressed it, since a snap shown before the handle was found under the pointer may lie elsewhere
 					tool_data.data.drag_start = document.metadata().document_to_viewport.inverse().transform_point2(input.mouse.position);
 					snap_session.begin_gesture(SnapView::new(document, *document_id, input), Moving::default());
@@ -1136,7 +1198,8 @@ impl Fsm for ShapeToolFsmState {
 				}
 
 				// If clicked on endpoints of a selected line or arrow, drag its endpoints
-				if !input.keyboard.key(Key::Control)
+				if !placing
+					&& !input.keyboard.key(Key::Control)
 					&& let Some((layer, _, _)) = closest_point(
 						document,
 						mouse_pos,
@@ -1163,7 +1226,11 @@ impl Fsm for ShapeToolFsmState {
 					tool_data.bounding_box_manager = None;
 				}
 
-				let (resize, rotate, skew) = transforming_transform_cage(document, &mut tool_data.bounding_box_manager, input, responses, &mut tool_data.layers_dragging, None);
+				let (resize, rotate, skew) = if placing {
+					(false, false, false)
+				} else {
+					transforming_transform_cage(document, &mut tool_data.bounding_box_manager, input, responses, &mut tool_data.layers_dragging, None)
+				};
 
 				if !input.keyboard.key(Key::Control) {
 					// Helper function to update cursor and send pointer move message
@@ -1286,10 +1353,17 @@ impl Fsm for ShapeToolFsmState {
 
 				responses.add(NodeGraphMessage::RunDocumentGraph);
 
-				ShapeToolFsmState::Drawing(tool_data.current_shape)
+				if placing {
+					tool_data.data.centered_by_default = tool_data.current_shape.centered_when_clicked();
+					ShapeToolFsmState::Placing(tool_data.current_shape)
+				} else {
+					ShapeToolFsmState::Drawing(tool_data.current_shape)
+				}
 			}
-			(ShapeToolFsmState::Drawing(shape), ShapeToolMessage::PointerMove { modifier }) => {
-				let Some(layer) = tool_data.data.layer else {
+			(ShapeToolFsmState::Drawing(shape) | ShapeToolFsmState::Placing(shape), ShapeToolMessage::PointerMove { modifier }) => {
+				let layer_exists = |layer: &LayerNodeIdentifier| document.network_interface.document_network().nodes.contains_key(&layer.to_node());
+				let Some(layer) = tool_data.data.layer.filter(layer_exists) else {
+					cancel_drag(tool_data, snap_session, responses);
 					return ShapeToolFsmState::Ready(shape);
 				};
 
@@ -1308,12 +1382,24 @@ impl Fsm for ShapeToolFsmState {
 					ShapeType::Ellipse => Ellipse::update_shape(view, snap_session, layer, tool_data, modifier, responses),
 				}
 
+				if matches!(self, ShapeToolFsmState::Placing(_)) {
+					return self;
+				}
+
 				// Auto-panning
 				let messages = [ShapeToolMessage::PointerOutsideViewport { modifier }.into(), ShapeToolMessage::PointerMove { modifier }.into()];
 				tool_data.auto_panning.setup_by_mouse_position(input, viewport, &messages, responses);
 
 				self
 			}
+			(
+				ShapeToolFsmState::DraggingLineEndpoints
+				| ShapeToolFsmState::ResizingBounds
+				| ShapeToolFsmState::RotatingBounds
+				| ShapeToolFsmState::SkewingBounds { .. }
+				| ShapeToolFsmState::ModifyingGizmo,
+				ShapeToolMessage::PointerMove { .. },
+			) if !tool_data.dragged => self,
 			(ShapeToolFsmState::DraggingLineEndpoints, ShapeToolMessage::PointerMove { modifier }) => {
 				let Some(layer) = tool_data.line_data.editing_layer else {
 					return ShapeToolFsmState::Ready(tool_data.current_shape);
@@ -1433,7 +1519,7 @@ impl Fsm for ShapeToolFsmState {
 
 				self
 			}
-			(ShapeToolFsmState::Ready(_), ShapeToolMessage::PointerOutsideViewport { modifier }) => {
+			(ShapeToolFsmState::Ready(_) | ShapeToolFsmState::Placing(_), ShapeToolMessage::PointerOutsideViewport { modifier }) => {
 				let messages = [ShapeToolMessage::PointerOutsideViewport { modifier }.into(), ShapeToolMessage::PointerMove { modifier }.into()];
 				tool_data.auto_panning.stop(&messages, responses);
 
@@ -1444,35 +1530,39 @@ impl Fsm for ShapeToolFsmState {
 				let _ = tool_data.auto_panning.shift_viewport(input, viewport, responses);
 				self
 			}
+			(ShapeToolFsmState::Drawing(shape), ShapeToolMessage::DragStop) if !tool_data.dragged => {
+				tool_data.data.centered_by_default = shape.centered_when_clicked();
+				ShapeToolFsmState::Placing(shape)
+			}
+			(ShapeToolFsmState::Drawing(shape) | ShapeToolFsmState::Placing(shape), ShapeToolMessage::DragStop) => {
+				if tool_data.place_circle_point(document, input, snap_session) {
+					responses.add(ToolMessage::UpdateHints);
+					return ShapeToolFsmState::Placing(shape);
+				}
+
+				finish_drag(tool_data, document, input, snap_session, responses);
+				ShapeToolFsmState::Ready(shape)
+			}
 			(
-				ShapeToolFsmState::Drawing(_)
-				| ShapeToolFsmState::DraggingLineEndpoints
+				ShapeToolFsmState::DraggingLineEndpoints
 				| ShapeToolFsmState::ResizingBounds
 				| ShapeToolFsmState::RotatingBounds
 				| ShapeToolFsmState::SkewingBounds { .. }
 				| ShapeToolFsmState::ModifyingGizmo,
 				ShapeToolMessage::DragStop,
 			) => {
-				input.mouse.finish_transaction(tool_data.data.drag_start, responses);
-				tool_data.data.cleanup();
-				snap_session.end_gesture();
-				responses.add(OverlaysMessage::Draw);
-
-				tool_data.gizmo_manager.handle_cleanup();
-
-				if let Some(bounds) = &mut tool_data.bounding_box_manager {
-					bounds.original_transforms.clear();
+				if tool_data.dragged {
+					finish_drag(tool_data, document, input, snap_session, responses);
+				} else {
+					cancel_drag(tool_data, snap_session, responses);
+					responses.add(ShapeToolMessage::StartPlacing);
 				}
-
-				tool_data.line_data.dragging_endpoint = None;
-				tool_data.line_data.editing_layer = None;
-
-				responses.add(FrontendMessage::UpdateMouseCursor { cursor: MouseCursorIcon::Crosshair });
 
 				ShapeToolFsmState::Ready(tool_data.current_shape)
 			}
 			(
 				ShapeToolFsmState::Drawing(_)
+				| ShapeToolFsmState::Placing(_)
 				| ShapeToolFsmState::DraggingLineEndpoints
 				| ShapeToolFsmState::ResizingBounds
 				| ShapeToolFsmState::RotatingBounds
@@ -1514,6 +1604,17 @@ impl Fsm for ShapeToolFsmState {
 /// Ends a drag without keeping anything it changed.
 fn cancel_drag(tool_data: &mut ShapeToolData, snap_session: &mut SnapSession, responses: &mut VecDeque<Message>) {
 	responses.add(DocumentMessage::AbortTransaction);
+	clean_up_drag(tool_data, snap_session, responses);
+}
+
+/// Ends a drag keeping what it changed, unless it ended where it was pressed.
+fn finish_drag(tool_data: &mut ShapeToolData, document: &DocumentMessageHandler, input: &InputPreprocessorMessageHandler, snap_session: &mut SnapSession, responses: &mut VecDeque<Message>) {
+	input.mouse.finish_transaction(tool_data.viewport_press_position(document), responses);
+	clean_up_drag(tool_data, snap_session, responses);
+}
+
+fn clean_up_drag(tool_data: &mut ShapeToolData, snap_session: &mut SnapSession, responses: &mut VecDeque<Message>) {
+	tool_data.circle_second_point = None;
 	tool_data.data.cleanup();
 	snap_session.end_gesture();
 	responses.add(OverlaysMessage::Draw);
@@ -1570,7 +1671,7 @@ fn update_dynamic_hints(state: &ShapeToolFsmState, document: &DocumentMessageHan
 				])],
 				ShapeType::Circle => vec![HintGroup(vec![
 					HintInfo::mouse(MouseMotion::LmbDrag, "Draw Circle"),
-					HintInfo::keys([Key::Alt], "From Center").prepend_plus(),
+					HintInfo::keys([Key::Alt], "Through Points").prepend_plus(),
 				])],
 				ShapeType::Arc => vec![HintGroup(vec![
 					HintInfo::mouse(MouseMotion::LmbDrag, "Draw Arc"),
@@ -1613,16 +1714,30 @@ fn update_dynamic_hints(state: &ShapeToolFsmState, document: &DocumentMessageHan
 					HintInfo::keys([Key::Alt], "From Center").prepend_plus(),
 				])],
 			};
+			hint_groups.push(HintGroup(vec![HintInfo::mouse(MouseMotion::Lmb, "Draw in Two Clicks")]));
 			hint_groups.push(snapping_hints(document));
 			HintData(hint_groups)
 		}
-		ShapeToolFsmState::Drawing(shape) => {
+		ShapeToolFsmState::Drawing(shape) | ShapeToolFsmState::Placing(shape) => {
 			let mut common_hint_group = vec![HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()])];
+			let placing = matches!(state, ShapeToolFsmState::Placing(_));
+			let places_third_point = tool_data.circle_second_point.is_some();
+			if places_third_point {
+				common_hint_group.push(HintGroup(vec![
+					HintInfo::mouse(MouseMotion::Lmb, "Place Third Point"),
+					HintInfo::mouse(MouseMotion::Lmb, "Second Point Again: Use as Diameter"),
+				]));
+			} else if placing {
+				common_hint_group.push(HintGroup(vec![HintInfo::mouse(MouseMotion::Lmb, "Place Point")]));
+			}
+
+			let center_label = if placing && shape.centered_when_clicked() { "From Corner" } else { "From Center" };
 			let tool_hint_group = match shape {
 				ShapeType::Polygon | ShapeType::Star | ShapeType::Heart | ShapeType::Arc | ShapeType::Spiral | ShapeType::Grid => {
-					HintGroup(vec![HintInfo::keys([Key::Shift], "Constrain Regular"), HintInfo::keys([Key::Alt], "From Center")])
+					HintGroup(vec![HintInfo::keys([Key::Shift], "Constrain Regular"), HintInfo::keys([Key::Alt], center_label)])
 				}
-				ShapeType::Circle => HintGroup(vec![HintInfo::keys([Key::Alt], "From Center")]),
+				ShapeType::Circle if places_third_point => HintGroup(vec![]),
+				ShapeType::Circle => HintGroup(vec![HintInfo::keys([Key::Alt], "Through Points")]),
 				ShapeType::Arrow => HintGroup(vec![
 					HintInfo::keys([Key::Shift], "15° Increments"),
 					HintInfo::keys([Key::Alt], "From Center"),
@@ -2050,8 +2165,8 @@ mod test_shape_tool {
 	async fn a_circle_with_its_radius_dragged_near_that_of_another_circle_comes_to_the_same_radius() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		let other = draw_shape(&mut editor, ShapeType::Circle, DVec2::new(100., 100.), DVec2::new(180., 180.)).await;
-		let layer = draw_shape(&mut editor, ShapeType::Circle, DVec2::new(300., 300.), DVec2::new(360., 360.)).await;
+		let other = draw_shape(&mut editor, ShapeType::Circle, DVec2::new(140., 140.), DVec2::new(180., 140.)).await;
+		let layer = draw_shape(&mut editor, ShapeType::Circle, DVec2::new(330., 330.), DVec2::new(360., 330.)).await;
 
 		// The rim of the smaller circle is taken hold of on its right and drawn out to one and a half short of the other's radius
 		let document = editor.active_document();
@@ -2195,7 +2310,7 @@ mod test_shape_tool {
 
 		// With the arc left selected, the Shape tool would go on drawing arcs
 		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
-		let layer = draw_shape(&mut editor, ShapeType::Circle, DVec2::new(400., 400.), DVec2::new(460., 460.)).await;
+		let layer = draw_shape(&mut editor, ShapeType::Circle, DVec2::new(430., 430.), DVec2::new(460., 430.)).await;
 
 		let document = editor.active_document();
 		let (arc_radius, ..) = extract_arc_parameters(Some(arc), document).expect("the arc should have its parameters");
@@ -2609,5 +2724,101 @@ mod test_shape_tool {
 			start.distance(DVec2::new(100., 100.)) < 1e-6 && end.distance(DVec2::new(100., 300.)) < 1e-6,
 			"the line runs from {start} to {end}"
 		);
+	}
+
+	async fn click(editor: &mut EditorTestUtils, position: DVec2, modifier_keys: ModifierKeys) {
+		editor.left_mousedown(position.x, position.y, modifier_keys).await;
+		editor.left_mouseup(position.x, position.y, modifier_keys).await;
+	}
+
+	async fn click_drawing(editor: &mut EditorTestUtils, shape: ShapeType, position: DVec2) {
+		press_drawing(editor, shape, position, ModifierKeys::empty()).await;
+		editor.left_mouseup(position.x, position.y, ModifierKeys::empty()).await;
+	}
+
+	#[tokio::test]
+	async fn two_clicks_draw_a_rectangle_from_its_corner_and_a_circle_and_polygon_from_their_center() {
+		let (first, second) = (DVec2::new(300., 300.), DVec2::new(330., 340.));
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		for (shape, bounds) in [
+			(ShapeType::Rectangle, Some([first, second])),
+			(ShapeType::Circle, Some([DVec2::splat(250.), DVec2::splat(350.)])),
+			(ShapeType::Polygon, None),
+		] {
+			click_drawing(&mut editor, shape, first).await;
+			click(&mut editor, second, ModifierKeys::empty()).await;
+			editor.move_mouse(500., 500., ModifierKeys::empty(), MouseKeys::empty()).await;
+
+			let layer = editor.get_selected_layer().await.expect("the drawn shape should be selected");
+			if let Some(bounds) = bounds {
+				assert_bounds(&editor, layer, bounds);
+			} else {
+				let center = editor.active_document().metadata().transform_to_viewport(layer).translation;
+				assert!(center.distance(first) < 1e-6, "the {shape:?} is centered on {center}");
+			}
+
+			editor.handle_message(DocumentMessage::Undo).await;
+			assert_eq!(layer_count(&editor), 0, "one undo should take away the whole {shape:?}");
+		}
+	}
+
+	#[tokio::test]
+	async fn a_second_click_in_place_or_escape_or_another_shape_cancels_drawing_with_clicks() {
+		let position = DVec2::new(300., 300.);
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.handle_message(NavigationMessage::CanvasPan { delta: DVec2::new(70., 40.) }).await;
+
+		click_drawing(&mut editor, ShapeType::Rectangle, position).await;
+		assert_eq!(layer_count(&editor), 1);
+		click(&mut editor, position, ModifierKeys::empty()).await;
+		assert_eq!(layer_count(&editor), 0);
+
+		click_drawing(&mut editor, ShapeType::Rectangle, position).await;
+		editor.press(Key::Escape, ModifierKeys::empty()).await;
+		assert_eq!(layer_count(&editor), 0);
+
+		click_drawing(&mut editor, ShapeType::Rectangle, position).await;
+		let options = ShapeOptionsUpdate::ShapeType(ShapeType::Star);
+		editor.handle_message(ShapeToolMessage::UpdateOptions { options }).await;
+		assert_eq!(layer_count(&editor), 0);
+	}
+
+	#[tokio::test]
+	async fn a_circle_through_points_takes_a_third_or_the_second_again_as_its_diameter() {
+		let second = DVec2::new(400., 300.);
+
+		for (third, snaps) in [(DVec2::new(350., 350.), vec![]), (second + DVec2::new(1., 2.), vec![Kind::Diameter])] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			click_drawing(&mut editor, ShapeType::Circle, DVec2::new(300., 300.)).await;
+			click(&mut editor, second, ModifierKeys::ALT).await;
+
+			editor.move_mouse(350., 420., ModifierKeys::empty(), MouseKeys::empty()).await;
+			editor.move_mouse(third.x, third.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+			assert_eq!(engaged_kinds(&editor), snaps);
+			click(&mut editor, third, ModifierKeys::empty()).await;
+
+			let layer = editor.get_selected_layer().await.expect("the circle should be selected");
+			assert_bounds(&editor, layer, [DVec2::new(300., 250.), DVec2::new(400., 350.)]);
+		}
+	}
+
+	#[tokio::test]
+	async fn clicking_a_corner_of_the_selected_rectangles_cage_draws_from_it_and_leaves_the_rectangle() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(100., 100., 200., 180.).await;
+		let existing = editor.get_selected_layer().await.expect("the rectangle should be selected");
+		editor.handle_message(ShapeToolMessage::Overlays { context: OverlayContext::default() }).await;
+
+		click(&mut editor, DVec2::new(202., 181.), ModifierKeys::empty()).await;
+		click(&mut editor, DVec2::new(330., 260.), ModifierKeys::empty()).await;
+
+		let drawn = editor.get_selected_layer().await.expect("the new rectangle should be selected");
+		assert_bounds(&editor, drawn, [DVec2::new(200., 180.), DVec2::new(330., 260.)]);
+		assert_bounds(&editor, existing, [DVec2::new(100., 100.), DVec2::new(200., 180.)]);
 	}
 }
