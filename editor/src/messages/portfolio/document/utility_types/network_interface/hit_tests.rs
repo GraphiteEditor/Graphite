@@ -162,14 +162,14 @@ impl NodeNetworkInterface {
 	}
 
 	/// The input fed by a wire passing within `tolerance` of the point (in node graph space), for placing a dot on it. Only wires a dot can bend are found.
-	pub fn wire_input_from_point(&self, point: DVec2, tolerance: f64, wire_style: WireStyle, network_path: &[NodeId]) -> Option<InputConnector> {
+	pub fn wire_input_from_point(&self, point: DVec2, tolerance: f64, network_path: &[NodeId]) -> Option<InputConnector> {
 		let target = dvec2_to_point(point);
 		self.node_graph_input_connectors(network_path)
 			.into_iter()
 			.filter(|input| self.can_bend_wire_into(input, network_path))
 			.flat_map(|input| self.input_wires(&input, network_path))
 			.filter_map(|input| {
-				let (wire, _) = self.vector_wire_from_input(&input, wire_style, network_path)?;
+				let (wire, _) = self.vector_wire_from_input(&input, network_path)?;
 				let distance = wire
 					.segments()
 					.map(|segment| segment.nearest(target, DEFAULT_ACCURACY).distance_sq.sqrt())
@@ -180,8 +180,8 @@ impl NodeNetworkInterface {
 			.map(|(input, _)| input)
 	}
 
-	pub fn can_pick_up_wire_at(&self, wire: &InputConnector, point: DVec2, wire_style: WireStyle, network_path: &[NodeId]) -> bool {
-		let Some((path, _)) = self.vector_wire_from_input(wire, wire_style, network_path) else {
+	pub fn can_pick_up_wire_at(&self, wire: &InputConnector, point: DVec2, network_path: &[NodeId]) -> bool {
+		let Some((path, _)) = self.vector_wire_from_input(wire, network_path) else {
 			return false;
 		};
 		let target = dvec2_to_point(point);

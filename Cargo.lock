@@ -2640,8 +2640,6 @@ dependencies = [
  "graphene-hash",
  "graphic-types",
  "serde",
- "tsify",
- "wasm-bindgen",
 ]
 
 [[package]]

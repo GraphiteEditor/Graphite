@@ -2,7 +2,6 @@ use crate::consts::{VIEWPORT_ZOOM_WHEEL_RATE, VIEWPORT_ZOOM_WHEEL_RATE_CHANGE};
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
-use graph_ui::wire::WireStyle;
 
 #[derive(ExtractField)]
 pub struct PreferencesDialogMessageContext<'a> {
@@ -272,32 +271,6 @@ impl PreferencesDialogMessageHandler {
 			let header = vec![TextLabel::new("Experimental").italic(true).widget_instance()];
 
 			let checkbox_id = CheckboxId::new();
-			let grid_aligned_wires_description = "
-				Run the node graph's wires in straight lines along the grid, instead of at an angle directly between nodes.\n\
-				\n\
-				*Default: Off.*
-				"
-			.trim();
-			let grid_aligned_wires = vec![
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				CheckboxInput::new(preferences.graph_wire_style == WireStyle::GridAligned)
-					.tooltip_label("Grid-Aligned Wires")
-					.tooltip_description(grid_aligned_wires_description)
-					.on_update(|checkbox_input: &CheckboxInput| {
-						let style = if checkbox_input.checked { WireStyle::GridAligned } else { WireStyle::Direct };
-						PreferencesMessage::GraphWireStyle { style }.into()
-					})
-					.for_label(checkbox_id)
-					.widget_instance(),
-				TextLabel::new("Grid-Aligned Wires")
-					.tooltip_label("Grid-Aligned Wires")
-					.tooltip_description(grid_aligned_wires_description)
-					.for_checkbox(checkbox_id)
-					.widget_instance(),
-			];
-
-			let checkbox_id = CheckboxId::new();
 			let brush_tool_description = "
 				Enable the Brush tool to support basic layer painting.\n\
 				\n\
@@ -343,7 +316,7 @@ impl PreferencesDialogMessageHandler {
 					.widget_instance(),
 			];
 
-			rows.extend_from_slice(&[header, grid_aligned_wires, brush_tool, new_compiler]);
+			rows.extend_from_slice(&[header, brush_tool, new_compiler]);
 		}
 
 		// =============

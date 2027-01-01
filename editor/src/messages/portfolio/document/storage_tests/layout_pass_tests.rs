@@ -5,7 +5,6 @@ use crate::messages::portfolio::document::utility_types::network_interface::Part
 use glam::DVec2;
 use graph_ui::geometry::WireEnd;
 use graph_ui::router::route;
-use graph_ui::wire::WireStyle;
 use graphene_std::uuid::NodeId;
 use std::time::Instant;
 
@@ -51,7 +50,7 @@ fn time_the_layout_click_targets_and_hit_tests() {
 		let start = Instant::now();
 		for _ in 0..REPETITIONS {
 			for input in &inputs {
-				std::hint::black_box(interface.vector_wire_from_input(input, WireStyle::default(), &[]));
+				std::hint::black_box(interface.vector_wire_from_input(input, &[]));
 			}
 		}
 		let all_wires = start.elapsed() / REPETITIONS;
@@ -79,11 +78,11 @@ fn time_the_layout_click_targets_and_hit_tests() {
 		let start = Instant::now();
 		for _ in 0..REPETITIONS {
 			for ends in &endpoints {
-				std::hint::black_box(route(*ends, WireStyle::default()));
+				std::hint::black_box(route(*ends));
 			}
 		}
 		let paths = start.elapsed() / REPETITIONS;
-		let built: Vec<_> = endpoints.iter().map(|ends| route(*ends, WireStyle::default())).collect();
+		let built: Vec<_> = endpoints.iter().map(|ends| route(*ends)).collect();
 		let start = Instant::now();
 		for _ in 0..REPETITIONS {
 			for path in &built {

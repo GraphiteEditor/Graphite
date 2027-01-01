@@ -1,6 +1,5 @@
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
-use graph_ui::wire::WireStyle;
 
 #[impl_message(Message, Preferences)]
 #[derive(PartialEq, Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -23,9 +22,6 @@ pub enum PreferencesMessage {
 	},
 	ModifyLayout {
 		zoom_with_scroll: bool,
-	},
-	GraphWireStyle {
-		style: WireStyle,
 	},
 	ViewportZoomWheelRate {
 		rate: f64,

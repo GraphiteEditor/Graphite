@@ -4,7 +4,7 @@ use crate::highlights::Highlights;
 use crate::network_connector::{NetworkConnector, NetworkConnectorKind};
 use crate::replicated_map::ReplicatedMap;
 use crate::scene::Rows;
-use crate::wire::{WireInProgress, WireStyle};
+use crate::wire::WireInProgress;
 use core_types::list::Item;
 use core_types::registry::Any;
 use core_types::uuid::NodeId;
@@ -24,7 +24,6 @@ pub const WIRE_IN_PROGRESS: ProtoNodeIdentifier = ProtoNodeIdentifier::new("grap
 pub const REORDER_BAR: ProtoNodeIdentifier = ProtoNodeIdentifier::new("graph-ui-reorder-bar");
 pub const BOX_SELECTION: ProtoNodeIdentifier = ProtoNodeIdentifier::new("graph-ui-box-selection");
 pub const FADE_ARTWORK: ProtoNodeIdentifier = ProtoNodeIdentifier::new("graph-ui-fade-artwork");
-pub const WIRE_STYLE: ProtoNodeIdentifier = ProtoNodeIdentifier::new("graph-ui-wire-style");
 pub const HIGHLIGHTS: ProtoNodeIdentifier = ProtoNodeIdentifier::new("graph-ui-highlights");
 pub const GLIDES: ProtoNodeIdentifier = ProtoNodeIdentifier::new("graph-ui-glides");
 pub const REVEAL: ProtoNodeIdentifier = ProtoNodeIdentifier::new("graph-ui-reveal");
@@ -69,7 +68,6 @@ tagged_graph_ui_value! {
 	ReorderBar(Option<(NetworkConnectorKind, DVec2)>),
 	BoxSelection(Option<[DVec2; 2]>),
 	FadeArtwork(f64),
-	WireStyle(WireStyle),
 	Highlights(Highlights),
 	Glides(Glides),
 	Reveal(Option<Animation<f64>>),

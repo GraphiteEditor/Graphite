@@ -15,7 +15,6 @@ workspace = true
 
 [features]
 serde = ["graph-ui-types/serde"]
-wasm = ["graph-ui-types/wasm"]
 
 [dependencies]
 # Local dependencies

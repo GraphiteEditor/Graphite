@@ -9,7 +9,6 @@ use crate::messages::portfolio::document::utility_types::network_interface::{Inp
 use crate::messages::prelude::*;
 use crate::messages::tool::tool_messages::tool_prelude::Key;
 use ::graph_ui::animation::Glided;
-use ::graph_ui::wire::WireStyle;
 use glam::{DVec2, IVec2};
 use graph_craft::document::NodeId;
 
@@ -79,14 +78,14 @@ impl PlacingNode {
 	}
 
 	/// The wire it would be inserted onto if placed where it is, with the index of its input the wire would feed.
-	pub(super) fn wire_to_insert_on(&self, network_interface: &NodeNetworkInterface, wire_style: WireStyle) -> Option<(usize, InputConnector)> {
+	pub(super) fn wire_to_insert_on(&self, network_interface: &NodeNetworkInterface) -> Option<(usize, InputConnector)> {
 		let input = self.preview.first_exposed_input(&self.node_id, &[])?;
 		self.preview.input_from_connector(&input, &[])?.as_value()?;
 
 		let bounds = self.preview.node_bounding_box(&self.node_id, &[])?.map(|corner| corner + self.cell.as_dvec2() * GRID_SIZE as f64);
 		let is_layer = self.preview.is_layer(&self.node_id, &[]);
 		let wires = NodeGraphMessageHandler::wires_in(network_interface, &self.network_path);
-		let wire = NodeGraphMessageHandler::wire_beneath(network_interface, wire_style, &self.network_path, bounds, is_layer, wires)?;
+		let wire = NodeGraphMessageHandler::wire_beneath(network_interface, &self.network_path, bounds, is_layer, wires)?;
 
 		Some((input.input_index(), wire))
 	}
@@ -213,7 +212,7 @@ impl NodeGraphMessageHandler {
 	}
 
 	/// Adds the node being placed to the document where it's held, selected and inserted onto the wire beneath it, within a transaction already started.
-	pub(super) fn insert_placed_node(&mut self, network_interface: &mut NodeNetworkInterface, wire_style: WireStyle, responses: &mut VecDeque<Message>) {
+	pub(super) fn insert_placed_node(&mut self, network_interface: &mut NodeNetworkInterface, responses: &mut VecDeque<Message>) {
 		let Some(placing_node) = self.placing_node.take() else { return };
 		self.placing_node_ended(responses);
 
@@ -222,7 +221,7 @@ impl NodeGraphMessageHandler {
 			return;
 		}
 
-		let insertion = placing_node.wire_to_insert_on(network_interface, wire_style);
+		let insertion = placing_node.wire_to_insert_on(network_interface);
 		let node_id = placing_node.node_id;
 		let mut node_template = placing_node.node_template;
 		if let Some(node_type) = &placing_node.node_type {

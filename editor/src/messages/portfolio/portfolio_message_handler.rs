@@ -1457,7 +1457,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				};
 
-				let graph_ui_config = graph_ui::config(document, viewport, preferences.graph_wire_style);
+				let graph_ui_config = graph_ui::config(document, viewport);
 				if graph_ui_config.is_none() && document.resources.awaiting_resources() {
 					return;
 				}

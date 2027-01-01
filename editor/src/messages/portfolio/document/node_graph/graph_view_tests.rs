@@ -4,7 +4,6 @@ use crate::messages::input_mapper::utility_types::pointer::EditorPointerState;
 use crate::messages::portfolio::document::node_graph::context_menus::context_menu_sections;
 use crate::messages::portfolio::document::node_graph::graph_ui;
 use crate::test_utils::test_prelude::*;
-use ::graph_ui::wire::WireStyle;
 
 const RULERS: DVec2 = DVec2::splat(17.);
 const WINDOW: DVec2 = DVec2::new(1000., 800.);
@@ -123,7 +122,7 @@ async fn a_nodes_context_menu_previews_it_and_ends_its_preview() {
 #[tokio::test]
 async fn the_graph_fades_out_in_place_as_the_rulers_return() {
 	let origin_in_window = |editor: &EditorTestUtils| {
-		let config = graph_ui::config(editor.active_document(), editor.viewport(), WireStyle::default()).expect("the graph should still be drawn");
+		let config = graph_ui::config(editor.active_document(), editor.viewport()).expect("the graph should still be drawn");
 		config.view.transform_point2(DVec2::ZERO) + editor.viewport().offset().into_dvec2()
 	};
 

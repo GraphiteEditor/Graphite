@@ -25,7 +25,7 @@ use graph_ui::network_connector::{NetworkConnector, NetworkConnectorKind, networ
 use graph_ui::placed::Placed;
 use graph_ui::replicated_map::{Keyed, ReplicatedMap, ReplicatedMapEdit};
 use graph_ui::scene::GraphUiSceneEdit;
-use graph_ui::wire::{InputKey, OutputKey, Wire, WireInProgress, WireKey, WireStyle};
+use graph_ui::wire::{InputKey, OutputKey, Wire, WireInProgress, WireKey};
 use pointer::TooltipTarget;
 use reveal::GraphReveal;
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -493,7 +493,7 @@ impl GraphUiState {
 	}
 }
 
-pub fn config(document: &DocumentMessageHandler, viewport: &ViewportMessageHandler, wire_style: WireStyle) -> Option<GraphUiConfig> {
+pub fn config(document: &DocumentMessageHandler, viewport: &ViewportMessageHandler) -> Option<GraphUiConfig> {
 	let node_graph_handler = &document.node_graph_handler;
 	let graph_metadata = document.network_interface.network_metadata(document.breadcrumb_network_path());
 	let visible = document.graph_view_overlay_open || node_graph_handler.graph_ui.reveal.animation().is_some();
@@ -516,7 +516,6 @@ pub fn config(document: &DocumentMessageHandler, viewport: &ViewportMessageHandl
 				.filter(|(_, dragged)| *dragged)
 				.map(|(corners, _)| corners.map(|corner| view.transform_point2(corner).max(DVec2::ZERO).floor())),
 			highlights: node_graph_handler.graph_ui.highlights.clone(),
-			wire_style,
 			glides: node_graph_handler.graph_ui.glides.clone(),
 			reveal: node_graph_handler.graph_ui.reveal.animation(),
 		}

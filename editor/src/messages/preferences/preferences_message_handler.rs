@@ -3,7 +3,6 @@ use crate::messages::input_mapper::key_mapping::MappingVariant;
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
 use crate::messages::tool::utility_types::ToolType;
-use graph_ui::wire::WireStyle;
 
 #[derive(ExtractField)]
 pub struct PreferencesMessageContext<'a> {
@@ -18,7 +17,6 @@ pub struct PreferencesMessageHandler {
 	pub zoom_with_scroll: bool,
 	pub brush_tool: bool,
 	pub new_compiler: bool,
-	pub graph_wire_style: WireStyle,
 	pub viewport_zoom_wheel_rate: f64,
 	pub ui_scale: f64,
 	pub save_with_history: bool,
@@ -52,7 +50,6 @@ impl Default for PreferencesMessageHandler {
 			zoom_with_scroll: matches!(MappingVariant::default(), MappingVariant::ZoomWithScroll),
 			brush_tool: false,
 			new_compiler: false,
-			graph_wire_style: WireStyle::default(),
 			viewport_zoom_wheel_rate: VIEWPORT_ZOOM_WHEEL_RATE,
 			ui_scale: UI_SCALE_DEFAULT,
 			save_with_history: false,
@@ -129,10 +126,6 @@ impl MessageHandler<PreferencesMessage, PreferencesMessageContext<'_>> for Prefe
 			}
 			PreferencesMessage::SelectionMode { selection_mode } => {
 				self.selection_mode = selection_mode;
-			}
-			PreferencesMessage::GraphWireStyle { style } => {
-				self.graph_wire_style = style;
-				responses.add(PortfolioMessage::SubmitActiveGraphRender);
 			}
 			PreferencesMessage::ViewportZoomWheelRate { rate } => {
 				self.viewport_zoom_wheel_rate = rate;
