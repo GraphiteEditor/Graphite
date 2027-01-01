@@ -319,7 +319,7 @@ fn test_demo_artwork_round_trip() {
 	for artwork_name in DEMO_ART {
 		println!("Testing artwork: {}", artwork_name);
 
-		let path = format!("../../demo-artwork/{artwork_name}.graphite");
+		let path = format!("../../demo-artwork/{artwork_name}.gsd");
 		let mut original_network = futures::executor::block_on(document_loader::open_document(std::path::Path::new(&path))).unwrap().network;
 		original_network.lift_nested_networks();
 

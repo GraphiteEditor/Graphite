@@ -4996,14 +4996,14 @@ mod tests {
 		use crate::messages::portfolio::document::storage_tests::test_support::open_demo;
 
 		let demo_artwork = [
-			"changing-seasons.graphite",
-			"isometric-fountain.graphite",
-			"marbled-mandelbrot.graphite",
-			"painted-dreams.graphite",
-			"parametric-dunescape.graphite",
-			"procedural-string-lights.graphite",
-			"red-dress.graphite",
-			"valley-of-spires.graphite",
+			"changing-seasons.gsd",
+			"isometric-fountain.gsd",
+			"marbled-mandelbrot.gsd",
+			"painted-dreams.gsd",
+			"parametric-dunescape.gsd",
+			"procedural-string-lights.gsd",
+			"red-dress.gsd",
+			"valley-of-spires.gsd",
 		];
 		for file_name in demo_artwork {
 			let mut document = open_demo(file_name);
@@ -7916,9 +7916,9 @@ mod tests {
 		use crate::test_utils::test_prelude::*;
 
 		let mut editor = EditorTestUtils::create();
-		let data = std::fs::read("../demo-artwork/marbled-mandelbrot.graphite").unwrap();
+		let data = std::fs::read("../demo-artwork/marbled-mandelbrot.gsd").unwrap();
 		editor.dispatch(IngestMessage::Ingest {
-			content: DataTransferItem::from_file("marbled-mandelbrot.graphite".into(), None, data).into(),
+			content: DataTransferItem::from_file("marbled-mandelbrot.gsd".into(), None, data).into(),
 			action: IngestAction::Open,
 		});
 		if let Err(error) = editor.eval_graph_until_finished().await {

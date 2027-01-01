@@ -1,4 +1,4 @@
-use crate::consts::{FILE_EXTENSION, GSD_FILE_EXTENSION};
+use crate::consts::{FILE_EXTENSION, LEGACY_FILE_EXTENSION};
 use crate::messages::frontend::utility_types::FileFilter;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::{ChainNodeCopy, CopiedDefinition, NodeTemplate};
@@ -108,8 +108,8 @@ impl DataType {
 
 	pub fn from_extension(extension: &str) -> Self {
 		match extension.trim_start_matches('.').to_ascii_lowercase().as_str() {
-			FILE_EXTENSION => Self::GraphiteLegacy,
-			GSD_FILE_EXTENSION => Self::Gsd,
+			LEGACY_FILE_EXTENSION => Self::GraphiteLegacy,
+			FILE_EXTENSION => Self::Gsd,
 			"svg" => Self::Svg,
 			extension if LUT_FILE_EXTENSIONS.contains(&extension) => Self::Lut,
 			extension if FONT_FILE_EXTENSIONS.contains(&extension) => Self::Font,
@@ -163,8 +163,8 @@ impl DataType {
 
 	pub fn extensions(self) -> &'static [&'static str] {
 		match self {
-			Self::GraphiteLegacy => &[FILE_EXTENSION],
-			Self::Gsd => &[GSD_FILE_EXTENSION],
+			Self::GraphiteLegacy => &[LEGACY_FILE_EXTENSION],
+			Self::Gsd => &[FILE_EXTENSION],
 			Self::Svg => &["svg"],
 			Self::Raster(format) => format.extensions_str(),
 			Self::Lut => LUT_FILE_EXTENSIONS,

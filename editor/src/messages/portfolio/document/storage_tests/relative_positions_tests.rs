@@ -7,14 +7,14 @@ use graph_layout::OnContact;
 use graphene_std::uuid::NodeId;
 
 const DEMOS: [&str; 8] = [
-	"changing-seasons.graphite",
-	"isometric-fountain.graphite",
-	"marbled-mandelbrot.graphite",
-	"painted-dreams.graphite",
-	"parametric-dunescape.graphite",
-	"procedural-string-lights.graphite",
-	"red-dress.graphite",
-	"valley-of-spires.graphite",
+	"changing-seasons.gsd",
+	"isometric-fountain.gsd",
+	"marbled-mandelbrot.gsd",
+	"painted-dreams.gsd",
+	"parametric-dunescape.gsd",
+	"procedural-string-lights.gsd",
+	"red-dress.gsd",
+	"valley-of-spires.gsd",
 ];
 
 type DrawnPositions = Vec<((Vec<NodeId>, NodeId), Option<IVec2>)>;
@@ -76,7 +76,7 @@ fn converting_a_demo_makes_every_read_node_relative_where_it_was_drawn() {
 
 #[test]
 fn a_dragged_layer_moves_one_row_per_step_through_content_it_would_otherwise_clear() {
-	let mut document = open_demo("changing-seasons.graphite");
+	let mut document = open_demo("changing-seasons.gsd");
 	let interface = &mut document.network_interface;
 	let node_ids: Vec<NodeId> = interface.document_network().nodes.keys().copied().collect();
 	let Some(solid_backdrop) = node_ids.into_iter().find(|node_id| interface.display_name(node_id, &[]) == "Solid Backdrop") else {
@@ -104,7 +104,7 @@ fn a_dragged_layer_moves_one_row_per_step_through_content_it_would_otherwise_cle
 
 #[test]
 fn pushing_a_layer_up_against_the_layer_above_carries_it_up() {
-	let mut document = open_demo("procedural-string-lights.graphite");
+	let mut document = open_demo("procedural-string-lights.gsd");
 	let interface = &mut document.network_interface;
 	let node_ids: Vec<NodeId> = interface.document_network().nodes.keys().copied().collect();
 	let find = |interface: &NodeNetworkInterface, name: &str| node_ids.iter().copied().find(|node_id| interface.display_name(node_id, &[]) == name);
@@ -124,7 +124,7 @@ fn pushing_a_layer_up_against_the_layer_above_carries_it_up() {
 
 #[test]
 fn the_layout_kept_after_a_drag_matches_the_network_as_stored() {
-	let mut document = open_demo("procedural-string-lights.graphite");
+	let mut document = open_demo("procedural-string-lights.gsd");
 	let interface = &mut document.network_interface;
 	let node_ids: Vec<NodeId> = interface.document_network().nodes.keys().copied().collect();
 
@@ -150,7 +150,7 @@ fn the_layout_kept_after_a_drag_matches_the_network_as_stored() {
 
 #[test]
 fn starting_a_drag_moves_nothing_and_releasing_it_where_it_started_stores_nothing() {
-	for demo in ["changing-seasons.graphite", "procedural-string-lights.graphite"] {
+	for demo in ["changing-seasons.gsd", "procedural-string-lights.gsd"] {
 		let mut document = open_demo(demo);
 		let interface = &mut document.network_interface;
 		let node_ids: Vec<NodeId> = interface.document_network().nodes.keys().copied().collect();

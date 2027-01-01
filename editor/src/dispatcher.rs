@@ -549,13 +549,13 @@ mod test {
 		// UNCOMMENT THIS FOR RUNNING UNDER MIRI
 		//
 		// let files = [
-		// 	include_bytes!("../../demo-artwork/changing-seasons.graphite"),
-		// 	include_bytes!("../../demo-artwork/isometric-fountain.graphite"),
-		// 	include_bytes!("../../demo-artwork/painted-dreams.graphite"),
-		// 	include_bytes!("../../demo-artwork/procedural-string-lights.graphite"),
-		// 	include_bytes!("../../demo-artwork/parametric-dunescape.graphite"),
-		// 	include_bytes!("../../demo-artwork/red-dress.graphite"),
-		// 	include_bytes!("../../demo-artwork/valley-of-spires.graphite"),
+		// 	include_bytes!("../../demo-artwork/changing-seasons.gsd"),
+		// 	include_bytes!("../../demo-artwork/isometric-fountain.gsd"),
+		// 	include_bytes!("../../demo-artwork/painted-dreams.gsd"),
+		// 	include_bytes!("../../demo-artwork/procedural-string-lights.gsd"),
+		// 	include_bytes!("../../demo-artwork/parametric-dunescape.gsd"),
+		// 	include_bytes!("../../demo-artwork/red-dress.gsd"),
+		// 	include_bytes!("../../demo-artwork/valley-of-spires.gsd"),
 		// ];
 		// for (id, data) in files.iter().enumerate() {
 		// let document_name = format!("document {id}");

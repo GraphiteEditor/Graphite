@@ -84,6 +84,12 @@ pub enum FrontendMessage {
 		filters: Vec<FileFilter>,
 		content: serde_bytes::ByteBuf,
 	},
+	/// Renames the file that a document was opened from, unless a file already has the new name. Only the desktop app knows a document's file.
+	TriggerRenameDocumentFile {
+		document_id: DocumentId,
+		path: PathBuf,
+		new_path: PathBuf,
+	},
 	TriggerSaveFile {
 		name: String,
 		folder: Option<PathBuf>,

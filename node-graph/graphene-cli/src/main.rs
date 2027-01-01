@@ -41,12 +41,12 @@ enum Command {
 		#[clap(long, requires = "filter")]
 		depth: Option<usize>,
 
-		/// Path to the .graphite document
+		/// Path to the .gsd document
 		document: PathBuf,
 	},
-	/// Export a .graphite document to a file (SVG, PDF, PNG, JPG, WebP, TIFF, BMP, TGA, ICO, or GIF).
+	/// Export a .gsd document to a file (SVG, PDF, PNG, JPG, WebP, TIFF, BMP, TGA, ICO, or GIF).
 	Export {
-		/// Path to the .graphite document
+		/// Path to the .gsd document
 		document: PathBuf,
 
 		/// Output file path (extension determines format: .svg, .pdf, .png, .jpg, .webp, .tiff, .bmp, .tga, .ico, .gif)
@@ -156,7 +156,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 			return Err("gsd file did not contain a legacy .graphite document".into());
 		};
 
-		// Saved documents carry the `.graphite` extension too, so the extracted file is named apart from its source
+		// Older saved documents have the `.graphite` extension too, so the extracted file is named apart from its source
 		let new_path = path.with_extension("legacy.graphite");
 		std::fs::write(&new_path, legacy_doc).map_err(|error| format!("Failed to write .graphite file: {error}"))?;
 		eprintln!("Saved file to {}", new_path.to_string_lossy());

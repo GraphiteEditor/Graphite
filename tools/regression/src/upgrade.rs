@@ -1,4 +1,4 @@
-//! Rewrites `.graphite` files through the migrations this build links.
+//! Rewrites `.gsd` files through the migrations this build links.
 
 use crate::corpus::DOCUMENT_EXTENSION;
 use document_container::archive::ArchiveFormat;
@@ -6,7 +6,7 @@ use document_format::{ExportFormat, ExportOptions};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
-/// `paths`, with each directory replaced by the `.graphite` files directly in it.
+/// `paths`, with each directory replaced by the `.gsd` files directly in it.
 pub(crate) fn expand(paths: &[PathBuf]) -> Result<Vec<PathBuf>, Box<dyn Error>> {
 	let mut documents = Vec::new();
 	for path in paths {

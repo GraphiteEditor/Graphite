@@ -35,7 +35,7 @@ pub struct Session {
 
 /// Opens lavapipe and renders the demo artwork `name` fitted into the viewport, so the measured step meets the caches the editor would have.
 fn open(name: &str) -> (Session, NodeNetwork) {
-	let network = futures::executor::block_on(document_loader::open_document(Path::new(&format!("../../demo-artwork/{name}.graphite"))))
+	let network = futures::executor::block_on(document_loader::open_document(Path::new(&format!("../../demo-artwork/{name}.gsd"))))
 		.expect("Failed to open the demo artwork")
 		.network;
 	let view = fit(&network);

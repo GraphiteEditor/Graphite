@@ -44,6 +44,9 @@ pub(super) fn intercept_frontend_message(dispatcher: &mut DesktopWrapperMessageD
 				});
 			}
 		}
+		FrontendMessage::TriggerRenameDocumentFile { document_id, path, new_path } => {
+			dispatcher.respond(DesktopFrontendMessage::RenameDocumentFile { document_id, path, new_path });
+		}
 		FrontendMessage::TriggerSaveFile { name, folder, filters, content } => {
 			let content = content.into_vec();
 			dispatcher.respond(DesktopFrontendMessage::SaveFileDialog {

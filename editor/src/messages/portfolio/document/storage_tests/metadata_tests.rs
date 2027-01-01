@@ -31,7 +31,7 @@ fn normalize_output_descriptions(output_descriptions: Vec<String>) -> Vec<String
 /// Uses one demo (rather than the full set) because this is an exhaustive per-node check.
 #[test]
 fn editor_metadata_round_trip_against_demo() {
-	let document = open_demo_with_named_subgraph_interfaces("changing-seasons.graphite");
+	let document = open_demo_with_named_subgraph_interfaces("changing-seasons.gsd");
 	let interface = &document.network_interface;
 	let source = StorageMetadataView::new(interface);
 
@@ -109,7 +109,7 @@ fn editor_metadata_round_trip_against_demo() {
 /// the original when read through `StorageMetadataView`.
 #[test]
 fn editor_interface_rebuild_round_trip() {
-	let document = open_demo_with_named_subgraph_interfaces("changing-seasons.graphite");
+	let document = open_demo_with_named_subgraph_interfaces("changing-seasons.gsd");
 	let original = &document.network_interface;
 	let original_view = StorageMetadataView::new(original);
 
@@ -192,7 +192,7 @@ fn editor_interface_rebuild_round_trip() {
 /// in, so it would produce an entirely different set of IDs.
 #[test]
 fn rebuilt_interface_keeps_storage_identities() {
-	let document = open_demo("changing-seasons.graphite");
+	let document = open_demo("changing-seasons.gsd");
 	let view = StorageMetadataView::new(&document.network_interface);
 
 	let network = document.network_interface.document_network().clone();
@@ -217,7 +217,7 @@ fn rebuilt_interface_keeps_storage_identities() {
 /// Migrating an opened document must leave the recorded-delta buffer empty.
 #[test]
 fn migrating_a_document_records_no_changes() {
-	let mut document = open_demo("painted-dreams.graphite");
+	let mut document = open_demo("painted-dreams.gsd");
 	document.network_interface.discard_deltas();
 
 	crate::messages::portfolio::document_migration::document_migration_upgrades(&mut document, false);
@@ -270,7 +270,7 @@ async fn an_emptied_output_description_stays_empty_after_reopening() {
 /// runtime nodes.
 #[test]
 fn pinned_order_round_trips_through_the_registry() {
-	let mut document = open_demo("changing-seasons.graphite");
+	let mut document = open_demo("changing-seasons.gsd");
 
 	let pinned: Vec<_> = document.network_interface.document_network().nodes.keys().copied().take(3).collect();
 	assert_eq!(pinned.len(), 3, "demo artwork should have at least three nodes: fixture is wrong");
@@ -301,7 +301,7 @@ fn pinned_order_round_trips_through_the_registry() {
 /// the view map, then apply it onto a fresh handler and confirm each field matches.
 #[test]
 fn document_settings_round_trip() {
-	let mut document = open_demo("changing-seasons.graphite");
+	let mut document = open_demo("changing-seasons.gsd");
 
 	// Set distinctive, non-default values so the round-trip proves real data moved, not defaults.
 	document.render_mode = RenderMode::Outline;

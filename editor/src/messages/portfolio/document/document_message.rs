@@ -195,6 +195,10 @@ pub enum DocumentMessage {
 	SaveEndedWithoutFile {
 		error: Option<String>,
 	},
+	/// The legacy file this document was opened from now has the current extension.
+	FileRenamed {
+		path: PathBuf,
+	},
 	MarkAsSaved,
 	SelectParentLayer,
 	SelectAllLayers,

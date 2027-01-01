@@ -12,14 +12,14 @@ use graphite_wasm_wrapper::EditorCommand;
 use std::collections::{HashMap, HashSet};
 
 static DEMO_ARTWORK: &[(&str, &[u8])] = &[
-	("changing-seasons.graphite", include_bytes!("../../../../demo-artwork/changing-seasons.graphite")),
-	("isometric-fountain.graphite", include_bytes!("../../../../demo-artwork/isometric-fountain.graphite")),
-	("marbled-mandelbrot.graphite", include_bytes!("../../../../demo-artwork/marbled-mandelbrot.graphite")),
-	("painted-dreams.graphite", include_bytes!("../../../../demo-artwork/painted-dreams.graphite")),
-	("parametric-dunescape.graphite", include_bytes!("../../../../demo-artwork/parametric-dunescape.graphite")),
-	("procedural-string-lights.graphite", include_bytes!("../../../../demo-artwork/procedural-string-lights.graphite")),
-	("red-dress.graphite", include_bytes!("../../../../demo-artwork/red-dress.graphite")),
-	("valley-of-spires.graphite", include_bytes!("../../../../demo-artwork/valley-of-spires.graphite")),
+	("changing-seasons.gsd", include_bytes!("../../../../demo-artwork/changing-seasons.gsd")),
+	("isometric-fountain.gsd", include_bytes!("../../../../demo-artwork/isometric-fountain.gsd")),
+	("marbled-mandelbrot.gsd", include_bytes!("../../../../demo-artwork/marbled-mandelbrot.gsd")),
+	("painted-dreams.gsd", include_bytes!("../../../../demo-artwork/painted-dreams.gsd")),
+	("parametric-dunescape.gsd", include_bytes!("../../../../demo-artwork/parametric-dunescape.gsd")),
+	("procedural-string-lights.gsd", include_bytes!("../../../../demo-artwork/procedural-string-lights.gsd")),
+	("red-dress.gsd", include_bytes!("../../../../demo-artwork/red-dress.gsd")),
+	("valley-of-spires.gsd", include_bytes!("../../../../demo-artwork/valley-of-spires.gsd")),
 ];
 
 #[derive(Default)]

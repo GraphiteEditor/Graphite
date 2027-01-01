@@ -1,8 +1,8 @@
-//! The regression corpus: a directory, usually a git repository of its own, holding `.graphite` documents and the images they must render.
+//! The regression corpus: a directory, usually a git repository of its own, holding `.gsd` documents and the images they must render.
 //!
 //! ```text
 //! corpus.json                       Which documents to render, how, and how closely they must match
-//! documents/<name>.graphite
+//! documents/<name>.gsd
 //! references/<name>/<time>s.png     One reference per animation time
 //! ingest/                           Documents waiting for `regression ingest` to add them
 //! ```
@@ -13,13 +13,13 @@ use std::path::{Component, Path, PathBuf};
 
 const MANIFEST: &str = "corpus.json";
 pub(crate) const INGEST: &str = "ingest";
-pub(crate) const DOCUMENT_EXTENSION: &str = "graphite";
+pub(crate) const DOCUMENT_EXTENSION: &str = "gsd";
 
 const README: &str = "# Graphite regression corpus
 
 Documents and the images they must render, for `cargo run regression check` in the Graphite repository.
 
-To add documents, put `.graphite` files in `ingest/` and run this from a Graphite checkout:
+To add documents, put `.gsd` files in `ingest/` and run this from a Graphite checkout:
 
 ```sh
 cargo run regression --corpus <this directory> ingest

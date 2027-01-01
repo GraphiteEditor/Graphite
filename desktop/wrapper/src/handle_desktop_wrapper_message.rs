@@ -53,6 +53,10 @@ pub(super) fn handle_desktop_wrapper_message(dispatcher: &mut DesktopWrapperMess
 			};
 			dispatcher.queue_editor_message(PortfolioMessage::DocumentPassMessage { document_id, message });
 		}
+		DesktopWrapperMessage::DocumentFileRenamed { document_id, path } => {
+			let message = DocumentMessage::FileRenamed { path };
+			dispatcher.queue_editor_message(PortfolioMessage::DocumentPassMessage { document_id, message });
+		}
 		DesktopWrapperMessage::UpdateMaximized { maximized } => {
 			let message = FrontendMessage::UpdateMaximized { maximized };
 			dispatcher.queue_editor_message(message);

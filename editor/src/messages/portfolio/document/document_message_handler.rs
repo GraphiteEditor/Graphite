@@ -12,7 +12,7 @@ use super::utility_types::nodes::{CollapsedLayers, LayerStructureEntry, Selected
 use crate::application::{Environment, GRAPHITE_GIT_COMMIT_HASH, generate_uuid};
 use crate::consts::{
 	ASYMPTOTIC_EFFECT, BLEND_COUNT_PER_LAYER, COLOR_OVERLAY_GRAY, CURVATURE_COMB_DEFAULT_SCALE, CURVATURE_COMB_MAX_SCALE, CURVATURE_COMB_MIN_SCALE, DEFAULT_DOCUMENT_NAME, FILE_EXTENSION,
-	GSD_FILE_EXTENSION, LAYER_INDENT_OFFSET, NODE_CHAIN_WIDTH, SCALE_EFFECT, SCROLLBAR_SPACING,
+	LAYER_INDENT_OFFSET, LEGACY_FILE_EXTENSION, NODE_CHAIN_WIDTH, SCALE_EFFECT, SCROLLBAR_SPACING,
 };
 use crate::messages::frontend::utility_types::FileFilter;
 use crate::messages::input_mapper::utility_types::macros::action_shortcut;
@@ -1407,13 +1407,11 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 
 				let include_history = preferences.save_with_history;
 
-				// Saved as a `.gsd` container under the `.graphite` extension
 				let name = format!("{}.{FILE_EXTENSION}", self.name.clone());
 
-				// A document opened from a `.gsd` file is saved back under the `.graphite` extension
 				let path = match message {
 					DocumentMessage::SaveDocumentAs => None,
-					_ => self.path.clone().map(|path| path.with_extension(FILE_EXTENSION)),
+					_ => self.path.clone(),
 				};
 
 				let folder = self.path.as_ref().and_then(|path| path.parent()).map(|parent| parent.to_path_buf());
@@ -1512,7 +1510,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					&& self.name == save.name
 				{
 					// Update the name to match the file stem
-					let has_document_extension = path.extension().is_some_and(|extension| extension == FILE_EXTENSION || extension == GSD_FILE_EXTENSION);
+					let has_document_extension = path.extension().is_some_and(|extension| extension == FILE_EXTENSION || extension == LEGACY_FILE_EXTENSION);
 					if has_document_extension && let Some(stem) = path.file_stem() {
 						self.name = stem.to_string_lossy().to_string();
 					}
@@ -1547,6 +1545,13 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				responses.add(PortfolioMessage::AutoSaveDocument { document_id });
 
 				self.start_waiting_save(document_id, responses);
+			}
+			DocumentMessage::FileRenamed { path } => {
+				// A save made meanwhile already chose the document's file
+				if self.path.is_none() {
+					self.path = Some(path);
+					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+				}
 			}
 			DocumentMessage::MarkAsSaved => {
 				self.set_save_state(true);
