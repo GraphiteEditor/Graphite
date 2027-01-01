@@ -126,7 +126,7 @@ pub fn start_registering(register_file_types: impl FnOnce()) -> ExitCode {
 		return startup_failed("Graphite requires a graphics processor to render, and none is available. Try updating the graphics driver and rebooting this machine.");
 	};
 
-	let prefs = preferences::DesktopPreferences::from(&preferences::read());
+	let ui_scale = preferences::read().ui_scale;
 
 	let ui = match Ui::new(&wgpu_context.device, &wgpu_context.queue) {
 		Ok(ui) => ui,
@@ -161,7 +161,7 @@ pub fn start_registering(register_file_types: impl FnOnce()) -> ExitCode {
 		}
 	}
 
-	let app = App::new(ui.clone(), wgpu_context, app_event_receiver, app_event_scheduler, prefs, cli.files);
+	let app = App::new(ui.clone(), wgpu_context, app_event_receiver, app_event_scheduler, ui_scale, cli.files);
 
 	let exit_reason = app.run(event_loop);
 

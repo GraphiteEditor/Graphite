@@ -1,6 +1,6 @@
 use super::simple_dialogs::{self, AboutGraphiteDialog, DemoArtworkDialog, LicensesDialog};
 use crate::application::{Environment, GRAPHITE_GIT_COMMIT_DATE};
-use crate::messages::dialog::simple_dialogs::{AutosaveNotWorkingDialog, ConfirmRestartDialog, InstallUpdateInHomeFolderDialog, LicensesThirdPartyDialog, UpdateAvailableDialog};
+use crate::messages::dialog::simple_dialogs::{AutosaveNotWorkingDialog, InstallUpdateInHomeFolderDialog, LicensesThirdPartyDialog, PreferencesDialog, UpdateAvailableDialog};
 use crate::messages::frontend::utility_types::ExportBounds;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::prelude::*;
@@ -19,7 +19,6 @@ pub struct DialogMessageHandler {
 	redisplay: Option<Message>,
 	export_dialog: ExportDialogMessageHandler,
 	new_document_dialog: NewDocumentDialogMessageHandler,
-	preferences_dialog: PreferencesDialogMessageHandler,
 }
 
 #[message_handler_data]
@@ -30,7 +29,6 @@ impl MessageHandler<DialogMessage, DialogMessageContext<'_>> for DialogMessageHa
 		match message {
 			DialogMessage::ExportDialog(message) => self.export_dialog.process_message(message, responses, ExportDialogMessageContext { portfolio }),
 			DialogMessage::NewDocumentDialog(message) => self.new_document_dialog.process_message(message, responses, ()),
-			DialogMessage::PreferencesDialog(message) => self.preferences_dialog.process_message(message, responses, PreferencesDialogMessageContext { preferences }),
 
 			DialogMessage::Display { title, icon } => {
 				self.redisplay = Some(
@@ -155,13 +153,8 @@ impl MessageHandler<DialogMessage, DialogMessageContext<'_>> for DialogMessageHa
 				self.new_document_dialog.send_dialog_to_frontend(responses);
 			}
 			DialogMessage::RequestPreferencesDialog => {
-				self.on_dismiss = Some(PreferencesDialogMessage::Confirm.into());
-				self.redisplay = Some(DialogMessage::RequestPreferencesDialog.into());
-				self.preferences_dialog.send_dialog_to_frontend(responses, preferences);
-			}
-			DialogMessage::RequestConfirmRestartDialog { preferences_requiring_restart } => {
 				self.on_dismiss = Some(DialogMessage::Close.into());
-				let dialog = ConfirmRestartDialog { preferences_requiring_restart };
+				let dialog = PreferencesDialog { preferences: preferences.clone() };
 				dialog.send_dialog_to_frontend(responses);
 			}
 			DialogMessage::RequestInstallUpdateInHomeFolderDialog => {

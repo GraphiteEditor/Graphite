@@ -4,53 +4,31 @@ use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
 
-#[derive(ExtractField)]
-pub struct PreferencesDialogMessageContext<'a> {
-	pub preferences: &'a PreferencesMessageHandler,
-}
-
 /// A dialog to allow users to customize Graphite editor options
-#[derive(Debug, Clone, Default, ExtractField)]
-pub struct PreferencesDialogMessageHandler {
-	unmodified_preferences: Option<PreferencesMessageHandler>,
+pub struct PreferencesDialog {
+	pub preferences: PreferencesMessageHandler,
 }
 
-#[message_handler_data]
-impl MessageHandler<PreferencesDialogMessage, PreferencesDialogMessageContext<'_>> for PreferencesDialogMessageHandler {
-	fn process_message(&mut self, message: PreferencesDialogMessage, responses: &mut VecDeque<Message>, context: PreferencesDialogMessageContext) {
-		let PreferencesDialogMessageContext { preferences } = context;
-		match message {
-			PreferencesDialogMessage::MayRequireRestart => {
-				if self.unmodified_preferences.is_none() {
-					self.unmodified_preferences = Some(preferences.clone());
-				}
-			}
-			PreferencesDialogMessage::Confirm => {
-				if let Some(unmodified_preferences) = &self.unmodified_preferences
-					&& let preferences_requiring_restart = unmodified_preferences.preferences_requiring_restart(preferences)
-					&& !preferences_requiring_restart.is_empty()
-				{
-					responses.add(DialogMessage::RequestConfirmRestartDialog { preferences_requiring_restart });
-				} else {
-					responses.add(DialogMessage::Close);
-				}
-			}
-			PreferencesDialogMessage::Update => {}
-		}
-	}
-
-	advertise_actions!(PreferencesDialogUpdate;
-	);
-}
-
-// This doesn't actually implement the `DialogLayoutHolder` trait like the other dialog message handlers.
-// That's because we need to give `send_layout` the `preferences` argument, which is not part of the trait.
-// However, it's important to keep the methods in sync with those from the trait for consistency.
-impl PreferencesDialogMessageHandler {
+impl DialogLayoutHolder for PreferencesDialog {
 	const ICON: &'static str = "Settings";
 	const TITLE: &'static str = "Editor Preferences";
 
-	fn layout(&self, preferences: &PreferencesMessageHandler) -> Layout {
+	fn layout_buttons(&self) -> Layout {
+		let widgets = vec![
+			TextButton::new("OK").emphasized(true).on_update(|_| DialogMessage::Close.into()).widget_instance(),
+			TextButton::new("Reset to Defaults")
+				.tooltip_description("Restores every preference to its default right away, except your name for live sessions.")
+				.on_update(|_| PreferencesMessage::ResetToDefaults.into())
+				.widget_instance(),
+		];
+
+		Layout(vec![LayoutGroup::row(widgets)])
+	}
+}
+
+impl LayoutHolder for PreferencesDialog {
+	fn layout(&self) -> Layout {
+		let Self { preferences } = self;
 		let mut rows = Vec::new();
 
 		// ==========
@@ -320,91 +298,7 @@ impl PreferencesDialogMessageHandler {
 			rows.extend_from_slice(&[header, brush_tool, new_compiler]);
 		}
 
-		// =============
-		// COMPATIBILITY
-		// =============
-		#[cfg(target_os = "macos")]
-		{
-			let header = vec![TextLabel::new("Compatibility").italic(true).widget_instance()];
-			rows.push(header);
-
-			let vsync_description = "
-				Render frames with vertical synchronization (v-sync) to prevent visual tearing within Graphite and the operating system compositor. This introduces increased input latency which is more noticeable on lower refresh rate displays. Future versions of Graphite will aim to reduce the macOS-specific latency without tearing artifacts.\n\
-				\n\
-				*Default: Off.*
-				"
-			.trim();
-
-			let checkbox_id = CheckboxId::new();
-			let vsync_checked = preferences.vsync;
-
-			let vsync = vec![
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				CheckboxInput::new(vsync_checked)
-					.tooltip_label("Enable V-Sync")
-					.tooltip_description(vsync_description)
-					.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::VSync { vsync: checkbox_input.checked }.into())
-					.for_label(checkbox_id)
-					.widget_instance(),
-				TextLabel::new("Enable V-Sync")
-					.tooltip_label("Enable V-Sync")
-					.tooltip_description(vsync_description)
-					.for_checkbox(checkbox_id)
-					.widget_instance(),
-			];
-
-			rows.push(vsync);
-		}
-
 		Layout(rows.into_iter().map(LayoutGroup::row).collect())
-	}
-
-	pub fn send_layout(&self, responses: &mut VecDeque<Message>, layout_target: LayoutTarget, preferences: &PreferencesMessageHandler) {
-		responses.add(LayoutMessage::SendLayout {
-			layout: self.layout(preferences),
-			layout_target,
-		})
-	}
-
-	fn layout_column_2(&self) -> Layout {
-		Layout::default()
-	}
-
-	fn send_layout_column_2(&self, responses: &mut VecDeque<Message>, layout_target: LayoutTarget) {
-		responses.add(LayoutMessage::SendLayout {
-			layout: self.layout_column_2(),
-			layout_target,
-		});
-	}
-
-	fn layout_buttons(&self) -> Layout {
-		let widgets = vec![
-			TextButton::new("OK").emphasized(true).on_update(|_| PreferencesDialogMessage::Confirm.into()).widget_instance(),
-			TextButton::new("Reset to Defaults")
-				.tooltip_description("Restores every preference to its default right away, except your name for live sessions.")
-				.on_update(|_| PreferencesMessage::ResetToDefaults.into())
-				.widget_instance(),
-		];
-
-		Layout(vec![LayoutGroup::row(widgets)])
-	}
-
-	fn send_layout_buttons(&self, responses: &mut VecDeque<Message>, layout_target: LayoutTarget) {
-		responses.add(LayoutMessage::SendLayout {
-			layout: self.layout_buttons(),
-			layout_target,
-		});
-	}
-
-	pub fn send_dialog_to_frontend(&self, responses: &mut VecDeque<Message>, preferences: &PreferencesMessageHandler) {
-		self.send_layout(responses, LayoutTarget::DialogColumn1, preferences);
-		self.send_layout_column_2(responses, LayoutTarget::DialogColumn2);
-		self.send_layout_buttons(responses, LayoutTarget::DialogButtons);
-		responses.add(FrontendMessage::DisplayDialog {
-			icon: Self::ICON.into(),
-			title: Self::TITLE.into(),
-		});
 	}
 }
 

@@ -67,7 +67,7 @@ pub(crate) struct App {
 	ui_frame_received: bool,
 	interface_shown: bool,
 	ui_startup_buffer: Vec<Vec<FrontendMessage>>,
-	preferences: preferences::DesktopPreferences,
+	ui_scale: f64,
 	launch_documents: Option<Vec<PathBuf>>,
 	exiting: bool,
 	exit_reason: ExitReason,
@@ -79,14 +79,7 @@ impl App {
 		Window::init();
 	}
 
-	pub(crate) fn new(
-		ui: Ui,
-		wgpu_context: WgpuContext,
-		app_event_receiver: Receiver<AppEvent>,
-		app_event_scheduler: AppEventScheduler,
-		preferences: preferences::DesktopPreferences,
-		launch_documents: Vec<PathBuf>,
-	) -> Self {
+	pub(crate) fn new(ui: Ui, wgpu_context: WgpuContext, app_event_receiver: Receiver<AppEvent>, app_event_scheduler: AppEventScheduler, ui_scale: f64, launch_documents: Vec<PathBuf>) -> Self {
 		let ctrlc_app_event_scheduler = app_event_scheduler.clone();
 		ctrlc::set_handler(move || {
 			tracing::info!("Termination signal received, exiting...");
@@ -182,7 +175,7 @@ impl App {
 			ticks_since_wait: 0,
 			ui_initialized: false,
 			ui_startup_buffer: Vec::new(),
-			preferences,
+			ui_scale,
 			launch_documents: Some(launch_documents),
 			exiting: false,
 			exit_reason: ExitReason::Shutdown,
@@ -243,7 +236,7 @@ impl App {
 		}
 
 		let size = window.surface_size();
-		let scale = window.scale_factor() * self.preferences.ui_scale;
+		let scale = window.scale_factor() * self.ui_scale;
 		let is_new_size = size != self.window_size;
 		let is_new_scale = scale != self.window_scale;
 
@@ -465,19 +458,10 @@ impl App {
 				});
 			}
 			DesktopFrontendMessage::PersistenceUpdatePreferences { preferences } => {
-				let old_preferences = self.preferences.clone();
-				self.preferences = preferences::DesktopPreferences::from(&preferences);
-
+				let old_ui_scale = std::mem::replace(&mut self.ui_scale, preferences.ui_scale);
 				preferences::write(preferences);
 
-				if old_preferences.present_mode != self.preferences.present_mode
-					&& let Some(render_state) = &mut self.render_state
-				{
-					render_state.set_present_mode(self.preferences.present_mode);
-					self.frame_pacer.set_present_mode(render_state.surface_configuration().present_mode);
-				}
-
-				if old_preferences.ui_scale != self.preferences.ui_scale {
+				if old_ui_scale != self.ui_scale {
 					self.resize();
 				}
 			}
@@ -767,10 +751,7 @@ impl ApplicationHandler for App {
 		self.frame_pacer.set_redraws_paced(window.paces_redraws());
 		self.window = Some(window);
 
-		let mut render_state = RenderState::new(self.window.as_ref().unwrap(), self.wgpu_executor.clone());
-		if self.preferences.present_mode.is_some() {
-			render_state.set_present_mode(self.preferences.present_mode);
-		}
+		let render_state = RenderState::new(self.window.as_ref().unwrap(), self.wgpu_executor.clone());
 		self.frame_pacer.set_present_mode(render_state.surface_configuration().present_mode);
 		self.render_state = Some(render_state);
 

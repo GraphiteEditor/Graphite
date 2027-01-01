@@ -27,18 +27,9 @@ pub struct PreferencesMessageHandler {
 	pub user_id: u64,
 	pub user_name: String,
 	pub show_remote_cursors: bool,
-	#[cfg(target_os = "macos")]
-	pub vsync: bool,
 }
 
 impl PreferencesMessageHandler {
-	pub fn preferences_requiring_restart(&self, other: &Self) -> Vec<String> {
-		let requiring_restart: Vec<String> = Vec::new();
-		let _ = other;
-
-		requiring_restart
-	}
-
 	pub fn get_selection_mode(&self) -> SelectionMode {
 		self.selection_mode
 	}
@@ -67,8 +58,6 @@ impl Default for PreferencesMessageHandler {
 			user_id: crate::application::generate_uuid(),
 			user_name: String::new(),
 			show_remote_cursors: true,
-			#[cfg(target_os = "macos")]
-			vsync: false,
 		}
 	}
 }
@@ -157,10 +146,6 @@ impl MessageHandler<PreferencesMessage, PreferencesMessageContext<'_>> for Prefe
 				self.show_remote_cursors = enabled;
 				responses.add(SyncMessage::RefreshPanel);
 				responses.add(OverlaysMessage::Draw);
-			}
-			#[cfg(target_os = "macos")]
-			PreferencesMessage::VSync { vsync } => {
-				self.vsync = vsync;
 			}
 		}
 

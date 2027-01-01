@@ -1,25 +1,4 @@
 use graphite_desktop_wrapper::messages::Preferences;
-use wgpu::PresentMode;
-
-#[derive(Clone, PartialEq)]
-pub(crate) struct DesktopPreferences {
-	pub(crate) present_mode: Option<PresentMode>,
-	pub(crate) ui_scale: f64,
-}
-
-impl From<&Preferences> for DesktopPreferences {
-	fn from(preferences: &Preferences) -> Self {
-		#[cfg(not(target_os = "macos"))]
-		let present_mode = None;
-		#[cfg(target_os = "macos")]
-		let present_mode = if !preferences.vsync { Some(PresentMode::Immediate) } else { None };
-
-		Self {
-			present_mode,
-			ui_scale: preferences.ui_scale,
-		}
-	}
-}
 
 pub(crate) fn write(preferences: Preferences) {
 	let Ok(preferences) = ron::ser::to_string_pretty(&preferences, Default::default()) else {
