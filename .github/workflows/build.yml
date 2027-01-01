@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - master
-    tags:
-      - latest-stable
   workflow_dispatch:
     inputs:
       web:
@@ -48,7 +46,7 @@ on:
         type: string
       merge_queue:
         type: boolean
-      # Makes the signed downloads of a release with this version, which update themselves
+      # Makes the web version and signed downloads of a release with this version
       version:
         type: string
     secrets:
@@ -135,18 +133,23 @@ jobs:
           fi
           echo "$CARGO_ABOUT_DIR" >> "$GITHUB_PATH"
 
-      - name: 🔀 Choose production deployment environment and insert template
-        id: production-env
+      - &set-release-version
+        name: 🔢 Set the release's version
+        if: inputs.version
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          # The Mac's version of this command only works with a backup suffix
+          sed -i.bak "s/^version = \"0\.0\.0\"/version = \"$VERSION\"/" Cargo.toml Cargo.lock
+          rm Cargo.toml.bak Cargo.lock.bak
+          grep --quiet "^version = \"$VERSION\"" Cargo.toml
+
+      - name: 🔀 Insert template
+        id: template
         if: github.event_name == 'push'
         run: |
-          if [[ "${{ github.ref }}" == "refs/tags/latest-stable" ]]; then
-            echo "cf_project=graphite-editor" >> $GITHUB_OUTPUT
-            DOMAIN="editor.graphite.art"
-          else
-            echo "cf_project=graphite-dev" >> $GITHUB_OUTPUT
-            DOMAIN="dev.graphite.art"
-          fi
-          TEMPLATE="<script defer data-domain=\"$DOMAIN\" data-api=\"https://graphite.art/visit/event\" src=\"https://graphite.art/visit/script.hash.js\"></script>"
+          TEMPLATE="<script defer data-domain=\"dev.graphite.art\" data-api=\"https://graphite.art/visit/event\" src=\"https://graphite.art/visit/script.hash.js\"></script>"
           echo "template=$TEMPLATE" >> $GITHUB_OUTPUT
           sed -i "s|<!-- INDEX_HTML_HEAD_REPLACEMENT -->|$TEMPLATE|" frontend/index.html
 
@@ -179,11 +182,12 @@ jobs:
           DELAY=15
           for ATTEMPT in $(seq 1 $MAX_ATTEMPTS); do
             echo "Attempt $ATTEMPT of $MAX_ATTEMPTS..."
-            npx wrangler@3.114.17 pages deploy "frontend/dist" --project-name="${{ steps.production-env.outputs.cf_project || 'graphite-dev' }}" --branch="$DEPLOY_BRANCH" --commit-dirty=true 2>&1 | tee /tmp/wrangler_output
+            npx wrangler@3.114.17 pages deploy "frontend/dist" --project-name="graphite-dev" --branch="$DEPLOY_BRANCH" --commit-dirty=true 2>&1 | tee /tmp/wrangler_output
             if [ ${PIPESTATUS[0]} -eq 0 ]; then
               URL=$(grep -oP 'https://[^\s]+\.pages\.dev' /tmp/wrangler_output | head -1)
               echo "url=$URL" >> "$GITHUB_OUTPUT"
               echo "Published successfully: $URL"
+              echo "Web: $URL" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             echo "Attempt $ATTEMPT failed."
@@ -197,7 +201,7 @@ jobs:
           exit 1
 
       - name: 🚀 Create a GitHub environment deployment
-        if: (inputs.checkout_repo == '' || inputs.checkout_repo == github.repository) && inputs.merge_queue == false
+        if: (inputs.checkout_repo == '' || inputs.checkout_repo == github.repository) && inputs.merge_queue == false && !inputs.version
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CF_URL: ${{ steps.cloudflare.outputs.url }}
@@ -208,19 +212,14 @@ jobs:
             echo "No Cloudflare URL available, skipping deployment."
             exit 0
           fi
-          if [ "${{ github.ref }}" = "refs/tags/latest-stable" ]; then
-            REF="latest-stable"
-            ENVIRONMENT="graphite-editor (Production)"
-            AUTO_INACTIVE="true"
-            TRANSIENT_ENVIRONMENT="false"
-          elif [ "${{ github.event_name }}" = "push" ]; then
+          if [ "${{ github.event_name }}" = "push" ]; then
             REF="master"
-            ENVIRONMENT="graphite-dev (Production)"
+            ENVIRONMENT="dev.graphite.art"
             AUTO_INACTIVE="true"
             TRANSIENT_ENVIRONMENT="false"
           else
             REF="$HEAD_BRANCH"
-            ENVIRONMENT="graphite-dev (Preview)"
+            ENVIRONMENT="preview"
             AUTO_INACTIVE="false"
             TRANSIENT_ENVIRONMENT="true"
           fi
@@ -252,7 +251,7 @@ jobs:
             -f log_url="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
       - name: 💬 Comment with the build link
-        if: github.event_name != 'pull_request' && inputs.merge_queue == false
+        if: github.event_name != 'pull_request' && inputs.merge_queue == false && !inputs.version
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CF_URL: ${{ steps.cloudflare.outputs.url }}
@@ -276,10 +275,7 @@ jobs:
 
           Wasm: **$WASM_SIZE** — JS: **$JS_SIZE** — CSS: **$CSS_SIZE** — Fonts: **$FONT_SIZE** — Images: **$IMAGE_SIZE** — All Assets: **$ALL_SIZE**"
 
-          if [ "${{ github.ref }}" = "refs/tags/latest-stable" ]; then
-            # Push tag: skip commenting (commit was already commented on master merge)
-            echo "Tag push, skipping comment."
-          elif [ "${{ github.event_name }}" = "push" ]; then
+          if [ "${{ github.event_name }}" = "push" ]; then
             # Push master: comment on the commit hash page
             gh api \
               -X POST \
@@ -304,15 +300,17 @@ jobs:
       - name: ✂ Strip template from completed build for a clean artifact
         if: github.event_name == 'push'
         env:
-          TEMPLATE: ${{ steps.production-env.outputs.template }}
+          TEMPLATE: ${{ steps.template.outputs.template }}
         run: sed -i "s|$TEMPLATE||" frontend/dist/index.html
 
       - name: 📤 Upload web bundle artifact
         if: github.event_name != 'pull_request' && inputs.merge_queue == false
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: graphite-web-bundle
+          name: ${{ inputs.version && 'release-web' || 'graphite-web-bundle' }}
           path: frontend/dist
+          # Otherwise files starting with a dot would be missing from the live site
+          include-hidden-files: true
 
       - name: 👕 Lint Graphite web formatting
         env:
@@ -322,7 +320,7 @@ jobs:
           npm run check
 
   windows:
-    if: (github.event_name == 'push' && github.ref != 'refs/tags/latest-stable') || inputs.windows
+    if: github.event_name == 'push' || inputs.windows
     runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'windows-latest' || vars.RUNNER_WINDOWS_DESKTOP || 'windows-latest' }}
     permissions:
       contents: read
@@ -429,17 +427,7 @@ jobs:
           console.log(`Restored timestamps for ${restored} of ${Object.keys(current).length} tracked files`);
           NODE
 
-      - &set-release-version
-        name: 🔢 Set the release's version
-        if: inputs.version
-        shell: bash
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          # The Mac's version of this command only works with a backup suffix
-          sed -i.bak "s/^version = \"0\.0\.0\"/version = \"$VERSION\"/" Cargo.toml Cargo.lock
-          rm Cargo.toml.bak Cargo.lock.bak
-          grep --quiet "^version = \"$VERSION\"" Cargo.toml
+      - *set-release-version
 
       - name: 🏗 Build Windows bundle
         shell: bash
@@ -718,7 +706,7 @@ jobs:
           path: target/installer
 
   mac:
-    if: (github.event_name == 'push' && github.ref != 'refs/tags/latest-stable') || inputs.mac
+    if: github.event_name == 'push' || inputs.mac
     runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'macos-latest' || vars.RUNNER_MACOS_DESKTOP || 'macos-latest' }}
     permissions:
       contents: read
@@ -915,7 +903,7 @@ jobs:
 
   # The Linux download that updates itself, built on an old distro since it runs on that one's C library or newer, while Nix builds need the newest
   linux-portable:
-    if: (github.event_name == 'push' && github.ref != 'refs/tags/latest-stable') || inputs.linux || inputs.version
+    if: github.event_name == 'push' || inputs.linux || inputs.version
     runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'ubuntu-latest' || vars.RUNNER_LINUX_DESKTOP || vars.RUNNER_LINUX || 'ubuntu-latest' }}
     # AlmaLinux 8 with newer compilers and tools
     container: quay.io/pypa/manylinux_2_28_x86_64:2026.12.31-1@sha256:25f75f7332e4b98ba5076ee23a4214d7e4234a558dd926fc547dac0b6f7400be
@@ -1017,7 +1005,7 @@ jobs:
           compression-level: 0
 
   linux:
-    if: (github.event_name == 'push' && github.ref != 'refs/tags/latest-stable') || inputs.linux || inputs.flatpak
+    if: github.event_name == 'push' || inputs.linux || inputs.flatpak
     runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'ubuntu-latest' || vars.RUNNER_LINUX_DESKTOP || vars.RUNNER_LINUX || 'ubuntu-latest' }}
     permissions:
       contents: read

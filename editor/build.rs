@@ -1,8 +1,6 @@
 use std::env;
 use std::process::Command;
 
-const GRAPHITE_RELEASE_SERIES: &str = "Alpha 5";
-
 fn main() {
 	// Instruct Cargo to rerun this build script if any of these environment variables change.
 	println!("cargo:rerun-if-env-changed=GRAPHITE_GIT_COMMIT_DATE");
@@ -24,7 +22,6 @@ fn main() {
 
 	// Instruct Cargo to set environment variables for compile time.
 	// They are accessed with the `env!("GRAPHITE_*")` macro in the codebase.
-	println!("cargo:rustc-env=GRAPHITE_RELEASE_SERIES={GRAPHITE_RELEASE_SERIES}");
 	if !commit_branch.is_empty() {
 		println!("cargo:rustc-env=GRAPHITE_GIT_COMMIT_BRANCH={commit_branch}");
 	}

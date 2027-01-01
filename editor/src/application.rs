@@ -74,13 +74,12 @@ impl<T: EnvironmentDisplay + ?Sized> std::fmt::Display for WithEnvironment<'_, T
 	}
 }
 
-pub const GRAPHITE_RELEASE_SERIES: &str = env!("GRAPHITE_RELEASE_SERIES");
 pub const GRAPHITE_GIT_COMMIT_BRANCH: Option<&str> = option_env!("GRAPHITE_GIT_COMMIT_BRANCH");
 pub const GRAPHITE_GIT_COMMIT_HASH: &str = env!("GRAPHITE_GIT_COMMIT_HASH");
 pub const GRAPHITE_GIT_COMMIT_DATE: &str = env!("GRAPHITE_GIT_COMMIT_DATE");
 
-/// The desktop app's name with its version, which only releases are built with.
-pub fn desktop_version_name() -> String {
+/// The app's name with its version, which only releases are built with.
+pub fn version_name() -> String {
 	match env!("CARGO_PKG_VERSION") {
 		"0.0.0" => "Graphite Dev".to_string(),
 		version => format!("Graphite {version}"),
@@ -89,10 +88,7 @@ pub fn desktop_version_name() -> String {
 
 pub fn commit_info_localized(localized_commit_date: &str) -> String {
 	let mut info = String::new();
-	#[cfg(not(target_family = "wasm"))]
-	info.push_str(&format!("Version: {}\n", desktop_version_name()));
-	#[cfg(target_family = "wasm")]
-	info.push_str(&format!("Release Series: {GRAPHITE_RELEASE_SERIES}\n"));
+	info.push_str(&format!("Version: {}\n", version_name()));
 	if let Some(branch) = GRAPHITE_GIT_COMMIT_BRANCH {
 		info.push_str(&format!("Branch: {branch}\n"));
 	}
