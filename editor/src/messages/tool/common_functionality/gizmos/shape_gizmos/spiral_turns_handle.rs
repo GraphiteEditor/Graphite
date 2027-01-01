@@ -224,8 +224,9 @@ impl SpiralTurns {
 		};
 
 		// Skip update if angle calculation produced NaN or infinity (can happen when mouse is at center)
-		// Also skip very small angle changes to reduce jitter near center
-		if !angle_delta.is_finite() || angle_delta.abs() < 0.5 {
+		// Also skip very small angle changes to reduce jitter near center, but not a still pointer, which a key may have brought here to snap again
+		let moved = input.mouse.position != self.previous_mouse_position;
+		if !angle_delta.is_finite() || (moved && angle_delta.abs() < 0.5) {
 			self.previous_mouse_position = input.mouse.position;
 			return;
 		}

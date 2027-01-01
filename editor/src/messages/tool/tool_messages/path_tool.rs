@@ -755,6 +755,8 @@ struct PathToolData {
 	previous_mouse_position: DVec2,
 	/// Tapping the key breaks or smooths the handles, and holding it as the pointer moves makes them symmetric.
 	smoothness_tap_or_hold: TapOrHold,
+	/// Holding the key as the pointer moves drags the anchors along with their handles, while tapping it is left to snapping.
+	anchor_tap_or_hold: TapOrHold,
 	opposing_handle_lengths: Option<OpposingHandleLengths>,
 	temporarily_symmetric: Option<TemporarilySymmetricHandles>,
 	/// Describes information about the selected point(s), if any, across one or multiple shapes and manipulator point types (anchor or handle).
@@ -2238,6 +2240,7 @@ impl Fsm for PathToolFsmState {
 				},
 			) => {
 				tool_data.smoothness_tap_or_hold.begin_drag(input.keyboard.get(smoothness_modifier as usize));
+				tool_data.anchor_tap_or_hold.begin_drag(false);
 
 				let extend_selection = input.keyboard.get(extend_selection as usize);
 				let lasso_select = input.keyboard.get(lasso_select as usize);
@@ -2355,11 +2358,19 @@ impl Fsm for PathToolFsmState {
 					return PathToolFsmState::Dragging(tool_data.dragging_state);
 				}
 
-				let anchor_and_handle_toggled = input.keyboard.get(move_anchor_with_handles as usize);
-				let initial_press = anchor_and_handle_toggled && !tool_data.select_anchor_toggled;
+				tool_data.anchor_tap_or_hold.update(input.keyboard.get(move_anchor_with_handles as usize), input.mouse.position);
+
+				// The points wait while the key may be tapped, so that if it's held, the anchors move along by the whole move
+				if tool_data.anchor_tap_or_hold.may_be_tap() {
+					tool_action_data.snap_session.follow_step_key(input);
+					return PathToolFsmState::Dragging(tool_data.dragging_state);
+				}
+
+				let anchor_and_handle_toggled = tool_data.anchor_tap_or_hold.held();
+				let began_holding = anchor_and_handle_toggled && !tool_data.select_anchor_toggled;
 				let released_from_toggle = tool_data.select_anchor_toggled && !anchor_and_handle_toggled;
 
-				if initial_press {
+				if began_holding {
 					responses.add(PathToolMessage::SelectedPointUpdated);
 					tool_data.select_anchor_toggled = true;
 
@@ -2379,7 +2390,7 @@ impl Fsm for PathToolFsmState {
 				}
 
 				// The points that Space brings into a point drag or lets go of are the ones that slide from then on
-				if (initial_press || released_from_toggle)
+				if (began_holding || released_from_toggle)
 					&& let Some(start) = tool_data.slide.as_ref().filter(|slide| !slide.features.is_empty()).map(|slide| slide.start)
 				{
 					tool_data.prepare_slide(start, shape_editor, document);
@@ -3502,7 +3513,7 @@ impl Fsm for PathToolFsmState {
 		}
 	}
 
-	fn update_hints(&self, _responses: &mut VecDeque<Message>) {
+	fn update_hints(&self, _document: &DocumentMessageHandler, _responses: &mut VecDeque<Message>) {
 		// Moved logic to update_dynamic_hints
 	}
 
@@ -3926,7 +3937,7 @@ fn update_dynamic_hints(
 			// Dragged points snap, while segments slide or mold where the pointer takes them
 			let dragging_points = tool_data.slide.as_ref().is_some_and(|slide| !slide.features.is_empty());
 			if dragging_points {
-				dragging_hint_data.0.push(snapping_hints());
+				dragging_hint_data.0.push(snapping_hints(document));
 			}
 
 			if tool_data.molding_segment && !dragging_points {
@@ -4037,7 +4048,7 @@ mod test_path_tool {
 			} => Some(diff),
 			_ => None,
 		});
-		latest_hints.is_some_and(|diff| format!("{diff:?}").contains("Quiet Snapping"))
+		latest_hints.is_some_and(|diff| format!("{diff:?}").contains("Next Snap"))
 	}
 
 	#[tokio::test]

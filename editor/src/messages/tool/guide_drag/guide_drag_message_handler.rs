@@ -238,12 +238,12 @@ impl GuideDragMessageHandler {
 	}
 
 	/// The hints while a guide or the zero coordinate of the rulers is being dragged.
-	pub fn hints(&self, responses: &mut VecDeque<Message>) {
+	pub fn hints(&self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 		let mut groups = vec![HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()])];
 		if matches!(self.drag, Drag::Guide(_)) {
 			groups.push(HintGroup(vec![HintInfo::keys([Key::Backspace], "Delete Guide")]));
 		}
-		groups.push(snapping_hints());
+		groups.push(snapping_hints(document));
 		HintData(groups).send_layout(responses);
 	}
 
@@ -290,7 +290,7 @@ impl GuideDragMessageHandler {
 		if let Some(cursor) = self.cursor(context.document, context.viewport) {
 			responses.add(FrontendMessage::UpdateMouseCursor { cursor });
 		}
-		self.hints(responses);
+		self.hints(context.document, responses);
 		self.follow_pointer(context, responses);
 	}
 

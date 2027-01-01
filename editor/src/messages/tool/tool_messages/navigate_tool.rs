@@ -186,7 +186,7 @@ impl Fsm for NavigateToolFsmState {
 		}
 	}
 
-	fn update_hints(&self, responses: &mut VecDeque<Message>) {
+	fn update_hints(&self, _document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 		let hint_data = match self {
 			NavigateToolFsmState::Ready { .. } | NavigateToolFsmState::ZoomOrClickZooming { .. } => HintData(vec![
 				HintGroup(vec![

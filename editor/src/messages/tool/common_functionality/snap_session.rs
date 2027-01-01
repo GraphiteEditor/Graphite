@@ -8,6 +8,7 @@ use crate::consts::{BIG_NUDGE_AMOUNT, DRAG_THRESHOLD, NUDGE_AMOUNT};
 use crate::messages::input_mapper::utility_types::keyboard::Key;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::prelude::*;
+use crate::messages::tool::common_functionality::tap_or_hold::TapOrHold;
 use crate::messages::tool::utility_types::{HintGroup, HintInfo};
 use glam::{DAffine2, DVec2};
 use graphene_std::vector::PointId;
@@ -23,6 +24,9 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub use snapping::{FeatureMap, Kind, Locus};
+
+/// Tapped to step on to the next snap within reach. Tools are free to give holding it another use, which starts once the pointer moves.
+const STEP_KEY: Key = Key::Space;
 
 /// How long the pointer must rest on a target to wake it while a gesture is under way, in milliseconds.
 const WAKE_DWELL_IN_GESTURE: u64 = 250;
@@ -209,7 +213,7 @@ pub struct SnapSession {
 	landed_press: Option<(DVec2, DVec2)>,
 	/// Whether the latest attempt to snap held the feature the pointer carries where the press put it.
 	holding_press: bool,
-	cycle_key_was_held: bool,
+	step_tap_or_hold: TapOrHold,
 }
 
 impl SnapSession {
@@ -230,7 +234,7 @@ impl SnapSession {
 		} = view;
 
 		// Held quiet, nothing is offered, so the scene can wait to be brought up to date
-		let silenced = !document.snapping_state.snapping_enabled || input.keyboard.key(Key::KeyQ);
+		let silenced = !document.snapping_state.snapping_enabled;
 		if silenced {
 			self.follow_document(document_id);
 		} else {
@@ -512,6 +516,11 @@ impl SnapSession {
 	}
 
 	fn start_gesture(&mut self, view: SnapView, moving: Moving, follows_edits: bool) {
+		// Letting go of a key pressed before the gesture is no tap
+		if self.gesture.is_none() {
+			self.step_tap_or_hold.begin_drag(view.input.keyboard.key(STEP_KEY));
+		}
+
 		// A gesture begun again partway through keeps where it was pressed, unless a new press has landed
 		let landed = self.landed_press.take();
 		let (pressed, dragged, held) = match (self.gesture.take(), landed) {
@@ -597,9 +606,22 @@ impl SnapSession {
 		self.crossings.clear();
 		self.forget();
 
+		// Letting go of the key after the gesture is no tap
+		self.step_tap_or_hold.spend();
+
 		let woken_in_gesture = std::mem::take(&mut self.woken_in_gesture);
 		self.awake.retain(|target| !woken_in_gesture.contains(target));
 		self.forget_targets_gone_to_sleep();
+	}
+
+	/// Follows the step key for a tool that waits to learn whether it's being tapped or held, rather than snapping in the meantime.
+	pub fn follow_step_key(&mut self, input: &InputPreprocessorMessageHandler) {
+		self.step_tap_or_hold.update(input.keyboard.key(STEP_KEY), input.mouse.position);
+	}
+
+	/// Whether a gesture that snaps is under way.
+	pub fn in_gesture(&self) -> bool {
+		self.gesture.is_some()
 	}
 
 	/// Forgets what the pointer was last snapped to, as when the pointer is no longer placing anything.
@@ -699,7 +721,7 @@ impl SnapSession {
 		&self.awake
 	}
 
-	/// Whether this attempt is quiet, as with the master switch off, Q held, or the pointer not yet past the drag threshold, and how many candidates W steps on by.
+	/// Whether this attempt is quiet, as with the master switch off or the pointer not yet past the drag threshold, and how many candidates a tap of the step key steps on by.
 	fn steering(&mut self, view: SnapView) -> (bool, usize) {
 		let SnapView { document, input, .. } = view;
 
@@ -709,12 +731,10 @@ impl SnapSession {
 			!gesture.dragged
 		});
 
-		// A tap of the cycling key counts once, however long the key is held down
-		let cycle_key_held = input.keyboard.key(Key::KeyW);
-		let cycle = usize::from(cycle_key_held && !self.cycle_key_was_held);
-		self.cycle_key_was_held = cycle_key_held;
+		let tapped = self.step_tap_or_hold.update(input.keyboard.key(STEP_KEY), input.mouse.position);
+		let cycle = usize::from(tapped);
 
-		let quiet = !document.snapping_state.snapping_enabled || input.keyboard.key(Key::KeyQ) || within_threshold;
+		let quiet = !document.snapping_state.snapping_enabled || within_threshold;
 		(quiet, cycle)
 	}
 
@@ -881,8 +901,12 @@ fn evenly_spaced(zero: f64, spacing: f64) -> Option<Grid> {
 }
 
 /// The hints for the keys that steer snapping, shown wherever a tool snaps.
-pub fn snapping_hints() -> HintGroup {
-	HintGroup(vec![HintInfo::keys([Key::KeyQ], "Quiet Snapping"), HintInfo::keys([Key::KeyW], "Cycle Snap")])
+pub fn snapping_hints(document: &DocumentMessageHandler) -> HintGroup {
+	if !document.snapping_state.snapping_enabled {
+		return HintGroup(vec![HintInfo::keys([Key::Semicolon], "Enable Snapping")]);
+	}
+
+	HintGroup(vec![HintInfo::keys([Key::Semicolon], "Disable Snapping"), HintInfo::keys([STEP_KEY], "Next Snap")])
 }
 
 /// The box a gesture's features make up, with each feature where the parameters put it.
@@ -1987,16 +2011,11 @@ mod tests {
 	}
 
 	#[test]
-	fn holding_q_or_turning_snapping_off_leaves_a_value_where_it_is_asked_for() {
+	fn turning_snapping_off_leaves_a_value_where_it_is_asked_for() {
 		let mut document = DocumentMessageHandler::default();
-		let mut input = InputPreprocessorMessageHandler::default();
+		let input = InputPreprocessorMessageHandler::default();
 		let mut session = SnapSession::default();
 
-		input.keyboard.set(Key::KeyQ as usize);
-		assert_eq!(snap_angle(&mut session, &document, &input, 88., 2.), 88.);
-		assert!(!session.caught());
-
-		input.keyboard.unset(Key::KeyQ as usize);
 		document.snapping_state.snapping_enabled = false;
 		assert_eq!(snap_angle(&mut session, &document, &input, 88., 2.), 88.);
 		assert!(!session.caught());

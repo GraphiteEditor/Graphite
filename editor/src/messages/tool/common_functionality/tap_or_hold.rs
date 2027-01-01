@@ -49,6 +49,11 @@ impl TapOrHold {
 		false
 	}
 
+	/// Whether the key is down and letting it go now would be a tap.
+	pub fn may_be_tap(self) -> bool {
+		matches!(self, Self::Pressed { .. })
+	}
+
 	/// Whether the hold is in effect, which is once the pointer moves after the key is pressed, unless the key is spent.
 	pub fn held(self) -> bool {
 		self == Self::Held

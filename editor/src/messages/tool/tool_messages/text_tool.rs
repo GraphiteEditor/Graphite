@@ -1366,7 +1366,7 @@ impl Fsm for TextToolFsmState {
 		}
 	}
 
-	fn update_hints(&self, responses: &mut VecDeque<Message>) {
+	fn update_hints(&self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 		let hint_data = match self {
 			TextToolFsmState::Ready => HintData(vec![
 				HintGroup(vec![HintInfo::mouse(MouseMotion::Lmb, "Place Text")]),
@@ -1376,7 +1376,7 @@ impl Fsm for TextToolFsmState {
 					HintInfo::keys([Key::Alt], "From Center").prepend_plus(),
 				]),
 				HintGroup(vec![HintInfo::keys([Key::Enter], ""), HintInfo::mouse(MouseMotion::Lmb, "Edit Text").prepend_slash()]),
-				snapping_hints(),
+				snapping_hints(document),
 			]),
 			TextToolFsmState::Editing => HintData(vec![HintGroup(vec![
 				HintInfo::keys([Key::Control, Key::Enter], "").add_mac_keys([Key::Command, Key::Enter]),
@@ -1385,13 +1385,13 @@ impl Fsm for TextToolFsmState {
 			TextToolFsmState::Placing => HintData(vec![
 				HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
 				HintGroup(vec![HintInfo::keys([Key::Shift], "Constrain Square"), HintInfo::keys([Key::Alt], "From Center")]),
-				snapping_hints(),
+				snapping_hints(document),
 			]),
 			TextToolFsmState::Selecting => HintData(vec![HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()])]),
 			TextToolFsmState::ResizingBounds => HintData(vec![
 				HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
 				HintGroup(vec![HintInfo::keys([Key::Shift], "Lock Aspect Ratio"), HintInfo::keys([Key::Alt], "From Center")]),
-				snapping_hints(),
+				snapping_hints(document),
 			]),
 		};
 

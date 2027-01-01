@@ -23,7 +23,7 @@ pub struct Dispatcher {
 
 #[derive(Debug)]
 pub struct DispatcherMessageHandlers {
-	animation_message_handler: AnimationMessageHandler,
+	pub animation_message_handler: AnimationMessageHandler,
 	app_window_message_handler: AppWindowMessageHandler,
 	pub(crate) future_message_handler: FutureMessageHandler,
 	broadcast_message_handler: BroadcastMessageHandler,
@@ -405,7 +405,13 @@ impl Dispatcher {
 		list.extend(self.message_handlers.app_window_message_handler.actions());
 		list.extend(self.message_handlers.clipboard_message_handler.actions());
 		list.extend(self.message_handlers.dialog_message_handler.actions());
-		list.extend(self.message_handlers.animation_message_handler.actions());
+		let mut animation_actions = self.message_handlers.animation_message_handler.actions();
+		// Left out during a snapping gesture, where Shift can be held while tapping or holding Space
+		if self.message_handlers.tool_message_handler.snap_session.in_gesture() {
+			let toggle_playback: MessageDiscriminant = AnimationMessageDiscriminant::ToggleLivePreview.into();
+			animation_actions.iter_mut().for_each(|actions| actions.retain(|action| *action != toggle_playback));
+		}
+		list.extend(animation_actions);
 		list.extend(self.message_handlers.input_preprocessor_message_handler.actions());
 		list.extend(self.message_handlers.key_mapping_message_handler.actions());
 		list.extend(self.message_handlers.debug_message_handler.actions());
