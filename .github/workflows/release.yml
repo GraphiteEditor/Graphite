@@ -109,8 +109,8 @@ jobs:
             gh run download "$GITHUB_RUN_ID" --name "$artifact" --dir files
           done
 
-          # The same app is offered as a portable download and as the update
-          zip -9 --junk-paths files/Graphite-Windows-Portable.zip files/Graphite.exe
+          # The same app is offered as a download and as the update
+          zip -9 --junk-paths files/Graphite_Windows.zip files/Graphite.exe
           tar -cJf files/update-windows-x86_64.tar.xz -C files Graphite.exe
           rm files/Graphite.exe
 
