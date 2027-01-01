@@ -126,15 +126,19 @@
 				<a href="/blog" data-nav-button>Blog</a>
 				<a href="/volunteer" data-nav-button>Volunteer</a>
 				<a href="/donate" class="heart" data-nav-button>Donate</a>
-				<button type="button" class="button arrow" popovertarget="launch-popover" data-nav-button>Launch</button>
+				<button type="button" class="button arrow" popovertarget="launch-popover" data-nav-button>Install</button>
 				<div id="launch-popover" class="launch-popover" popover>
-					<a href="https://dev.graphite.art">
-						<span class="arrow">Next</span>
-						<span>Preview the next update and help by reporting issues and feedback</span>
+					<a href="/download">
+						<span class="arrow">Download (desktop)</span>
+						<span>Stable release for Windows, Mac, Linux</span>
 					</a>
 					<a href="https://editor.graphite.art">
-						<span class="arrow">Latest</span>
-						<span>Updated July 1 (no longer recommended)</span>
+						<span class="arrow">Launch (web)</span>
+						<span>Stable release for immediate browser use</span>
+					</a>
+					<a href="https://dev.graphite.art">
+						<span class="arrow">Early access (web)</span>
+						<span>Preview the next update and help by reporting issues and feedback</span>
 					</a>
 				</div>
 			</div>
@@ -165,8 +169,8 @@
 	<nav>
 		<a href="https://github.com/GraphiteEditor/Graphite" class="link not-uppercase">GitHub</a>
 		<a href="/license" class="link not-uppercase">License</a>
+		<a href="/privacy-policy" class="link not-uppercase">Privacy Policy</a>
 		<a href="/logo" class="link not-uppercase">Logo</a>
-		<a href="/press" class="link not-uppercase">Press</a>
 		<a href="/contact" class="link not-uppercase">Contact</a>
 	</nav>
 	<span>Copyright &copy; {{ now() | date(format = "%Y") }} Graphite Labs, an Open Source Community Organization</span>

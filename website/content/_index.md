@@ -27,7 +27,7 @@ social_description = "Familiar tools built around a modern graphics engine and c
 
 <h1 class="balance-text">Your <span>procedural</span> toolbox for 2D content creation</h1>
 
-<p class="balance-text">Graphite is a free, open source vector graphics editor and animation engine, available now in alpha. Get creative with a fully nondestructive editing workflow that combines layer-based compositing with node-based generative design.</p>
+<p class="balance-text">Graphite is a free, open source vector graphics editor and animation engine, available now in beta. Get creative with a fully nondestructive editing workflow that combines layer-based compositing with node-based generative design.</p>
 
 </div>
 </section>
@@ -161,21 +161,20 @@ social_description = "Familiar tools built around a modern graphics engine and c
 
 <div class="block">
 
-## The December update
+## Graphite enters beta
 
-Six months in the making, our next major update arrives this Christmas. Here's what's new since July:
+Since the project's beginnings in 2020, Graphite starts out 2027 by graduating from alpha to beta, with its 1.0 launch just around the corner.
 
+Here's what's new since the last major update in July 2026:
+
+- **Desktop application:** rebuilt with a native GUI architecture for optimal performance, now [ready for you to download](https://graphite.art/download)
 - **Layer effects:** shadows, glows, bevels, outlines, blurs, distortions, halftones, and more, nondestructive on any layer
 - **GPU rendering:** artwork and the rebuilt Brush tool now render on the GPU, using WebGL for better device compatibility
 - **Gradients:** perceptual color blending by default, plus stepped and smooth modes, looping ramps, and new radial shapes
 - **Snapping and guides:** a rewritten top-tier snapping engine, draggable ruler guides, and a more flexible grid
 - **Layers and Inspector panels:** see each layer's node chain as draggable icons, and edit it in the Inspector's new tree view
 - **Procedural nodes:** L-systems, Voronoi cells, math expressions, and many more nodes for generative designs
-- **Lists over loops:** feed any node a list of values instead of one and it makes a result for each, no loops needed
-
-<div class="buttons">
-<a href="https://dev.graphite.art" class="button arrow">Preview it early</a>
-</div>
+- **Lists and attributes:** feed any node a list of values instead of one and it makes a result for each, no loops needed
 
 </div>
 
@@ -301,19 +300,6 @@ Presently, Graphite is a lightweight offline web app with features primarily ori
 </div>
 
 </div>
-<div class="block">
-
-## Desktop-first and web-ready
-
-Where's the download? The [web app](https://editor.graphite.art) is currently live and desktop apps for Windows, Mac, and Linux are now in a release candidate stage. Check the `#🔥announcements` channel of [the Discord](https://discord.graphite.art) for download links if you would like to partake in testing prior to the impending launch.
-
-Graphite is designed principally as a professional desktop application that is also accessible in a browser for quick access from anywhere. It's built for speed with (nearly) no JavaScript. And regardless of platform, it runs locally and privately on your own hardware— there is no server.
-
-<a href="https://github.com/GraphiteEditor/Graphite/issues/2535" target="_blank">Engineering the tech</a> for a native app distributed across three new platforms takes extra time. That's why supporting the web platform, which keeps up-to-date and reaches all devices, has been the initial target. For now, you can <a href="https://support.google.com/chrome/answer/9658361" target="_blank">install the app as a PWA</a> for a desktop-like experience.
-
-Graphite's code architecture is structured to deliver true native performance for your graphically intensive workloads on desktop platforms and very low overhead on the web thanks to WebAssembly, a new high-performance browser technology.
-
-</div>
 
 </div>
 </section>
@@ -397,7 +383,7 @@ Blend across color schemes. Morph shapes before they're scattered around the can
 </div>
 <div class="block pipelines">
 
-## Geared for generative pipelines
+## Supporting scriptable pipelines
 
 Graphite's representation of artwork as a node graph lets you customize, compose, automate, reuse, and share your content workflows.
 

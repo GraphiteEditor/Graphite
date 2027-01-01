@@ -11,7 +11,7 @@ js = ["/js/component/youtube-embed.js"]
 
 # Graphite features
 
-The current alpha version of Graphite is a tool for vector art and graphic design. It also supports a limited, experimental raster editing toolset. This tooling is built around a procedural graphics engine, letting artists build complex graphics and animations in its visual scripting language.
+The current beta version of Graphite is a tool for vector art and graphic design. It also supports a limited but growing raster editing toolset. This tooling is built around a procedural graphics engine, letting artists build complex graphics and animations in its visual scripting language.
 
 </div>
 </section>
@@ -114,11 +114,15 @@ Marrying vector and raster under one roof enables both art forms to complement e
 		</div>
 		<div class="feature-icon complete" title="Development Complete">
 			<img class="atlas" style="--atlas-index: 66" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Performance, animation, desktop RC1</span>
+			<span>Performance, animation, desktop prep</span>
 		</div>
 		<!-- Alpha 5 -->
 		<div class="feature-icon complete heading" data-year="2026">
 			<h3>— Alpha 5 —</h3>
+		</div>
+		<div class="feature-icon complete" title="Development Complete">
+			<img class="atlas" style="--atlas-index: 7" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Desktop app release candidates</span>
 		</div>
 		<div class="feature-icon complete" title="Development Complete">
 			<img class="atlas" style="--atlas-index: 13" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
@@ -176,13 +180,41 @@ Marrying vector and raster under one roof enables both art forms to complement e
 			<img class="atlas" style="--atlas-index: 0" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
 			<span>Raster adjustments, filters, and effects</span>
 		</div>
-		<div class="feature-icon ongoing" title="Development Ongoing">
+		<div class="feature-icon complete" title="Development Complete">
 			<img class="atlas" style="--atlas-index: 10" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
 			<span>Next-gen imaging data model</span>
 		</div>
+		<div class="feature-icon complete" title="Development Complete">
+			<img class="atlas" style="--atlas-index: 51" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Context menus</span>
+		</div>
+		<div class="feature-icon complete" title="Development Complete">
+			<img class="atlas" style="--atlas-index: 32" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Basic support for PDF export</span>
+		</div>
+		<!-- Beta -->
+		<div class="feature-icon ongoing heading" data-year="Now">
+			<h3>— Beta —</h3>
+		</div>
+		<div class="feature-icon complete" title="Development Complete">
+			<img class="atlas" style="--atlas-index: 7" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Native desktop application</span>
+		</div>
 		<div class="feature-icon ongoing" title="Development Ongoing">
-			<img class="atlas" style="--atlas-index: 71" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Automatic image trace vectorization</span>
+			<img class="atlas" style="--atlas-index: 50" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Intuitive live vector sculpting</span>
+		</div>
+		<div class="feature-icon ongoing" title="Development Ongoing">
+			<img class="atlas" style="--atlas-index: 59" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Vector path editing UX polish</span>
+		</div>
+		<div class="feature-icon ongoing" title="Development Ongoing">
+			<img class="atlas" style="--atlas-index: 38" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Multiplayer collaborative editing</span>
+		</div>
+		<div class="feature-icon ongoing" title="Development Ongoing">
+			<img class="atlas" style="--atlas-index: 18" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Branching document history panel</span>
 		</div>
 		<div class="feature-icon ongoing" title="Development Ongoing">
 			<img class="atlas" style="--atlas-index: 41" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
@@ -193,40 +225,8 @@ Marrying vector and raster under one roof enables both art forms to complement e
 			<span>Physical measurement units</span>
 		</div>
 		<div class="feature-icon ongoing" title="Development Ongoing">
-			<img class="atlas" style="--atlas-index: 32" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Basic support for PDF export</span>
-		</div>
-		<div class="feature-icon ongoing" title="Development Ongoing">
-			<img class="atlas" style="--atlas-index: 53" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Access to local system fonts</span>
-		</div>
-		<div class="feature-icon ongoing" title="Development Ongoing">
-			<img class="atlas" style="--atlas-index: 18" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Document history management</span>
-		</div>
-		<div class="feature-icon ongoing" title="Development Ongoing">
-			<img class="atlas" style="--atlas-index: 39" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Offline edit resolution with CRDTs</span>
-		</div>
-		<div class="feature-icon ongoing" title="Development Ongoing">
-			<img class="atlas" style="--atlas-index: 38" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Multiplayer collaborative editing</span>
-		</div>
-		<div class="feature-icon ongoing" title="Development Ongoing">
-			<img class="atlas" style="--atlas-index: 5" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>New and improved brush tool</span>
-		</div>
-		<div class="feature-icon ongoing" title="Development Ongoing">
-			<img class="atlas" style="--atlas-index: 43" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Stylus drawing with pressure and tilt</span>
-		</div>
-		<div class="feature-icon ongoing" title="Development Ongoing">
-			<img class="atlas" style="--atlas-index: 7" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Desktop app <a href="/#desktop-first-and-web-ready">release candidates</a> RC2-6</span>
-		</div>
-		<div class="feature-icon">
-			<img class="atlas" style="--atlas-index: 51" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Context menus throughout the editor</span>
+			<img class="atlas" style="--atlas-index: 71" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Automatic image trace vectorization</span>
 		</div>
 		<div class="feature-icon">
 			<img class="atlas" style="--atlas-index: 40" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
@@ -245,20 +245,28 @@ Marrying vector and raster under one roof enables both art forms to complement e
 			<span>Text-on-path tool support</span>
 		</div>
 		<div class="feature-icon">
-			<img class="atlas" style="--atlas-index: 50" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Nondestructive shape builder tool</span>
+			<img class="atlas" style="--atlas-index: 43" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Stylus drawing with pressure and tilt</span>
 		</div>
 		<div class="feature-icon">
-			<img class="atlas" style="--atlas-index: 59" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Vector path editing UX polish</span>
+			<img class="atlas" style="--atlas-index: 53" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Browsing local system fonts</span>
+		</div>
+		<!-- 1.0 -->
+		<div class="feature-icon heading" data-year="Early 2027">
+			<h3>— 1.0 —</h3>
 		</div>
 		<div class="feature-icon">
-			<img class="atlas" style="--atlas-index: 7" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Desktop app release and 1.0 launch</span>
+			<img class="atlas" style="--atlas-index: 21" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Selection tools and marquee masking</span>
 		</div>
-		<!-- Beta 1 -->
-		<div class="feature-icon heading" data-year="2027">
-			<h3>— 1.0 (Beta) —</h3>
+		<div class="feature-icon">
+			<img class="atlas" style="--atlas-index: 5" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Brush engine</span>
+		</div>
+		<div class="feature-icon">
+			<img class="atlas" style="--atlas-index: 25" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Liquify/warp/perspective transforms</span>
 		</div>
 		<div class="feature-icon">
 			<img class="atlas" style="--atlas-index: 57" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
@@ -273,10 +281,6 @@ Marrying vector and raster under one roof enables both art forms to complement e
 			<span>CMYK, spot color, and ICC profiles</span>
 		</div>
 		<div class="feature-icon">
-			<img class="atlas" style="--atlas-index: 62" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Nested documents as custom nodes</span>
-		</div>
-		<div class="feature-icon">
 			<img class="atlas" style="--atlas-index: 31" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
 			<span>Advanced typesetting features</span>
 		</div>
@@ -289,14 +293,6 @@ Marrying vector and raster under one roof enables both art forms to complement e
 			<span>Complete SVG import support (filters)</span>
 		</div>
 		<div class="feature-icon">
-			<img class="atlas" style="--atlas-index: 25" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Liquify/warp/perspective transforms</span>
-		</div>
-		<div class="feature-icon">
-			<img class="atlas" style="--atlas-index: 21" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Selection tools and marquee masking</span>
-		</div>
-		<div class="feature-icon">
 			<img class="atlas" style="--atlas-index: 56" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
 			<span>Variables and live color swatches</span>
 		</div>
@@ -307,6 +303,14 @@ Marrying vector and raster under one roof enables both art forms to complement e
 		<div class="feature-icon">
 			<img class="atlas" style="--atlas-index: 54" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
 			<span>Saving over local files (web version)</span>
+		</div>
+		<div class="feature-icon">
+			<img class="atlas" style="--atlas-index: 39" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Merging offline document divergence</span>
+		</div>
+		<div class="feature-icon">
+			<img class="atlas" style="--atlas-index: 62" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Nested documents as custom nodes</span>
 		</div>
 		<div class="feature-icon">
 			<img class="atlas" style="--atlas-index: 45" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
@@ -327,10 +331,6 @@ Marrying vector and raster under one roof enables both art forms to complement e
 		<div class="feature-icon">
 			<img class="atlas" style="--atlas-index: 69" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
 			<span>Animatable deformation meshes/rigs</span>
-		</div>
-		<div class="feature-icon">
-			<img class="atlas" style="--atlas-index: 43" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Intuitive sculpting-like vector drawing</span>
 		</div>
 		<div class="feature-icon">
 			<img class="atlas" style="--atlas-index: 46" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
@@ -368,9 +368,9 @@ Marrying vector and raster under one roof enables both art forms to complement e
 			<img class="atlas" style="--atlas-index: 40" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
 			<span>Tear-out panels as separate windows</span>
 		</div>
-		<!-- 2.0 (LTS) -->
+		<!-- 2.0 -->
 		<div class="feature-icon heading" data-year="2028">
-			<h3>— 2.0 (LTS) —</h3>
+			<h3>— 2.0 —</h3>
 		</div>
 		<div class="feature-icon">
 			<img class="atlas" style="--atlas-index: 23" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
@@ -452,7 +452,7 @@ Marrying vector and raster under one roof enables both art forms to complement e
 
 ## Roadmap spotlight: keyframe animation
 
-Coming late 2026, Graphite will expand its animation toolset beyond parametrically-driven motion to include traditional keyframe animation. The Timeline panel pictured below will let animators drive parameters using keyframes and curves through a traditional dopesheet interface.
+Coming early 2027, Graphite will expand its animation toolset beyond parametrically-driven motion to include traditional keyframe animation. The Timeline panel pictured below will let animators drive parameters using keyframes and curves through a traditional dopesheet interface.
 
 Node parameters can be set to a constant value in the Inspector, exposed to the graph for procedural animation, or exposed to a channel in the upcoming Timeline panel for hand-authored keyframing.
 

@@ -13,7 +13,7 @@ css = ["/component/youtube-embed.css"]
 
 Begin learning Graphite by watching the introductory tutorial video below.
 
-One is available now, and more will be released on a regular basis throughout early 2026.
+One is available now, and more will be released on a regular basis throughout early 2027.
 
 {{ youtube_embed(id="7gjUhl_3X10", title="Vector Art Quickstart - Graphite, the Open Source 2D Graphics Suite") }}
 
