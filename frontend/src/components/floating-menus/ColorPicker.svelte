@@ -131,15 +131,17 @@
 <style lang="scss">
 	.sampling-for-color-picker {
 		&,
-		*:not(.magnifier-shown, .magnifier-shown *),
-		.floating-menu,
-		.floating-menu * {
+		* {
 			cursor: var(--eyedropper-elsewhere-cursor) !important;
 		}
 
-		.magnifier-shown,
-		.magnifier-shown *:not(.floating-menu, .floating-menu *) {
-			cursor: none !important;
+		[data-viewport-container],
+		[data-viewport-container] *:not(.floating-menu, .floating-menu *) {
+			cursor: var(--canvas-cursor) !important;
+		}
+
+		.magnifier-shown {
+			--canvas-cursor: none;
 		}
 	}
 

@@ -14,7 +14,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::monitor::{Fullscreen, MonitorHandle};
 use winit::window::{ImeCapabilities, ImeEnableRequest, ImeRequest, ImeRequestData, Window as WinitWindow, WindowAttributes};
 
-/// How many custom cursors are kept to show again. There's no end to the angles that those show, but the system only has room for so many.
+/// How many custom cursors are kept to show again. There's no end to the angles and paints that those show, but the system only has room for so many.
 const MAX_CUSTOM_CURSORS: usize = 64;
 
 /// Somewhere the pointer was between two of its events.

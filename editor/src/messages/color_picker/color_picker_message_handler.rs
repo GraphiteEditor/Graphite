@@ -3,9 +3,9 @@ use crate::messages::frontend::utility_types::{EyedropperPreviewImage, MouseCurs
 use crate::messages::input_mapper::utility_types::keyboard::{Key, MouseMotion};
 use crate::messages::input_mapper::utility_types::pointer::MouseKeys;
 use crate::messages::layout::utility_types::widget_prelude::*;
-use crate::messages::layout::utility_types::widgets::input_widgets::{ColorPresetsInputUpdate, SliderInputUpdate, SliderMarker, VisualColorPickersInputUpdate};
+use crate::messages::layout::utility_types::widgets::input_widgets::{ColorPresetsInputUpdate, GradientSample, SliderInputUpdate, SliderMarker, VisualColorPickersInputUpdate};
 use crate::messages::prelude::*;
-use crate::messages::tool::tool_messages::eyedropper_tool::{EyedropperTarget, EyedropperToolData, disable_cursor_preview, show_cursor_preview};
+use crate::messages::tool::tool_messages::eyedropper_tool::{EyedropperTarget, EyedropperToolData, disable_cursor_preview, hide_magnifier, show_cursor_preview};
 use crate::messages::tool::utility_types::{HintData, HintGroup, HintInfo};
 use graphene_std::Color;
 use graphene_std::color::SRGBA8;
@@ -234,7 +234,9 @@ impl MessageHandler<ColorPickerMessage, ColorPickerMessageContext<'_>> for Color
 				self.eyedropper = Some(ColorPickerEyedropper::default());
 
 				responses.add(FrontendMessage::UpdateColorPickerEyedropper { active: true });
-				responses.add(FrontendMessage::UpdateMouseCursor { cursor: MouseCursorIcon::None });
+				responses.add(FrontendMessage::UpdateMouseCursor {
+					cursor: MouseCursorIcon::Eyedropper { samples: Vec::new() },
+				});
 				HintData(vec![
 					HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
 					HintGroup(vec![HintInfo::mouse(MouseMotion::Lmb, "Sample Color")]),
@@ -253,12 +255,14 @@ impl MessageHandler<ColorPickerMessage, ColorPickerMessageContext<'_>> for Color
 
 				eyedropper.preview.follow_pointer(input, viewport);
 				eyedropper.preview.update_preview(responses, viewport, EyedropperTarget::ColorPicker);
-				// Panning or zooming gives the canvas back the tool's cursor
-				responses.add(FrontendMessage::UpdateMouseCursor { cursor: MouseCursorIcon::None });
 			}
 			ColorPickerMessage::EyedropperPress => {
 				let Some(eyedropper) = &mut self.eyedropper else { return };
 				eyedropper.pressed = true;
+
+				// Request the magnifier even if the pointer stays still
+				eyedropper.preview.follow_pointer(input, viewport);
+				eyedropper.preview.update_preview(responses, viewport, EyedropperTarget::ColorPicker);
 			}
 			ColorPickerMessage::EyedropperRelease => {
 				let Some(eyedropper) = &mut self.eyedropper else { return };
@@ -272,6 +276,7 @@ impl MessageHandler<ColorPickerMessage, ColorPickerMessageContext<'_>> for Color
 
 				// Sampling goes on until the sample is known to have a color to pick
 				eyedropper.preview.follow_pointer(input, viewport);
+				hide_magnifier(responses);
 				eyedropper.preview.pick(responses, viewport, EyedropperTarget::ColorPicker);
 				eyedropper.picking = true;
 			}
@@ -294,7 +299,14 @@ impl MessageHandler<ColorPickerMessage, ColorPickerMessageContext<'_>> for Color
 					self.adopt_color(color.into());
 					self.emit_color(responses);
 					self.send_layouts(responses);
-				} else if eyedropper.preview.is_previewing() {
+				} else if !eyedropper.preview.is_previewing() {
+					return;
+				} else if !eyedropper.pressed {
+					let samples = color.map(|color| GradientSample::new(0., color.into())).into_iter().collect();
+					responses.add(FrontendMessage::UpdateMouseCursor {
+						cursor: MouseCursorIcon::Eyedropper { samples },
+					});
+				} else {
 					let pointer = eyedropper.preview.pointer_in_viewport(viewport);
 					let image = EyedropperPreviewImage { data: data.into(), width, height };
 					let new_and_old = [self.current_color(), self.old_color()].map(|color| color.unwrap_or(Color::TRANSPARENT));

@@ -71,9 +71,17 @@ pub(crate) fn cursor_for(ctx: &Context, egui_cursor: EguiCursor, editor: &Editor
 	let pointer = ctx.pointer_hover_pos();
 
 	if editor.stores.color_picker.eyedropper_starting_or_active(ctx.input(|input| input.time)) {
-		let has_magnifier = editor.stores.document.eyedropper.as_ref().is_some_and(|sampling| sampling.image.is_some());
-		let magnifier_shown = has_magnifier && pointer.is_some_and(|pointer| editor::frame(ctx, |frame| frame.targets_canvas(pointer)));
-		return if magnifier_shown { Cursor::None } else { drawn(ctx, &EYEDROPPER_ELSEWHERE) };
+		if !pointer.is_some_and(|pointer| editor::frame(ctx, |frame| frame.targets_canvas(pointer))) {
+			return drawn(ctx, &EYEDROPPER_ELSEWHERE);
+		}
+		if editor.stores.document.eyedropper.as_ref().is_some_and(|sampling| sampling.image.is_some()) {
+			return Cursor::None;
+		}
+
+		return match &editor.stores.document.canvas_cursor {
+			cursor @ MouseCursorIcon::Eyedropper { .. } => drawn_by_editor(ctx, cursor),
+			_ => drawn_by_editor(ctx, &MouseCursorIcon::Eyedropper { samples: Vec::new() }),
+		};
 	}
 
 	let (over_canvas, dragged_off_canvas) = editor::frame(ctx, |frame| {
@@ -103,7 +111,7 @@ fn canvas_cursor(ctx: &Context, editor: &Editor) -> Cursor {
 	if editor.stores.document.open_hand_cursor {
 		return drawn_on_windows(ctx, &GRAB);
 	}
-	match editor.stores.document.canvas_cursor {
+	match &editor.stores.document.canvas_cursor {
 		MouseCursorIcon::None => Cursor::None,
 		MouseCursorIcon::ZoomIn => drawn_on_windows(ctx, &ZOOM_IN),
 		MouseCursorIcon::ZoomOut => drawn_on_windows(ctx, &ZOOM_OUT),
@@ -131,12 +139,12 @@ fn drawn(ctx: &Context, drawing: &Drawing) -> Cursor {
 	})
 }
 
-/// Rasterizes only the latest cursor, since there's no end to the angles that they show.
-fn drawn_by_editor(ctx: &Context, icon: MouseCursorIcon) -> Cursor {
+/// Rasterizes only the latest cursor, since there's no end to the angles and paints that they show.
+fn drawn_by_editor(ctx: &Context, icon: &MouseCursorIcon) -> Cursor {
 	let scale = ctx.pixels_per_point();
 	let latest_id = Id::unique("canvas_cursor");
 	let latest = ctx.data(|data| data.get_temp::<Arc<(MouseCursorIcon, f32, Cursor)>>(latest_id));
-	if let Some((_, _, cursor)) = latest.as_deref().filter(|(latest_icon, latest_scale, _)| *latest_icon == icon && *latest_scale == scale) {
+	if let Some((_, _, cursor)) = latest.as_deref().filter(|(latest_icon, latest_scale, _)| latest_icon == icon && *latest_scale == scale) {
 		return cursor.clone();
 	}
 
@@ -148,7 +156,7 @@ fn drawn_by_editor(ctx: &Context, icon: MouseCursorIcon) -> Cursor {
 	});
 	let cursor = custom.unwrap_or_else(|| platform_cursor.parse::<CursorIcon>().unwrap_or_default().into());
 
-	ctx.data_mut(|data| data.insert_temp(latest_id, Arc::new((icon, scale, cursor.clone()))));
+	ctx.data_mut(|data| data.insert_temp(latest_id, Arc::new((icon.clone(), scale, cursor.clone()))));
 	cursor
 }
 
@@ -169,7 +177,9 @@ mod tests {
 	use super::*;
 	use crate::stores::document::EyedropperSampling;
 	use egui::{Event, Modifiers, PointerButton, Rect, pos2, vec2};
+	use graphene_std::Color;
 	use graphite_editor::messages::frontend::utility_types::EyedropperPreviewImage;
+	use graphite_editor::messages::layout::utility_types::widgets::input_widgets::GradientSample;
 	use graphite_editor::messages::portfolio::document::rulers::RulerPart;
 
 	#[test]
@@ -226,7 +236,7 @@ mod tests {
 	}
 
 	#[test]
-	fn sampling_for_the_color_picker_hides_the_cursor_only_over_the_canvas_with_its_magnifier() {
+	fn sampling_for_the_color_picker_shows_the_color_over_the_canvas_until_the_magnifier_does() {
 		let ctx = Context::default();
 		let mut editor = Editor::default();
 		editor.stores.color_picker.eyedropper_active = true;
@@ -244,7 +254,20 @@ mod tests {
 		let (over_canvas, beside_canvas) = (pos2(100., 100.), pos2(900., 100.));
 		let crossed_out = drawn(&ctx, &EYEDROPPER_ELSEWHERE);
 
-		assert_eq!(cursor_at(over_canvas, &editor), crossed_out, "before the magnifier shows");
+		assert_eq!(cursor_at(beside_canvas, &editor), crossed_out);
+		let empty = cursor_at(over_canvas, &editor);
+		assert_eq!(empty, drawn_by_editor(&ctx, &MouseCursorIcon::Eyedropper { samples: Vec::new() }));
+
+		let sampled = [Color::BLUE, Color::RED].map(|color| {
+			editor.stores.document.canvas_cursor = MouseCursorIcon::Eyedropper {
+				samples: vec![GradientSample::new(0., color)],
+			};
+			assert_eq!(cursor_at(beside_canvas, &editor), crossed_out);
+			cursor_at(over_canvas, &editor)
+		});
+		assert!(sampled.iter().all(|cursor| matches!(cursor, Cursor::Custom { .. }) && *cursor != empty && *cursor != crossed_out));
+		assert_ne!(sampled[0], sampled[1]);
+
 		editor.stores.document.eyedropper = Some(EyedropperSampling {
 			image: Some(EyedropperPreviewImage::default()),
 			mouse_position: (100., 100.),
@@ -267,21 +290,23 @@ mod tests {
 	#[test]
 	fn the_canvas_shows_each_of_the_editors_drawings() {
 		let ctx = Context::default();
+		let samples = vec![GradientSample::new(0., Color::RED), GradientSample::new(1., Color::TRANSPARENT)];
 		let icons = [
 			MouseCursorIcon::SelectLayers,
 			MouseCursorIcon::Move,
+			MouseCursorIcon::Eyedropper { samples },
 			MouseCursorIcon::Resize { degrees: 30 },
 			MouseCursorIcon::Shear { degrees: 90 },
 			MouseCursorIcon::Rotate { degrees: -45 },
 		];
-		let shown = icons.map(|icon| drawn_by_editor(&ctx, icon));
+		let shown = icons.clone().map(|icon| drawn_by_editor(&ctx, &icon));
 		for (index, (icon, cursor)) in icons.iter().zip(&shown).enumerate() {
 			assert!(matches!(cursor, Cursor::Custom { rgba, .. } if rgba.iter().any(|&value| value != 0)), "{icon:?}");
 			assert!(!shown[..index].contains(cursor), "{icon:?} looks like another");
 		}
 
-		assert_eq!(drawn_by_editor(&ctx, MouseCursorIcon::Crosshair), CursorIcon::Crosshair.into());
-		assert_eq!(drawn_by_editor(&ctx, MouseCursorIcon::Text), CursorIcon::Text.into());
+		assert_eq!(drawn_by_editor(&ctx, &MouseCursorIcon::Crosshair), CursorIcon::Crosshair.into());
+		assert_eq!(drawn_by_editor(&ctx, &MouseCursorIcon::Text), CursorIcon::Text.into());
 	}
 
 	#[test]
