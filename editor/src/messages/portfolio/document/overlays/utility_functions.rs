@@ -42,7 +42,7 @@ pub fn selected_segments_for_layer(vector: &VectorGeometry, state: &SelectedLaye
 	let selected_anchors = state
 		.selected_points()
 		.filter_map(|point| if let ManipulatorPointId::Anchor(p) = point { Some(p) } else { None })
-		.collect::<Vec<_>>();
+		.collect::<HashSet<_>>();
 
 	// Collect the segments whose handles are selected
 	let mut selected_segments = state
@@ -181,7 +181,7 @@ fn overlay_bezier_handle_specific_point(
 
 /// Draws the path, handles, and anchors of each selected visible and unlocked layer, using its geometry from the render the overlays are shown over.
 pub fn path_overlays(document: &DocumentMessageHandler, draw_handles: DrawHandles, shape_editor: &mut ShapeState, overlay_context: &mut OverlayContext) {
-	let document_zoom = document_zoom(document);
+	let document_zoom = document.metadata().zoom();
 	let draw_handles = Arc::new(draw_handles);
 
 	// Locked layers can't be edited, so they get no points to grab
@@ -317,7 +317,8 @@ fn layer_path_overlays(
 
 	let mut drawn_handles = Vec::new();
 	if display_handles {
-		let opposite_handles_data = selected_shape_state.selected_points().filter_map(|point_id| vector.adjacent_segment(&point_id)).collect::<Vec<_>>();
+		// The handles opposite selected ones, each by the anchor it's at and its segment
+		let opposite_selected: HashSet<(PointId, SegmentId)> = vector.adjacent_segments(selected_shape_state.selected_points()).into_iter().collect();
 
 		match draw_handles {
 			DrawHandles::All => {
@@ -326,7 +327,7 @@ fn layer_path_overlays(
 				});
 			}
 			DrawHandles::SelectedAnchors(selected_segments) => {
-				let focused_segments = selected_segments.get(&layer).map(Vec::as_slice).unwrap_or_default();
+				let focused_segments: HashSet<SegmentId> = selected_segments.get(&layer).into_iter().flatten().copied().collect();
 
 				vector
 					.segment_iter()
@@ -336,8 +337,9 @@ fn layer_path_overlays(
 					});
 
 				for (segment_id, segment, start, end) in vector.segment_iter() {
-					if let Some((corresponding_anchor, _)) = opposite_handles_data.iter().find(|(_, adj_segment_id)| adj_segment_id == &segment_id) {
-						let drawn = overlay_bezier_handle_specific_point(segment, segment_id, (start, end), *corresponding_anchor, transform, is_selected, overlay_context);
+					let ends = std::iter::once(start).chain((end != start).then_some(end));
+					for anchor in ends.filter(|&anchor| opposite_selected.contains(&(anchor, segment_id))) {
+						let drawn = overlay_bezier_handle_specific_point(segment, segment_id, (start, end), anchor, transform, is_selected, overlay_context);
 						drawn_handles.extend(drawn.into_iter().flatten());
 					}
 				}
@@ -384,7 +386,7 @@ pub fn open_path_endpoint_overlays(document: &DocumentMessageHandler, shape_edit
 			.filter_map(|point| if let ManipulatorPointId::Anchor(id) = point { Some(id) } else { None })
 			.collect()
 	};
-	let document_zoom = document_zoom(document);
+	let document_zoom = document.metadata().zoom();
 
 	for layer in selected_nodes.selected_visible_layers(&document.network_interface) {
 		let Some(vector) = document.network_interface.compute_modified_vector(layer) else { continue };
@@ -396,12 +398,7 @@ pub fn open_path_endpoint_overlays(document: &DocumentMessageHandler, shape_edit
 			let (vector, transform) = rendered.vector(source).unwrap_or((Cow::Borrowed(&vector), source.layer_to_viewport));
 			let path_index_labels = path_marker_overlays(&vector, transform, document_zoom, true, overlay_context);
 
-			for id in vector.anchor_endpoints() {
-				if hovered_anchor == Some(id) {
-					continue;
-				}
-				let Some(position) = vector.position_from_id(id) else { continue };
-
+			for (id, position) in vector.loose_ends().filter(|&(id, _)| hovered_anchor != Some(id)) {
 				overlay_context.manipulator_anchor(transform.transform_point2(position), selected_anchors.contains(&id), None);
 			}
 
@@ -422,11 +419,6 @@ pub fn open_path_endpoint_overlays(document: &DocumentMessageHandler, shape_edit
 			overlay_context.hover_manipulator_anchor(transform.transform_point2(position), selected);
 		});
 	}
-}
-
-/// How many viewport pixels span one document pixel at the current zoom.
-fn document_zoom(document: &DocumentMessageHandler) -> f64 {
-	document.metadata().document_to_viewport.matrix2.determinant().abs().sqrt()
 }
 
 /// A path's index label, placed off its start anchor where it covers the least of the path.
@@ -847,6 +839,44 @@ mod tests {
 
 			assert!((reach - 10.).abs() < 0.2, "The tooth should reach about 10 units outward from the arc, not {reach}");
 		}
+	}
+
+	#[test]
+	fn both_handles_of_a_segment_show_with_the_handles_opposite_them_selected() {
+		use crate::messages::portfolio::document::overlays::utility_types::RenderedLayers;
+		use crate::messages::prelude::*;
+		use graphene_std::vector::Vector;
+
+		let path = BezPath::from_svg("M0 0C30 60 70 60 100 0C130 -60 170 -60 200 0C230 60 270 60 300 0").unwrap();
+		let vector = VectorGeometry::from_item(&Vector::item_from_bezpath(&path));
+		let segments: Vec<SegmentId> = vector.segment_iter().map(|(id, ..)| id).collect();
+		let layer = LayerNodeIdentifier::ROOT_PARENT;
+
+		let mut viewport = ViewportMessageHandler::default();
+		let (width, height, inset) = (400., 200., (0., 0.));
+		let update = ViewportMessage::Update {
+			x: 0.,
+			y: 0.,
+			width,
+			height,
+			scale: 1.,
+			inset,
+		};
+		viewport.process_message(update, &mut VecDeque::new(), ());
+
+		let drawn = |selected: &[ManipulatorPointId], focused: Vec<SegmentId>| {
+			let mut state = SelectedLayerState::default();
+			for &point in selected {
+				state.select_point(point);
+			}
+			let draw_handles = DrawHandles::SelectedAnchors(HashMap::from([(layer, focused)]));
+			let mut overlay_context = OverlayContext::new(viewport, Default::default());
+			layer_path_overlays(layer, &vector, DAffine2::from_translation(DVec2::new(50., 100.)), &draw_handles, &state, 1., &mut overlay_context);
+			format!("{:?}", overlay_context.render(&RenderedLayers::default()).scene)
+		};
+
+		let opposite = [ManipulatorPointId::EndHandle(segments[0]), ManipulatorPointId::PrimaryHandle(segments[2])];
+		assert!(drawn(&opposite, Vec::new()) == drawn(&[], vec![segments[1]]));
 	}
 
 	#[test]

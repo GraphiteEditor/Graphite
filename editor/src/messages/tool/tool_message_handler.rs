@@ -546,6 +546,8 @@ impl MessageHandler<ToolMessage, ToolMessageContext<'_>> for ToolMessageHandler 
 		// Any message may switch the tool or change its state, so the refresh follows every one, even those handled with an early return
 		self.handle_message(message, responses, context);
 		self.refresh_edit_target(responses);
+
+		graph_modification_utils::batch_vector_edits(responses);
 	}
 
 	fn actions(&self) -> ActionList {

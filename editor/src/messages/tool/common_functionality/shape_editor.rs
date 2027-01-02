@@ -19,6 +19,7 @@ use graphene_std::vector::misc::{
 use graphene_std::vector::{HandleExt, PointId, SegmentId, VectorGeometry, VectorModificationType};
 use kurbo::{Affine, DEFAULT_ACCURACY, Line, ParamCurve, ParamCurveNearest, PathSeg, Rect, Shape};
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum SelectionChange {
@@ -171,7 +172,7 @@ pub struct ShapeState {
 pub struct SelectedPointsInfo {
 	pub points: Vec<ManipulatorPointInfo>,
 	pub offset: DVec2,
-	pub vector: VectorGeometry,
+	pub vector: Arc<VectorGeometry>,
 }
 
 #[derive(Debug)]

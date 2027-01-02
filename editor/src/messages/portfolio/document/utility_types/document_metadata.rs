@@ -2,8 +2,6 @@ use super::network_interface::NodeNetworkInterface;
 use crate::messages::portfolio::document::graph_operation::transform_utils;
 use crate::messages::portfolio::document::graph_operation::utility_types::ModifyInputsContext;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
-use crate::messages::portfolio::document::utility_types::network_interface::FlowType;
-use crate::messages::tool::common_functionality::graph_modification_utils;
 use glam::{DAffine2, DVec2};
 use graph_craft::document::NodeId;
 use graphene_std::Appearance;
@@ -128,7 +126,17 @@ impl DocumentMetadata {
 // DocumentMetadata: Transforms
 // ============================
 
+/// How many times larger the transform makes things, averaged over directions where it stretches them unevenly.
+pub fn mean_scale(transform: DAffine2) -> f64 {
+	transform.matrix2.determinant().abs().sqrt().max(f64::EPSILON)
+}
+
 impl DocumentMetadata {
+	/// How many times larger than in the document things are in the viewport.
+	pub fn zoom(&self) -> f64 {
+		mean_scale(self.document_to_viewport)
+	}
+
 	/// Access the cached transformation to document space from layer space
 	pub fn transform_to_document(&self, layer: LayerNodeIdentifier) -> DAffine2 {
 		self.document_to_viewport.inverse() * self.transform_to_viewport(layer)
@@ -144,7 +152,7 @@ impl DocumentMetadata {
 			return self.document_to_viewport;
 		}
 
-		self.transform_to_viewport_given_feeds(layer, self.local_transform_feeds(layer, network_interface), network_interface)
+		self.transform_to_viewport_given_feeds(layer, network_interface.local_transform_feeds(layer), network_interface)
 	}
 
 	/// The counterpart of [`Self::transform_to_viewport_if_feeds`] for when [`Self::local_transform_feeds`] is already known.
@@ -217,23 +225,6 @@ impl DocumentMetadata {
 			parent.children(self).find_map(reported).or_else(around)
 		});
 		footprint.map_or(DAffine2::IDENTITY, |footprint| self.rendered_document_to_viewport.inverse() * footprint)
-	}
-
-	/// Whether the layer's local transform applies to the vector edited by its upstream Path node.
-	/// It doesn't if the layer's first element comes from a node that isn't upstream of the Path node.
-	pub fn local_transform_feeds(&self, layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> bool {
-		let graph_layer = graph_modification_utils::NodeGraphLayer::new(layer, network_interface);
-		let identifier = DefinitionIdentifier::ProtoNode(graphene_std::vector::path::IDENTIFIER);
-		if let Some(path_node) = graph_layer.upstream_visible_node_id_from_name_in_layer(&identifier)
-			&& let Some(&source) = self.first_element_source_ids.get(&layer.to_node())
-			&& !network_interface
-				.upstream_flow_back_from_nodes(vec![path_node], &[], FlowType::HorizontalFlow)
-				.any(|upstream| Some(upstream) == source)
-		{
-			return false;
-		}
-
-		true
 	}
 
 	/// The transform from document space to that of what the layer is inside of, or none if that's squashed flat.

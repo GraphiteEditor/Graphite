@@ -8,7 +8,53 @@ use graphene_std::renderer::RenderMetadata;
 use graphene_std::vector::VectorGeometry;
 
 impl NodeNetworkInterface {
-	pub fn compute_modified_vector(&self, layer: LayerNodeIdentifier) -> Option<VectorGeometry> {
+	/// The layer's geometry with the changes its Path node makes, worked out only once until either changes.
+	pub fn compute_modified_vector(&self, layer: LayerNodeIdentifier) -> Option<Arc<VectorGeometry>> {
+		self.known_once(layer, |known| &known.geometry, || self.make_modified_vector(layer).map(Arc::new))
+	}
+
+	/// Whether the layer's local transform applies to the vector edited by its upstream Path node.
+	/// It doesn't if a render found the layer's first element to come from a node that isn't upstream of the Path node.
+	pub fn local_transform_feeds(&self, layer: LayerNodeIdentifier) -> bool {
+		let find = || {
+			let metadata = &self.document_metadata;
+			let edited_by = self.layer_path_node(layer).filter(|(path_node, _)| metadata.vector_modify.contains_key(path_node));
+			let Some(((path_node, _), &source)) = edited_by.zip(metadata.first_element_source_ids.get(&layer.to_node())) else {
+				return true;
+			};
+			let mut upstream = self.upstream_flow_back_from_nodes(vec![path_node], &[], FlowType::HorizontalFlow);
+			upstream.any(|upstream| Some(upstream) == source)
+		};
+		self.known_once(layer, |known| &known.local_transform_feeds, find)
+	}
+
+	/// The visible Path node in the layer's chain.
+	fn visible_path_node(&self, layer: LayerNodeIdentifier) -> Option<NodeId> {
+		let path = DefinitionIdentifier::ProtoNode(graphene_std::vector::path::IDENTIFIER);
+		let find = || graph_modification_utils::NodeGraphLayer::new(layer, self).upstream_visible_node_id_from_name_in_layer(&path);
+		self.known_once(layer, |known| &known.path_node, find)
+	}
+
+	/// Gives one of the things known of the layer's geometry, which `find` works out the first time since the network or the metadata changed.
+	fn known_once<T: Clone>(&self, layer: LayerNodeIdentifier, which: impl Fn(&ModifiedVector) -> &OnceCell<T>, find: impl FnOnce() -> T) -> T {
+		let made_at = (self.revision(), self.document_metadata.generation);
+		{
+			let mut kept = self.modified_vectors.borrow_mut();
+			if kept.made_at != made_at {
+				*kept = ModifiedVectors { made_at, ..Default::default() };
+			}
+			if let Some(known) = kept.by_layer.get(&layer).and_then(|known| which(known).get()) {
+				return known.clone();
+			}
+		}
+
+		// Nothing is borrowed here, since finding one can take asking for another
+		let found = find();
+		let mut kept = self.modified_vectors.borrow_mut();
+		which(kept.by_layer.entry(layer).or_default()).get_or_init(|| found).clone()
+	}
+
+	fn make_modified_vector(&self, layer: LayerNodeIdentifier) -> Option<VectorGeometry> {
 		if let Some((path_node, modification)) = self.layer_path_node(layer)
 			&& let Some(geometry) = self.document_metadata.vector_modify.get(&path_node)
 		{
@@ -91,8 +137,7 @@ impl NodeNetworkInterface {
 
 	/// The visible Path node in a layer's chain, which the Pen and Path tools edit, and the changes to its incoming geometry it stores.
 	pub fn layer_path_node(&self, layer: LayerNodeIdentifier) -> Option<(NodeId, Option<&graphene_std::vector::VectorModification>)> {
-		let graph_layer = graph_modification_utils::NodeGraphLayer::new(layer, self);
-		let path_node = graph_layer.upstream_visible_node_id_from_name_in_layer(&DefinitionIdentifier::ProtoNode(graphene_std::vector::path::IDENTIFIER))?;
+		let path_node = self.visible_path_node(layer)?;
 
 		let input = self.document_network().nodes.get(&path_node).and_then(|node: &DocumentNode| node.inputs.get(1));
 		let modification = input.and_then(|input| input.as_value()).and_then(|value| match value {
@@ -105,12 +150,11 @@ impl NodeNetworkInterface {
 
 	/// The source of [`Self::compute_modified_vector`] and the layer's transform, so overlays can look them up in the render.
 	pub fn layer_vector_source(&self, layer: LayerNodeIdentifier) -> LayerVectorSource {
-		let graph_layer = graph_modification_utils::NodeGraphLayer::new(layer, self);
-		let local_transform_feeds = self.document_metadata.local_transform_feeds(layer, self);
+		let local_transform_feeds = self.local_transform_feeds(layer);
 
 		LayerVectorSource {
 			layer,
-			path_node: graph_layer.upstream_visible_node_id_from_name_in_layer(&DefinitionIdentifier::ProtoNode(graphene_std::vector::path::IDENTIFIER)),
+			path_node: self.visible_path_node(layer),
 			local_transform_feeds,
 			layer_to_viewport: self.document_metadata.transform_to_viewport_given_feeds(layer, local_transform_feeds, self),
 		}
@@ -120,9 +164,8 @@ impl NodeNetworkInterface {
 	/// This is the result of `compute_modified_vector`, but only if a visible 'Path' node is actually upstream.
 	/// Useful for tool overlays and snap target collection usages that want to match the Path tool's view
 	/// (e.g. the pre-solidified centerline for a Solidify Stroke layer) and otherwise do nothing.
-	pub fn upstream_path_node_vector(&self, layer: LayerNodeIdentifier) -> Option<VectorGeometry> {
-		let graph_layer = graph_modification_utils::NodeGraphLayer::new(layer, self);
-		graph_layer.upstream_visible_node_id_from_name_in_layer(&DefinitionIdentifier::ProtoNode(graphene_std::vector::path::IDENTIFIER))?;
+	pub fn upstream_path_node_vector(&self, layer: LayerNodeIdentifier) -> Option<Arc<VectorGeometry>> {
+		self.visible_path_node(layer)?;
 		self.compute_modified_vector(layer)
 	}
 

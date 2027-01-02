@@ -211,7 +211,7 @@ pub fn radius_and_aspect(dimensions: DVec2) -> (f64, DVec2) {
 /// The viewport zoom factor, taken from the document-to-viewport transform so it accounts for zoom snapping and canvas flipping.
 /// Divide a viewport-space measurement by this to convert it to document units.
 pub fn viewport_zoom(document: &DocumentMessageHandler) -> f64 {
-	document.metadata().document_to_viewport.matrix2.determinant().abs().sqrt()
+	document.metadata().zoom()
 }
 
 /// The viewport-space transform for a freshly drawn layer placed at `viewport_position`: window-aligned, so it is just the zoom (no tilt or flip).

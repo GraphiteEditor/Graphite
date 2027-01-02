@@ -118,6 +118,11 @@ impl NodeNetworkInterface {
 		self.document_network().locate(network_path)
 	}
 
+	/// The hash of the document network, which is only worked out again once an edit has changed it.
+	pub fn document_network_hash(&self) -> u64 {
+		self.network.current_hash()
+	}
+
 	/// Identifies the graph that would be evaluated, previews included.
 	pub fn network_hash(&self) -> u64 {
 		// Layers get thumbnails, so they're hashed too, summed since the order isn't stable. O(nodes) on every render, without allocating.
@@ -882,6 +887,12 @@ impl NodeNetworkInterface {
 
 	pub fn is_visible(&self, node_id: &NodeId, network_path: &[NodeId]) -> bool {
 		self.query(network_path, "is_visible", |view| view.is_visible(node_id)).unwrap_or_default()
+	}
+
+	/// A number that's new after every edit to a document's network, such as one that hides or locks a layer.
+	/// What's kept by it also has to go by the metadata's generation, which is what changes when a document loads or shows another point in its history.
+	pub fn revision(&self) -> u64 {
+		store::revision()
 	}
 
 	/// Whether a layer in the document network is visible, which also requires every ancestor to be visible.
