@@ -116,6 +116,24 @@ const DEBUG_MESSAGE_BLOCK_LIST: &[MessageDiscriminant] = &[
 // TODO: Find a way to combine these with the list above. We use strings for now since these are the standard variant names used by multiple messages. But having these also type-checked would be best.
 const DEBUG_MESSAGE_ENDING_BLOCK_LIST: &[&str] = &["PointerMove", "PointerOutsideViewport", "Overlays", "Draw", "CurrentTime", "Time"];
 
+/// Whether a message from outside of the editor is something the user did, or tells when they did it, rather than a result.
+fn is_input(message: &Message) -> bool {
+	match message {
+		// This answers a cut or copy that input may be held for
+		Message::Clipboard(message) => !matches!(message, ClipboardMessage::ReadSelection { .. }),
+		Message::InputPreprocessor(_) | Message::Layout(_) | Message::ColorPicker(_) | Message::ContextMenu(_) | Message::Tool(_) => true,
+		Message::Portfolio(message) => matches!(
+			message,
+			PortfolioMessage::Document(_)
+				| PortfolioMessage::Ingest(_)
+				| PortfolioMessage::History(_)
+				| PortfolioMessage::SelectDocument { .. }
+				| PortfolioMessage::CloseDocumentWithConfirmation { .. }
+		),
+		_ => false,
+	}
+}
+
 impl Dispatcher {
 	pub fn new(
 		environment: Environment,
@@ -154,6 +172,30 @@ impl Dispatcher {
 			Some(queue) if process_after_all_current => queue.extend(messages),
 			// In all other cases, make a new inner queue and add our message there
 			_ => message_queues.push(VecDeque::from_iter(messages)),
+		}
+	}
+
+	/// Handles a message from outside of the editor, unless it's input that has to wait for what was asked for before it to be rendered and carried out.
+	pub fn receive_message(&mut self, message: Message) {
+		if let Message::Batched { messages } = message {
+			messages.into_iter().for_each(|message| self.receive_message(message));
+			return;
+		}
+
+		if is_input(&message) && self.message_handlers.defer_message_handler.is_holding_input(&self.message_handlers.portfolio_message_handler) {
+			self.message_handlers.defer_message_handler.hold_input(message);
+		} else {
+			self.handle_message(message, true);
+		}
+
+		while let Some(input) = self.message_handlers.defer_message_handler.next_input(&self.message_handlers.portfolio_message_handler) {
+			// Tools go by what they last drew, which would have been after the input before this
+			if let Some(index) = self.frontend_update_messages.iter().position(|message| *message == OverlaysMessage::Draw.into()) {
+				let draw = self.frontend_update_messages.remove(index);
+				self.handle_message(draw, true);
+			}
+
+			self.handle_message(input, true);
 		}
 	}
 

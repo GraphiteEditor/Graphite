@@ -178,6 +178,8 @@ pub struct EventToMessageMap {
 	/// `selection_changed`, so a graph edit re-syncs the widgets the same way reselecting would.
 	pub graph_changed: Option<ToolMessage>,
 	pub tool_abort: Option<ToolMessage>,
+	/// Sent when something else begins a step of history partway through a drag that has one under way, to finish that where it is.
+	pub tool_finish_drag: Option<ToolMessage>,
 	/// Sent when the user switches from this tool to another, unlike `tool_abort`, which Esc also sends.
 	pub switched_to_another_tool: Option<ToolMessage>,
 	pub working_color_changed: Option<ToolMessage>,
@@ -200,6 +202,7 @@ pub trait ToolTransition {
 		let event_to_tool_map = self.event_to_message_map();
 		subscribe_message(event_to_tool_map.canvas_transformed, EventMessage::CanvasTransformed);
 		subscribe_message(event_to_tool_map.tool_abort, EventMessage::ToolAbort);
+		subscribe_message(event_to_tool_map.tool_finish_drag, EventMessage::ToolFinishDrag);
 		subscribe_message(event_to_tool_map.selection_changed, EventMessage::SelectionChanged);
 		subscribe_message(event_to_tool_map.graph_changed, EventMessage::GraphChanged);
 		subscribe_message(event_to_tool_map.working_color_changed, EventMessage::WorkingColorChanged);
@@ -221,6 +224,7 @@ pub trait ToolTransition {
 		let event_to_tool_map = self.event_to_message_map();
 		unsubscribe_message(event_to_tool_map.canvas_transformed, EventMessage::CanvasTransformed);
 		unsubscribe_message(event_to_tool_map.tool_abort, EventMessage::ToolAbort);
+		unsubscribe_message(event_to_tool_map.tool_finish_drag, EventMessage::ToolFinishDrag);
 		unsubscribe_message(event_to_tool_map.selection_changed, EventMessage::SelectionChanged);
 		unsubscribe_message(event_to_tool_map.graph_changed, EventMessage::GraphChanged);
 		unsubscribe_message(event_to_tool_map.working_color_changed, EventMessage::WorkingColorChanged);

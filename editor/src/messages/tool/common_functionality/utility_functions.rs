@@ -13,6 +13,13 @@ use graphene_std::vector::misc::{ManipulatorPointId, dvec2_to_point, point_to_dv
 use graphene_std::vector::{PointId, SegmentId, VectorGeometry};
 use kurbo::{CubicBez, DEFAULT_ACCURACY, ParamCurve, ParamCurveDeriv, PathSeg, Shape};
 
+/// Begins the step of history of a press or drawing. One still open with nothing rendered since, like while a font downloads, is ended first,
+/// as it would otherwise be taken for this one's or end it.
+pub fn begin_gesture_step(responses: &mut VecDeque<Message>) {
+	responses.add(DocumentMessage::EndTransaction);
+	responses.add(DocumentMessage::StartTransaction);
+}
+
 /// Names the open interaction after what a tool did to `count` layers, such as "Moved 2 Layers".
 pub fn name_layer_action(verb: &str, count: usize) -> DocumentMessage {
 	let action = match count {

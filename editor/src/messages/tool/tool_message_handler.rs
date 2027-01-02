@@ -74,6 +74,7 @@ impl ToolMessageHandler {
 					snap_session: &mut self.snap_session,
 					pivot_gizmo: &mut self.pivot_gizmo,
 					viewport,
+					awaits_change: node_graph.is_rendering_change(document_id),
 				};
 				self.transform_layer_handler.process_message(message, responses, context);
 
@@ -156,9 +157,10 @@ impl ToolMessageHandler {
 					return;
 				}
 
-				// While the old tool is still the active one, a transform begun in it by keys is canceled
-				if self.transform_layer_handler.is_transforming() {
+				// While the old tool is still the active one, a transform begun in it by keys is canceled, and an option still being changed is kept as it is
+				if self.transform_layer_handler.is_transforming() || document.network_interface.has_widget_step() {
 					responses.add(TransformLayerMessage::CancelTransformOperation);
+					responses.add(DocumentMessage::EndWidgetTransaction);
 					responses.add(ToolMessage::ActivateTool { tool_type });
 					return;
 				}
@@ -206,6 +208,11 @@ impl ToolMessageHandler {
 				// The old tool goes first so it can finish its edit before the new tool's abort, which also leaves the new tool's hints and cursor showing
 				send_abort_to_tool(old_tool, false);
 				send_abort_to_tool(tool_type, true);
+
+				// Both have ended any drag of theirs, so a step still open is done, only with nothing rendered since, like while a font downloads
+				if !document.graph_view_overlay_open {
+					responses.add(DocumentMessage::EndTransaction);
+				}
 
 				// Tell the old tool it's being switched away from, which its abort alone can't signal
 				if tool_type != old_tool
@@ -578,6 +585,7 @@ fn follow_transforms(follow: bool, responses: &mut VecDeque<Message>) {
 	let followed = [
 		(EventMessage::SelectionChanged, TransformLayerMessage::SelectionChanged),
 		(EventMessage::ToolAbort, TransformLayerMessage::CancelTransformOperation),
+		(EventMessage::ToolFinishDrag, TransformLayerMessage::ApplyTransformOperation { final_transform: true }),
 	];
 	subscribe(followed.map(|(on, send)| (on, send.into())), follow, responses);
 }
@@ -822,6 +830,36 @@ mod test_drawing_ahead_of_the_graph {
 			editor.dispatch(NavigationMessage::CanvasPan { delta: DVec2::new(40., -25.) });
 			editor.dispatch(NavigationMessage::CanvasZoomSet { zoom_factor: 2. });
 			assert_same_anchors(tool, settled, drawn_anchors(&mut editor, tool).await);
+		}
+	}
+
+	#[tokio::test]
+	async fn a_drag_with_any_tool_ends_with_its_step_of_history() {
+		for tool in [ToolType::Select, ToolType::Artboard, ToolType::Text, ToolType::Gradient, ToolType::Brush] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			editor.draw_rect(100., 100., 300., 300.).await;
+			editor.select_tool(tool).await;
+			editor.move_mouse(150., 150., ModifierKeys::empty(), MouseKeys::empty()).await;
+			editor.left_mousedown(150., 150., ModifierKeys::empty()).await;
+			for x in [170., 200.] {
+				editor.move_mouse(x, 180., ModifierKeys::empty(), MouseKeys::LEFT).await;
+			}
+
+			// The text box is only a preview until it's let go of
+			let has_step = editor.active_document().network_interface.has_gesture_step();
+			assert_eq!(has_step, tool != ToolType::Text, "{tool:?}");
+
+			// A command begins a step of its own, after which the pointer changes nothing
+			editor.handle_message(DocumentMessage::AddTransaction).await;
+			let network = |editor: &EditorTestUtils| editor.active_document().network_interface.document_network().clone();
+			let before = network(&editor);
+			editor.move_mouse(260., 240., ModifierKeys::empty(), MouseKeys::LEFT).await;
+			if has_step {
+				editor.left_mouseup(260., 240., ModifierKeys::empty()).await;
+			}
+			assert!(network(&editor) == before, "{tool:?}");
+			assert!(!editor.active_document().network_interface.has_gesture_step(), "{tool:?}");
 		}
 	}
 

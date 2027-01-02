@@ -355,6 +355,7 @@ impl ToolTransition for PenTool {
 	fn event_to_message_map(&self) -> EventToMessageMap {
 		EventToMessageMap {
 			tool_abort: Some(PenToolMessage::Abort.into()),
+			tool_finish_drag: Some(PenToolMessage::DragStop.into()),
 			switched_to_another_tool: Some(PenToolMessage::SwitchedToAnotherTool.into()),
 			selection_changed: Some(PenToolMessage::SelectionChanged.into()),
 			graph_changed: Some(PenToolMessage::SelectionChanged.into()),

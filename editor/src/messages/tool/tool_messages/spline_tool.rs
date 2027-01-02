@@ -14,7 +14,7 @@ use crate::messages::tool::common_functionality::graph_modification_utils::{self
 use crate::messages::tool::common_functionality::resize::translation_transform_set;
 use crate::messages::tool::common_functionality::snap_session::{Moving, PointOptions, SnapSession, SnapView, snapping_hints};
 use crate::messages::tool::common_functionality::stroke_options::{StrokeOptionsUpdate, apply_stroke_option, create_stroke_options_popover_widget};
-use crate::messages::tool::common_functionality::utility_functions::{closest_point, joined_anchor, landing_on_joined_anchor, should_extend};
+use crate::messages::tool::common_functionality::utility_functions::{begin_gesture_step, closest_point, joined_anchor, landing_on_joined_anchor, should_extend};
 use graph_craft::document::{NodeId, NodeInput};
 use graphene_std::Color;
 use graphene_std::vector::style::FillChoice;
@@ -259,6 +259,7 @@ impl ToolTransition for SplineTool {
 			overlay_provider: Some(|context: OverlayContext| SplineToolMessage::Overlays { context }.into()),
 			canvas_transformed: Some(SplineToolMessage::CanvasTransformed.into()),
 			tool_abort: Some(SplineToolMessage::Abort.into()),
+			tool_finish_drag: Some(SplineToolMessage::Confirm.into()),
 			switched_to_another_tool: Some(SplineToolMessage::SwitchedToAnotherTool.into()),
 			selection_changed: Some(SplineToolMessage::SelectionChanged.into()),
 			graph_changed: Some(SplineToolMessage::SelectionChanged.into()),
@@ -400,7 +401,7 @@ impl Fsm for SplineToolFsmState {
 				SplineToolFsmState::Ready
 			}
 			(SplineToolFsmState::Ready, SplineToolMessage::DragStart { append_to_selected }) => {
-				responses.add(DocumentMessage::StartTransaction);
+				begin_gesture_step(responses);
 
 				tool_data.cleanup();
 				tool_data.weight = tool_options.drawing.effective_line_weight();

@@ -33,6 +33,10 @@ pub struct DocumentHistory {
 	undo_notes: VecDeque<UndoNote>,
 	/// The History panel's head moves, newest last, for undo to take back.
 	line_undo: Vec<LineMove>,
+	/// How many steps have been made, which only grows, for telling how many to take back to get to where something began.
+	steps_made: usize,
+	/// Whether the step under way has changed anything, which is when it counts as one.
+	is_step_made: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -123,7 +127,12 @@ impl DocumentHistory {
 		self.needs_whole_document_stage = true;
 	}
 
+	pub fn steps_made(&self) -> usize {
+		self.steps_made
+	}
+
 	pub fn end_storage_interaction(&mut self) {
+		self.is_step_made = false;
 		let Some(storage) = self.storage.as_mut() else { return };
 		if let Err(error) = storage.end_interaction() {
 			log::error!("Closing the storage interaction failed: {error}");
@@ -332,6 +341,7 @@ impl DocumentHistory {
 	/// [`stage_snapshot`](Self::stage_snapshot) without the view state. Returns whether the working copy took the batch.
 	pub fn stage_graph(&mut self, deltas: &[EditorDelta], interface: &NodeNetworkInterface, registry: &ResourceRegistry, byte_store: &dyn ResourceStorage) -> bool {
 		let Some(storage) = self.storage.as_mut() else { return false };
+		let staged_before = storage.session().last_hot_sequence();
 
 		let staged = match self.needs_whole_document_stage {
 			true => Self::stage_whole_document(storage, interface, registry, byte_store),
@@ -348,6 +358,10 @@ impl DocumentHistory {
 				Self::stage_whole_document(storage, interface, registry, byte_store)
 			}),
 		};
+		if !self.is_step_made && storage.session().last_hot_sequence() != staged_before {
+			self.is_step_made = true;
+			self.steps_made += 1;
+		}
 		match staged {
 			Ok(declarations) => {
 				self.declarations.extend(declarations);

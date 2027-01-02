@@ -16,7 +16,6 @@ use crate::messages::portfolio::document::utility_types::layers_in_view::LayersI
 use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
 use crate::messages::portfolio::document::utility_types::network_interface::{
 	self, FlowType, InputConnector, LayerClickTargetTypes, NetworkConnectorKey, NodeNetworkInterface, NodeTemplate, NodeTypePersistentMetadata, OutputConnector, TransactionCheckpoint,
-	TransactionStatus,
 };
 use crate::messages::portfolio::document::utility_types::nodes::{CollapsedLayers, LayerPanelChainInsertion, LayerPanelChainNode, LayerPanelEntry};
 use crate::messages::prelude::*;
@@ -2375,8 +2374,8 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			NodeGraphMessage::ToggleLocked { node_id, network_path } => {
 				let locked = !network_interface.is_locked(&node_id, &network_path);
 
-				// A toggle made while a transaction is open, like each one a painting drag makes, joins it rather than adding its own history step
-				if network_interface.transaction_status() == TransactionStatus::Finished {
+				// Each toggle made by painting across the buttons joins the step of that rather than adding its own
+				if !network_interface.has_widget_step() {
 					responses.add(DocumentMessage::AddTransaction);
 				}
 				responses.add(NodeGraphMessage::SetLocked {
@@ -2437,8 +2436,8 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			NodeGraphMessage::ToggleVisibility { node_id, network_path } => {
 				let visible = !network_interface.is_visible(&node_id, &network_path);
 
-				// Joins an open transaction, as `ToggleLocked` does
-				if network_interface.transaction_status() == TransactionStatus::Finished {
+				// Joins the step of painting across the buttons, as `ToggleLocked` does
+				if !network_interface.has_widget_step() {
 					responses.add(DocumentMessage::AddTransaction);
 				}
 				responses.add(NodeGraphMessage::SetVisibility {
@@ -2771,7 +2770,7 @@ impl NodeGraphMessageHandler {
 			press.painted = Some(HashSet::from([press.layer]));
 
 			// Every toggle the drag paints joins one history step, ended on release
-			responses.add(DocumentMessage::StartTransaction);
+			responses.add(DocumentMessage::StartWidgetTransaction);
 			Self::toggle_layer_button(press.button, press.layer, network_path, responses);
 		}
 

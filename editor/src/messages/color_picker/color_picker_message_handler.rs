@@ -152,7 +152,7 @@ impl MessageHandler<ColorPickerMessage, ColorPickerMessageContext<'_>> for Color
 			}
 			ColorPickerMessage::Close => {
 				self.end_eyedropper(responses);
-				responses.add(DocumentMessage::EndTransaction);
+				responses.add(DocumentMessage::EndWidgetTransaction);
 			}
 			ColorPickerMessage::VisualUpdate { update } => {
 				self.hue = update.hue;

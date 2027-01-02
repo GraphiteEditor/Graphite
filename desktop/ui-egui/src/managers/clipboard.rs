@@ -23,16 +23,14 @@ pub(crate) fn handle_message(message: FrontendMessage, ctx: &Context, editor: &m
 				return None;
 			}
 			let Some(content) = selection else {
-				if focused {
-					return None;
-				}
-				if ctx.plugin::<LabelSelectionState>().lock().has_selection() {
+				// A dialog covers the layers, so the shortcut isn't meant for them
+				let or_layers = !focused && !editor.stores.dialog.visible;
+				if !focused && ctx.plugin::<LabelSelectionState>().lock().has_selection() {
 					events.push(Event::Copy);
-					// A dialog covers the layers, so the shortcut isn't meant for them
-					let or_layers = !editor.stores.dialog.visible;
 					editor.selection_read = Some(SelectionRead { cut, or_layers, fallback: None });
-				} else if !editor.stores.dialog.visible {
-					editor.commands.push(EditorCommand::ReadSelection { content: None, cut }.into());
+				} else {
+					let content = nothing_selected(or_layers);
+					editor.commands.push(EditorCommand::ReadSelection { content, cut }.into());
 				}
 				return None;
 			};
@@ -87,16 +85,18 @@ pub(crate) fn answer_selection_read(ctx: &Context, editor: &mut Editor, commands
 		return;
 	}
 	let Some(SelectionRead { cut, or_layers, fallback }) = editor.selection_read.take() else { return };
-	let content = content.or(fallback);
-	if content.is_none() && !or_layers {
-		return;
-	}
+	let content = content.or(fallback).or_else(|| nothing_selected(or_layers));
 	editor.commands.push(EditorCommand::ReadSelection { content, cut }.into());
 }
 
 /// Turns the line breaks of Windows and old Macs into plain ones, as browsers do when pasting.
 fn with_plain_line_breaks(text: &str) -> String {
 	text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// The answer without any selected text. The editor holds input until it's given one, so it's told even that there's nothing to copy, as an empty string.
+fn nothing_selected(or_layers: bool) -> Option<String> {
+	if or_layers { None } else { Some(String::new()) }
 }
 
 #[cfg(test)]
@@ -129,8 +129,9 @@ mod tests {
 		};
 
 		assert_eq!(copied(Some("text"), true, true), read(Some("text")));
-		assert!(copied(None, true, true).is_empty(), "nothing is selected in the text field");
-		assert!(copied(None, false, true).is_empty(), "the layers are behind the dialog");
+		assert_eq!(copied(None, true, true), read(Some("")), "nothing is selected in the text field");
+		assert_eq!(copied(None, true, false), read(Some("")), "nothing is selected in a text field outside a dialog");
+		assert_eq!(copied(None, false, true), read(Some("")), "the layers are behind the dialog");
 		assert_eq!(copied(None, false, false), read(None), "the layers are copied without a dialog");
 	}
 
@@ -210,5 +211,15 @@ mod tests {
 	#[test]
 	fn pasted_text_has_no_carriage_returns() {
 		assert_eq!(with_plain_line_breaks("one\r\ntwo\rthree\nfour\r\n\r\n"), "one\ntwo\nthree\nfour\n\n");
+	}
+
+	#[test]
+	fn a_label_with_nothing_to_copy_is_still_answered_for() {
+		for (or_layers, content) in [(true, None), (false, Some(String::new()))] {
+			let mut editor = Editor::default();
+			editor.selection_read = Some(SelectionRead { cut: true, or_layers, fallback: None });
+			answer_selection_read(&Context::default(), &mut editor, &[]);
+			assert_eq!(editor.commands, [EditorCommand::ReadSelection { content, cut: true }.into()]);
+		}
 	}
 }

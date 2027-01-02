@@ -1561,7 +1561,7 @@ async fn making_an_instance_unique_modifies_the_transaction() {
 	let copy = insert_shared_copy(&mut editor, layer);
 
 	let interface = &mut editor.active_document_mut().network_interface;
-	interface.start_transaction();
+	interface.start_transaction(false);
 	assert!(interface.make_unique(&copy, &[]));
 	assert_eq!(interface.transaction_status(), super::TransactionStatus::Modified);
 }

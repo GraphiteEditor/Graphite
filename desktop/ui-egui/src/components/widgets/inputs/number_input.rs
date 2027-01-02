@@ -70,6 +70,7 @@ pub(crate) struct NumberInput<'a> {
 	props: &'a Props,
 	exact: Option<Exact<'a>>,
 	inset: (f32, f32),
+	leaves_transaction_open: bool,
 }
 
 impl<'a> NumberInput<'a> {
@@ -79,6 +80,7 @@ impl<'a> NumberInput<'a> {
 			props,
 			exact: None,
 			inset: (0., 0.),
+			leaves_transaction_open: false,
 		}
 	}
 
@@ -90,8 +92,19 @@ impl<'a> NumberInput<'a> {
 		Self { inset, ..self }
 	}
 
+	/// Whether a transaction that it's part of outlasts it, rather than being ended if it goes away partway through a change.
+	pub(crate) fn leaves_transaction_open(self, leaves_transaction_open: bool) -> Self {
+		Self { leaves_transaction_open, ..self }
+	}
+
 	pub(crate) fn show(self, ui: &mut Ui) -> NumberInputOutput {
-		let Self { id, props, exact, inset } = self;
+		let Self {
+			id,
+			props,
+			exact,
+			inset,
+			leaves_transaction_open,
+		} = self;
 		let (_, rect) = ui.allocate_space(ui.available_size());
 		let state_id = id.with("number_state");
 		let mut instance = Instance {
@@ -105,6 +118,7 @@ impl<'a> NumberInput<'a> {
 			Some(state) => instance.state = state,
 			None => instance.create(),
 		}
+		instance.state.leaves_transaction_open = leaves_transaction_open;
 		let response = instance.show(ui, id, rect);
 
 		if !instance.events.is_empty() {

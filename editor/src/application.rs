@@ -8,7 +8,7 @@ pub struct Editor {
 
 impl Editor {
 	pub fn handle_message<T: Into<Message>>(&mut self, message: T) -> Vec<FrontendMessage> {
-		self.dispatcher.handle_message(message, true);
+		self.dispatcher.receive_message(message.into());
 
 		std::mem::take(&mut self.dispatcher.responses)
 	}

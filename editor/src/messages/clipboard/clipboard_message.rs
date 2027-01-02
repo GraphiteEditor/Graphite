@@ -9,6 +9,8 @@ pub enum ClipboardMessage {
 	Paste,
 	/// Pastes into the focused text field, which only takes the clipboard's text.
 	PasteText,
+	/// The frontend's answer to a cut or copy: the text selected, an empty string in a text field with none selected, which leaves nothing to do,
+	/// or `None` outside of text, where it acts on the document.
 	ReadSelection {
 		content: Option<String>,
 		cut: bool,

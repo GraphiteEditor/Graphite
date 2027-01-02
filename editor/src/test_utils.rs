@@ -132,6 +132,14 @@ impl EditorTestUtils {
 		while self.woken.swap(false, Ordering::Relaxed) {
 			responses.extend(self.editor.handle_message(Message::Wake));
 		}
+
+		// The frontend answers that no text is selected
+		let asked = responses
+			.iter()
+			.find_map(|response| if let FrontendMessage::TriggerSelectionRead { cut } = response { Some(*cut) } else { None });
+		if let Some(cut) = asked {
+			responses.extend(self.dispatch(ClipboardMessage::ReadSelection { content: None, cut }));
+		}
 		responses
 	}
 

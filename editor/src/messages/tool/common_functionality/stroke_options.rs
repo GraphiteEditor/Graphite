@@ -124,7 +124,7 @@ where
 			.min(0.)
 			.max((1_u64 << f64::MANTISSA_DIGITS) as f64)
 			.on_update(move |number: &NumberInput| number.value.map_or(Message::NoOp, |value| to_message(StrokeOptionsUpdate::LineWeight(value))))
-			.on_commit(|_| DocumentMessage::StartTransaction.into())
+			.on_commit(|_| DocumentMessage::StartWidgetTransaction.into())
 			.widget_instance(),
 	]
 }
@@ -146,7 +146,7 @@ where
 			.tooltip_label("Miter Limit")
 			.tooltip_description(limit_description)
 			.on_update(move |number: &NumberInput| number.value.map_or(Message::NoOp, |value| to_message(StrokeOptionsUpdate::MiterLimit(value))))
-			.on_commit(|_| DocumentMessage::StartTransaction.into())
+			.on_commit(|_| DocumentMessage::StartWidgetTransaction.into())
 			.widget_instance(),
 	]
 }
@@ -158,7 +158,7 @@ where
 {
 	let entries = RadioEntryData::list_from_choice_type(to_message)
 		.into_iter()
-		.map(|entry| entry.on_commit(|_| DocumentMessage::StartTransaction.into()))
+		.map(|entry| entry.on_commit(|_| DocumentMessage::StartWidgetTransaction.into()))
 		.collect();
 	vec![
 		TextLabel::new(label_text)
@@ -194,7 +194,7 @@ where
 				let parsed = input.value.split(&[',', ' ']).filter(|piece| !piece.is_empty()).map(parse_f64).collect::<Option<Vec<_>>>();
 				parsed.map_or(Message::NoOp, |lengths| to_message(StrokeOptionsUpdate::DashLengths(lengths)))
 			})
-			.on_commit(|_| DocumentMessage::StartTransaction.into())
+			.on_commit(|_| DocumentMessage::StartWidgetTransaction.into())
 			.widget_instance(),
 	]
 }
@@ -216,7 +216,7 @@ where
 			.tooltip_label("Dash Offset")
 			.tooltip_description(offset_description)
 			.on_update(move |number: &NumberInput| number.value.map_or(Message::NoOp, |value| to_message(StrokeOptionsUpdate::DashOffset(value))))
-			.on_commit(|_| DocumentMessage::StartTransaction.into())
+			.on_commit(|_| DocumentMessage::StartWidgetTransaction.into())
 			.widget_instance(),
 	]
 }

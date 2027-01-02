@@ -123,7 +123,7 @@ async fn cyclic_connection_is_rejected_without_side_effects() {
 	network_interface.set_input(&InputConnector::node_at_index(a, 1), NodeInput::node(b, 0), &[]);
 
 	// Attempt to complete a cycle inside a transaction: the edit must be rejected without marking the transaction as modified
-	network_interface.start_transaction();
+	network_interface.start_transaction(false);
 	let input_before = network_interface.input_from_connector(&InputConnector::node_at_index(b, 1), &[]).cloned();
 	network_interface.set_input(&InputConnector::node_at_index(b, 1), NodeInput::node(a, 0), &[]);
 
@@ -3405,7 +3405,7 @@ async fn visibility_and_lock_toggles_made_in_an_open_transaction_undo_together()
 	}
 
 	// As the Layers panel does while dragging across its eye and lock buttons
-	editor.handle_message(DocumentMessage::StartTransaction).await;
+	editor.handle_message(DocumentMessage::StartWidgetTransaction).await;
 	for &node_id in &layers {
 		editor.handle_message(NodeGraphMessage::ToggleVisibility { node_id, network_path: Vec::new() }).await;
 		editor.handle_message(NodeGraphMessage::ToggleLocked { node_id, network_path: Vec::new() }).await;

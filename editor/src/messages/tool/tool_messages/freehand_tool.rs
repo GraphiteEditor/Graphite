@@ -14,7 +14,7 @@ use crate::messages::tool::common_functionality::graph_modification_utils;
 use crate::messages::tool::common_functionality::path_flows::relative_handles;
 use crate::messages::tool::common_functionality::resize::translation_transform_set;
 use crate::messages::tool::common_functionality::stroke_options::{StrokeOptionsUpdate, apply_stroke_option, create_stroke_options_popover_widget};
-use crate::messages::tool::common_functionality::utility_functions::closest_open_path_endpoint;
+use crate::messages::tool::common_functionality::utility_functions::{begin_gesture_step, closest_open_path_endpoint};
 use crate::messages::tool::utility_types::DocumentToolData;
 use glam::DVec2;
 use graph_craft::document::value::TaggedValue;
@@ -291,6 +291,7 @@ impl ToolTransition for FreehandTool {
 		EventToMessageMap {
 			overlay_provider: Some(|context: OverlayContext| FreehandToolMessage::Overlays { context }.into()),
 			tool_abort: Some(FreehandToolMessage::Abort.into()),
+			tool_finish_drag: Some(FreehandToolMessage::DragStop.into()),
 			switched_to_another_tool: Some(FreehandToolMessage::SwitchedToAnotherTool.into()),
 			selection_changed: Some(FreehandToolMessage::SelectionChanged.into()),
 			graph_changed: Some(FreehandToolMessage::SelectionChanged.into()),
@@ -505,7 +506,7 @@ impl Fsm for FreehandToolFsmState {
 						return self;
 					}
 
-					responses.add(DocumentMessage::StartTransaction);
+					begin_gesture_step(responses);
 					let mut undrawn = std::mem::take(&mut tool_data.undrawn);
 					match pending {
 						PendingLayer::Continue { layer, endpoint, position } => {

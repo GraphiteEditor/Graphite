@@ -154,6 +154,8 @@ pub struct NodeGraphExecutor {
 	sent: Option<SentGraph>,
 	/// The 'Text' node evaluated without its text while that's edited on the canvas, which leaves the document as it is.
 	hidden_text: Option<NodeId>,
+	/// The document last rendered with something to show for it, with the hash of its graph then.
+	rendered_graph: Option<(DocumentId, Option<u64>)>,
 	graph_ui_scene: GraphUiScene,
 	new_compiler: bool,
 	/// Full path from the root document network to the node currently being inspected by the Data panel, or empty if nothing is selected.
@@ -198,6 +200,8 @@ enum ExportTarget {
 #[derive(Debug, Clone)]
 struct ExecutionContext {
 	document_id: DocumentId,
+	/// The hash of the graph being rendered.
+	graph_hash: Option<u64>,
 	/// The view the render was asked for, which the footprints it reports back are measured in.
 	document_to_viewport: DAffine2,
 	// TODO: Eventually remove this document upgrade code
@@ -219,6 +223,11 @@ struct GradientMigration {
 	scale: f64,
 }
 
+/// The hash of the document's network, given its own hash, together with the resources it resolves.
+fn graph_hash(network_hash: u64, document: &DocumentMessageHandler) -> u64 {
+	network_hash.wrapping_add(document.resources.resolved_hash())
+}
+
 impl NodeGraphExecutor {
 	pub(crate) fn new(editor_wake: Wake) -> (Self, NodeRuntime) {
 		let (request_sender, request_receiver) = std::sync::mpsc::channel();
@@ -235,6 +244,7 @@ impl NodeGraphExecutor {
 			exports: HashMap::new(),
 			sent: None,
 			hidden_text: None,
+			rendered_graph: None,
 			new_compiler: false,
 			graph_ui_scene: GraphUiScene::default(),
 			previous_node_to_inspect: Vec::new(),
@@ -282,6 +292,12 @@ impl NodeGraphExecutor {
 	/// Whether a render of the document has been asked for and has yet to come back.
 	pub fn is_rendering(&self, document_id: DocumentId) -> bool {
 		self.futures.iter().any(|(_, context)| context.document_id == document_id)
+	}
+
+	/// Whether a render on its way is of a graph that the document's last one wasn't of, rather than only of another view or time.
+	pub fn is_rendering_change(&self, document_id: DocumentId) -> bool {
+		let is_change = |context: &ExecutionContext| context.document_id == document_id && self.rendered_graph != Some((document_id, context.graph_hash));
+		self.futures.iter().any(|(_, context)| context.measure_fill.is_none() && is_change(context))
 	}
 
 	/// Cancels the work in progress of the node at this full path from the root network.
@@ -417,7 +433,7 @@ impl NodeGraphExecutor {
 		}
 
 		let network_hash = document.network_interface.network_hash();
-		let graph_hash = network_hash.wrapping_add(document.resources.resolved_hash());
+		let graph_hash = graph_hash(network_hash, document);
 		let sent = self.sent.as_ref().filter(|sent| sent.document == document_id);
 		if sent.is_none_or(|sent| sent.graph_hash != graph_hash || sent.hidden_text != self.hidden_text) || ignore_hash {
 			let interface = &mut document.network_interface;
@@ -522,6 +538,7 @@ impl NodeGraphExecutor {
 			execution_id,
 			ExecutionContext {
 				document_id,
+				graph_hash: self.sent.as_ref().map(|sent| sent.graph_hash),
 				document_to_viewport: viewport.transform,
 				measure_fill: None,
 			},
@@ -617,8 +634,10 @@ impl NodeGraphExecutor {
 						}
 						continue;
 					}
+					// One with nothing to show yet leaves the canvas as the last one had it
 					if !matches!(result, ExecutionResult::Pending) {
 						self.last_rendered_document = Some(document_id);
+						self.rendered_graph = Some((document_id, execution_context.graph_hash));
 					}
 
 					#[cfg(all(target_family = "wasm", feature = "wasm"))]
@@ -723,13 +742,14 @@ impl NodeGraphExecutor {
 					}
 					document.network_interface.update_vector_modify(path_contents(&observations));
 
+					// With a node's work still to come and nothing to show for it, this comes again once there's something rendered
 					if let Some(node_graph_output) = node_graph_output {
 						self.process_node_graph_output(node_graph_output, execution_context.document_to_viewport, responses);
+						responses.add(DeferMessage::TriggerGraphRun {
+							execution_id,
+							document_id: execution_context.document_id,
+						});
 					}
-					responses.add(DeferMessage::TriggerGraphRun {
-						execution_id,
-						document_id: execution_context.document_id,
-					});
 
 					// Update the Data panel on the frontend using the value of the inspect result.
 					let inspect_result = observations.remove(&ObservationKey::DataPanel);
@@ -976,6 +996,7 @@ impl NodeGraphExecutor {
 			execution_id,
 			ExecutionContext {
 				document_id,
+				graph_hash: self.sent.as_ref().map(|sent| sent.graph_hash),
 				document_to_viewport: viewport.transform,
 				measure_fill: Some((network_path, fill_node_id, gradient)),
 			},

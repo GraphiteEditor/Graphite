@@ -271,7 +271,7 @@ pub(crate) fn mounted<T: 'static>(ui: &Ui) -> bool {
 	kept_states(ui, |kept| kept.0.iter().any(|(&(_, state), kept)| state == TypeId::of::<T>() && kept.pass == pass))
 }
 
-fn unmount_expired(ui: &Ui, cx: &mut Cx) {
+pub(crate) fn unmount_expired(ui: &Ui, cx: &mut Cx) {
 	let pass = ui.ctx().cumulative_pass_nr();
 	let expired: Vec<(Id, Kept)> = kept_states(ui, |kept| kept.0.extract_if(|_, kept| kept.pass < pass).map(|((id, _), kept)| (id, kept)).collect());
 	for (id, kept) in expired {
