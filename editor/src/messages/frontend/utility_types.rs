@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::utility_types::WorkspacePanelLayout;
 use crate::messages::prelude::*;
+use glam::DVec2;
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(large_number_types_as_bigints))]
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -87,6 +88,14 @@ pub enum MouseCursorIcon {
 	NESWResize,
 	NWSEResize,
 	Rotate,
+}
+
+impl MouseCursorIcon {
+	/// The cursor for resizing along the direction in the viewport, of the four that platforms have.
+	pub fn resize_along(direction: DVec2) -> Self {
+		let nearest = (direction.y.atan2(direction.x) / std::f64::consts::FRAC_PI_4).round() as i32;
+		[Self::EWResize, Self::NWSEResize, Self::NSResize, Self::NESWResize][nearest.rem_euclid(4) as usize]
+	}
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]

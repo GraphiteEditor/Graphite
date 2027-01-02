@@ -149,7 +149,10 @@ struct Slide {
 
 #[derive(Clone, Debug, Default)]
 struct ArtboardToolData {
-	bounding_box_manager: Option<BoundingBoxManager>,
+	/// The transform cage around the selected artboard.
+	cage: Option<CageGeometry>,
+	/// The edges of the cage that are being dragged, if the artboard is being resized.
+	resized_edges: Option<SelectedEdges>,
 	selected_artboard: Option<LayerNodeIdentifier>,
 	cursor: MouseCursorIcon,
 	slide: Option<Slide>,
@@ -225,26 +228,20 @@ impl ArtboardToolData {
 		});
 
 		// Keeps the cage with the artboard until the move has rendered
-		if let Some(bounds) = &mut self.bounding_box_manager {
-			bounds.bounds = [location, location + dimensions];
+		if let Some(cage) = &mut self.cage {
+			cage.bounds = [location, location + dimensions];
 		}
 	}
 
-	fn check_dragging_bounds(&mut self, cursor: DVec2) -> Option<(bool, bool, bool, bool)> {
-		let bounding_box = self.bounding_box_manager.as_mut()?;
-		let edges = bounding_box.check_selected_edges(cursor)?;
-		let (top, bottom, left, right) = edges;
-		let selected_edges = SelectedEdges::new(top, bottom, left, right, bounding_box.bounds);
-		bounding_box.selected_edges = Some(selected_edges);
+	/// Takes hold of the cage's edges to resize the artboard, if the cursor is on any.
+	fn start_resizing(&mut self, cursor: DVec2) -> bool {
+		let Some(cage) = &self.cage else { return false };
+		let Some(edges) = cage.check_selected_edges(cursor) else { return false };
 
-		Some(edges)
-	}
-
-	fn start_resizing(&mut self, _selected_edges: (bool, bool, bool, bool), _document: &DocumentMessageHandler, _input: &InputPreprocessorMessageHandler) {
-		if let Some(bounds) = &mut self.bounding_box_manager {
-			bounds.center_of_transformation = bounds.transform.transform_point2((bounds.bounds[0] + bounds.bounds[1]) / 2.);
-			self.dragging_current_artboard_location = bounds.bounds[0].round();
-		}
+		// The bounds of an artboard are already in document space
+		self.resized_edges = Some(SelectedEdges::new(edges, cage.bounds, DAffine2::IDENTITY));
+		self.dragging_current_artboard_location = cage.bounds[0].round();
+		true
 	}
 
 	/// The selected artboard, unless it's locked or hidden, which puts it out of reach of the tool as on the canvas.
@@ -264,9 +261,7 @@ impl ArtboardToolData {
 			self.selected_artboard = Some(intersection);
 
 			if let Some(bounds) = document.metadata().bounding_box_document(intersection) {
-				let bounding_box_manager = self.bounding_box_manager.get_or_insert(BoundingBoxManager::default());
-				bounding_box_manager.bounds = bounds;
-				bounding_box_manager.transform = document.metadata().document_to_viewport;
+				self.cage = Some(artboard_cage(document, bounds));
 			}
 
 			responses.add_front(NodeGraphMessage::SelectedNodesSet { nodes: vec![intersection.to_node()] });
@@ -283,15 +278,10 @@ impl ArtboardToolData {
 
 	fn resize_artboard(&mut self, responses: &mut VecDeque<Message>, view: SnapView, snap_session: &mut SnapSession, from_center: bool, constrain_square: bool) {
 		let document = view.document;
-		let Some(bounds) = &self.bounding_box_manager else {
-			return;
-		};
-		let Some(movement) = &bounds.selected_edges else {
-			return;
-		};
+		let Some(edges) = &self.resized_edges else { return };
 		let Some(selected_artboard) = self.selected_artboard else {
 			warn!("Attempted to resize artboard with no selected artboard");
-			self.bounding_box_manager.take(); // Remove the bounding box manager if there is no artboard.
+			self.resized_edges = None;
 			return; // Just do nothing instead of crashing since the state likely isn't too broken.
 		};
 		if selected_artboard == LayerNodeIdentifier::ROOT_PARENT {
@@ -299,9 +289,8 @@ impl ArtboardToolData {
 			return;
 		}
 
-		let center = from_center.then_some(bounds.center_of_transformation);
-		let snap = Some(SizeSnapData { session: snap_session, view });
-		let (min, size) = movement.new_size(view.input.mouse.position, bounds.transform, center, constrain_square, snap);
+		let center = from_center.then(|| edges.middle());
+		let (min, size) = edges.new_size(view, Some(snap_session), center, constrain_square);
 		let max = min + size;
 		let position = min.min(max);
 		let size = (max - min).abs();
@@ -323,6 +312,15 @@ impl ArtboardToolData {
 				skip_rerender: false,
 			});
 		}
+	}
+}
+
+/// The cage around an artboard, given its bounds in document space.
+fn artboard_cage(document: &DocumentMessageHandler, bounds: [DVec2; 2]) -> CageGeometry {
+	CageGeometry {
+		bounds,
+		transform: document.metadata().document_to_viewport,
+		transform_tampered: false,
 	}
 }
 
@@ -348,17 +346,16 @@ impl Fsm for ArtboardToolFsmState {
 				let display_transform_cage = overlay_context.visibility_settings.transform_cage();
 				if display_transform_cage && state != ArtboardToolFsmState::Drawing {
 					if let Some(bounds) = tool_data.editable_artboard(document).and_then(|layer| document.metadata().bounding_box_document(layer)) {
-						let bounding_box_manager = tool_data.bounding_box_manager.get_or_insert(BoundingBoxManager::default());
-						bounding_box_manager.bounds = bounds;
-						bounding_box_manager.transform = document.metadata().document_to_viewport;
+						let cage = artboard_cage(document, bounds);
+						tool_data.cage = Some(cage);
 
-						bounding_box_manager.render_overlays(&mut overlay_context, true);
+						cage.render_overlays(&mut overlay_context, true);
 					} else {
-						// Without an editable artboard (one deleted, locked, or hidden), discard the bounding box
-						tool_data.bounding_box_manager.take();
+						// Without an editable artboard (one deleted, locked, or hidden), discard the cage
+						tool_data.cage = None;
 					}
 				} else {
-					tool_data.bounding_box_manager.take();
+					tool_data.cage = None;
 				}
 
 				// Measure with Alt held down between selected artboard and hovered layers/artboards
@@ -406,10 +403,7 @@ impl Fsm for ArtboardToolFsmState {
 				self
 			}
 			(ArtboardToolFsmState::Ready { .. }, ArtboardToolMessage::PointerDown) => {
-				let resize_edges = tool_data.editable_artboard(document).and_then(|_| tool_data.check_dragging_bounds(input.mouse.position));
-				let state = if let Some(selected_edges) = resize_edges {
-					tool_data.start_resizing(selected_edges, document, input);
-
+				let state = if tool_data.editable_artboard(document).is_some() && tool_data.start_resizing(input.mouse.position) {
 					// The artboard's own box follows the resize, while what is inside it stays put and can be snapped to
 					let moving = Moving {
 						edited: tool_data.selected_artboard.into_iter().collect(),
@@ -511,10 +505,8 @@ impl Fsm for ArtboardToolFsmState {
 			}
 
 			(ArtboardToolFsmState::Ready { .. }, ArtboardToolMessage::PointerMove { .. }) => {
-				let mut cursor = tool_data
-					.bounding_box_manager
-					.as_ref()
-					.map_or(MouseCursorIcon::Default, |bounds| bounds.get_cursor(input, false, false, None));
+				let edges_cursor = |cage: &CageGeometry| Some(cage.cursor(CageGrab::Resize(cage.check_selected_edges(input.mouse.position)?)));
+				let mut cursor = tool_data.cage.as_ref().and_then(edges_cursor).unwrap_or_default();
 
 				// Shows where a press would start an artboard, unless the press would move or resize one instead
 				if cursor == MouseCursorIcon::Default && !hovered {
@@ -565,10 +557,7 @@ impl Fsm for ArtboardToolFsmState {
 				responses.add(DocumentMessage::EndTransaction);
 
 				tool_data.draw.cleanup();
-
-				if let Some(bounds) = &mut tool_data.bounding_box_manager {
-					bounds.original_transforms.clear();
-				}
+				tool_data.resized_edges = None;
 
 				responses.add(OverlaysMessage::Draw);
 
@@ -597,7 +586,7 @@ impl Fsm for ArtboardToolFsmState {
 					resize_opposite,
 				},
 			) => {
-				let Some(bounds) = &tool_data.bounding_box_manager else {
+				let Some(cage) = &tool_data.cage else {
 					return ArtboardToolFsmState::Ready { hovered };
 				};
 				let Some(selected_artboard) = tool_data.editable_artboard(document) else {
@@ -608,7 +597,7 @@ impl Fsm for ArtboardToolFsmState {
 					return ArtboardToolFsmState::Ready { hovered };
 				}
 
-				let [existing_top_left, existing_bottom_right] = bounds.bounds;
+				let [existing_top_left, existing_bottom_right] = cage.bounds;
 				let tilt = document.document_ptz.tilt();
 
 				// The resize key switches from nudging the artboard's position to resizing its box, anchored to the opposite edge by the other key
@@ -618,7 +607,7 @@ impl Fsm for ArtboardToolFsmState {
 					let resized = nudge_resize_bounds(existing_top_left, existing_bottom_right, DVec2::new(delta_x, delta_y), tilt, resize_opposite);
 					(resized.min.round(), (resized.max - resized.min).round())
 				} else {
-					let delta = nudge_translation(document, DVec2::new(delta_x, delta_y), Quad::from_box(bounds.bounds).0);
+					let delta = nudge_translation(document, DVec2::new(delta_x, delta_y), Quad::from_box(cage.bounds).0);
 
 					// A nudge onto the grid rounds to whole pixels in its direction, so a grid line under half a pixel ahead doesn't round it back to where it was
 					let moved = existing_top_left + delta;
@@ -647,6 +636,7 @@ impl Fsm for ArtboardToolFsmState {
 			(ArtboardToolFsmState::Dragging | ArtboardToolFsmState::Drawing | ArtboardToolFsmState::ResizingBounds, ArtboardToolMessage::Abort) => {
 				responses.add(DocumentMessage::AbortTransaction);
 
+				tool_data.resized_edges = None;
 				tool_data.draw.cleanup();
 				responses.add(OverlaysMessage::Draw);
 

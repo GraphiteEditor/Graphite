@@ -236,6 +236,12 @@ impl DocumentMetadata {
 		true
 	}
 
+	/// The transform from document space to that of what the layer is inside of, or none if that's squashed flat.
+	pub fn document_to_parent(&self, layer: LayerNodeIdentifier) -> Option<DAffine2> {
+		let parent_to_document = self.parent_to_document(layer);
+		parent_to_document.matrix2.try_inverse().map(|_| parent_to_document.inverse())
+	}
+
 	pub fn transform_to_document_if_feeds(&self, layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> DAffine2 {
 		self.document_to_viewport.inverse() * self.transform_to_viewport_if_feeds(layer, network_interface)
 	}
@@ -252,7 +258,7 @@ impl DocumentMetadata {
 	}
 
 	/// The view that [`Self::transform_to_viewport`] places a layer by: the latest render's for a layer it reported a footprint for, and the present one for any other, such as the root.
-	fn document_to_viewport_placing(&self, layer: LayerNodeIdentifier) -> DAffine2 {
+	pub fn document_to_viewport_placing(&self, layer: LayerNodeIdentifier) -> DAffine2 {
 		let reported = layer != LayerNodeIdentifier::ROOT_PARENT && self.is_evaluated(layer) && !self.placed_layers.contains_key(&layer);
 		if reported { self.rendered_document_to_viewport } else { self.document_to_viewport }
 	}
@@ -273,6 +279,13 @@ impl DocumentMetadata {
 		let local_transform = self.local_transforms.get(&layer.to_node()).copied();
 
 		footprint * local_transform.unwrap_or_else(|| Self::transform_node_value(layer, network_interface))
+	}
+
+	/// The layers still in the document that aren't inside another of them, which takes what's in it along.
+	pub fn outermost_layers(&self, layers: &[LayerNodeIdentifier]) -> Vec<LayerNodeIdentifier> {
+		let all: HashSet<_> = layers.iter().copied().collect();
+		let is_outermost = |layer: &LayerNodeIdentifier| self.layer_exists(*layer) && !layer.ancestors(self).skip(1).any(|ancestor| all.contains(&ancestor));
+		layers.iter().copied().filter(is_outermost).collect()
 	}
 
 	/// The first of the layer and its descendants that has a local transform, or the layer itself if none has one.
@@ -374,6 +387,13 @@ impl DocumentMetadata {
 		});
 
 		own_hit || self.hit_through(layer).any(|child| self.any_click_target_hit(child, hit))
+	}
+
+	/// How far down each of the layers is among those directly inside the same parent, which goes through each parent's only once.
+	pub fn indices_in_parents(&self, layers: &[LayerNodeIdentifier]) -> HashMap<LayerNodeIdentifier, usize> {
+		let parents: HashSet<LayerNodeIdentifier> = layers.iter().filter_map(|layer| layer.parent(self)).collect();
+		let siblings = parents.into_iter().flat_map(|parent| parent.children(self).enumerate());
+		siblings.map(|(index, layer)| (layer, index)).collect()
 	}
 
 	/// The layers directly inside this one that it's also hit through, which are all of a group's and none of any other layer's.

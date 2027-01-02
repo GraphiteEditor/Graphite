@@ -6,13 +6,14 @@ use crate::messages::portfolio::document::node_graph::document_node_definitions:
 use crate::messages::portfolio::document::utility_types::document_metadata::{DocumentMetadata, LayerNodeIdentifier};
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::shape_editor::ShapeState;
+use crate::messages::tool::common_functionality::transformation_cage::CageGeometry;
 use crate::messages::tool::transform_layer::transform_layer_message_handler::TransformationState;
 use crate::messages::tool::utility_types::ToolType;
-use glam::{DAffine2, DMat2, DVec2};
+use glam::{DAffine2, DVec2};
 use graphene_std::renderer::Quad;
 use graphene_std::vector::misc::{HandleId, ManipulatorPointId};
 use graphene_std::vector::{HandleExt, PointId, VectorModificationType};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 struct AnchorPoint {
@@ -61,16 +62,34 @@ impl OriginalTransforms {
 		Some(transform_utils::get_current_transform(&document_node.inputs))
 	}
 
-	pub fn update<'a>(&mut self, selected: &'a [LayerNodeIdentifier], network_interface: &NodeNetworkInterface, shape_editor: Option<&'a ShapeState>) {
+	/// Whether the layer, or points in it, is among what's transformed.
+	fn holds(&self, layer: LayerNodeIdentifier) -> bool {
+		match self {
+			OriginalTransforms::Layer(layer_map) => layer_map.contains_key(&layer),
+			OriginalTransforms::Path(path_map) => path_map.contains_key(&layer),
+		}
+	}
+
+	/// Lets go of all layers but these, for those deselected, hidden, or locked partway through a transform.
+	fn let_go_of_others(&mut self, layers: &[LayerNodeIdentifier]) {
+		let kept: HashSet<_> = layers.iter().collect();
+		match self {
+			OriginalTransforms::Layer(layer_map) => layer_map.retain(|layer, _| kept.contains(layer)),
+			OriginalTransforms::Path(path_map) => path_map.retain(|layer, _| kept.contains(layer)),
+		}
+	}
+
+	/// Takes the layers as they are now, or the points selected in them, in place of what was held before.
+	pub fn take_hold(&mut self, selected: &[LayerNodeIdentifier], network_interface: &NodeNetworkInterface, shape_editor: Option<&ShapeState>) {
+		self.clear();
 		match self {
 			OriginalTransforms::Layer(layer_map) => {
-				layer_map.retain(|layer, _| selected.contains(layer));
 				for &layer in selected {
 					if layer == LayerNodeIdentifier::ROOT_PARENT {
 						continue;
 					}
 
-					layer_map.entry(layer).or_insert_with(|| Self::get_layer_transform(layer, network_interface).unwrap_or_default());
+					layer_map.insert(layer, Self::get_layer_transform(layer, network_interface).unwrap_or_default());
 				}
 			}
 			OriginalTransforms::Path(path_map) => {
@@ -79,15 +98,13 @@ impl OriginalTransforms {
 					return;
 				};
 				for &layer in selected {
-					if path_map.contains_key(&layer) {
-						continue;
-					}
 					let Some(vector) = network_interface.compute_modified_vector(layer) else {
 						continue;
 					};
 					let Some(selected_points) = shape_editor.selected_points_in_layer(layer) else {
 						continue;
 					};
+
 					let Some(selected_segments) = shape_editor.selected_segments_in_layer(layer) else {
 						continue;
 					};
@@ -357,16 +374,17 @@ impl TransformOperation {
 	#[allow(clippy::too_many_arguments)]
 	pub fn apply_transform_operation(&self, selected: &mut Selected, state: &TransformationState, document: &DocumentMessageHandler) {
 		if self != &TransformOperation::None {
-			let mut transformation = match self {
+			let transformation = match self {
 				TransformOperation::Grabbing(translation) => DAffine2::from_translation(translation.to_dvec(state, document)),
 				TransformOperation::Rotating(rotation) => DAffine2::from_angle(rotation.to_f64(state.is_rounded_to_intervals, document.snapping_state.angle_step_radians())),
 				TransformOperation::Scaling(scale) => DAffine2::from_scale(scale.to_dvec(state.is_rounded_to_intervals)),
 				TransformOperation::None => unreachable!(),
 			};
-			let normalized_transform = state.local_to_viewport_transform();
-			transformation = normalized_transform * transformation * normalized_transform.inverse();
 
+			let normalized_transform = state.local_to_viewport_transform();
+			let transformation = normalized_transform * transformation * normalized_transform.inverse();
 			selected.update_transforms(transformation, Some(state.pivot_viewport(document)));
+
 			self.hints(document, selected.responses, state.is_transforming_in_local_space, state.is_snapping);
 		}
 	}
@@ -551,7 +569,7 @@ impl<'a> Selected<'a> {
 			*original_transforms = OriginalTransforms::Layer(HashMap::new());
 		}
 
-		original_transforms.update(selected, network_interface, shape_editor);
+		original_transforms.let_go_of_others(selected);
 
 		Self {
 			selected,
@@ -565,45 +583,26 @@ impl<'a> Selected<'a> {
 		}
 	}
 
-	pub fn center_of_aabb(&mut self) -> DVec2 {
-		let [min, max] = self
-			.selected
-			.iter()
-			.filter_map(|&layer| self.network_interface.document_metadata().bounding_box_viewport(layer))
-			.reduce(Quad::combine_bounds)
-			.unwrap_or_default();
-		(min + max) / 2.
+	/// Takes hold of the selected layers, or of the points selected in them. Nothing selected later on joins those.
+	pub fn take_hold(&mut self) {
+		self.original_transforms.take_hold(self.selected, self.network_interface, self.shape_editor);
 	}
 
-	pub fn bounding_box(&mut self) -> Quad {
-		let metadata = self.network_interface.document_metadata();
-
-		let mut transform = self
-			.network_interface
-			.selected_nodes()
-			.selected_visible_and_unlocked_layers(self.network_interface)
-			.find(|layer| !self.network_interface.is_artboard(&layer.to_node(), &[]))
-			.map(|layer| metadata.transform_to_viewport(layer))
-			.unwrap_or(DAffine2::IDENTITY);
-
-		if transform.matrix2.determinant().abs() <= f64::EPSILON {
-			transform.matrix2 += DMat2::IDENTITY * 1e-4; // TODO: Is this the cleanest way to handle this?
-		}
-
-		let bounds = self
-			.selected
-			.iter()
-			.filter_map(|&layer| metadata.bounding_box_with_transform(layer, transform.inverse() * metadata.transform_to_viewport(layer)))
-			.reduce(Quad::combine_bounds)
-			.unwrap_or_default();
-
-		transform * Quad::from_box(bounds)
+	/// The layers that are transformed, or that have points that are.
+	pub fn held(&self) -> Vec<LayerNodeIdentifier> {
+		self.selected.iter().copied().filter(|&layer| self.original_transforms.holds(layer)).collect()
 	}
 
+	/// The box around the transformed layers in the viewport, as the transform cage has it.
+	pub fn bounding_box(&self) -> Quad {
+		CageGeometry::around_layers(self.selected, self.network_interface).unwrap_or_default().quad()
+	}
+
+	/// Gives the layer a transformation in document space from how it was, unless it's inside something squashed flat.
 	fn transform_layer(document_metadata: &DocumentMetadata, layer: LayerNodeIdentifier, original_transform: Option<&DAffine2>, transformation: DAffine2, responses: &mut VecDeque<Message>) {
 		let Some(&original_transform) = original_transform else { return };
-		let to = document_metadata.downstream_transform_to_viewport(layer);
-		let new = to.inverse() * transformation * to * original_transform;
+		let Some(document_to_parent) = document_metadata.document_to_parent(layer) else { return };
+		let new = document_to_parent * transformation * document_metadata.parent_to_document(layer) * original_transform;
 		responses.add(GraphOperationMessage::TransformSet {
 			layer,
 			transform: new,
@@ -612,28 +611,32 @@ impl<'a> Selected<'a> {
 		});
 	}
 
+	/// Gives the points a transformation in document space from how they were, unless the layer is squashed flat.
 	fn transform_path(document_metadata: &DocumentMetadata, layer: LayerNodeIdentifier, initial_points: &mut InitialPoints, transformation: DAffine2, responses: &mut VecDeque<Message>) {
-		let viewspace = document_metadata.transform_to_viewport(layer);
-		let layerspace_rotation = viewspace.inverse() * transformation;
+		let to_document = document_metadata.transform_to_document_as_rendered(layer);
+		if to_document.matrix2.try_inverse().is_none() {
+			return;
+		}
+		let in_layer = to_document.inverse() * transformation * to_document;
+		let viewspace = document_metadata.document_to_viewport * to_document;
 
 		for (&point, anchor) in initial_points.anchors.iter_mut() {
-			let new_pos_viewport = layerspace_rotation.transform_point2(viewspace.transform_point2(anchor.initial));
-			let delta = new_pos_viewport - anchor.current;
+			let delta = in_layer.transform_point2(anchor.initial) - anchor.current;
 			anchor.current += delta;
 			let modification_type = VectorModificationType::ApplyPointDelta { point, delta };
 			responses.add(GraphOperationMessage::Vector { layer, modification_type });
 		}
 
 		for (&id, handle) in initial_points.handles.iter() {
-			let new_pos_viewport = layerspace_rotation.transform_point2(viewspace.transform_point2(handle.initial));
+			let new_position = in_layer.transform_point2(handle.initial);
 			let relative = initial_points.anchors.get(&handle.anchor).map_or(handle.relative, |anchor| anchor.current);
-			let modification_type = id.set_relative_position(new_pos_viewport - relative);
+			let modification_type = id.set_relative_position(new_position - relative);
 			responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
 			if let Some((id, initial)) = handle.opposite {
 				// When the handle is scaled to zero, don't update the other smooth handle
-				if (new_pos_viewport - relative).length_squared() > f64::EPSILON {
-					let direction = viewspace.transform_vector2(new_pos_viewport - relative).try_normalize();
+				if (new_position - relative).length_squared() > f64::EPSILON {
+					let direction = viewspace.transform_vector2(new_position - relative).try_normalize();
 					let length = viewspace.transform_vector2(initial - relative).length();
 					let new_relative = direction.map_or(initial - relative, |direction| viewspace.inverse().transform_vector2(-direction * length));
 					let modification_type = id.set_relative_position(new_relative);
@@ -651,12 +654,11 @@ impl<'a> Selected<'a> {
 	}
 
 	pub fn apply_transformation(&mut self, transformation: DAffine2) {
-		if self.selected.is_empty() {
-			return;
-		}
+		let document_to_viewport = self.network_interface.document_metadata().document_to_viewport;
+		let transformation = document_to_viewport.inverse() * transformation * document_to_viewport;
 
-		// TODO: Cache the result of `shallowest_unique_layers` to avoid this heavy computation every frame of movement, see https://github.com/GraphiteEditor/Graphite/pull/481
-		for layer in self.network_interface.shallowest_unique_layers(&[]) {
+		// TODO: Cache the outermost layers to avoid this heavy computation every frame of movement, see https://github.com/GraphiteEditor/Graphite/pull/481
+		for layer in self.network_interface.document_metadata().outermost_layers(&self.held()) {
 			match &mut self.original_transforms {
 				OriginalTransforms::Layer(layer_transforms) => Self::transform_layer(self.network_interface.document_metadata(), layer, layer_transforms.get(&layer), transformation, self.responses),
 				OriginalTransforms::Path(path_transforms) => {

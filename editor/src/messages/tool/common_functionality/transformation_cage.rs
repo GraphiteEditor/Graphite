@@ -1,29 +1,30 @@
 use super::snap_session::{BoxFeatures, FeatureMap, Locus, Moving, PointOptions, SnapSession, SnapView};
-use super::utility_functions::push_nearest_anchors;
+use super::utility_functions::{name_layer_action, push_nearest_anchors};
 use crate::consts::{
 	BOUNDS_ROTATE_THRESHOLD, BOUNDS_SELECT_THRESHOLD, MAX_LENGTH_FOR_NO_WIDTH_OR_HEIGHT, MAXIMUM_ALT_SCALE_FACTOR, MIN_LENGTH_FOR_CORNERS_VISIBILITY, MIN_LENGTH_FOR_EDGE_RESIZE_PRIORITY_OVER_CORNERS,
 	MIN_LENGTH_FOR_MIDPOINT_VISIBILITY, MIN_LENGTH_FOR_RESIZE_TO_INCLUDE_INTERIOR, MIN_LENGTH_FOR_SKEW_TRIANGLE_VISIBILITY, RESIZE_HANDLE_SIZE, SKEW_TRIANGLE_OFFSET, SKEW_TRIANGLE_SIZE,
 };
 use crate::messages::frontend::utility_types::MouseCursorIcon;
-use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
+use crate::messages::input_mapper::utility_types::keyboard::Key;
+use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
+use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, is_flat};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
+use crate::messages::portfolio::document::utility_types::network_interface::NodeNetworkInterface;
 use crate::messages::portfolio::document::utility_types::transformation::OriginalTransforms;
 use crate::messages::prelude::*;
+use crate::messages::tool::utility_types::{HintGroup, HintInfo};
 use glam::{DAffine2, DMat2, DVec2};
 use graphene_std::renderer::Quad;
 
 /// (top, bottom, left, right)
 pub type EdgeBool = (bool, bool, bool, bool);
 
-pub struct SizeSnapData<'a> {
-	pub session: &'a mut SnapSession,
-	pub view: SnapView<'a>,
-}
-
-/// Contains the edges that are being dragged along with the original bounds.
-#[derive(Clone, Debug, Default)]
+/// The edges of a box that are being dragged, with the box as it was when the drag began.
+#[derive(Clone, Debug)]
 pub struct SelectedEdges {
 	pub bounds: [DVec2; 2],
+	/// From the space of the bounds to document space, which stays right as the canvas moves.
+	pub to_document: DAffine2,
 	pub top: bool,
 	pub bottom: bool,
 	pub left: bool,
@@ -56,7 +57,7 @@ enum TransformCageSizeCategory {
 }
 
 impl SelectedEdges {
-	pub fn new(top: bool, bottom: bool, left: bool, right: bool, bounds: [DVec2; 2]) -> Self {
+	pub fn new((top, bottom, left, right): EdgeBool, bounds: [DVec2; 2], to_document: DAffine2) -> Self {
 		let size = (bounds[0] - bounds[1]).abs();
 		let aspect_ratio = size.x / size.y;
 		Self {
@@ -65,9 +66,15 @@ impl SelectedEdges {
 			left,
 			right,
 			bounds,
+			to_document,
 			anchors: Vec::new(),
 			aspect_ratio,
 		}
+	}
+
+	/// The middle of the box in document space.
+	pub fn middle(&self) -> DVec2 {
+		self.to_document.transform_point2((self.bounds[0] + self.bounds[1]) / 2.)
 	}
 
 	fn pivot_from_bounds(&self, min: DVec2, max: DVec2) -> DVec2 {
@@ -90,9 +97,12 @@ impl SelectedEdges {
 		DVec2::new(x, y)
 	}
 
-	/// Computes the new bounds with the given mouse move and modifier keys
-	pub fn new_size(&self, mouse: DVec2, transform: DAffine2, center_around: Option<DVec2>, constrain: bool, snap: Option<SizeSnapData>) -> (DVec2, DVec2) {
-		let mouse = transform.inverse().transform_point2(mouse);
+	/// Computes the position and size of the box, in the space of its bounds, with the dragged edges brought to the pointer, which snap if there's a session to do that with.
+	/// It's stretched about `center_around` in document space, or else away from the opposite edges.
+	pub fn new_size(&self, view: SnapView, snap_session: Option<&mut SnapSession>, center_around: Option<DVec2>, constrain: bool) -> (DVec2, DVec2) {
+		let from_document = self.to_document.inverse();
+		let pointer = view.document.metadata().document_to_viewport.inverse().transform_point2(view.input.mouse.position);
+		let mouse = from_document.transform_point2(pointer);
 
 		let mut min = self.bounds[0];
 		let mut max = self.bounds[1];
@@ -113,7 +123,7 @@ impl SelectedEdges {
 
 		// Alt: Scaling around the pivot
 		if let Some(center_around) = center_around {
-			let center_around = transform.inverse().transform_point2(center_around);
+			let center_around = from_document.transform_point2(center_around);
 
 			let calculate_distance = |moving_opposite_to_drag: &mut f64, center: f64, dragging: f64, original_dragging: f64, current_side: bool| {
 				if !current_side {
@@ -150,7 +160,11 @@ impl SelectedEdges {
 		// Shift: Aspect ratio constraint
 		if constrain {
 			let size = max - min;
-			let min_pivot = (pivot - min) / size;
+
+			// Along an axis with no size left, the pivot is placed as it was in the original box
+			let [min_pivot, original_min_pivot] = [(pivot - min) / size, (pivot - self.bounds[0]) / (self.bounds[1] - self.bounds[0])];
+			let min_pivot = DVec2::select(min_pivot.is_finite_mask(), min_pivot, original_min_pivot);
+
 			let new_size = match ((self.top || self.bottom), (self.left || self.right)) {
 				(true, true) => DVec2::new(size.x, size.x / self.aspect_ratio).abs().max(DVec2::new(size.y * self.aspect_ratio, size.y).abs()) * size.signum(),
 				(true, false) => DVec2::new(size.y * self.aspect_ratio, size.y),
@@ -162,16 +176,15 @@ impl SelectedEdges {
 			max = min + new_size;
 		}
 
-		if let Some(snap) = snap {
-			[min, max] = self.snap_stretch(snap, transform, [min, max], pivot, constrain, from_center);
+		if let Some(snap_session) = snap_session {
+			[min, max] = self.snap_stretch(view, snap_session, [min, max], pivot, constrain, from_center);
 		}
 
 		(min, max - min)
 	}
 
 	/// Snaps the original bounds, stretched about a pivot to the unsnapped corners, and returns the snapped corners, all in the cage's space.
-	fn snap_stretch(&self, snap: SizeSnapData, transform: DAffine2, unsnapped: [DVec2; 2], pivot: DVec2, constrain: bool, from_center: bool) -> [DVec2; 2] {
-		let SizeSnapData { session, view } = snap;
+	fn snap_stretch(&self, view: SnapView, snap_session: &mut SnapSession, unsnapped: [DVec2; 2], pivot: DVec2, constrain: bool, from_center: bool) -> [DVec2; 2] {
 		let [first, second] = self.bounds;
 		let [min, max] = unsnapped;
 
@@ -194,27 +207,14 @@ impl SelectedEdges {
 			return unsnapped;
 		}
 
-		let to_document = view.document.metadata().document_to_viewport.inverse() * transform;
-		let axes = [DVec2::X, DVec2::Y].map(|axis| to_document.transform_vector2(axis).try_normalize());
+		let axes = [DVec2::X, DVec2::Y].map(|axis| self.to_document.transform_vector2(axis).try_normalize());
 		let [Some(x_axis), Some(y_axis)] = axes else { return unsnapped };
 		let axes = [x_axis, y_axis];
-		let pivot_in_document = to_document.transform_point2(pivot);
+		let pivot_in_document = self.to_document.transform_point2(pivot);
 
 		// Built from the original box alone, so the features stay the same from move to move and an engaged snap holds
-		let corners = [first, DVec2::new(second.x, first.y), second, DVec2::new(first.x, second.y)];
-		let middles = [0, 1, 2, 3].map(|i| (corners[i] + corners[(i + 1) % 4]) / 2.);
-		let stretched = |start: DVec2| {
-			let mut feature = FeatureMap::stretching(to_document.transform_point2(start), pivot_in_document, axes);
-
-			// A held scale gets a direction of its own, so features level with the pivot along that axis can still snap
-			for axis in (0..2).filter(|&axis| held[axis]) {
-				let column = feature.matrix.col_mut(axis);
-				feature.offset += *column - axes[axis];
-				*column = axes[axis];
-			}
-			feature
-		};
-		let box_points = corners.into_iter().chain(middles).chain([(first + second) / 2.]);
+		let box_points = corners_and_middles(Quad::from_box(self.bounds).0).into_iter().chain([(first + second) / 2.]);
+		let stretched = |start: DVec2| stretching_feature(self.to_document.transform_point2(start), pivot_in_document, axes, held);
 		let features: Vec<FeatureMap> = box_points.chain(self.anchors.iter().copied()).map(stretched).collect();
 
 		// The pointer carries the dragged corner, or for an edge, its end further from the pivot so the two are never level
@@ -261,7 +261,7 @@ impl SelectedEdges {
 			box_features,
 			..Default::default()
 		};
-		let snapped = session.snap_features(view, &features, lead, free, options);
+		let snapped = snap_session.snap_features(view, &features, lead, free, options);
 
 		// The snapped scales stretch the original box about the pivot, while a held axis keeps what it got unsnapped
 		let stretch = |bound: DVec2| pivot + (bound - pivot) * snapped;
@@ -273,8 +273,8 @@ impl SelectedEdges {
 		[snapped_min, snapped_max]
 	}
 
-	/// Calculates the required scaling to resize the bounding box
-	pub fn bounds_to_scale_transform(&self, position: DVec2, size: DVec2) -> (DAffine2, DVec2) {
+	/// The transformation in document space that resizes the box to the position and size in the space of its bounds.
+	fn resize_transform(&self, position: DVec2, size: DVec2) -> DAffine2 {
 		let old_size = self.bounds[1] - self.bounds[0];
 		let mut enlargement_factor = size / old_size;
 		if !enlargement_factor.x.is_finite() || old_size.x.abs() < f64::EPSILON * 1000. {
@@ -290,100 +290,494 @@ impl SelectedEdges {
 		if !pivot.y.is_finite() {
 			pivot.y = 0.;
 		}
-		(DAffine2::from_scale(enlargement_factor), pivot)
+
+		let resize = DAffine2::from_translation(pivot) * DAffine2::from_scale(enlargement_factor) * DAffine2::from_translation(-pivot);
+		self.to_document * resize * self.to_document.inverse()
 	}
 
-	pub fn skew_transform(&self, mouse: DVec2, to_viewport_transform: DAffine2, free_movement: bool) -> DAffine2 {
+	/// The transformation in document space that skews the box so the dragged edge goes with the pointer, while what's level with `center_around` stays put, or else the opposite edge.
+	fn skew_transform(&self, pointer: DVec2, center_around: Option<DVec2>, free_movement: bool) -> DAffine2 {
 		// Skip if the matrix is singular
-		if !to_viewport_transform.matrix2.determinant().recip().is_finite() {
+		if !self.to_document.matrix2.determinant().recip().is_finite() {
 			return DAffine2::IDENTITY;
 		}
+		let from_document = self.to_document.inverse();
 
-		let opposite = self.pivot_from_bounds(self.bounds[0], self.bounds[1]);
+		let center = center_around.map(|center| from_document.transform_point2(center));
+		let fixed = center.unwrap_or_else(|| self.pivot_from_bounds(self.bounds[0], self.bounds[1]));
 		let dragging_point = self.pivot_from_bounds(self.bounds[1], self.bounds[0]);
 
-		let viewport_dragging_point = to_viewport_transform.transform_point2(dragging_point);
 		let parallel_to_x = self.top || self.bottom;
 		let parallel_to_y = !parallel_to_x && (self.left || self.right);
+		let drag = from_document.transform_vector2(pointer - self.to_document.transform_point2(dragging_point));
 
-		let drag_vector = mouse - viewport_dragging_point;
-		let document_drag_vector = to_viewport_transform.inverse().transform_vector2(drag_vector);
-
-		let bounds = (self.bounds[1] - self.bounds[0]).abs();
-		let sign = if self.top || self.left { -1. } else { 1. };
-		let signed_bounds = sign * bounds;
-
-		let scale_factor = if parallel_to_x { signed_bounds.y.recip() } else { signed_bounds.x.recip() };
-		let scaled_document_drag = document_drag_vector * scale_factor;
+		// An edge level with what stays put can't be moved by a skew
+		let from_fixed = dragging_point - fixed;
+		let from_fixed = if parallel_to_x { from_fixed.y } else { from_fixed.x };
+		if from_fixed.abs() < 1e-6 {
+			return DAffine2::IDENTITY;
+		}
+		let scaled_drag = drag * from_fixed.recip();
 
 		let skew = DAffine2::from_mat2(DMat2::from_cols_array(&[
-			1. + if parallel_to_y && free_movement { scaled_document_drag.x } else { 0. },
-			if parallel_to_y { scaled_document_drag.y } else { 0. },
-			if parallel_to_x { scaled_document_drag.x } else { 0. },
-			1. + if parallel_to_x && free_movement { scaled_document_drag.y } else { 0. },
+			1. + if parallel_to_y && free_movement { scaled_drag.x } else { 0. },
+			if parallel_to_y { scaled_drag.y } else { 0. },
+			if parallel_to_x { scaled_drag.x } else { 0. },
+			1. + if parallel_to_x && free_movement { scaled_drag.y } else { 0. },
 		]));
 
-		DAffine2::from_translation(opposite) * skew * DAffine2::from_translation(-opposite)
+		self.to_document * DAffine2::from_translation(fixed) * skew * DAffine2::from_translation(-fixed) * from_document
+	}
+}
+
+/// A turn of the cage under way, with what it snaps by built once as it begins so that an engaged snap holds from move to move.
+#[derive(Clone, Debug)]
+struct Turning {
+	features: Vec<FeatureMap>,
+}
+
+/// A skew of the cage under way, with what it snaps by built once as it begins so that an engaged snap holds from move to move.
+#[derive(Clone, Debug)]
+struct Skewing {
+	edges: SelectedEdges,
+	/// The middle of the dragged edge, which the pointer carries, in document space.
+	lead_start: DVec2,
+	/// The direction of the dragged edge in document space.
+	edge_direction: DVec2,
+	/// The middle of the dragged edge, then the cage's other corners and edge middles and the nearest anchors of the skewed layers, as they follow with the opposite edge staying put.
+	features: Vec<FeatureMap>,
+	/// The same features as they follow with the center of transformation staying put.
+	features_about_center: Vec<FeatureMap>,
+}
+
+/// What a press on the cage does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CageGrab {
+	Resize(EdgeBool),
+	Skew(EdgeBool),
+	Turn,
+}
+
+#[derive(Clone, Debug)]
+enum CageGesture {
+	Resize(SelectedEdges),
+	Turn(Turning),
+	Skew(Skewing),
+}
+
+/// The keys held during a drag of the cage, which change what it does.
+#[derive(Clone, Copy, Debug)]
+pub struct CageDragKeys {
+	/// Resizes or skews about the center of transformation, rather than away from the opposite edges.
+	pub about_center: bool,
+	/// Keeps the proportions while resizing, and turns by steps.
+	pub constrain: bool,
+	/// Lets a skewed edge go across itself as well as along it.
+	pub free_skew: bool,
+}
+
+/// A layer that's transformed by a drag of the cage, as it was when the drag began.
+#[derive(Clone, Debug)]
+struct TransformedLayer {
+	layer: LayerNodeIdentifier,
+	/// What its Transform node was set to.
+	original: DAffine2,
+}
+
+/// A drag of the cage under way, which transforms the layers in it from how they were as it began.
+/// Everything is kept in document space, so the canvas can move meanwhile.
+#[derive(Clone, Debug)]
+pub struct CageDrag {
+	/// Where the pointer took hold.
+	grip: DVec2,
+	/// What the layers are transformed about.
+	center: DVec2,
+	layers: Vec<TransformedLayer>,
+	/// Whether any layers were let go of partway, which stay as they were then wherever the pointer goes.
+	has_let_go: bool,
+	/// How many layers are selected, counting those inside others.
+	selected_count: usize,
+	gesture: CageGesture,
+}
+
+impl CageDrag {
+	/// Takes hold of the cage where the pointer is to transform the `selected` layers in it about the center in document space, which snaps the cage and the layers.
+	pub fn begin(grab: CageGrab, cage: &CageGeometry, selected: &[LayerNodeIdentifier], center: DVec2, view: SnapView, snap_session: &mut SnapSession) -> Self {
+		let document = view.document;
+		let metadata = document.metadata();
+		let grip = metadata.document_to_viewport.inverse().transform_point2(view.input.mouse.position);
+
+		// The cage is measured in the view the latest render was made with, which can lag a zoom or tilt
+		let cage_to_document = metadata.rendered_document_to_viewport.inverse() * cage.transform;
+
+		let gesture = match grab {
+			CageGrab::Resize(edges) => {
+				// The resized layers' anchors nearest the grip snap along with the box, taken from where they are before the resize
+				let mut anchors = Vec::new();
+				push_nearest_anchors(&mut anchors, document, selected, grip);
+				let document_to_cage = cage_to_document.inverse();
+
+				let mut edges = SelectedEdges::new(edges, cage.bounds, cage_to_document);
+				edges.anchors = anchors.into_iter().map(|anchor| document_to_cage.transform_point2(anchor)).collect();
+				CageGesture::Resize(edges)
+			}
+			CageGrab::Turn => {
+				let mut starts = SnappingBox::new((cage_to_document * Quad::from_box(cage.bounds)).0, grip).points;
+				push_nearest_anchors(&mut starts, document, selected, grip);
+
+				let features = turning_features(&starts, grip, center);
+				CageGesture::Turn(Turning { features })
+			}
+			CageGrab::Skew(edge) => CageGesture::Skew(Skewing::begin(SelectedEdges::new(edge, cage.bounds, cage_to_document), selected, grip, center, document)),
+		};
+
+		let mut originals = OriginalTransforms::Layer(HashMap::new());
+		originals.take_hold(selected, &document.network_interface, None);
+		let original_of = |layer: LayerNodeIdentifier| match &originals {
+			OriginalTransforms::Layer(transforms) => transforms.get(&layer).copied(),
+			OriginalTransforms::Path(_) => None,
+		};
+		let transformed = |layer: LayerNodeIdentifier| Some(TransformedLayer { layer, original: original_of(layer)? });
+		let layers = document.network_interface.shallowest_unique_layers(&[]).filter_map(transformed).collect();
+
+		let moving = Moving {
+			layers: selected.to_vec(),
+			..Default::default()
+		};
+		snap_session.begin_gesture(view, moving);
+
+		Self {
+			grip,
+			center,
+			layers,
+			has_let_go: false,
+			selected_count: selected.len(),
+			gesture,
+		}
+	}
+
+	/// Transforms the layers so what's held of the cage goes with the pointer.
+	pub fn moved(&mut self, keys: CageDragKeys, view: SnapView, snap_session: &mut SnapSession, responses: &mut VecDeque<Message>) {
+		let document_to_viewport = view.document.metadata().document_to_viewport;
+		let pointer = document_to_viewport.inverse().transform_point2(view.input.mouse.position);
+
+		// Nothing snaps when turning by steps
+		let snap_session = if self.is_turn() && keys.constrain {
+			snap_session.forget();
+			None
+		} else {
+			Some(snap_session)
+		};
+		let center = keys.about_center.then_some(self.center);
+
+		let transformation = match &mut self.gesture {
+			CageGesture::Resize(edges) => {
+				let (position, size) = edges.new_size(view, snap_session, center, keys.constrain);
+				edges.resize_transform(position, size)
+			}
+			CageGesture::Skew(skewing) => {
+				let edge_middle = skewing.edge_middle(pointer - self.grip, view, snap_session, keys);
+				skewing.edges.skew_transform(edge_middle, center, keys.free_skew)
+			}
+			CageGesture::Turn(turning) => {
+				let [seen_grip, seen_center] = [self.grip, self.center].map(|position| document_to_viewport.transform_point2(position));
+				let asked = (seen_grip - seen_center).try_angle_to(view.input.mouse.position - seen_center);
+
+				let angle = if keys.constrain {
+					let step = view.document.snapping_state.angle_step_radians();
+					asked.map(|angle| (angle / step).round() * step)
+				} else {
+					let snapped = snap_session.and_then(|snap_session| snap_turn(&turning.features, self.grip, self.center, pointer, view, snap_session));
+					snapped.or(asked)
+				};
+				let Some(angle) = angle else {
+					warn!("Unable to rotate bounds due to zero offset");
+					return;
+				};
+
+				let turn = DAffine2::from_translation(seen_center) * DAffine2::from_angle(angle) * DAffine2::from_translation(-seen_center);
+				document_to_viewport.inverse() * turn * document_to_viewport
+			}
+		};
+		self.transform_layers(transformation, view.document, responses);
+	}
+
+	/// Gives the layers the transformation in document space from how they were.
+	fn transform_layers(&self, transformation: DAffine2, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+		let metadata = document.metadata();
+
+		for TransformedLayer { layer, original } in &self.layers {
+			let Some(document_to_parent) = metadata.document_to_parent(*layer) else { continue };
+			let transform = document_to_parent * transformation * metadata.parent_to_document(*layer) * *original;
+
+			responses.add(GraphOperationMessage::TransformSet {
+				layer: *layer,
+				transform,
+				transform_in: TransformIn::Local,
+				skip_rerender: false,
+			});
+		}
+	}
+
+	/// Leaves any of the layers that have been deselected, hidden, or locked as they are from now on.
+	pub fn let_go_of_deselected(&mut self, document: &DocumentMessageHandler) {
+		let editable = document.network_interface.selected_editable_layers();
+		let held_before = self.layers.len();
+		self.layers.retain(|held| editable.contains(&held.layer));
+		self.has_let_go |= self.layers.len() < held_before;
+	}
+
+	/// Whether everything is as it was, with the pointer just where it took hold.
+	pub fn is_held_still(&self, view: SnapView) -> bool {
+		!self.has_let_go && view.document.metadata().document_to_viewport.inverse().transform_point2(view.input.mouse.position) == self.grip
+	}
+
+	pub fn is_resize(&self) -> bool {
+		matches!(self.gesture, CageGesture::Resize(_))
+	}
+
+	pub fn is_turn(&self) -> bool {
+		matches!(self.gesture, CageGesture::Turn(_))
+	}
+
+	/// The edge being skewed, if the drag is a skew.
+	pub fn skewed_edge(&self) -> Option<EdgeBool> {
+		let CageGesture::Skew(Skewing { edges, .. }) = &self.gesture else { return None };
+		Some((edges.top, edges.bottom, edges.left, edges.right))
+	}
+
+	/// What the keys do during the drag.
+	pub fn hints(&self) -> HintGroup {
+		HintGroup(match self.gesture {
+			CageGesture::Resize(_) => vec![HintInfo::keys([Key::Alt], "From Pivot"), HintInfo::keys([Key::Shift], "Preserve Aspect Ratio")],
+			CageGesture::Turn(_) => vec![HintInfo::keys([Key::Shift], "15° Increments")],
+			CageGesture::Skew(_) => vec![HintInfo::keys([Key::Alt], "From Pivot"), HintInfo::keys([Key::Control], "Unlock Slide")],
+		})
+	}
+
+	/// Names what was done to the layers, for the history.
+	pub fn name_action(&self) -> DocumentMessage {
+		let verb = match self.gesture {
+			CageGesture::Resize(_) => "Resized",
+			CageGesture::Turn(_) => "Rotated",
+			CageGesture::Skew(_) => "Skewed",
+		};
+		name_layer_action(verb, self.selected_count)
+	}
+}
+
+/// The transform to the viewport from the space of the first of the layers that isn't an artboard, which a box around them all is upright in.
+pub fn frame_of_layers(layers: impl IntoIterator<Item = LayerNodeIdentifier>, network_interface: &NodeNetworkInterface) -> DAffine2 {
+	let first = layers.into_iter().find(|layer| !network_interface.is_artboard(&layer.to_node(), &[]));
+	let metadata = network_interface.document_metadata();
+	first.map_or(DAffine2::IDENTITY, |layer| metadata.transform_to_viewport_with_first_transform_node_if_group(layer, network_interface))
+}
+
+/// The directions in the viewport of the axes of a layer's own space, or those of the viewport for a layer squashed flat, which has none of its own to go along.
+pub fn own_axes(to_viewport: DMat2) -> DMat2 {
+	if is_flat(DAffine2::from_mat2(to_viewport)) {
+		return DMat2::IDENTITY;
+	}
+	DMat2::from_cols(to_viewport.x_axis.normalize(), to_viewport.y_axis.normalize())
+}
+
+/// A box around layers, upright in a space that's turned and skewed in the viewport as they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CageGeometry {
+	/// The corners of the box. Transform with the transform to get viewport co-ordinates.
+	pub bounds: [DVec2; 2],
+	/// The transform to viewport space for the bounds co-ordinates.
+	pub transform: DAffine2,
+	/// Whether the transform is actually singular but adjusted to not be so.
+	pub transform_tampered: bool,
+}
+
+impl CageGeometry {
+	/// The box around the layers in [`frame_of_layers`], if any of them has been drawn.
+	pub fn around_layers(layers: &[LayerNodeIdentifier], network_interface: &NodeNetworkInterface) -> Option<Self> {
+		let metadata = network_interface.document_metadata();
+		let mut transform = frame_of_layers(layers.iter().copied(), network_interface);
+
+		// Layers squashed flat still get a box, in a space widened just enough to be invertible
+		let transform_tampered = is_flat(transform);
+		if transform_tampered {
+			transform.matrix2 += DMat2::IDENTITY * 1e-4;
+		}
+
+		let from_viewport = transform.inverse();
+		let boxes = layers
+			.iter()
+			.filter_map(|&layer| metadata.bounding_box_with_transform(layer, from_viewport * metadata.transform_to_viewport(layer)));
+		let bounds = boxes.reduce(Quad::combine_bounds)?;
+
+		Some(Self {
+			bounds,
+			transform,
+			transform_tampered,
+		})
+	}
+
+	/// The box around the selected layers, as the transform cage has it, that a pivot is placed by.
+	/// With only artboards selected, it's around those, and where nothing is drawn, it's a unit square in the space of the layers.
+	pub fn around_selection(network_interface: &NodeNetworkInterface) -> Option<Self> {
+		let selected_nodes = network_interface.selected_nodes();
+		let selected: Vec<_> = selected_nodes.selected_visible_and_unlocked_layers(network_interface).collect();
+		if selected.is_empty() {
+			return None;
+		}
+		let artwork: Vec<_> = selected.iter().copied().filter(|layer| !network_interface.is_artboard(&layer.to_node(), &[])).collect();
+
+		let around = Self::around_layers(&artwork, network_interface).or_else(|| Self::around_layers(&selected, network_interface));
+		Some(around.unwrap_or_else(|| Self {
+			bounds: [DVec2::ZERO, DVec2::ONE],
+			transform: frame_of_layers(artwork, network_interface),
+			transform_tampered: false,
+		}))
+	}
+
+	/// The transform to the viewport from a space where the box goes from (0, 0) to (1, 1).
+	pub fn box_to_viewport(&self) -> DAffine2 {
+		let [min, max] = self.bounds;
+		self.transform * DAffine2::from_translation(min) * DAffine2::from_scale(max - min)
+	}
+
+	/// Where in the viewport the position is that's given as a fraction of the way across and down the box.
+	pub fn position_of(&self, fraction: DVec2) -> DVec2 {
+		self.box_to_viewport().transform_point2(fraction)
+	}
+
+	/// The box with `movement` applied after its transform.
+	pub fn moved_by(self, movement: DAffine2) -> Self {
+		Self {
+			transform: movement * self.transform,
+			..self
+		}
+	}
+
+	/// The corners of the box in the viewport.
+	pub fn quad(&self) -> Quad {
+		self.transform * Quad::from_box(self.bounds)
+	}
+
+	/// What a press at the cursor would do to the cage, which can only be turned if it's squashed flat.
+	pub fn grab_at(&self, cursor: DVec2) -> Option<CageGrab> {
+		if !self.transform_tampered
+			&& let Some(edges) = self.check_selected_edges(cursor)
+		{
+			let closest_edge = self.get_closest_edge(edges, cursor);
+			let skews = self.check_skew_handle(cursor, closest_edge);
+			return Some(if skews { CageGrab::Skew(closest_edge) } else { CageGrab::Resize(edges) });
+		}
+		self.check_rotate(cursor).then_some(CageGrab::Turn)
+	}
+
+	/// Whether the position is out past a corner, beyond both of the sides that meet there. A side with no length has only its ends to be past.
+	pub fn is_past_corner(&self, position: DVec2) -> bool {
+		let position = self.transform.inverse().transform_point2(position);
+		let [min, max] = [self.bounds[0].min(self.bounds[1]), self.bounds[0].max(self.bounds[1])];
+		(position.cmple(min + MAX_LENGTH_FOR_NO_WIDTH_OR_HEIGHT) | position.cmpge(max - MAX_LENGTH_FOR_NO_WIDTH_OR_HEIGHT)).all()
+	}
+
+	/// The cursor for taking hold of the cage, turned as it is in the viewport.
+	pub fn cursor(&self, grab: CageGrab) -> MouseCursorIcon {
+		let [across, down] = [DVec2::X, DVec2::Y].map(|axis| self.transform.transform_vector2(axis).normalize_or_zero());
+
+		match grab {
+			// An edge is dragged along the axis crossing it, and a corner between the two axes
+			CageGrab::Resize((top, bottom, left, right)) => {
+				let toward = |negative: bool, positive: bool| if negative { -1. } else { f64::from(positive) };
+				MouseCursorIcon::resize_along(across * toward(left, right) + down * toward(top, bottom))
+			}
+			CageGrab::Skew((top, bottom, ..)) => MouseCursorIcon::resize_along(if top || bottom { across } else { down }),
+			CageGrab::Turn => MouseCursorIcon::Rotate,
+		}
+	}
+
+	/// The edge that shows its skew handles with the cursor near its middle.
+	pub fn edge_with_skew_handles(&self, cursor: DVec2) -> Option<EdgeBool> {
+		let edge = self.get_closest_edge(self.check_selected_edges(cursor)?, cursor);
+		self.over_extended_edge_midpoint(cursor, edge).then_some(edge)
+	}
+}
+
+/// What a box around dragged or transformed layers snaps by, in document space.
+#[derive(Clone, Debug)]
+pub struct SnappingBox {
+	/// The corners in order around the box, then the middles of its edges and its center.
+	pub points: Vec<DVec2>,
+	/// Which of the points make up the box.
+	pub features: BoxFeatures,
+	/// The corner nearest where the pointer took hold.
+	pub nearest_corner: usize,
+}
+
+impl SnappingBox {
+	pub fn new(corners: [DVec2; 4], grip: DVec2) -> Self {
+		let mut points = corners_and_middles(corners);
+		points.push(corners.iter().sum::<DVec2>() / 4.);
+
+		// Along each document axis, the corner furthest toward either end carries that side of the box
+		let side = |axis: usize, toward_high: bool| {
+			let along = |&index: &usize| if toward_high { corners[index][axis] } else { -corners[index][axis] };
+			(0..4).max_by(|a, b| along(a).total_cmp(&along(b)))
+		};
+		let features = BoxFeatures {
+			corners: [0, 1, 2, 3],
+			sides: [0, 1].map(|axis| [side(axis, false), side(axis, true)]),
+		};
+
+		let distance_to_grip = |index: &usize| corners[*index].distance_squared(grip);
+		let nearest_corner = (0..4).min_by(|a, b| distance_to_grip(a).total_cmp(&distance_to_grip(b))).unwrap_or_default();
+
+		Self { points, features, nearest_corner }
 	}
 }
 
 /// How far a feature of a turn or skew must move per unit the lead moves to be snapped.
 /// Less is rounding error on a feature that stays put, which the solver would divide by.
-pub const MIN_FEATURE_TRAVEL: f64 = 1e-9;
+const MIN_FEATURE_TRAVEL: f64 = 1e-9;
 
-/// What a turn of the cage snaps by, built once as it begins so that an engaged snap holds from move to move.
-#[derive(Clone, Debug)]
-pub struct Turning {
-	/// What the cage turns about, in document space.
-	pivot: DVec2,
-	/// Where the pointer took hold, in document space.
-	grip: DVec2,
-	/// The cage's corners and edge middles and the nearest anchors of the turned layers, then the grip, which only follows.
-	features: Vec<FeatureMap>,
+/// What a turn about the pivot snaps by: each of the starts in document space that it moves, then the grip that carries it, which only follows.
+pub fn turning_features(starts: &[DVec2], grip: DVec2, pivot: DVec2) -> Vec<FeatureMap> {
+	let moves = |start: &DVec2| start.distance(pivot) > MIN_FEATURE_TRAVEL * grip.distance(pivot);
+	let turned = |start: DVec2| FeatureMap::turning_about(start, grip, pivot);
+	starts.iter().copied().filter(moves).chain([grip]).filter_map(turned).collect()
 }
 
-/// What a skew of the cage snaps by, built once as it begins so that an engaged snap holds from move to move.
-#[derive(Clone, Debug)]
-pub struct Skewing {
-	/// Where the pointer took hold, in document space.
-	grip: DVec2,
-	/// The middle of the dragged edge, which the pointer carries, in document space.
-	lead_start: DVec2,
-	/// The direction of the dragged edge in document space.
-	edge_direction: DVec2,
-	/// The middle of the dragged edge, then the cage's other corners and edge middles and the nearest anchors of the skewed layers.
-	features: Vec<FeatureMap>,
+/// Snaps the [`turning_features`] of a turn that brings the grip to `free` in document space, and returns its angle as seen in the viewport.
+pub fn snap_turn(features: &[FeatureMap], grip: DVec2, pivot: DVec2, free: DVec2, view: SnapView, snap_session: &mut SnapSession) -> Option<f64> {
+	let lead = features.len().checked_sub(1)?;
+
+	// The grip keeps to its circle so the turn does not also scale
+	let options = PointOptions {
+		required: Locus::circle(pivot, pivot.distance(grip)),
+		snapping: Some(lead),
+		ignores_grid: true,
+		..Default::default()
+	};
+	let turned = snap_session.snap_features(view, features, lead, free, options);
+
+	// Measured in the viewport, where a flipped canvas mirrors it
+	let from_pivot = |point: DVec2| view.document.metadata().document_to_viewport.transform_vector2(point - pivot);
+	let angle = from_pivot(grip).try_angle_to(from_pivot(turned))?;
+
+	// Rounding aside, a grip that hasn't moved hasn't turned
+	Some(if angle.abs() < 1e-9 { 0. } else { angle })
 }
 
-/// Contains info on the overlays for the bounding box and transform handles
-#[derive(Clone, Debug, Default)]
-pub struct BoundingBoxManager {
-	/// The corners of the box. Transform with original_bound_transform to get viewport co-ordinates.
-	pub bounds: [DVec2; 2],
-	/// The transform to viewport space for the bounds co-ordinates when the bounds were last updated.
-	pub transform: DAffine2,
-	/// Whether the transform is actually singular but adjusted to not be so.
-	pub transform_tampered: bool,
-	/// The transform to viewport space for the bounds co-ordinates when the transformation was started.
-	pub original_bound_transform: DAffine2,
-	pub selected_edges: Option<SelectedEdges>,
-	pub original_transforms: OriginalTransforms,
-	pub center_of_transformation: DVec2,
-	/// What a turn of the cage under way snaps by.
-	pub turning: Option<Turning>,
-	/// What a skew of the cage under way snaps by.
-	pub skewing: Option<Skewing>,
-}
-
-impl BoundingBoxManager {
-	/// A copy of the cage with `movement` applied after its transform.
-	pub fn moved_by(&self, movement: DAffine2) -> Self {
-		Self {
-			transform: movement * self.transform,
-			..self.clone()
-		}
+/// How a feature at the start in document space follows a stretch about the pivot by a scale along each of the axes.
+/// A scale `held` at 1 gets a direction of its own, so features level with the pivot along that axis can still snap.
+pub fn stretching_feature(start: DVec2, pivot: DVec2, axes: [DVec2; 2], held: [bool; 2]) -> FeatureMap {
+	let mut feature = FeatureMap::stretching(start, pivot, axes);
+	for axis in (0..2).filter(|&axis| held[axis]) {
+		let column = feature.matrix.col_mut(axis);
+		feature.offset += *column - axes[axis];
+		*column = axes[axis];
 	}
+	feature
+}
 
+impl CageGeometry {
 	/// Calculates the transformed handle positions based on the bounding box and the transform
 	pub fn evaluate_transform_handle_positions(&self) -> [DVec2; 8] {
 		let (left, top): (f64, f64) = self.bounds[0].into();
@@ -452,7 +846,7 @@ impl BoundingBoxManager {
 	}
 
 	pub fn edge_endpoints_vector_from_edge_bool(&self, edges: EdgeBool) -> Option<[DVec2; 2]> {
-		let quad = self.transform * Quad::from_box(self.bounds);
+		let quad = self.quad();
 		let category = self.overlay_display_category();
 
 		if matches!(
@@ -481,7 +875,7 @@ impl BoundingBoxManager {
 		None
 	}
 
-	pub fn render_skew_gizmos(&mut self, overlay_context: &mut OverlayContext, hover_edge: EdgeBool) {
+	pub fn render_skew_gizmos(&self, overlay_context: &mut OverlayContext, hover_edge: EdgeBool) {
 		let mut draw_edge_triangles = |start: DVec2, end: DVec2| {
 			if (end - start).length() < MIN_LENGTH_FOR_SKEW_TRIANGLE_VISIBILITY {
 				return;
@@ -501,7 +895,7 @@ impl BoundingBoxManager {
 		const INNER_QUAD_CORNER: DVec2 = DVec2::new(HALF_WIDTH_INNER_RECT, RESIZE_HANDLE_SIZE / 2.);
 		const FULL_QUAD_CORNER: DVec2 = DVec2::new(HALF_WIDTH_OUTER_RECT, BOUNDS_SELECT_THRESHOLD);
 
-		let quad = self.transform * Quad::from_box(self.bounds);
+		let quad = self.quad();
 
 		let Some([start, end]) = self.edge_endpoints_vector_from_edge_bool(hover_edge) else {
 			return false;
@@ -536,15 +930,15 @@ impl BoundingBoxManager {
 	}
 
 	fn render_quad(&self, overlay_context: &mut OverlayContext) {
-		let quad = self.transform * Quad::from_box(self.bounds);
+		let quad = self.quad();
 
 		// Draw the bounding box rectangle
 		overlay_context.quad(quad, None, None);
 	}
 
 	/// Update the position of the bounding box and transform handles
-	pub fn render_overlays(&mut self, overlay_context: &mut OverlayContext, render_quad: bool) {
-		let quad = self.transform * Quad::from_box(self.bounds);
+	pub fn render_overlays(&self, overlay_context: &mut OverlayContext, render_quad: bool) {
+		let quad = self.quad();
 		let category = self.overlay_display_category();
 
 		let horizontal_edges = [quad.top_right().midpoint(quad.bottom_right()), quad.bottom_left().midpoint(quad.top_left())];
@@ -603,7 +997,7 @@ impl BoundingBoxManager {
 
 	/// Find the [`TransformCageSizeCategory`] of this bounding box based on size thresholds.
 	fn overlay_display_category(&self) -> TransformCageSizeCategory {
-		let quad = self.transform * Quad::from_box(self.bounds);
+		let quad = self.quad();
 
 		// Check if the bounds are essentially the same because the width and height are smaller than MAX_LENGTH_FOR_NO_WIDTH_OR_HEIGHT
 		if self.is_bounds_point() {
@@ -739,163 +1133,72 @@ impl BoundingBoxManager {
 		None
 	}
 
-	/// Check if the user is rotating with the bounds
-	pub fn check_rotate(&self, cursor: DVec2) -> bool {
-		if self.is_contained_in_bounds(cursor) {
+	/// Whether the cursor is by a handle that a turn of the cage would be held by.
+	fn check_rotate(&self, cursor: DVec2) -> bool {
+		if self.is_contained_in_bounds(cursor) || self.is_bounds_point() {
 			return false;
 		}
 		let [threshold_x, threshold_y] = self.compute_viewport_threshold(BOUNDS_ROTATE_THRESHOLD);
-		let cursor = self.transform.inverse().transform_point2(cursor);
+		let local = self.transform.inverse().transform_point2(cursor);
+		let handles = self.evaluate_transform_handle_positions();
+		let near = |handle: &DVec2| (*handle - local).abs().cmplt(DVec2::new(threshold_x, threshold_y)).all();
 
-		let flat = self.is_bounds_flat();
-		let point = self.is_bounds_point();
-		let within_square_bounds = |center: &DVec2| center.x - threshold_x < cursor.x && cursor.x < center.x + threshold_x && center.y - threshold_y < cursor.y && cursor.y < center.y + threshold_y;
-		if point {
-			false
-		} else if flat {
-			[self.bounds[0], self.bounds[1]].iter().any(within_square_bounds)
+		// A flat cage is turned only by its ends, the first and last handles
+		if self.is_bounds_flat() {
+			[handles[0], handles[7]].iter().any(near)
 		} else {
-			self.evaluate_transform_handle_positions().iter().any(within_square_bounds)
+			handles.iter().any(near)
 		}
 	}
+}
 
-	/// Gets the required mouse cursor to show resizing bounds or optionally rotation
-	pub fn get_cursor(&self, input: &InputPreprocessorMessageHandler, rotate: bool, dragging_bounds: bool, skew_edge: Option<EdgeBool>) -> MouseCursorIcon {
-		let edges = self.check_selected_edges(input.mouse.position);
-
-		let is_near_square = edges.is_some_and(|hover_edge| self.over_extended_edge_midpoint(input.mouse.position, hover_edge));
-		if dragging_bounds
-			&& is_near_square
-			&& let Some(skew_edge) = skew_edge
-			&& self.check_skew_handle(input.mouse.position, skew_edge)
-		{
-			if skew_edge.0 || skew_edge.1 {
-				return MouseCursorIcon::EWResize;
-			} else if skew_edge.2 || skew_edge.3 {
-				return MouseCursorIcon::NSResize;
-			}
-		};
-
-		match edges {
-			Some((top, bottom, left, right)) => match (top, bottom, left, right) {
-				(true, _, false, false) | (_, true, false, false) => MouseCursorIcon::NSResize,
-				(false, false, true, _) | (false, false, _, true) => MouseCursorIcon::EWResize,
-				(true, _, true, _) | (_, true, _, true) => MouseCursorIcon::NWSEResize,
-				(true, _, _, true) | (_, true, true, _) => MouseCursorIcon::NESWResize,
-				_ => MouseCursorIcon::Default,
-			},
-			_ if rotate && self.check_rotate(input.mouse.position) => MouseCursorIcon::Rotate,
-			_ => MouseCursorIcon::Default,
-		}
-	}
-
-	/// Begins a turn of the cage about its center of transformation, held where the pointer is, which snaps the cage and the layers in it.
-	pub fn begin_turning(&mut self, view: SnapView, session: &mut SnapSession, layers: &[LayerNodeIdentifier]) {
-		let document = view.document;
-		let viewport_to_document = document.metadata().document_to_viewport.inverse();
-		let pivot = viewport_to_document.transform_point2(self.center_of_transformation);
-		let grip = viewport_to_document.transform_point2(view.input.mouse.position);
-
-		let cage_to_document = viewport_to_document * self.transform;
-		let mut starts: Vec<DVec2> = corners_and_middles(self.bounds).into_iter().map(|point| cage_to_document.transform_point2(point)).collect();
-		push_nearest_anchors(&mut starts, document, layers, grip);
-
-		let moves = |start: &DVec2| start.distance(pivot) > MIN_FEATURE_TRAVEL * grip.distance(pivot);
-		let turned = |start: DVec2| FeatureMap::turning_about(start, grip, pivot);
-		let features: Vec<FeatureMap> = starts.into_iter().filter(moves).chain([grip]).filter_map(turned).collect();
-		self.turning = (!features.is_empty()).then_some(Turning { pivot, grip, features });
-
-		let moving = Moving {
-			layers: layers.to_vec(),
-			..Default::default()
-		};
-		session.begin_gesture(view, moving);
-	}
-
-	/// Snaps the turn the pointer asks for, and returns its angle as seen in the viewport.
-	pub fn snap_turn(&self, view: SnapView, session: &mut SnapSession) -> Option<f64> {
-		let Turning { pivot, grip, features } = self.turning.as_ref()?;
-		let document_to_viewport = view.document.metadata().document_to_viewport;
-		let pointer = document_to_viewport.inverse().transform_point2(view.input.mouse.position);
-
-		// The grip keeps to its circle so the turn does not also scale
-		let lead = features.len().saturating_sub(1);
-		let options = PointOptions {
-			required: Locus::circle(*pivot, pivot.distance(*grip)),
-			snapping: Some(lead),
-			ignores_grid: true,
-			..Default::default()
-		};
-		let turned = session.snap_features(view, features, lead, pointer, options);
-
-		// Measured in the viewport, where the turn is applied, which a flipped canvas mirrors
-		let seen = |point: DVec2| document_to_viewport.transform_point2(point);
-		(seen(*grip) - seen(*pivot)).try_angle_to(seen(turned) - seen(*pivot))
-	}
-
-	/// Begins a skew of the cage by the edge it was taken hold of by, held where the pointer is, which snaps the cage and the layers in it.
-	pub fn begin_skewing(&mut self, view: SnapView, session: &mut SnapSession, layers: &[LayerNodeIdentifier]) {
-		let moving = Moving {
-			layers: layers.to_vec(),
-			..Default::default()
-		};
-		session.begin_gesture(view, moving);
-
-		self.skewing = None;
-		let Some(edges) = &self.selected_edges else { return };
-
-		let document = view.document;
-		let viewport_to_document = document.metadata().document_to_viewport.inverse();
-		let cage_to_document = viewport_to_document * self.original_bound_transform;
-		let grip = viewport_to_document.transform_point2(view.input.mouse.position);
-
+impl Skewing {
+	fn begin(edges: SelectedEdges, layers: &[LayerNodeIdentifier], grip: DVec2, center: DVec2, document: &DocumentMessageHandler) -> Self {
+		let (to_document, from_document) = (edges.to_document, edges.to_document.inverse());
 		let dragged = edges.pivot_from_bounds(edges.bounds[1], edges.bounds[0]);
-		let fixed = edges.pivot_from_bounds(edges.bounds[0], edges.bounds[1]);
+		let opposite = edges.pivot_from_bounds(edges.bounds[0], edges.bounds[1]);
 		let (along, across) = if edges.top || edges.bottom { (DVec2::X, DVec2::Y) } else { (DVec2::Y, DVec2::X) };
 
-		let lead_start = cage_to_document.transform_point2(dragged);
+		let lead_start = to_document.transform_point2(dragged);
 		let mut starts = vec![lead_start];
-		let others = corners_and_middles(edges.bounds).into_iter().filter(|point| !point.abs_diff_eq(dragged, 1e-9));
-		starts.extend(others.map(|point| cage_to_document.transform_point2(point)));
+		let others = corners_and_middles(Quad::from_box(edges.bounds).0).into_iter().filter(|point| !point.abs_diff_eq(dragged, 1e-9));
+		starts.extend(others.map(|point| to_document.transform_point2(point)));
 		push_nearest_anchors(&mut starts, document, layers, grip);
 
-		// Each point follows by the fraction of the way it lies from the fixed edge to the dragged one
-		let document_to_cage = cage_to_document.inverse();
-		let height = (dragged - fixed).dot(across);
-		let following = |start: DVec2| {
-			let fraction = (document_to_cage.transform_point2(start) - fixed).dot(across) / height;
-			(fraction.is_finite() && fraction.abs() > MIN_FEATURE_TRAVEL).then(|| FeatureMap::following(start, lead_start, fraction))
+		// Each point follows by the fraction of the way it lies from what stays put to the dragged edge
+		let features_with_fixed = |fixed: DVec2| {
+			let height = (dragged - fixed).dot(across);
+			let following = |&start: &DVec2| {
+				let fraction = (from_document.transform_point2(start) - fixed).dot(across) / height;
+				(fraction.is_finite() && fraction.abs() > MIN_FEATURE_TRAVEL).then(|| FeatureMap::following(start, lead_start, fraction))
+			};
+			std::iter::once(FeatureMap::IDENTITY).chain(starts.iter().skip(1).filter_map(following)).collect()
 		};
-		let features = std::iter::once(FeatureMap::IDENTITY).chain(starts.into_iter().skip(1).filter_map(following)).collect();
 
-		self.skewing = Some(Skewing {
-			grip,
+		Self {
 			lead_start,
-			edge_direction: cage_to_document.transform_vector2(along),
-			features,
-		});
+			edge_direction: to_document.transform_vector2(along),
+			features: features_with_fixed(opposite),
+			features_about_center: features_with_fixed(from_document.transform_point2(center)),
+			edges,
+		}
 	}
 
-	/// Snaps the skew the pointer asks for, and returns the viewport position that brings the middle of the dragged edge to where it lands.
-	pub fn snap_skew(&self, view: SnapView, session: &mut SnapSession, free_movement: bool) -> DVec2 {
-		let pointer = view.input.mouse.position;
-		let (Some(skewing), Some(edges)) = (&self.skewing, &self.selected_edges) else { return pointer };
-		let document_to_viewport = view.document.metadata().document_to_viewport;
+	/// Where the middle of the dragged edge goes in document space as the pointer travels, which snaps if there's a session to do that with.
+	fn edge_middle(&self, travel: DVec2, view: SnapView, snap_session: Option<&mut SnapSession>, keys: CageDragKeys) -> DVec2 {
+		let free = self.lead_start + travel;
+		let Some(snap_session) = snap_session else { return free };
 
 		// Unless free movement is on, the edge slides only along itself
-		let required = if free_movement { None } else { Locus::line(skewing.lead_start, skewing.edge_direction) };
+		let required = if keys.free_skew { None } else { Locus::line(self.lead_start, self.edge_direction) };
 		let options = PointOptions { required, ..Default::default() };
-		let free = skewing.lead_start + document_to_viewport.inverse().transform_point2(pointer) - skewing.grip;
-		let skewed = session.snap_features(view, &skewing.features, 0, free, options);
-
-		let dragged = edges.pivot_from_bounds(edges.bounds[1], edges.bounds[0]);
-		self.original_bound_transform.transform_point2(dragged) + document_to_viewport.transform_vector2(skewed - skewing.lead_start)
+		let features = if keys.about_center { &self.features_about_center } else { &self.features };
+		snap_session.snap_features(view, features, 0, free, options)
 	}
 }
 
 /// The corners of a box, in order around it, then the middles of its edges.
-fn corners_and_middles([first, second]: [DVec2; 2]) -> Vec<DVec2> {
-	let corners = [first, DVec2::new(second.x, first.y), second, DVec2::new(first.x, second.y)];
+fn corners_and_middles(corners: [DVec2; 4]) -> Vec<DVec2> {
 	let middles = [0, 1, 2, 3].map(|i| (corners[i] + corners[(i + 1) % 4]) / 2.);
 	corners.into_iter().chain(middles).collect()
 }
@@ -904,58 +1207,50 @@ fn corners_and_middles([first, second]: [DVec2; 2]) -> Vec<DVec2> {
 mod tests {
 	use super::*;
 
+	/// Each edge of a box alone, with the transform of the box to the document.
+	fn each_edge(to_document: DAffine2) -> [SelectedEdges; 4] {
+		let edges = [(true, false, false, false), (false, true, false, false), (false, false, true, false), (false, false, false, true)];
+		edges.map(|edge| SelectedEdges::new(edge, [DVec2::NEG_ONE, DVec2::ONE], to_document))
+	}
+
 	#[test]
 	fn skew_transform_singular() {
-		for edge in [
-			SelectedEdges::new(true, false, false, false, [DVec2::NEG_ONE, DVec2::ONE]),
-			SelectedEdges::new(false, true, false, false, [DVec2::NEG_ONE, DVec2::ONE]),
-			SelectedEdges::new(false, false, true, false, [DVec2::NEG_ONE, DVec2::ONE]),
-			SelectedEdges::new(false, false, false, true, [DVec2::NEG_ONE, DVec2::ONE]),
-		] {
-			// The determinant is 0.
-			let transform = DAffine2::from_cols_array(&[2.; 6]);
+		// The determinant is 0.
+		for edge in each_edge(DAffine2::from_cols_array(&[2.; 6])) {
 			// This shouldn't panic. We don't really care about the behavior in this test.
-			let _ = edge.skew_transform(DVec2::new(1.5, 1.5), transform, false);
+			let _ = edge.skew_transform(DVec2::new(1.5, 1.5), None, false);
 		}
 	}
 
 	#[test]
 	fn skew_transform_correct() {
-		for edge in [
-			SelectedEdges::new(true, false, false, false, [DVec2::NEG_ONE, DVec2::ONE]),
-			SelectedEdges::new(false, true, false, false, [DVec2::NEG_ONE, DVec2::ONE]),
-			SelectedEdges::new(false, false, true, false, [DVec2::NEG_ONE, DVec2::ONE]),
-			SelectedEdges::new(false, false, false, true, [DVec2::NEG_ONE, DVec2::ONE]),
-		] {
-			// Random transform with det != 0.
-			let to_viewport_transform = DAffine2::from_cols_array(&[2., 1., 0., 1., 2., 3.]);
-			// Random mouse position.
-			let mouse = DVec2::new(1.5, 1.5);
-			let final_transform = edge.skew_transform(mouse, to_viewport_transform, false);
+		// Random transform with det != 0.
+		let to_document = DAffine2::from_cols_array(&[2., 1., 0., 1., 2., 3.]);
+		for edge in each_edge(to_document) {
+			// Random pointer position.
+			let pointer = DVec2::new(1.5, 1.5);
+			let final_transform = edge.skew_transform(pointer, None, false);
 
-			// This is the current handle that goes under the mouse.
+			// This is the current handle that goes under the pointer.
 			let opposite = edge.pivot_from_bounds(edge.bounds[0], edge.bounds[1]);
 			let dragging_point = edge.pivot_from_bounds(edge.bounds[1], edge.bounds[0]);
 
-			let viewport_dragging_point = to_viewport_transform.transform_point2(dragging_point);
 			let parallel_to_x = edge.top || edge.bottom;
 			let parallel_to_y = !parallel_to_x && (edge.left || edge.right);
-
-			let drag_vector = mouse - viewport_dragging_point;
-			let document_drag_vector = to_viewport_transform.inverse().transform_vector2(drag_vector);
+			let drag = to_document.inverse().transform_vector2(pointer - to_document.transform_point2(dragging_point));
 
 			let sign = if edge.top || edge.left { -1. } else { 1. };
 			let scale_factor = (edge.bounds[1] - edge.bounds[0])[parallel_to_x as usize].abs().recip() * sign;
-			let scaled_document_drag = document_drag_vector * scale_factor;
+			let scaled_drag = drag * scale_factor;
 
 			let skew = DAffine2::from_mat2(DMat2::from_cols_array(&[
 				1.,
-				if parallel_to_y { scaled_document_drag.y } else { 0. },
-				if parallel_to_x { scaled_document_drag.x } else { 0. },
+				if parallel_to_y { scaled_drag.y } else { 0. },
+				if parallel_to_x { scaled_drag.x } else { 0. },
 				1.,
 			]));
 
-			let constructed_transform = DAffine2::from_translation(opposite) * skew * DAffine2::from_translation(-opposite);
+			let constructed_transform = to_document * DAffine2::from_translation(opposite) * skew * DAffine2::from_translation(-opposite) * to_document.inverse();
 
 			assert_eq!(constructed_transform, final_transform);
 		}

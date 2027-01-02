@@ -1,3 +1,4 @@
+use super::common_functionality::pivot::PivotGizmo;
 use super::common_functionality::shape_editor::ShapeState;
 use super::common_functionality::shapes::shape_utility::ShapeType::{Ellipse, Line, Rectangle};
 use super::common_functionality::snap_session::SnapSession;
@@ -38,6 +39,7 @@ pub struct ToolMessageHandler {
 	pub guide_drag_handler: GuideDragMessageHandler,
 	pub shape_editor: ShapeState,
 	pub snap_session: SnapSession,
+	pub pivot_gizmo: PivotGizmo,
 	/// Whether the snapping session is being sent a tick on every animation frame, which it only asks for while the pointer rests on something it could wake.
 	snapping_ticks: bool,
 	pub tool_is_active: bool,
@@ -58,6 +60,7 @@ impl ToolMessageHandler {
 			preferences,
 			viewport,
 		} = context;
+		let gives_way = self.transform_layer_handler.is_transforming() || self.guide_drag_handler.is_dragging();
 
 		match message {
 			// Messages
@@ -69,6 +72,7 @@ impl ToolMessageHandler {
 					tool_data: &self.tool_state.tool_data,
 					shape_editor: &mut self.shape_editor,
 					snap_session: &mut self.snap_session,
+					pivot_gizmo: &mut self.pivot_gizmo,
 					viewport,
 				};
 				self.transform_layer_handler.process_message(message, responses, context);
@@ -108,6 +112,11 @@ impl ToolMessageHandler {
 				if self.tool_state.tool_data.active_shape_type.is_some() {
 					self.tool_state.tool_data.active_shape_type = None;
 					self.tool_state.tool_data.active_tool_type = ToolType::Shape;
+
+					// This doesn't count as a switch of tools, but it ends a transform begun by keys all the same
+					if self.transform_layer_handler.is_transforming() {
+						responses.add(TransformLayerMessage::CancelTransformOperation);
+					}
 				}
 				responses.add_front(ToolMessage::ActivateTool { tool_type: ToolType::Shape });
 				// Sync current_shape with the dropdown selection (options.shape_type)
@@ -123,7 +132,13 @@ impl ToolMessageHandler {
 					_ => unreachable!(),
 				};
 
-				self.tool_state.tool_data.active_shape_type = Some(shape.tool_type());
+				// Which of these is active doesn't count as a switch of tools, but it ends a transform begun by keys all the same
+				let active_shape_type = Some(shape.tool_type());
+				if self.transform_layer_handler.is_transforming() && self.tool_state.tool_data.active_shape_type != active_shape_type {
+					responses.add(TransformLayerMessage::CancelTransformOperation);
+				}
+
+				self.tool_state.tool_data.active_shape_type = active_shape_type;
 				responses.add_front(ToolMessage::ActivateTool { tool_type: ToolType::Shape });
 				responses.add(ShapeToolMessage::HideShapeTypeWidget { hide: true });
 				responses.add(ShapeToolMessage::SetShape { shape });
@@ -141,6 +156,13 @@ impl ToolMessageHandler {
 					return;
 				}
 
+				// While the old tool is still the active one, a transform begun in it by keys is canceled
+				if self.transform_layer_handler.is_transforming() {
+					responses.add(TransformLayerMessage::CancelTransformOperation);
+					responses.add(ToolMessage::ActivateTool { tool_type });
+					return;
+				}
+
 				if tool_type != ToolType::Shape {
 					tool_data.active_shape_type = None;
 				}
@@ -148,17 +170,19 @@ impl ToolMessageHandler {
 				self.tool_is_active = true;
 
 				// Send the old and new tools a transition to their FSM Abort states
-				let mut send_abort_to_tool = |old_tool: ToolType, new_tool: ToolType, update_hints_and_cursor: bool| {
-					if let Some(tool) = tool_data.tools.get_mut(&new_tool) {
+				let mut send_abort_to_tool = |tool_type: ToolType, update_hints_and_cursor: bool| {
+					if let Some(tool) = tool_data.tools.get_mut(&tool_type) {
 						let mut data = ToolActionMessageContext {
 							resource_storage,
 							environment,
+							gives_way,
 							document,
 							document_id,
 							global_tool_data: &self.tool_state.document_tool_data,
 							input,
 							shape_editor: &mut self.shape_editor,
 							snap_session: &mut self.snap_session,
+							pivot_gizmo: &mut self.pivot_gizmo,
 							node_graph,
 							preferences,
 							viewport,
@@ -173,26 +197,15 @@ impl ToolMessageHandler {
 						}
 
 						if update_hints_and_cursor {
-							if self.transform_layer_handler.is_transforming() {
-								self.transform_layer_handler.hints(data.document, responses);
-							} else {
-								tool.process_message(ToolMessage::UpdateHints, responses, &mut data);
-							}
+							tool.process_message(ToolMessage::UpdateHints, responses, &mut data);
 							tool.process_message(ToolMessage::UpdateCursor, responses, &mut data);
 						}
-					}
-
-					// If a G/R/S transform is active while using Path, Select, Pen, or Shape,
-					// and the user switches to a different tool, cancel the current transform
-					// operation to avoid leaving it in an inconsistent state
-					if matches!(old_tool, ToolType::Path | ToolType::Select | ToolType::Pen | ToolType::Shape) {
-						responses.add(TransformLayerMessage::CancelTransformOperation);
 					}
 				};
 
 				// The old tool goes first so it can finish its edit before the new tool's abort, which also leaves the new tool's hints and cursor showing
-				send_abort_to_tool(old_tool, old_tool, false);
-				send_abort_to_tool(old_tool, tool_type, true);
+				send_abort_to_tool(old_tool, false);
+				send_abort_to_tool(tool_type, true);
 
 				// Tell the old tool it's being switched away from, which its abort alone can't signal
 				if tool_type != old_tool
@@ -202,12 +215,14 @@ impl ToolMessageHandler {
 					let mut data = ToolActionMessageContext {
 						resource_storage,
 						environment,
+						gives_way,
 						document,
 						document_id,
 						global_tool_data: &self.tool_state.document_tool_data,
 						input,
 						shape_editor: &mut self.shape_editor,
 						snap_session: &mut self.snap_session,
+						pivot_gizmo: &mut self.pivot_gizmo,
 						node_graph,
 						preferences,
 						viewport,
@@ -233,11 +248,8 @@ impl ToolMessageHandler {
 				responses.add(OverlaysMessage::AddProvider { provider: ARTBOARD_OVERLAY_PROVIDER });
 				responses.add(OverlaysMessage::AddProvider { provider: SNAPPING_OVERLAY_PROVIDER });
 
-				// Re-subscribe the transform layer to selection change events, which `DeactivateTools` also unsubscribes
-				responses.add(BroadcastMessage::SubscribeEvent {
-					on: EventMessage::SelectionChanged,
-					send: Box::new(TransformLayerMessage::SelectionChanged.into()),
-				});
+				// `DeactivateTools` also stopped the transforms by keys following events
+				follow_transforms(true, responses);
 
 				// The new tool may pick up guides differently, so what a press would pick up is found again
 				follow_guide_drag(true, responses);
@@ -257,11 +269,7 @@ impl ToolMessageHandler {
 				tool_data.tools.get(&tool_data.active_tool_type).unwrap().deactivate(responses);
 				self.release_snapping(responses);
 
-				// Unsubscribe the transform layer to selection change events
-				responses.add(BroadcastMessage::UnsubscribeEvent {
-					on: EventMessage::SelectionChanged,
-					send: Box::new(TransformLayerMessage::SelectionChanged.into()),
-				});
+				follow_transforms(false, responses);
 
 				responses.add(OverlaysMessage::RemoveProvider { provider: ARTBOARD_OVERLAY_PROVIDER });
 				responses.add(OverlaysMessage::RemoveProvider { provider: SNAPPING_OVERLAY_PROVIDER });
@@ -274,16 +282,7 @@ impl ToolMessageHandler {
 				self.tool_is_active = false;
 			}
 			ToolMessage::InitTools => {
-				// Subscribe the transform layer to selection change events
-				responses.add(BroadcastMessage::SubscribeEvent {
-					on: EventMessage::SelectionChanged,
-					send: Box::new(TransformLayerMessage::SelectionChanged.into()),
-				});
-
-				responses.add(BroadcastMessage::SubscribeEvent {
-					on: EventMessage::SelectionChanged,
-					send: Box::new(SelectToolMessage::SyncHistory.into()),
-				});
+				follow_transforms(true, responses);
 
 				self.tool_is_active = true;
 				self.release_snapping(responses);
@@ -307,12 +306,14 @@ impl ToolMessageHandler {
 				let mut data = ToolActionMessageContext {
 					resource_storage,
 					environment,
+					gives_way,
 					document,
 					document_id,
 					global_tool_data: &self.tool_state.document_tool_data,
 					input,
 					shape_editor: &mut self.shape_editor,
 					snap_session: &mut self.snap_session,
+					pivot_gizmo: &mut self.pivot_gizmo,
 					node_graph,
 					preferences,
 					viewport,
@@ -353,12 +354,14 @@ impl ToolMessageHandler {
 				let mut data = ToolActionMessageContext {
 					resource_storage,
 					environment,
+					gives_way,
 					document,
 					document_id,
 					global_tool_data: &self.tool_state.document_tool_data,
 					input,
 					shape_editor: &mut self.shape_editor,
 					snap_session: &mut self.snap_session,
+					pivot_gizmo: &mut self.pivot_gizmo,
 					node_graph,
 					preferences,
 					viewport,
@@ -387,6 +390,7 @@ impl ToolMessageHandler {
 					on_close: None,
 				});
 			}
+			ToolMessage::MovePivotWithLayers { offset } => self.pivot_gizmo.pivot.move_with_layers(offset),
 			ToolMessage::ResetColors => {
 				let document_data = &mut self.tool_state.document_tool_data;
 
@@ -459,12 +463,14 @@ impl ToolMessageHandler {
 						let mut data = ToolActionMessageContext {
 							resource_storage,
 							environment,
+							gives_way,
 							document,
 							document_id,
 							global_tool_data: &self.tool_state.document_tool_data,
 							input,
 							shape_editor: &mut self.shape_editor,
 							snap_session: &mut self.snap_session,
+							pivot_gizmo: &mut self.pivot_gizmo,
 							node_graph,
 							preferences,
 							viewport,
@@ -567,22 +573,36 @@ impl MessageHandler<ToolMessage, ToolMessageContext<'_>> for ToolMessageHandler 
 	}
 }
 
+/// Starts or stops the transforms by keys following the selection, and ending for anything that ends a tool's drag.
+fn follow_transforms(follow: bool, responses: &mut VecDeque<Message>) {
+	let followed = [
+		(EventMessage::SelectionChanged, TransformLayerMessage::SelectionChanged),
+		(EventMessage::ToolAbort, TransformLayerMessage::CancelTransformOperation),
+	];
+	subscribe(followed.map(|(on, send)| (on, send.into())), follow, responses);
+}
+
 /// Starts or stops the guide drag following the pointer and keys, stopping for anything that aborts the tools, and drawing what it drags.
 fn follow_guide_drag(follow: bool, responses: &mut VecDeque<Message>) {
-	for (on, send) in [(EventMessage::InputChanged, GuideDragMessage::Hover), (EventMessage::ToolAbort, GuideDragMessage::Abort)] {
-		let send = Box::new(send.into());
-		if follow {
-			responses.add(BroadcastMessage::SubscribeEvent { on, send });
-		} else {
-			responses.add(BroadcastMessage::UnsubscribeEvent { on, send });
-		}
-	}
+	let followed = [(EventMessage::InputChanged, GuideDragMessage::Hover), (EventMessage::ToolAbort, GuideDragMessage::Abort)];
+	subscribe(followed.map(|(on, send)| (on, send.into())), follow, responses);
 
 	let provider = GUIDE_DRAG_OVERLAY_PROVIDER;
 	if follow {
 		responses.add(OverlaysMessage::AddProvider { provider });
 	} else {
 		responses.add(OverlaysMessage::RemoveProvider { provider });
+	}
+}
+
+/// Has each message sent for its event from now on, or no longer.
+fn subscribe(followed: impl IntoIterator<Item = (EventMessage, Message)>, follow: bool, responses: &mut VecDeque<Message>) {
+	for (on, send) in followed {
+		let send = Box::new(send);
+		responses.add(match follow {
+			true => BroadcastMessage::SubscribeEvent { on, send },
+			false => BroadcastMessage::UnsubscribeEvent { on, send },
+		});
 	}
 }
 

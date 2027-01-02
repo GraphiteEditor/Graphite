@@ -1,6 +1,5 @@
 use crate::consts::{
-	ARC_SWEEP_GIZMO_RADIUS, COLOR_OVERLAY_BLACK, COLOR_OVERLAY_BLUE, COLOR_OVERLAY_BLUE_50, COLOR_OVERLAY_GREEN, COLOR_OVERLAY_RED, COLOR_OVERLAY_WHITE, COLOR_OVERLAY_WHITE_05, COLOR_OVERLAY_YELLOW,
-	COLOR_OVERLAY_YELLOW_DULL, COMPASS_ROSE_ARROW_SIZE, COMPASS_ROSE_HOVER_RING_DIAMETER, COMPASS_ROSE_MAIN_RING_DIAMETER, COMPASS_ROSE_RING_INNER_DIAMETER, CURVATURE_COMB_DEFAULT_SCALE,
+	ARC_SWEEP_GIZMO_RADIUS, COLOR_OVERLAY_BLACK, COLOR_OVERLAY_BLUE, COLOR_OVERLAY_BLUE_50, COLOR_OVERLAY_WHITE, COLOR_OVERLAY_YELLOW, COLOR_OVERLAY_YELLOW_DULL, CURVATURE_COMB_DEFAULT_SCALE,
 	DOWEL_PIN_RADIUS, GRADIENT_MIDPOINT_DIAMOND_RADIUS, MANIPULATOR_GROUP_MARKER_SIZE, PIVOT_CROSSHAIR_LENGTH, PIVOT_CROSSHAIR_THICKNESS, PIVOT_DIAMETER, RESIZE_HANDLE_SIZE, SKEW_TRIANGLE_OFFSET,
 	SKEW_TRIANGLE_SIZE,
 };
@@ -50,7 +49,6 @@ pub enum GizmoEmphasis {
 #[derive(PartialEq, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum OverlaysType {
 	ArtboardName,
-	CompassRose,
 	QuickMeasurement,
 	TransformMeasurement,
 	TransformCage,
@@ -75,7 +73,6 @@ pub enum OverlaysType {
 pub struct OverlaysVisibilitySettings {
 	pub all: bool,
 	pub artboard_name: bool,
-	pub compass_rose: bool,
 	pub quick_measurement: bool,
 	pub transform_measurement: bool,
 	pub transform_cage: bool,
@@ -101,7 +98,6 @@ impl Default for OverlaysVisibilitySettings {
 		Self {
 			all: true,
 			artboard_name: true,
-			compass_rose: true,
 			quick_measurement: true,
 			transform_measurement: true,
 			transform_cage: true,
@@ -130,10 +126,6 @@ impl OverlaysVisibilitySettings {
 
 	pub fn artboard_name(&self) -> bool {
 		self.all && self.artboard_name
-	}
-
-	pub fn compass_rose(&self) -> bool {
-		self.all && self.compass_rose
 	}
 
 	pub fn quick_measurement(&self) -> bool {
@@ -239,6 +231,7 @@ impl core::hash::Hash for OverlayContext {
 /// Layer geometry and transforms from one render, used to place overlays over its artwork.
 #[derive(Debug, Default)]
 pub struct RenderedLayers {
+	document_to_viewport: Option<DAffine2>,
 	/// The footprint transform of each rendered layer, from document space to the viewport.
 	footprints: HashMap<NodeId, DAffine2>,
 	local_transforms: HashMap<NodeId, DAffine2>,
@@ -289,9 +282,16 @@ pub struct LayerVectorSource {
 	pub layer_to_viewport: DAffine2,
 }
 
+/// Whether the transform squashes everything flat, up to rounding error.
+pub fn is_flat(transform: DAffine2) -> bool {
+	const LEAST_THICKNESS: f64 = 1e-12;
+	let largest = transform.matrix2.x_axis.length_squared().max(transform.matrix2.y_axis.length_squared());
+	transform.matrix2.determinant().abs() <= (LEAST_THICKNESS * largest).max(f64::EPSILON)
+}
+
 impl RenderedLayers {
 	/// Collects the layers from the render metadata and computes each Path node's output from its recorded input and its modification in `network`.
-	pub fn new(metadata: &RenderMetadata, path_inputs: &HashMap<NodeId, VectorGeometry>, network: Option<&NodeNetwork>) -> Self {
+	pub fn new(metadata: &RenderMetadata, path_inputs: &HashMap<NodeId, VectorGeometry>, network: Option<&NodeNetwork>, document_to_viewport: DAffine2) -> Self {
 		let mut targets = metadata.click_targets.clone();
 		targets.extend(metadata.outlines.iter().map(|(node, outlines)| (*node, outlines.clone())));
 
@@ -310,7 +310,9 @@ impl RenderedLayers {
 			})
 			.collect();
 
+		// O(n) in the nodes of the network
 		Self {
+			document_to_viewport: Some(document_to_viewport),
 			footprints: metadata.upstream_footprints.iter().map(|(node, footprint)| (*node, footprint.transform)).collect(),
 			local_transforms: metadata.local_transforms.clone(),
 			targets,
@@ -318,6 +320,11 @@ impl RenderedLayers {
 			layer_vectors: metadata.vector_data.clone(),
 			text_frames: metadata.text_frames.clone(),
 		}
+	}
+
+	/// The view that the render was made with, or none before there's any.
+	pub fn document_to_viewport(&self) -> Option<DAffine2> {
+		self.document_to_viewport
 	}
 
 	/// The layer's transform to the viewport, if the render has the layer.
@@ -334,11 +341,12 @@ impl RenderedLayers {
 	}
 
 	/// The viewport-space movement of the layer from `layer_to_viewport`, its transform when the overlays were made, to its transform in this render.
-	/// Returns the identity if the render lacks the layer or `layer_to_viewport` isn't invertible.
+	/// For a layer squashed flat that's only how far it has slid, and if the render lacks the layer, it's the identity.
 	pub fn movement(&self, layer: LayerNodeIdentifier, layer_to_viewport: DAffine2) -> DAffine2 {
 		match self.transform_to_viewport(layer, true) {
-			Some(rendered) if layer_to_viewport.matrix2.determinant() != 0. => rendered * layer_to_viewport.inverse(),
-			_ => DAffine2::IDENTITY,
+			Some(rendered) if is_flat(layer_to_viewport) => DAffine2::from_translation(rendered.translation - layer_to_viewport.translation),
+			Some(rendered) => rendered * layer_to_viewport.inverse(),
+			None => DAffine2::IDENTITY,
 		}
 	}
 
@@ -583,15 +591,6 @@ impl OverlayContext {
 
 	pub fn draw_angle(&mut self, pivot: DVec2, radius: f64, arc_radius: f64, offset_angle: f64, angle: f64) {
 		self.record(move |overlays| overlays.draw_angle(pivot, radius, arc_radius, offset_angle, angle));
-	}
-
-	pub fn draw_scale(&mut self, start: DVec2, scale: f64, radius: f64, text: &str) {
-		let text = text.to_owned();
-		self.record(move |overlays| overlays.draw_scale(start, scale, radius, &text));
-	}
-
-	pub fn compass_rose(&mut self, compass_center: DVec2, angle: f64, show_compass_with_hover_ring: Option<bool>) {
-		self.record(move |overlays| overlays.compass_rose(compass_center, angle, show_compass_with_hover_ring));
 	}
 
 	pub fn pivot(&mut self, position: DVec2, angle: f64) {
@@ -1210,75 +1209,6 @@ impl OverlayContextInternal {
 		self.line(pivot, end_point1, None, None);
 		self.dashed_line(pivot, end_point2, None, None, Some(2.), Some(2.), Some(0.5));
 		self.draw_arc(pivot, arc_radius, offset_angle, (angle) % TAU + offset_angle);
-	}
-
-	pub fn draw_scale(&mut self, start: DVec2, scale: f64, radius: f64, text: &str) {
-		let sign = scale.signum();
-		let fill_color = Some(COLOR_OVERLAY_WHITE_05);
-		self.line(start + DVec2::X * radius * sign, start + DVec2::X * radius * scale.abs(), None, None);
-		self.circle(start, radius, fill_color, None);
-		self.circle(start, radius * scale.abs(), fill_color, None);
-		self.text(
-			text,
-			COLOR_OVERLAY_BLUE,
-			None,
-			DAffine2::from_translation(start + sign * DVec2::X * radius * (1. + scale.abs()) / 2.),
-			2.,
-			[Pivot::Middle, Pivot::End],
-		)
-	}
-
-	fn compass_rose(&mut self, compass_center: DVec2, angle: f64, show_compass_with_hover_ring: Option<bool>) {
-		let hover_ring_outer_radius: f64 = COMPASS_ROSE_HOVER_RING_DIAMETER / 2.;
-		let main_ring_outer_radius: f64 = COMPASS_ROSE_MAIN_RING_DIAMETER / 2.;
-		let main_ring_inner_radius: f64 = COMPASS_ROSE_RING_INNER_DIAMETER / 2.;
-		let arrow_radius: f64 = COMPASS_ROSE_ARROW_SIZE / 2.;
-		let hover_ring_stroke_width: f64 = hover_ring_outer_radius - main_ring_inner_radius;
-		let hover_ring_centerline_radius: f64 = (hover_ring_outer_radius + main_ring_inner_radius) / 2.;
-		let main_ring_stroke_width: f64 = main_ring_outer_radius - main_ring_inner_radius;
-		let main_ring_centerline_radius: f64 = (main_ring_outer_radius + main_ring_inner_radius) / 2.;
-
-		let Some(show_hover_ring) = show_compass_with_hover_ring else { return };
-
-		let transform = self.get_transform();
-		let center = self.snap_to_physical_pixel_center(compass_center);
-
-		// Hover ring
-		if show_hover_ring {
-			let circle = kurbo::Circle::new((center.x, center.y), hover_ring_centerline_radius);
-			self.scene
-				.stroke(&kurbo::Stroke::new(hover_ring_stroke_width), transform, Self::parse_color(COLOR_OVERLAY_BLUE_50), None, &circle);
-		}
-
-		// Arrows
-		for i in 0..4 {
-			let direction = DVec2::from_angle(i as f64 * FRAC_PI_2 + angle);
-			let color = if i % 2 == 0 { COLOR_OVERLAY_RED } else { COLOR_OVERLAY_GREEN };
-
-			let tip = center + direction * hover_ring_outer_radius;
-			let base = center + direction * (main_ring_inner_radius + main_ring_outer_radius) / 2.;
-
-			let r = (arrow_radius.powi(2) + main_ring_inner_radius.powi(2)).sqrt();
-			let (cos, sin) = (main_ring_inner_radius / r, arrow_radius / r);
-			let side1 = center + r * DVec2::new(cos * direction.x - sin * direction.y, sin * direction.x + direction.y * cos);
-			let side2 = center + r * DVec2::new(cos * direction.x + sin * direction.y, -sin * direction.x + direction.y * cos);
-
-			let mut path = BezPath::new();
-			path.move_to(kurbo::Point::new(tip.x, tip.y));
-			path.line_to(kurbo::Point::new(side1.x, side1.y));
-			path.line_to(kurbo::Point::new(base.x, base.y));
-			path.line_to(kurbo::Point::new(side2.x, side2.y));
-			path.close_path();
-
-			let color_parsed = Self::parse_color(color);
-			self.scene.fill(peniko::Fill::NonZero, transform, color_parsed, None, &path);
-			self.scene.stroke(&kurbo::Stroke::new(0.01), transform, color_parsed, None, &path);
-		}
-
-		// Main ring
-		let circle = kurbo::Circle::new((center.x, center.y), main_ring_centerline_radius);
-		self.scene
-			.stroke(&kurbo::Stroke::new(main_ring_stroke_width), transform, Self::parse_color(COLOR_OVERLAY_BLUE), None, &circle);
 	}
 
 	fn pivot(&mut self, position: DVec2, angle: f64) {

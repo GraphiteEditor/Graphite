@@ -10,10 +10,10 @@ use crate::messages::prelude::{DocumentMessageHandler, InputPreprocessorMessageH
 use crate::messages::tool::common_functionality::graph_modification_utils::NodeGraphLayer;
 use crate::messages::tool::common_functionality::shape_editor::ShapeState;
 use crate::messages::tool::common_functionality::snap_session::{SnapSession, SnapView};
-use crate::messages::tool::common_functionality::transformation_cage::BoundingBoxManager;
+use crate::messages::tool::common_functionality::transformation_cage::CageGeometry;
 use crate::messages::tool::tool_messages::tool_prelude::Key;
 use crate::messages::tool::utility_types::*;
-use glam::{DAffine2, DMat2, DVec2};
+use glam::{DAffine2, DVec2};
 use graph_craft::document::value::TaggedValue;
 use graphene_std::core_types::misc::format_f64;
 use graphene_std::math::float_noise::round_away_float_noise;
@@ -232,42 +232,14 @@ pub fn drawn_flipped(sides: u32, viewport_drag_start: DVec2, pointer: DVec2) -> 
 }
 
 pub fn transform_cage_overlays(document: &DocumentMessageHandler, tool_data: &mut ShapeToolData, overlay_context: &mut OverlayContext) {
-	let mut transform = document
-		.network_interface
-		.selected_nodes()
-		.selected_visible_and_unlocked_layers(&document.network_interface)
-		.find(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[]))
-		.map(|layer| document.metadata().transform_to_viewport_with_first_transform_node_if_group(layer, &document.network_interface))
-		.unwrap_or_default();
+	let network_interface = &document.network_interface;
+	let selected_nodes = network_interface.selected_nodes();
+	let selected_layers = selected_nodes.selected_visible_and_unlocked_layers(network_interface);
+	let artwork: Vec<_> = selected_layers.filter(|layer| !network_interface.is_artboard(&layer.to_node(), &[])).collect();
 
-	// Check if the matrix is not invertible
-	let mut transform_tampered = false;
-	if transform.matrix2.determinant() == 0. {
-		transform.matrix2 += DMat2::IDENTITY * 1e-4; // TODO: Is this the cleanest way to handle this?
-		transform_tampered = true;
-	}
-
-	let bounds = document
-		.network_interface
-		.selected_nodes()
-		.selected_visible_and_unlocked_layers(&document.network_interface)
-		.filter(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[]))
-		.filter_map(|layer| {
-			document
-				.metadata()
-				.bounding_box_with_transform(layer, transform.inverse() * document.metadata().transform_to_viewport(layer))
-		})
-		.reduce(graphene_std::renderer::Quad::combine_bounds);
-
-	if let Some(bounds) = bounds {
-		let bounding_box_manager = tool_data.bounding_box_manager.get_or_insert(BoundingBoxManager::default());
-
-		bounding_box_manager.bounds = bounds;
-		bounding_box_manager.transform = transform;
-		bounding_box_manager.transform_tampered = transform_tampered;
-		bounding_box_manager.render_overlays(overlay_context, true);
-	} else {
-		tool_data.bounding_box_manager.take();
+	tool_data.cage = CageGeometry::around_layers(&artwork, network_interface);
+	if let Some(cage) = &tool_data.cage {
+		cage.render_overlays(overlay_context, true);
 	}
 }
 
