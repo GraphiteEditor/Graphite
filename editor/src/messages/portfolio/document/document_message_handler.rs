@@ -4973,8 +4973,7 @@ impl DocumentMessageHandler {
 			return;
 		};
 
-		let max = sibling_layer_paths.len() as i64 - 1;
-		let insert_index = (pivot_index as i64 + relative_index_offset as i64).clamp(0, max) as usize;
+		let insert_index = pivot_index.saturating_add_signed(relative_index_offset).min(sibling_layer_paths.len() - 1);
 
 		let Some(&neighbor) = sibling_layer_paths.get(insert_index) else {
 			return;
@@ -5650,6 +5649,15 @@ mod document_message_handler_tests {
 		editor.handle_message(DocumentMessage::SelectedLayersRaise).await;
 		let new_index_middle = get_layer_index(&mut editor, layer_middle).await.unwrap();
 		assert!(new_index_middle < initial_index_middle, "Middle layer should have moved up");
+
+		// Test 3: Lower a non-top layer (`pivot_index > 0`) to back without overflowing `isize::MAX`
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer_top.to_node()] }).await;
+		editor.handle_message(DocumentMessage::SelectedLayersLowerToBack).await;
+		assert_eq!(get_layer_index(&mut editor, layer_top).await, Some(2));
+
+		// Test 4: Raise the back layer to front
+		editor.handle_message(DocumentMessage::SelectedLayersRaiseToFront).await;
+		assert_eq!(get_layer_index(&mut editor, layer_top).await, Some(0));
 	}
 
 	#[tokio::test]
