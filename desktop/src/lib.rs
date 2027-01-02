@@ -93,6 +93,8 @@ pub fn start_registering(register_file_types: impl FnOnce()) -> ExitCode {
 
 	crash_log::start();
 
+	println!("{}", wrapper::commit_info());
+
 	// Must be called before event loop initialization or native window integrations will break
 	App::init();
 
