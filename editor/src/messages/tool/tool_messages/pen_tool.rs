@@ -1,5 +1,6 @@
 use super::tool_prelude::*;
 use crate::consts::{COLOR_OVERLAY_BLUE, COLOR_OVERLAY_BLUE_05, HIDE_HANDLE_DISTANCE, SEGMENT_OVERLAY_SIZE};
+use crate::messages::input_mapper::utility_types::macros::action_shortcut;
 use crate::messages::input_mapper::utility_types::pointer::MouseKeys;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 use crate::messages::portfolio::document::overlays::utility_functions::path_overlays;
@@ -7,7 +8,7 @@ use crate::messages::portfolio::document::overlays::utility_types::{DrawHandles,
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
 use crate::messages::tool::common_functionality::color_selector::{
-	DrawingToolState, apply_fill_color_pick, apply_fill_enabled, apply_stroke_color_pick, apply_stroke_enabled, apply_working_colors, reset_colors_on_deactivation, swap_fill_and_stroke,
+	DrawingToolState, apply_fill_color_pick, apply_fill_enabled, apply_stroke_color_pick, apply_stroke_enabled, apply_working_colors, reset_colors_on_deactivation, swap_fill_and_stroke_swatches,
 	sync_drawing_state,
 };
 use crate::messages::tool::common_functionality::graph_modification_utils::{self, merge_layers};
@@ -133,7 +134,6 @@ pub enum PenOptionsUpdate {
 	StrokeOption(StrokeOptionsUpdate),
 	StrokeColor(Option<Color>),
 	StrokeEnabled(bool),
-	SwapFillAndStroke,
 	WorkingColorsChanged,
 	OverlayModeType(PenOverlayMode),
 }
@@ -192,12 +192,8 @@ impl LayoutHolder for PenTool {
 				.tooltip_description(
 					"Swaps the fill and stroke colors of the selected layers and of new shapes. A gradient fill leaves the stroke with no color, since strokes only take solid colors.",
 				)
-				.on_update(|_| {
-					PenToolMessage::UpdateOptions {
-						options: PenOptionsUpdate::SwapFillAndStroke,
-					}
-					.into()
-				})
+				.tooltip_shortcut(action_shortcut!(ToolMessageDiscriminant::SwapFillAndStroke))
+				.on_update(|_| ToolMessage::SwapFillAndStroke.into())
 				.widget_instance(),
 		);
 		widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
@@ -281,6 +277,12 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for PenT
 			self.send_layout(responses, LayoutTarget::ToolOptions);
 		}
 
+		if matches!(&message, ToolMessage::SwapFillAndStroke) {
+			swap_fill_and_stroke_swatches(&mut self.options.drawing, context.document);
+			self.send_layout(responses, LayoutTarget::ToolOptions);
+			return;
+		}
+
 		let ToolMessage::Pen(PenToolMessage::UpdateOptions { options }) = message else {
 			self.fsm_state.process_event(message, &mut self.tool_data, context, &self.options, responses, true);
 			return;
@@ -306,9 +308,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for PenT
 			PenOptionsUpdate::StrokeEnabled(enabled) => {
 				apply_stroke_enabled(&mut self.options.drawing, enabled, context.global_tool_data, context.document, responses);
 			}
-			PenOptionsUpdate::SwapFillAndStroke => {
-				swap_fill_and_stroke(&mut self.options.drawing, context.document, responses);
-			}
+
 			PenOptionsUpdate::WorkingColorsChanged => {
 				apply_working_colors(&mut self.options.drawing, context.global_tool_data, context.document);
 			}

@@ -1,4 +1,5 @@
 use super::tool_prelude::*;
+use crate::messages::input_mapper::utility_types::macros::action_shortcut;
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::document::overlays::utility_functions::{WIREFRAME_OPACITY, layer_wireframes};
@@ -6,7 +7,7 @@ use crate::messages::portfolio::document::overlays::utility_types::OverlayContex
 use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
 use crate::messages::tool::common_functionality::color_selector::{
 	DrawingToolState, apply_fill_color_pick, apply_fill_enabled, apply_stroke_color_pick, apply_stroke_enabled, apply_working_colors, has_paintable_selection, reset_colors_on_deactivation,
-	swap_fill_and_stroke, sync_color_options, sync_drawing_state,
+	swap_fill_and_stroke_swatches, sync_color_options, sync_drawing_state,
 };
 use crate::messages::tool::common_functionality::gizmos::gizmo_manager::GizmoManager;
 use crate::messages::tool::common_functionality::graph_modification_utils;
@@ -95,7 +96,6 @@ pub enum ShapeOptionsUpdate {
 	StrokeOption(StrokeOptionsUpdate),
 	StrokeColor(Option<Color>),
 	StrokeEnabled(bool),
-	SwapFillAndStroke,
 	WorkingColorsChanged,
 	Vertices(u32),
 	ShapeType(ShapeType),
@@ -484,12 +484,8 @@ impl LayoutHolder for ShapeTool {
 					.tooltip_description(
 						"Swaps the fill and stroke colors of the selected layers and of new shapes. A gradient fill leaves the stroke with no color, since strokes only take solid colors.",
 					)
-					.on_update(|_| {
-						ShapeToolMessage::UpdateOptions {
-							options: ShapeOptionsUpdate::SwapFillAndStroke,
-						}
-						.into()
-					})
+					.tooltip_shortcut(action_shortcut!(ToolMessageDiscriminant::SwapFillAndStroke))
+					.on_update(|_| ToolMessage::SwapFillAndStroke.into())
 					.widget_instance(),
 			);
 			widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
@@ -601,6 +597,14 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Shap
 			return;
 		}
 
+		if matches!(&message, ToolMessage::SwapFillAndStroke) {
+			swap_fill_and_stroke_swatches(&mut self.options.drawing, context.document);
+			// Persist the new swap state as the current shape mode's default
+			self.options.shape_colors_swapped.insert(self.tool_data.current_shape, self.options.drawing.colors_swapped);
+			self.send_layout(responses, LayoutTarget::ToolOptions);
+			return;
+		}
+
 		// SetShape changes the active shape mode, which can change the natural fill default (e.g. Line/Spiral/Grid have no fill).
 		// Trigger a re-sync afterward so the controls reflect either the current selection or the new natural default.
 		// Note: the `UpdateOptions { ShapeType(_) }` variant matches the `let else` below and is handled by the `ShapeType` arm,
@@ -655,11 +659,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Shap
 				}
 				apply_stroke_enabled(&mut self.options.drawing, enabled, context.global_tool_data, context.document, responses);
 			}
-			ShapeOptionsUpdate::SwapFillAndStroke => {
-				swap_fill_and_stroke(&mut self.options.drawing, context.document, responses);
-				// Persist the new swap state as the current shape mode's default
-				self.options.shape_colors_swapped.insert(self.tool_data.current_shape, self.options.drawing.colors_swapped);
-			}
+
 			ShapeOptionsUpdate::WorkingColorsChanged => {
 				apply_working_colors(&mut self.options.drawing, context.global_tool_data, context.document);
 			}

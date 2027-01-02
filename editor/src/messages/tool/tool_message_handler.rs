@@ -9,6 +9,7 @@ use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayProvider;
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::edit_target::EditTarget;
+use crate::messages::tool::common_functionality::graph_modification_utils;
 use crate::messages::tool::guide_drag::guide_drag_message_handler::{GUIDE_DRAG_OVERLAY_PROVIDER, GuideDragMessageContext};
 use crate::messages::tool::transform_layer::transform_layer_message_handler::TransformLayerMessageContext;
 use crate::messages::tool::utility_types::{HintData, ToolType};
@@ -406,7 +407,7 @@ impl ToolMessageHandler {
 
 				document_data.update_working_colors(responses); // TODO: Make this an event
 			}
-			ToolMessage::SelectRandomWorkingColor { primary } => {
+			ToolMessage::SelectRandomPrimaryColor | ToolMessage::SelectRandomSecondaryColor => {
 				// Select a random working color (RGBA) based on an UUID
 				let document_data = &mut self.tool_state.document_tool_data;
 
@@ -416,7 +417,7 @@ impl ToolMessageHandler {
 				let b = random_number as u8;
 				let random_color = Color::from(SRGBA8::new(r, g, b, 255));
 
-				if primary {
+				if matches!(message, ToolMessage::SelectRandomPrimaryColor) {
 					document_data.primary_color = random_color;
 				} else {
 					document_data.secondary_color = random_color;
@@ -452,15 +453,23 @@ impl ToolMessageHandler {
 
 				document_data.update_working_colors(responses); // TODO: Make this an event
 			}
+			// The paint stays as it is partway through a drag, which has a step of history under way
+			ToolMessage::SwapFillAndStroke if !input.mouse.mouse_keys.is_empty() => {}
 
 			// Sub-messages
 			tool_message => {
 				let tool_type = match &tool_message {
-					ToolMessage::UpdateCursor | ToolMessage::UpdateHints => self.tool_state.tool_data.active_tool_type,
+					ToolMessage::UpdateCursor | ToolMessage::UpdateHints | ToolMessage::SwapFillAndStroke => self.tool_state.tool_data.active_tool_type,
 					tool_message => tool_message_to_tool_type(tool_message),
 				};
 				// A released sample sets its color even if another tool became active before it was read back
 				let released_sample = matches!(&tool_message, ToolMessage::Eyedropper(EyedropperToolMessage::PreviewImage { set_color_choice: Some(_), .. }));
+
+				// Each selected layer swaps its own fill and stroke, before the tool swaps its swatches, except with the Fill tool,
+				// which paints what's under the pointer rather than what's selected
+				if matches!(tool_message, ToolMessage::SwapFillAndStroke) && tool_type != ToolType::Fill {
+					graph_modification_utils::swap_fill_and_stroke_for_selected_layers(document, responses);
+				}
 				let tool_data = &mut self.tool_state.tool_data;
 
 				if let Some(tool) = tool_data.tools.get_mut(&tool_type) {
@@ -565,10 +574,15 @@ impl MessageHandler<ToolMessage, ToolMessageContext<'_>> for ToolMessageHandler 
 
 			ToggleSelectVsPath,
 
-			SelectRandomWorkingColor,
+			SelectRandomPrimaryColor,
+			SelectRandomSecondaryColor,
 			ResetColors,
 			SwapColors,
 		);
+		// Left out during a G/R/S transform, where Shift can be held while X constrains it to an axis
+		if !self.transform_layer_handler.is_transforming() {
+			list.extend(actions!(ToolMessageDiscriminant; SwapFillAndStroke));
+		}
 		if self.tool_at_rest() {
 			list.extend(actions!(ToolMessageDiscriminant; OpenContextMenu));
 		}

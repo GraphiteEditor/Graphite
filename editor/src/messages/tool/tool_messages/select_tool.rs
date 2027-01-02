@@ -10,11 +10,13 @@ use self::pointer_target::Hovered;
 use self::press::{Press, PressKeys, panning_messages};
 use super::tool_prelude::*;
 use crate::consts::DRAG_THRESHOLD;
+use crate::messages::input_mapper::utility_types::macros::action_shortcut;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 use crate::messages::portfolio::document::utility_types::misc::{AlignAggregate, AlignAxis, FlipAxis, GroupFolderType};
 use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
 use crate::messages::tool::common_functionality::color_selector::{
-	DrawingToolState, apply_fill_color_pick, apply_fill_enabled, apply_stroke_color_pick, apply_stroke_enabled, apply_working_colors, has_paintable_selection, swap_fill_and_stroke, sync_drawing_state,
+	DrawingToolState, apply_fill_color_pick, apply_fill_enabled, apply_stroke_color_pick, apply_stroke_enabled, apply_working_colors, has_paintable_selection, swap_fill_and_stroke_swatches,
+	sync_drawing_state,
 };
 use crate::messages::tool::common_functionality::gizmos::gizmo_manager::GizmoManager;
 use crate::messages::tool::common_functionality::pivot::{PivotControls, PivotGizmoType, pin_pivot_widget, pivot_options_widget, pivot_reference_point_widget};
@@ -51,7 +53,6 @@ pub enum SelectOptionsUpdate {
 	StrokeColor(Option<Color>),
 	StrokeEnabled(bool),
 	StrokeOption(StrokeOptionsUpdate),
-	SwapFillAndStroke,
 	WorkingColorsChanged,
 }
 
@@ -344,12 +345,8 @@ impl LayoutHolder for SelectTool {
 				IconButton::new("SwapHorizontal", 16)
 					.tooltip_label("Swap Fill/Stroke Colors")
 					.tooltip_description("Exchanges the fill and stroke colors of the selected layers. Strokes only take solid colors, so a gradient fill leaves the stroke with no color.")
-					.on_update(|_| {
-						SelectToolMessage::SelectOptions {
-							options: SelectOptionsUpdate::SwapFillAndStroke,
-						}
-						.into()
-					})
+					.tooltip_shortcut(action_shortcut!(ToolMessageDiscriminant::SwapFillAndStroke))
+					.on_update(|_| ToolMessage::SwapFillAndStroke.into())
 					.widget_instance(),
 			);
 			widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
@@ -405,6 +402,12 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Sele
 	fn process_message(&mut self, message: ToolMessage, responses: &mut VecDeque<Message>, context: &mut ToolActionMessageContext<'a>) {
 		let mut drawing_options_changed = false;
 
+		if matches!(&message, ToolMessage::SwapFillAndStroke) {
+			swap_fill_and_stroke_swatches(&mut self.drawing, context.document);
+			self.send_layout(responses, LayoutTarget::ToolOptions);
+			return;
+		}
+
 		if matches!(&message, ToolMessage::Select(SelectToolMessage::SelectionChanged)) && sync_drawing_state(&mut self.drawing, true, true, context.global_tool_data, context.document) {
 			self.send_layout(responses, LayoutTarget::ToolOptions);
 		}
@@ -449,10 +452,6 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Sele
 				}
 				SelectOptionsUpdate::StrokeOption(update) => {
 					apply_stroke_option(&mut self.drawing, update.clone(), context.document, responses);
-					drawing_options_changed = true;
-				}
-				SelectOptionsUpdate::SwapFillAndStroke => {
-					swap_fill_and_stroke(&mut self.drawing, context.document, responses);
 					drawing_options_changed = true;
 				}
 				SelectOptionsUpdate::WorkingColorsChanged => {
@@ -860,6 +859,70 @@ mod test_select_tool {
 			let sent = editor.dispatch(SelectToolMessage::Overlays { context: OverlayContext::default() });
 			assert!(!sent.iter().any(|message| matches!(message, FrontendMessage::UpdateMouseCursor { .. })), "at {x}");
 		}
+	}
+
+	#[tokio::test]
+	async fn swapping_fill_and_stroke_gives_each_selected_layer_its_own_colors_swapped_except_in_the_fill_tool() {
+		use crate::messages::tool::common_functionality::graph_modification_utils::{get_fill_color, get_fill_id, get_stroke_color, get_stroke_id};
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let both = draw_rectangle(&mut editor, DVec2::new(0., 0.), DVec2::new(50., 50.)).await;
+		let only_filled = draw_rectangle(&mut editor, DVec2::new(100., 0.), DVec2::new(150., 50.)).await;
+
+		editor.handle_message(GraphOperationMessage::FillColorSet { layer: both, color: Some(Color::RED) }).await;
+		let color = Some(Color::BLUE);
+		editor.handle_message(GraphOperationMessage::FillColorSet { layer: only_filled, color }).await;
+		let stroke_node = get_stroke_id(only_filled, &editor.active_document().network_interface).unwrap();
+		let node_ids = vec![stroke_node];
+		editor.handle_message(NodeGraphMessage::DeleteNodes { node_ids, delete_children: true }).await;
+
+		// The fill and stroke of a layer, where the outer option is whether it has the node at all
+		let paint = |editor: &EditorTestUtils, layer| {
+			let network_interface = &editor.active_document().network_interface;
+			let fill = get_fill_id(layer, network_interface).map(|_| get_fill_color(layer, network_interface));
+			let stroke = get_stroke_id(layer, network_interface).map(|_| get_stroke_color(layer, network_interface).flatten());
+			(fill, stroke)
+		};
+		let before = [both, only_filled].map(|layer| paint(&editor, layer));
+		assert_eq!(before[0].0, Some(Some(Color::RED)));
+		assert_eq!(before[1], (Some(Some(Color::BLUE)), None));
+		let swapped = before.map(|(fill, stroke)| (stroke, fill));
+
+		// The Navigate tool has no swatches of its own
+		for tool in [ToolType::Select, ToolType::Rectangle, ToolType::Pen, ToolType::Path, ToolType::Navigate] {
+			editor.select_tool(tool).await;
+			editor.handle_message(DocumentMessage::SelectAllLayers).await;
+			editor.press(Key::KeyX, ModifierKeys::SHIFT).await;
+			assert_eq!([both, only_filled].map(|layer| paint(&editor, layer)), swapped, "{tool:?}");
+
+			editor.handle_message(DocumentMessage::Undo).await;
+			assert_eq!([both, only_filled].map(|layer| paint(&editor, layer)), before, "one undo restores both in {tool:?}");
+		}
+
+		// The Fill tool paints what's under the pointer, so what's selected is left alone
+		editor.select_tool(ToolType::Fill).await;
+		editor.handle_message(DocumentMessage::SelectAllLayers).await;
+		editor.press(Key::KeyX, ModifierKeys::SHIFT).await;
+		assert_eq!([both, only_filled].map(|layer| paint(&editor, layer)), before);
+	}
+
+	#[tokio::test]
+	async fn x_swaps_the_working_colors_and_leaves_the_selected_layers_as_they_are() {
+		use crate::messages::tool::common_functionality::graph_modification_utils::get_fill_color;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_rectangle(&mut editor, DVec2::new(0., 0.), DVec2::new(50., 50.)).await;
+		editor.select_tool(ToolType::Select).await;
+		editor.select_primary_color(Color::RED).await;
+		editor.select_secondary_color(Color::BLUE).await;
+		let fill = get_fill_color(layer, &editor.active_document().network_interface);
+
+		editor.press(Key::KeyX, ModifierKeys::empty()).await;
+		let working_colors = &editor.editor.dispatcher.message_handlers.tool_message_handler.tool_state.document_tool_data;
+		assert_eq!((working_colors.primary_color, working_colors.secondary_color), (Color::BLUE, Color::RED));
+		assert_eq!(get_fill_color(layer, &editor.active_document().network_interface), fill);
 	}
 
 	/// Whether the status bar's hints list the label once the pointer has moved to a viewport position.

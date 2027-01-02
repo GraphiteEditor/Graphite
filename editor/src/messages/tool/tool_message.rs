@@ -102,12 +102,13 @@ pub enum ToolMessage {
 		color: Color,
 		primary: bool,
 	},
-	SelectRandomWorkingColor {
-		primary: bool,
-	},
+	SelectRandomPrimaryColor,
+	SelectRandomSecondaryColor,
 	SnappingTick,
 	ToggleSelectVsPath,
 	SwapColors,
+	/// Swaps each selected layer's fill and stroke colors, along with the active tool's swatches. It does nothing in the Fill tool.
+	SwapFillAndStroke,
 	UpdateCursor,
 	UpdateHints,
 	UpdateSelectionMode {

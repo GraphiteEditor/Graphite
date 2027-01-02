@@ -631,37 +631,20 @@ pub fn reset_colors_on_deactivation(drawing: &mut DrawingToolState, global: &Doc
 	drawing.stroke.tracks_working_color = true;
 }
 
-/// Handles the "Swap Fill/Stroke" button. Stroke can only hold a solid color, so a gradient fill collapses to `None` when moved.
-pub fn swap_fill_and_stroke(drawing: &mut DrawingToolState, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+/// Swaps the tool's fill and stroke swatches, which [`ToolMessage::SwapFillAndStroke`] does along with the paint of each selected layer.
+/// Stroke can only hold a solid color, so a gradient fill collapses to `None` when moved. With layers selected, the swatches show theirs,
+/// so whether each is ticked swaps too.
+pub fn swap_fill_and_stroke_swatches(drawing: &mut DrawingToolState, document: &DocumentMessageHandler) {
 	drawing.colors_swapped = !drawing.colors_swapped;
 
-	if has_paintable_selection(document) {
-		responses.add(DocumentMessage::AddTransaction);
-	}
-
-	// The new fill takes the old stroke's value as-is; the new stroke takes the old fill (with any gradient collapsed to `None`,
-	// since stroke can only hold a solid color). `None` (mixed) on either side propagates as `None` to the other.
+	// `None` (mixed) on either side propagates as `None` to the other
 	let new_fill = drawing.stroke.fill_choice.clone();
 	let new_stroke = drawing.fill.fill_choice.as_ref().map(|c| c.as_solid().map_or(FillChoice::None, FillChoice::Solid));
-	let (new_fill_tracks, new_stroke_tracks) = (drawing.stroke.tracks_working_color, drawing.fill.tracks_working_color);
-
-	drawing.fill.fill_choice = new_fill.clone();
-	drawing.stroke.fill_choice = new_stroke.clone();
-	drawing.fill.tracks_working_color = new_fill_tracks;
-	drawing.stroke.tracks_working_color = new_stroke_tracks;
+	(drawing.fill.fill_choice, drawing.stroke.fill_choice) = (new_fill, new_stroke);
+	(drawing.fill.tracks_working_color, drawing.stroke.tracks_working_color) = (drawing.stroke.tracks_working_color, drawing.fill.tracks_working_color);
 
 	if has_paintable_selection(document) {
-		// Apply to layers only when we have a concrete value (`None` means mixed, no single value to broadcast).
-		if drawing.fill.is_active()
-			&& let Some(choice) = new_fill
-		{
-			graph_modification_utils::set_fill_for_selected_layers(choice, document, responses);
-		}
-		if drawing.stroke.is_active()
-			&& let Some(choice) = new_stroke
-		{
-			graph_modification_utils::set_stroke_color_for_selected_layers(choice.as_solid(), drawing.effective_line_weight(), document, responses);
-		}
+		(drawing.fill.enabled, drawing.stroke.enabled) = (drawing.stroke.enabled, drawing.fill.enabled);
 	}
 }
 

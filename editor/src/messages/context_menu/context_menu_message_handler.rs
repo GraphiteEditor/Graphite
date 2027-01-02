@@ -224,16 +224,30 @@ fn document_tab_menu(portfolio: &PortfolioMessageHandler, document_id: DocumentI
 
 /// The menu for the working colors below the tool shelf.
 fn working_colors_menu() -> MenuListEntrySections {
-	vec![vec![
-		MenuListEntry::new("Swap")
-			.label("Swap Colors")
-			.icon("SwapVertical")
-			.tooltip_shortcut(action_shortcut!(ToolMessageDiscriminant::SwapColors))
-			.on_commit(|_| ToolMessage::SwapColors.into()),
-		MenuListEntry::new("Reset")
-			.label("Reset to Black and White")
-			.icon("WorkingColors")
-			.tooltip_shortcut(action_shortcut!(ToolMessageDiscriminant::ResetColors))
-			.on_commit(|_| ToolMessage::ResetColors.into()),
-	]]
+	vec![
+		vec![
+			MenuListEntry::new("Swap")
+				.label("Swap Working Colors")
+				.icon("SwapVertical")
+				.tooltip_shortcut(action_shortcut!(ToolMessageDiscriminant::SwapColors))
+				.on_commit(|_| ToolMessage::SwapColors.into()),
+			MenuListEntry::new("Reset")
+				.label("Reset to Black and White")
+				.icon("WorkingColors")
+				.tooltip_shortcut(action_shortcut!(ToolMessageDiscriminant::ResetColors))
+				.on_commit(|_| ToolMessage::ResetColors.into()),
+		],
+		vec![
+			MenuListEntry::new("Random Primary")
+				.label("Random Primary Color")
+				.icon("Random")
+				.tooltip_shortcut(action_shortcut!(ToolMessageDiscriminant::SelectRandomPrimaryColor))
+				.on_commit(|_| ToolMessage::SelectRandomPrimaryColor.into()),
+			MenuListEntry::new("Random Secondary")
+				.label("Random Secondary Color")
+				.icon("Random")
+				.tooltip_shortcut(action_shortcut!(ToolMessageDiscriminant::SelectRandomSecondaryColor))
+				.on_commit(|_| ToolMessage::SelectRandomSecondaryColor.into()),
+		],
+	]
 }

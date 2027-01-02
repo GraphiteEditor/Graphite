@@ -1060,6 +1060,48 @@ pub fn set_stroke_color_for_selected_layers(color: Option<Color>, weight: f64, d
 	}
 }
 
+/// Swaps the fill and stroke of each selected layer as one step of history, whether it has each included, so one with only a fill ends up with only a stroke of its color.
+/// Strokes only take solid colors, so a fill of any other paint becomes a stroke with no color.
+pub fn swap_fill_and_stroke_for_selected_layers(document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+	let network_interface = &document.network_interface;
+	let painted = |layer: &LayerNodeIdentifier| get_fill_id(*layer, network_interface).is_some() || get_stroke_id(*layer, network_interface).is_some();
+	let layers: Vec<LayerNodeIdentifier> = paintable_selected_layers(document).into_iter().filter(painted).collect();
+	if layers.is_empty() {
+		return;
+	}
+
+	responses.add(DocumentMessage::AddTransaction);
+	let delete = |node_id: NodeId| NodeGraphMessage::DeleteNodes {
+		node_ids: vec![node_id],
+		delete_children: true,
+	};
+	for layer in layers {
+		let (fill_node, stroke_node) = (get_fill_id(layer, network_interface), get_stroke_id(layer, network_interface));
+		let (fill_color, stroke_color) = (get_fill_color(layer, network_interface), get_stroke_color(layer, network_interface).flatten());
+
+		match (fill_node, stroke_node) {
+			(None, Some(stroke_node)) => {
+				responses.add(GraphOperationMessage::FillColorSet { layer, color: stroke_color });
+				responses.add(delete(stroke_node));
+			}
+			(Some(fill_node), None) => {
+				let stroke = graphene_std::vector::style::Stroke::new(crate::consts::DEFAULT_STROKE_WIDTH);
+				responses.add(GraphOperationMessage::StrokeSet { layer, color: fill_color, stroke });
+				responses.add(delete(fill_node));
+			}
+			(Some(_), Some(node_id)) => {
+				responses.add(GraphOperationMessage::FillColorSet { layer, color: stroke_color });
+				let input_index = graphene_std::vector::stroke::PaintInput::INDEX;
+				let value = fill_color.map_or_else(TaggedValue::no_paint, TaggedValue::Color).into();
+				responses.add(NodeGraphMessage::SetInputValue { node_id, input_index, value });
+			}
+			(None, None) => {}
+		}
+	}
+	responses.add(NodeGraphMessage::RunDocumentGraph);
+	responses.add(NodeGraphMessage::SendGraph);
+}
+
 /// Removes the Fill node from all selected non-artboard layers.
 pub fn remove_fill_for_selected_layers(document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 	for layer in paintable_selected_layers(document) {
