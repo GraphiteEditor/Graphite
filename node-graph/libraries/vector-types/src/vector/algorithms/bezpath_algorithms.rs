@@ -1,7 +1,8 @@
 use super::consts::MAX_ABSOLUTE_DIFFERENCE;
-use super::intersection::{bezpath_intersections, filtered_all_segment_intersections, pathseg_self_intersections};
+use super::intersection::{bezpath_intersections, control_box, filtered_all_segment_intersections, filtered_segment_intersections, pathseg_self_intersections};
 pub use super::poisson_disk::{PoissonDiskError, PoissonDiskSampler, poisson_disk_points};
 use super::util::pathseg_tangent;
+use super::winding_rows::WindingRows;
 use crate::vector::misc::{PointSpacingType, dvec2_to_point, point_to_dvec2};
 use core_types::FallibleVec2Operations;
 use core_types::math::polynomial::pathseg_to_parametric_polynomial;
@@ -495,12 +496,18 @@ pub fn bezpath_is_inside_bezpath(bezpath1: &BezPath, bezpath2: &BezPath, minimum
 	}
 
 	// Eliminate bezpath1 if any of its anchor points are outside the bezpath2.
-	if !bezpath1.elements().iter().filter_map(|el| el.end_point()).all(|point| bezpath2.contains(point)) {
+	let sides = WindingRows::new(bezpath2.segments());
+	if !bezpath1.elements().iter().filter_map(|el| el.end_point()).all(|point| sides.winding(point) != 0) {
 		return false;
 	}
 
-	// Eliminate this subpath if it intersects with the other subpath.
-	if !bezpath_intersections(bezpath1, bezpath2, minimum_separation).is_empty() {
+	// Eliminate this subpath if it intersects with the other subpath, of which each segment is only measured against those near it, to well past any rounding.
+	let rounding = outer_bbox.union(inner_bbox).size().max_side() * 1e-6;
+	let intersects = |segment: PathSeg| {
+		let mut near = sides.near(control_box(segment).inflate(rounding, rounding));
+		near.any(|side| !filtered_segment_intersections(segment, side, minimum_separation).is_empty())
+	};
+	if bezpath1.segments().any(intersects) {
 		return false;
 	}
 

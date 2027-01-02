@@ -881,6 +881,13 @@ impl NodeNetworkInterface {
 			.all(|ancestor| ancestor == LayerNodeIdentifier::ROOT_PARENT || self.is_visible(&ancestor.to_node(), &[]))
 	}
 
+	/// Whether a layer in the document network is locked, as it also is inside of any that's locked.
+	pub fn is_layer_locked(&self, layer: LayerNodeIdentifier) -> bool {
+		layer
+			.ancestors(self.document_metadata())
+			.any(|ancestor| ancestor != LayerNodeIdentifier::ROOT_PARENT && self.is_locked(&ancestor.to_node(), &[]))
+	}
+
 	pub fn is_layer(&self, node_id: &NodeId, network_path: &[NodeId]) -> bool {
 		self.query(network_path, "is_layer", |view| view.is_layer(node_id)).unwrap_or_default()
 	}

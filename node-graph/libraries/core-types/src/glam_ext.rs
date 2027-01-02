@@ -21,7 +21,9 @@ pub trait FallibleVec2Operations: Sized {
 impl FallibleVec2Operations for DVec2 {
 	#[inline]
 	fn try_angle_to(self, rhs: Self) -> Option<f64> {
-		(self.is_non_zero() && rhs.is_non_zero()).then(|| self.angle_to(rhs)).filter(|angle| angle.is_finite())
+		// Unlike the arccosine `angle_to()` uses, this stays precise for vectors that point almost the same way
+		let (sine, cosine) = (self.perp_dot(rhs), self.dot(rhs));
+		(self.is_non_zero() && rhs.is_non_zero() && sine.is_finite() && cosine.is_finite()).then(|| sine.atan2(cosine))
 	}
 
 	#[inline]
@@ -33,5 +35,19 @@ impl FallibleVec2Operations for DVec2 {
 	#[inline]
 	fn is_non_zero(&self) -> bool {
 		self.is_finite() && self.length_squared() > 0.
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn vectors_that_point_the_same_way_have_no_angle_between_them() {
+		for degrees in 0..360 {
+			let direction = DVec2::from_angle((degrees as f64).to_radians());
+			let angle = (120. * direction).try_angle_to(77.3 * direction).unwrap();
+			assert!(angle.abs() < 1e-14, "{angle} at {degrees}°");
+		}
 	}
 }

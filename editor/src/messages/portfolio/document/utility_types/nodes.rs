@@ -122,13 +122,7 @@ impl SelectedNodes {
 	}
 
 	pub fn layer_locked(&self, layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> bool {
-		layer.ancestors(network_interface.document_metadata()).any(|layer| {
-			if layer != LayerNodeIdentifier::ROOT_PARENT {
-				network_interface.is_locked(&layer.to_node(), &[])
-			} else {
-				false
-			}
-		})
+		network_interface.is_layer_locked(layer)
 	}
 
 	pub fn selected_unlocked_layers<'a>(&'a self, network_interface: &'a NodeNetworkInterface) -> impl Iterator<Item = LayerNodeIdentifier> + 'a {

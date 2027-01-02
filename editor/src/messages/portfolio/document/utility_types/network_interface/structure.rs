@@ -33,6 +33,62 @@ impl NodeNetworkInterface {
 		Some(added)
 	}
 
+	/// Whether the point in document space is on a click target of the layer or, for a group, any descendant.
+	/// Tools ask what's under the pointer several times in a row, so the answers for one point are kept.
+	pub fn is_point_on(&self, layer: LayerNodeIdentifier, point: DVec2) -> bool {
+		let metadata = &self.document_metadata;
+		if metadata.hit_through(layer).next().is_none() {
+			return self.is_point_on_own_targets(layer, point);
+		}
+
+		let find = || self.is_point_on_own_targets(layer, point) || metadata.hit_through(layer).any(|child| self.is_point_on(child, point));
+		self.point_hit_once(layer, point, |hits| &mut hits.groups, find)
+	}
+
+	/// Whether the point in document space is on a click target of the layer or of anything inside it. That counts what the layer isn't hit by itself,
+	/// such as the operands of a Boolean operation, so a search can pass over all of it if not.
+	pub fn is_point_within(&self, layer: LayerNodeIdentifier, point: DVec2) -> bool {
+		let metadata = &self.document_metadata;
+		if !layer.has_children(metadata) {
+			return self.is_point_on_own_targets(layer, point);
+		}
+
+		let find = || self.is_point_on_own_targets(layer, point) || layer.children(metadata).any(|child| self.is_point_within(child, point));
+		self.point_hit_once(layer, point, |hits| &mut hits.within, find)
+	}
+
+	fn is_point_on_own_targets(&self, layer: LayerNodeIdentifier, point: DVec2) -> bool {
+		let Some(targets) = self.document_metadata.click_targets.get(&layer) else { return false };
+
+		// Most layers are nowhere near the point, which is as quick to tell again as to look up
+		let to_document = self.document_metadata.transform_to_document(layer);
+		if !targets.iter().any(|target| target.may_intersect_point(point, to_document)) {
+			return false;
+		}
+
+		let find = || targets.iter().any(|target| target.intersect_point(point, to_document));
+		self.point_hit_once(layer, point, |hits| &mut hits.own, find)
+	}
+
+	/// Gives one of the things known of the point and the layer, which `find` works out the first time since the point, the layers, or the view changed.
+	fn point_hit_once(&self, layer: LayerNodeIdentifier, point: DVec2, which: impl Fn(&mut PointHits) -> &mut HashMap<LayerNodeIdentifier, bool>, find: impl FnOnce() -> bool) -> bool {
+		let asked_with = (point, self.document_metadata.generation, self.document_metadata.document_to_viewport);
+		{
+			let mut kept = self.point_hits.borrow_mut();
+			if kept.asked_with != asked_with {
+				*kept = PointHits { asked_with, ..Default::default() };
+			}
+			if let Some(&hit) = which(&mut kept).get(&layer) {
+				return hit;
+			}
+		}
+
+		// Nothing is borrowed here, since a group asks about the layers inside it
+		let hit = find();
+		which(&mut self.point_hits.borrow_mut()).insert(layer, hit);
+		hit
+	}
+
 	/// The visible Path node in a layer's chain, which the Pen and Path tools edit, and the changes to its incoming geometry it stores.
 	pub fn layer_path_node(&self, layer: LayerNodeIdentifier) -> Option<(NodeId, Option<&graphene_std::vector::VectorModification>)> {
 		let graph_layer = graph_modification_utils::NodeGraphLayer::new(layer, self);
@@ -181,6 +237,7 @@ impl NodeNetworkInterface {
 	/// Forgets every placed layer, for a snapshot from history, which was taken before the renders since.
 	pub fn forget_placed_layers(&mut self) {
 		self.document_metadata.placed_layers.clear();
+		self.document_metadata.mark_changed();
 	}
 
 	/// Update the cached first item's source id of the layers
