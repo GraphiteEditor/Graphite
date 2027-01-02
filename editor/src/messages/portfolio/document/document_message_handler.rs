@@ -11,8 +11,8 @@ use super::utility_types::network_interface::{self, NodeNetworkInterface, Transa
 use super::utility_types::nodes::{CollapsedLayers, LayerStructureEntry, SelectedNodes};
 use crate::application::{Environment, GRAPHITE_GIT_COMMIT_HASH, generate_uuid};
 use crate::consts::{
-	ASYMPTOTIC_EFFECT, BLEND_COUNT_PER_LAYER, COLOR_OVERLAY_GRAY, CURVATURE_COMB_DEFAULT_SCALE, CURVATURE_COMB_MAX_SCALE, CURVATURE_COMB_MIN_SCALE, DEFAULT_DOCUMENT_NAME, FILE_EXTENSION,
-	LAYER_INDENT_OFFSET, LEGACY_FILE_EXTENSION, NODE_CHAIN_WIDTH, SCALE_EFFECT, SCROLLBAR_SPACING,
+	ASYMPTOTIC_EFFECT, BLEND_COUNT_PER_LAYER, COLOR_OVERLAY_GRAY, COLOR_OVERLAY_WHITE, CURVATURE_COMB_DEFAULT_SCALE, CURVATURE_COMB_MAX_SCALE, CURVATURE_COMB_MIN_SCALE, DEFAULT_DOCUMENT_NAME,
+	FILE_EXTENSION, LAYER_INDENT_OFFSET, LEGACY_FILE_EXTENSION, NODE_CHAIN_WIDTH, SCALE_EFFECT, SCROLLBAR_SPACING,
 };
 use crate::messages::frontend::utility_types::FileFilter;
 use crate::messages::input_mapper::utility_types::macros::action_shortcut;
@@ -23,6 +23,7 @@ use crate::messages::portfolio::document::inspector::inspector_message_handler::
 use crate::messages::portfolio::document::node_graph::NodeGraphMessageContext;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::document::overlays::grid_overlays::{grid_overlay, overlay_options};
+use crate::messages::portfolio::document::overlays::utility_functions::{WIREFRAME_OPACITY, layer_wireframes};
 use crate::messages::portfolio::document::overlays::utility_types::{OverlaysType, OverlaysVisibilitySettings, Pivot};
 use crate::messages::portfolio::document::utility_types::document_metadata::{DocumentMetadata, LayerNodeIdentifier};
 use crate::messages::portfolio::document::utility_types::misc::{AlignAggregate, AlignAxis, FlipAxis, PTZ};
@@ -37,7 +38,7 @@ use crate::messages::tool::common_functionality::edit_target::EditTarget;
 use crate::messages::tool::common_functionality::graph_modification_utils::{self, get_blend_mode, get_clip_mode, get_fill, get_opacity};
 use crate::messages::tool::common_functionality::snap_session::nudge_translation;
 use crate::messages::tool::common_functionality::utility_functions::nudge_resize_bounds;
-use crate::messages::tool::tool_messages::select_tool::{SelectToolPointerKeys, draw_layer_outline};
+use crate::messages::tool::tool_messages::select_tool::SelectToolPointerKeys;
 use crate::messages::tool::tool_messages::tool_prelude::Key;
 use crate::messages::tool::utility_types::ToolType;
 use crate::node_graph_executor::NodeGraphExecutor;
@@ -987,10 +988,10 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				// Outlined like the Select tool's hover, with groups and artboards shown by their bounding box
 				if layer.has_children(self.metadata()) || self.network_interface.is_artboard(&layer.to_node(), &[]) {
 					if let Some(bounds) = self.metadata().bounding_box_viewport(layer) {
-						overlay_context.quad(Quad::from_box(bounds), None, None);
+						overlay_context.contrasting(WIREFRAME_OPACITY, |overlay_context| overlay_context.quad(Quad::from_box(bounds), Some(COLOR_OVERLAY_WHITE), None));
 					}
 				} else {
-					draw_layer_outline(&mut overlay_context, self, layer, None);
+					layer_wireframes(self, [layer], WIREFRAME_OPACITY, &mut overlay_context);
 				}
 			}
 			DocumentMessage::BlendSelectedLayers => {

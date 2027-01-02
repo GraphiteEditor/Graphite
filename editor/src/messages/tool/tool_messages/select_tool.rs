@@ -6,10 +6,11 @@ use crate::messages::input_mapper::utility_types::pointer::ViewportPosition;
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::guides::utility_types::GuideFocus;
 use crate::messages::portfolio::document::overlays::document_view::DocumentView;
+use crate::messages::portfolio::document::overlays::utility_functions::{WIREFRAME_OPACITY, layer_wireframes};
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 use crate::messages::portfolio::document::utility_types::document_metadata::{DocumentMetadata, LayerNodeIdentifier};
 use crate::messages::portfolio::document::utility_types::misc::{AlignAggregate, AlignAxis, FlipAxis, GroupFolderType};
-use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, NodeNetworkInterface, NodeTemplate, vector_outline_targets};
+use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, NodeNetworkInterface, NodeTemplate};
 use crate::messages::portfolio::document::utility_types::nodes::SelectedNodes;
 use crate::messages::preferences::SelectionMode;
 use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
@@ -948,24 +949,6 @@ impl SelectToolData {
 	}
 }
 
-/// Draws the hover/selection outline for a layer. When a Path node is upstream, mirrors the Path tool's view
-/// (e.g. the pre-solidified centerline for a Solidify Stroke layer); otherwise uses the layer's recorded outlines.
-pub fn draw_layer_outline(overlay_context: &mut OverlayContext, document: &DocumentMessageHandler, layer: LayerNodeIdentifier, color: Option<&str>) {
-	if let Some(targets) = document.network_interface.path_aware_outline_targets(layer) {
-		let source = document.network_interface.layer_vector_source(layer);
-		let color = color.map(str::to_owned);
-
-		overlay_context.with_rendered_layers(move |overlay_context, rendered| match rendered.vector(source) {
-			Some((vector, transform)) => overlay_context.outline(vector_outline_targets(&vector).iter(), transform, color.as_deref()),
-			None => overlay_context.outline(targets.iter(), source.layer_to_viewport, color.as_deref()),
-		});
-	} else {
-		let metadata = document.metadata();
-		let layers = std::iter::once(layer).chain(layer.descendants(metadata)).collect();
-		overlay_context.outline_rendered_layers(layers, metadata.layer_with_free_points_outline(layer), metadata.transform_to_viewport(layer), color);
-	}
-}
-
 /// Bounding boxes are unfortunately not axis aligned. The bounding boxes are found after a transformation is applied to all of the layers.
 /// This uses some rather confusing logic to determine what transform that should be.
 pub fn create_bounding_box_transform(document: &DocumentMessageHandler) -> DAffine2 {
@@ -1036,21 +1019,21 @@ impl Fsm for SelectToolFsmState {
 				tool_data.selected_layers_count = selected_layers_count;
 				tool_data.paintable_layers_selected = paintable_layers_selected;
 
-				// Outline selected layers, but not artboards
+				// Show the wireframes of selected layers, but not artboards
 				if overlay_context.visibility_settings.selection_outline() {
-					for layer in document
-						.network_interface
-						.selected_nodes()
-						.selected_visible_and_unlocked_layers(&document.network_interface)
-						.filter(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[]))
-					{
-						draw_layer_outline(&mut overlay_context, document, layer, None);
+					let selected_nodes = document.network_interface.selected_nodes();
+					let selected_layers = selected_nodes.selected_visible_and_unlocked_layers(&document.network_interface);
+					let selected_layers: Vec<_> = selected_layers.filter(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[])).collect();
+					layer_wireframes(document, selected_layers.iter().copied(), WIREFRAME_OPACITY, &mut overlay_context);
 
+					for layer in selected_layers {
 						if let Some(text_box) = text_bounding_box(layer, document) {
 							let layer_to_viewport = document.metadata().transform_to_viewport(layer);
 							let transformed_quad = layer_to_viewport * text_box;
-							overlay_context.follow_layer(layer, layer_to_viewport, move |overlay_context, movement| {
-								overlay_context.dashed_quad(movement * transformed_quad, None, None, Some(7.), Some(5.), None);
+							overlay_context.contrasting(WIREFRAME_OPACITY, |overlay_context| {
+								overlay_context.follow_layer(layer, layer_to_viewport, move |overlay_context, movement| {
+									overlay_context.dashed_quad(movement * transformed_quad, Some(COLOR_OVERLAY_WHITE), None, Some(7.), Some(5.), None);
+								});
 							});
 						}
 					}
@@ -1131,16 +1114,16 @@ impl Fsm for SelectToolFsmState {
 						});
 
 						if outlining && let Some(layer) = layer {
-							let mut hover_overlay_draw = |layer: LayerNodeIdentifier, color: Option<&str>| {
+							let mut hover_overlay_draw = |layer: LayerNodeIdentifier, opacity: f32| {
 								if layer.has_children(document.metadata()) {
 									if let Some(bounds) = document.metadata().bounding_box_viewport(layer) {
-										overlay_context.quad(Quad::from_box(bounds), color, None);
+										overlay_context.contrasting(opacity, |overlay_context| overlay_context.quad(Quad::from_box(bounds), Some(COLOR_OVERLAY_WHITE), None));
 									}
 								} else {
-									draw_layer_outline(&mut overlay_context, document, layer, color);
+									layer_wireframes(document, [layer], opacity, &mut overlay_context);
 								}
 							};
-							hover_overlay_draw(layer, None);
+							hover_overlay_draw(layer, WIREFRAME_OPACITY);
 							if matches!(tool_data.nested_selection_behavior, NestedSelectionBehavior::Shallowest) {
 								let mut selected = document.network_interface.selected_nodes();
 								selected.add_selected_nodes(vec![layer.to_node()]);
@@ -1149,7 +1132,7 @@ impl Fsm for SelectToolFsmState {
 										.parent(document.metadata())
 										.is_some_and(|parent| selected.selected_layers_contains(parent, document.metadata()))
 								}) {
-									hover_overlay_draw(new_selected, Some(COLOR_OVERLAY_BLUE_50));
+									hover_overlay_draw(new_selected, WIREFRAME_OPACITY / 2.);
 								}
 							}
 						}
@@ -1416,10 +1399,8 @@ impl Fsm for SelectToolFsmState {
 					}
 
 					if overlay_context.visibility_settings.selection_outline() {
-						// Draws a temporary outline on the layers that will be selected by the current box/lasso area
-						for layer in layers_to_outline {
-							draw_layer_outline(&mut overlay_context, document, layer, None);
-						}
+						// Shows the layers that will be selected by the current box/lasso area
+						layer_wireframes(document, layers_to_outline, WIREFRAME_OPACITY, &mut overlay_context);
 					}
 
 					// Update the selection box

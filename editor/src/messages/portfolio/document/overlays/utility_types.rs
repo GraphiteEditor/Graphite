@@ -252,6 +252,32 @@ pub struct RenderedLayers {
 	text_frames: HashMap<NodeId, DAffine2>,
 }
 
+/// An anchor in the viewport, marked by a square that's turned as its layer is.
+#[derive(Clone, Copy, Debug)]
+pub struct TurnedAnchor {
+	pub position: DVec2,
+	pub angle: f64,
+}
+
+impl TurnedAnchor {
+	/// Places anchors from the layer's own space.
+	pub fn placed_by(layer_to_viewport: DAffine2) -> impl Fn(DVec2) -> Self {
+		let angle = layer_to_viewport.transform_vector2(DVec2::X).to_angle();
+		move |position| Self {
+			position: layer_to_viewport.transform_point2(position),
+			angle,
+		}
+	}
+
+	/// The turn about the center of its square, by the angle past the last quarter turn, which looks the same.
+	/// It's left upright when that's next to nothing, so its edges stay crisp.
+	fn turn_about(self, center: kurbo::Point) -> Affine {
+		let angle = self.angle.rem_euclid(FRAC_PI_2);
+		let is_upright = angle.min(FRAC_PI_2 - angle) < 1e-4;
+		if is_upright { Affine::IDENTITY } else { Affine::rotate_about(angle, center) }
+	}
+}
+
 /// Identifies where a layer's editable vector and its transform come from, matching `compute_modified_vector` and `transform_to_viewport_if_feeds`.
 #[derive(Clone, Copy, Debug)]
 pub struct LayerVectorSource {
@@ -302,7 +328,7 @@ impl RenderedLayers {
 	}
 
 	/// The layer's transform to the viewport and its own targets, if the render has the layer.
-	fn layer(&self, layer: LayerNodeIdentifier) -> Option<(DAffine2, &[Arc<ClickTarget>])> {
+	pub fn layer(&self, layer: LayerNodeIdentifier) -> Option<(DAffine2, &[Arc<ClickTarget>])> {
 		let transform = self.transform_to_viewport(layer, true)?;
 		Some((transform, self.targets.get(&layer.to_node()).map(Vec::as_slice).unwrap_or_default()))
 	}
@@ -349,12 +375,16 @@ impl OverlayContext {
 	}
 
 	/// Draws the recorded overlays, resolving layers against `rendered`.
-	pub fn render(&self, rendered: &RenderedLayers) -> VelloSceneBuilder<'static> {
+	pub fn render(&self, rendered: &RenderedLayers) -> OverlayScenes {
 		let mut overlays = OverlayContextInternal::new(self.viewport);
 		for command in self.commands().iter() {
 			command(&mut overlays, rendered);
 		}
-		overlays.scene
+
+		OverlayScenes {
+			scene: overlays.scene,
+			contrasting_scene: overlays.contrasting_scene,
+		}
 	}
 
 	fn commands(&'_ self) -> MutexGuard<'_, Vec<OverlayCommand>> {
@@ -470,6 +500,33 @@ impl OverlayContext {
 		self.record(move |overlays| overlays.square(position, size, color_fill.as_deref(), color_stroke.as_deref()));
 	}
 
+	/// Draws what `draw` does in the colors contrasting with the artwork beneath, whatever color it's drawn in here.
+	/// It's faded to the `opacity` as a whole, so it's no stronger where its parts overlap.
+	pub fn contrasting(&mut self, opacity: f32, draw: impl FnOnce(&mut Self)) {
+		self.record(move |overlays| {
+			overlays.swap_contrasting_scene();
+			overlays.scene.push_viewport_layer(peniko::Mix::Normal, opacity);
+		});
+		draw(self);
+		self.record(|overlays| {
+			overlays.scene.pop_layer();
+			overlays.swap_contrasting_scene();
+		});
+	}
+
+	/// Draws what `draw` does cut away inside a square at each anchor, each outlined but left unfilled, for use within [`Self::contrasting`].
+	pub fn around_hollow_anchors(&mut self, anchors: Vec<TurnedAnchor>, draw: impl FnOnce(&mut Self)) {
+		self.record(|overlays| overlays.scene.push_viewport_layer(peniko::Mix::Normal, 1.));
+		draw(self);
+		self.record(move |overlays| {
+			overlays.end_layer_around_anchors(&anchors, MANIPULATOR_GROUP_MARKER_SIZE + 1.);
+
+			let squares = overlays.squares_around(&anchors, MANIPULATOR_GROUP_MARKER_SIZE);
+			let (transform, color) = (overlays.get_transform(), OverlayContextInternal::parse_color(COLOR_OVERLAY_WHITE));
+			overlays.scene.stroke(&kurbo::Stroke::new(1.), transform, color, None, &squares);
+		});
+	}
+
 	/// Fills a square dot about `size` pixels across at each position, all in one fill, with their edges on whole physical pixels so they stay crisp.
 	pub fn dots(&mut self, positions: &[DVec2], size: f64, color: &str) {
 		let (positions, color) = (positions.to_vec(), color.to_owned());
@@ -572,27 +629,10 @@ impl OverlayContext {
 		self.record(move |overlays| overlays.outline_overlay_bezier(bezier, transform));
 	}
 
-	/// Used by the Select tool to outline a path or a free point when selected or hovered.
+	/// Outlines paths, and marks free points as anchors.
 	pub fn outline(&mut self, target_types: impl Iterator<Item = impl Borrow<ClickTargetType>>, transform: DAffine2, color: Option<&str>) {
 		let (target_types, color) = (target_types.map(|target_type| target_type.borrow().clone()).collect::<Vec<_>>(), owned(color));
 		self.record(move |overlays| overlays.outline(target_types.iter(), transform, color.as_deref()));
-	}
-
-	/// Outlines each layer with its own targets from the render the overlays are shown over.
-	/// Falls back to `target_types` placed by `transform` if the render lacks any of the layers.
-	/// To outline a group, pass it together with its descendants.
-	pub fn outline_rendered_layers(&mut self, layers: Vec<LayerNodeIdentifier>, target_types: impl Iterator<Item = impl Borrow<ClickTargetType>>, transform: DAffine2, color: Option<&str>) {
-		let (target_types, color) = (target_types.map(|target_type| target_type.borrow().clone()).collect::<Vec<_>>(), owned(color));
-		self.record_resolved(move |overlays, rendered| {
-			let Some(rendered_layers) = layers.iter().map(|&layer| rendered.layer(layer)).collect::<Option<Vec<_>>>() else {
-				overlays.outline(target_types.iter(), transform, color.as_deref());
-				return;
-			};
-
-			for (layer_to_viewport, targets) in rendered_layers {
-				overlays.outline(targets.iter().map(|target| target.target_type()), layer_to_viewport, color.as_deref());
-			}
-		});
 	}
 
 	/// Strokes the path with a 1px line, leaving any open subpaths open.
@@ -646,8 +686,17 @@ pub enum DrawHandles {
 	None,
 }
 
+/// The overlays of one frame, as scenes the size of the viewport in physical pixels.
+pub struct OverlayScenes {
+	/// The overlays drawn over the artwork.
+	pub scene: VelloSceneBuilder<'static>,
+	/// The marks drawn beneath those in the colors contrasting with the artwork, if any, given by their coverage.
+	pub contrasting_scene: Option<VelloSceneBuilder<'static>>,
+}
+
 struct OverlayContextInternal {
 	scene: VelloSceneBuilder<'static>,
+	contrasting_scene: Option<VelloSceneBuilder<'static>>,
 	viewport: ViewportMessageHandler,
 }
 
@@ -731,6 +780,7 @@ impl OverlayContextInternal {
 	fn new(viewport: ViewportMessageHandler) -> Self {
 		Self {
 			scene: overlay_scene(&viewport),
+			contrasting_scene: None,
 			viewport,
 		}
 	}
@@ -998,20 +1048,54 @@ impl OverlayContextInternal {
 	}
 
 	fn square(&mut self, position: DVec2, size: Option<f64>, color_fill: Option<&str>, color_stroke: Option<&str>) {
-		let size = size.unwrap_or(MANIPULATOR_GROUP_MARKER_SIZE);
 		let color_stroke = color_stroke.unwrap_or(COLOR_OVERLAY_BLUE);
 
-		let position = self.snap_to_physical_pixel_center(position);
-		let corner = position - DVec2::splat(size) / 2.;
-
 		let transform = self.get_transform();
-		let rect = kurbo::Rect::new(corner.x, corner.y, corner.x + size, corner.y + size);
+		let rect = self.square_around(position, size.unwrap_or(MANIPULATOR_GROUP_MARKER_SIZE));
 
 		if let Some(color_fill) = color_fill {
 			self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(color_fill), None, &rect);
 		}
 
 		self.scene.stroke(&kurbo::Stroke::new(1.), transform, Self::parse_color(color_stroke), None, &rect);
+	}
+
+	/// The square centered on the position, placed so its one-pixel outline is crisp.
+	fn square_around(&self, position: DVec2, size: f64) -> kurbo::Rect {
+		let position = self.snap_to_physical_pixel_center(position);
+		let corner = position - DVec2::splat(size) / 2.;
+		kurbo::Rect::new(corner.x, corner.y, corner.x + size, corner.y + size)
+	}
+
+	/// The [`Self::square_around`] each anchor in the viewport, turned about its center, as one path.
+	fn squares_around(&self, anchors: &[TurnedAnchor], size: f64) -> BezPath {
+		let viewport = self.viewport.size().into_dvec2();
+		let shows = |anchor: &&TurnedAnchor| anchor.position.cmpge(DVec2::splat(-size)).all() && anchor.position.cmple(viewport + size).all();
+
+		let mut squares = BezPath::new();
+		for anchor in anchors.iter().filter(shows) {
+			let square = self.square_around(anchor.position, size);
+			let turn = anchor.turn_about(square.center());
+			squares.extend(kurbo::Shape::path_elements(&square, 0.).map(|element| turn * element));
+		}
+		squares
+	}
+
+	/// Ends the layer begun for what's drawn around the anchors, erasing it inside each one's square.
+	fn end_layer_around_anchors(&mut self, anchors: &[TurnedAnchor], size: f64) {
+		let squares = self.squares_around(anchors, size);
+
+		let transform = self.get_transform();
+		self.scene.push_viewport_layer(peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::DestOut), 1.);
+		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(COLOR_OVERLAY_BLACK), None, &squares);
+		self.scene.pop_layer();
+		self.scene.pop_layer();
+	}
+
+	/// Has drawing go to the scene of contrasting marks rather than the overlays' own, or back again.
+	fn swap_contrasting_scene(&mut self) {
+		let contrasting_scene = self.contrasting_scene.get_or_insert_with(|| overlay_scene(&self.viewport));
+		std::mem::swap(&mut self.scene, contrasting_scene);
 	}
 
 	fn dots(&mut self, positions: &[DVec2], size: f64, color: &str) {
@@ -1349,7 +1433,7 @@ impl OverlayContextInternal {
 		path
 	}
 
-	/// Used by the Select tool to outline a path or a free point when selected or hovered.
+	/// Outlines paths, and marks free points as anchors.
 	fn outline(&mut self, target_types: impl Iterator<Item = impl Borrow<ClickTargetType>>, transform: DAffine2, color: Option<&str>) {
 		let mut combined = BezPath::new();
 
