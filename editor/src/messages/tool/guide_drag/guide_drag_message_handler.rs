@@ -230,11 +230,7 @@ impl GuideDragMessageHandler {
 		};
 
 		let on_screen = DocumentView::of(document, viewport).document_to_viewport.transform_vector2(guide.direction.along());
-		Some(if on_screen.x.abs() >= on_screen.y.abs() {
-			MouseCursorIcon::NSResize
-		} else {
-			MouseCursorIcon::EWResize
-		})
+		Some(MouseCursorIcon::resize_along(on_screen.perp()))
 	}
 
 	/// The hints while a guide or the zero coordinate of the rulers is being dragged.

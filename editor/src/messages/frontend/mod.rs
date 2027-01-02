@@ -1,5 +1,6 @@
 mod frontend_message;
 
+pub mod cursors;
 pub mod utility_types;
 
 #[doc(inline)]

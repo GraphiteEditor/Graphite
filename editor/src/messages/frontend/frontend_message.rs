@@ -277,6 +277,8 @@ pub enum FrontendMessage {
 		color_choice: String,
 	},
 	UpdateMouseCursor {
+		#[serde(serialize_with = "MouseCursorIcon::serialize_appearance")]
+		#[cfg_attr(feature = "wasm", tsify(type = "CursorAppearance"))]
 		cursor: MouseCursorIcon,
 	},
 	/// Shows an open hand over the canvas in place of the tool's cursor, while a drag would pan it.

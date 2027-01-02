@@ -232,6 +232,15 @@ impl Press {
 		!matches!(self, Self::Area(_))
 	}
 
+	/// The cursor, or `None` to leave the one shown.
+	pub fn cursor(&self) -> Option<MouseCursorIcon> {
+		match self {
+			Self::Pivot(_) => Some(MouseCursorIcon::SelectLayers),
+			Self::Cage(drag) => drag.cursor(),
+			Self::Gizmo { .. } | Self::Layers(_) | Self::Area(_) => None,
+		}
+	}
+
 	/// What the keys and mouse do during the press, or `None` to leave the hints shown until it's a drag.
 	pub fn hints(&self, document: &DocumentMessageHandler) -> Option<HintData> {
 		let groups = match self {

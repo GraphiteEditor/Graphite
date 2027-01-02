@@ -14,6 +14,9 @@ use winit::event_loop::ActiveEventLoop;
 use winit::monitor::{Fullscreen, MonitorHandle};
 use winit::window::{ImeCapabilities, ImeEnableRequest, ImeRequest, ImeRequestData, Window as WinitWindow, WindowAttributes};
 
+/// How many custom cursors are kept to show again. There's no end to the angles that those show, but the system only has room for so many.
+const MAX_CUSTOM_CURSORS: usize = 64;
+
 /// Somewhere the pointer was between two of its events.
 pub(crate) struct PassedPosition {
 	pub(crate) position: PhysicalPosition<f64>,
@@ -264,6 +267,9 @@ impl Window {
 				let custom_cursor = match self.custom_cursors.get(&custom_cursor_source).cloned() {
 					Some(cursor) => cursor,
 					None => {
+						if self.custom_cursors.len() >= MAX_CUSTOM_CURSORS {
+							self.custom_cursors.clear();
+						}
 						let Ok(custom_cursor) = event_loop.create_custom_cursor(custom_cursor_source.clone()) else {
 							tracing::error!("Failed to create custom cursor");
 							return;

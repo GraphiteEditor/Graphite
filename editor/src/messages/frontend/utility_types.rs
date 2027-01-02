@@ -71,7 +71,6 @@ pub struct PersistedState {
 	pub crash_log: Option<String>,
 }
 
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MouseCursorIcon {
 	#[default]
@@ -83,19 +82,37 @@ pub enum MouseCursorIcon {
 	Crosshair,
 	Text,
 	Move,
-	NSResize,
-	EWResize,
-	NESWResize,
-	NWSEResize,
-	Rotate,
+	/// Resizing both ways along a direction in the viewport, as degrees clockwise from pointing right, below 180.
+	Resize {
+		degrees: i32,
+	},
+	/// Shearing by sliding an edge both ways along its direction in the viewport, as degrees clockwise from pointing right, below 180.
+	Shear {
+		degrees: i32,
+	},
+	/// Turning the transform cage, facing out from its center through the handle it turns by, as degrees clockwise from pointing right in the viewport.
+	Rotate {
+		degrees: i32,
+	},
+	/// Selecting layers, with nothing in particular to act on under the pointer.
+	SelectLayers,
 }
 
 impl MouseCursorIcon {
-	/// The cursor for resizing along the direction in the viewport, of the four that platforms have.
+	/// The cursor for resizing along the direction in the viewport.
 	pub fn resize_along(direction: DVec2) -> Self {
-		let nearest = (direction.y.atan2(direction.x) / std::f64::consts::FRAC_PI_4).round() as i32;
-		[Self::EWResize, Self::NWSEResize, Self::NSResize, Self::NESWResize][nearest.rem_euclid(4) as usize]
+		Self::Resize { degrees: axis_degrees(direction) }
 	}
+
+	/// The cursor for shearing an edge that runs in the direction in the viewport.
+	pub fn shear_along(direction: DVec2) -> Self {
+		Self::Shear { degrees: axis_degrees(direction) }
+	}
+}
+
+/// The angle of the line through the direction, to a whole degree from 0 up to 180, since a cursor pointing both ways looks the same turned halfway around.
+fn axis_degrees(direction: DVec2) -> i32 {
+	(direction.y.atan2(direction.x).to_degrees().round() as i32).rem_euclid(180)
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]

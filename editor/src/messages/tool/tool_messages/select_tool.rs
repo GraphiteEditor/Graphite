@@ -616,7 +616,7 @@ impl SelectToolData {
 	/// The cursor for the press under way or for what's hovered.
 	fn cursor(&self) -> MouseCursorIcon {
 		match &self.press {
-			Some(_) => self.cursor,
+			Some(press) => press.cursor().unwrap_or(self.cursor),
 			None => self.hovered.cursor(&self.gizmo_manager),
 		}
 	}
@@ -1573,7 +1573,7 @@ mod test_select_tool {
 		let tool = &mut editor.editor.dispatcher.message_handlers.tool_message_handler.tool_state.tool_data;
 		assert!(
 			sent.iter()
-				.all(|message| !matches!(message, FrontendMessage::UpdateMouseCursor { cursor } if *cursor != MouseCursorIcon::Default))
+				.all(|message| !matches!(message, FrontendMessage::UpdateMouseCursor { cursor } if *cursor != MouseCursorIcon::SelectLayers))
 		);
 		assert!(!tool.active_tool().handle_under_pointer());
 	}
@@ -2780,7 +2780,7 @@ mod test_select_tool {
 			modifier_keys: ModifierKeys::empty(),
 			earlier: Vec::new(),
 		};
-		last_cursor(editor.handle_message(pointer_move).await).unwrap_or(MouseCursorIcon::Default)
+		last_cursor(editor.handle_message(pointer_move).await).unwrap_or(MouseCursorIcon::SelectLayers)
 	}
 
 	fn last_cursor(messages: Vec<FrontendMessage>) -> Option<MouseCursorIcon> {
@@ -2831,7 +2831,7 @@ mod test_select_tool {
 			editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
 
 			let cursor = cursor_at(&mut editor, press).await;
-			assert_eq!(cursor, if turns { MouseCursorIcon::Rotate } else { MouseCursorIcon::Default });
+			assert_eq!(cursor, if turns { MouseCursorIcon::Rotate { degrees: 45 } } else { MouseCursorIcon::SelectLayers });
 
 			let middle = (corners[0] + corners[1]) / 2.;
 			drag(&mut editor, press, turned(press, middle, FRAC_PI_2), ModifierKeys::empty()).await;
@@ -2849,9 +2849,9 @@ mod test_select_tool {
 		let (visible, overlays_type) = (false, Some(OverlaysType::TransformCage));
 		editor.handle_message(DocumentMessage::SetOverlaysVisibility { visible, overlays_type }).await;
 
-		assert_eq!(cursor_at(&mut editor, TOP_SKEW_HANDLE).await, MouseCursorIcon::EWResize);
-		assert_eq!(cursor_at(&mut editor, DVec2::new(420., 350.5)).await, MouseCursorIcon::NSResize);
-		assert_eq!(cursor_at(&mut editor, DVec2::new(420., 340.)).await, MouseCursorIcon::EWResize);
+		assert_eq!(cursor_at(&mut editor, TOP_SKEW_HANDLE).await, MouseCursorIcon::Shear { degrees: 0 });
+		assert_eq!(cursor_at(&mut editor, DVec2::new(420., 350.5)).await, MouseCursorIcon::Shear { degrees: 90 });
+		assert_eq!(cursor_at(&mut editor, DVec2::new(420., 340.)).await, MouseCursorIcon::Resize { degrees: 0 });
 	}
 
 	#[tokio::test]
@@ -2861,7 +2861,7 @@ mod test_select_tool {
 		draw_rectangle(&mut editor, DVec2::new(300., 300.), DVec2::new(420., 380.)).await;
 		editor.select_tool(ToolType::Select).await;
 		let on_edge = DVec2::new(420., 320.);
-		assert_eq!(cursor_at(&mut editor, on_edge).await, MouseCursorIcon::EWResize);
+		assert_eq!(cursor_at(&mut editor, on_edge).await, MouseCursorIcon::Resize { degrees: 0 });
 		let on_handle = |editor: &EditorTestUtils| {
 			let tools = &editor.editor.dispatcher.message_handlers.tool_message_handler.tool_state.tool_data.tools;
 			tools.get(&ToolType::Select).is_some_and(|tool| tool.handle_under_pointer())
@@ -2871,12 +2871,12 @@ mod test_select_tool {
 		// Back from another tool, the cursor is that of the edge again
 		editor.select_tool(ToolType::Path).await;
 		let messages = editor.handle_message(ToolMessage::ActivateTool { tool_type: ToolType::Select }).await;
-		assert_eq!(last_cursor(messages), Some(MouseCursorIcon::EWResize));
+		assert_eq!(last_cursor(messages), Some(MouseCursorIcon::Resize { degrees: 0 }));
 
 		// With nothing selected there's no edge, which leaves a press there to a guide
 		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
 		let messages = editor.handle_message(SelectToolMessage::Overlays { context: OverlayContext::default() }).await;
-		assert_eq!(last_cursor(messages), Some(MouseCursorIcon::Default));
+		assert_eq!(last_cursor(messages), Some(MouseCursorIcon::SelectLayers));
 		assert!(!on_handle(&editor));
 	}
 

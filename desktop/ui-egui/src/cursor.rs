@@ -2,10 +2,12 @@ use crate::Cursor;
 use crate::components::editor::{self, Editor};
 use crate::utility_functions::rasterization::rasterize_svg;
 use egui::{Context, CursorIcon as EguiCursor, Id, Vec2, vec2};
+use graphite_editor::messages::frontend::cursors::CursorAppearance;
 use graphite_editor::messages::frontend::utility_types::MouseCursorIcon;
+use std::sync::Arc;
 use winit::cursor::CursorIcon;
 
-/// A cursor drawn from the inside of an SVG with a view box of its size, which is 1 pixel to the unit without display scaling.
+/// A cursor for the interface, or in place of a platform's, drawn from the inside of an SVG with a view box of its size, which is 1 pixel to the unit without display scaling.
 struct Drawing {
 	name: &'static str,
 	markup: &'static str,
@@ -13,14 +15,6 @@ struct Drawing {
 	hotspot: Vec2,
 	fallback: CursorIcon,
 }
-
-const ROTATE: Drawing = Drawing {
-	name: "rotate",
-	markup: r#"<path fill="none" stroke="black" stroke-width="2" d="M10,15.8c-3.2,0-5.8-2.6-5.8-5.8S6.8,4.2,10,4.2c0.999,0,1.999,0.273,2.877,0.771L11.7,7h5.8l-2.9-5l-1.013,1.746C12.5,3.125,11.271,2.8,10,2.8C6,2.8,2.8,6,2.8,10S6,17.2,10,17.2s7.2-3.2,7.2-7.2h-1.4C15.8,13.2,13.2,15.8,10,15.8z" /><path fill="white" d="M10,15.8c-3.2,0-5.8-2.6-5.8-5.8S6.8,4.2,10,4.2c0.999,0,1.999,0.273,2.877,0.771L11.7,7h5.8l-2.9-5l-1.013,1.746C12.5,3.125,11.271,2.8,10,2.8C6,2.8,2.8,6,2.8,10S6,17.2,10,17.2s7.2-3.2,7.2-7.2h-1.4C15.8,13.2,13.2,15.8,10,15.8z" />"#,
-	size: 20.,
-	hotspot: vec2(8., 8.),
-	fallback: CursorIcon::Alias,
-};
 
 const GRAB: Drawing = Drawing {
 	name: "grab",
@@ -88,25 +82,7 @@ pub(crate) fn cursor_for(ctx: &Context, egui_cursor: EguiCursor, editor: &Editor
 	});
 	// What a drag off the canvas passes over isn't what it would act on, so the cursor of that doesn't show
 	if (egui_cursor == EguiCursor::Default || dragged_off_canvas) && !editor.stores.document.graph_view_overlay_open && over_canvas {
-		if editor.stores.document.open_hand_cursor {
-			return drawn_on_windows(ctx, &GRAB);
-		}
-		let icon = match editor.stores.document.canvas_cursor {
-			MouseCursorIcon::None => return Cursor::None,
-			MouseCursorIcon::Rotate => return drawn(ctx, &ROTATE),
-			MouseCursorIcon::Default => CursorIcon::Default,
-			MouseCursorIcon::ZoomIn => return drawn_on_windows(ctx, &ZOOM_IN),
-			MouseCursorIcon::ZoomOut => return drawn_on_windows(ctx, &ZOOM_OUT),
-			MouseCursorIcon::Grabbing => return drawn_on_windows(ctx, &GRABBING),
-			MouseCursorIcon::Crosshair => CursorIcon::Crosshair,
-			MouseCursorIcon::Text => CursorIcon::Text,
-			MouseCursorIcon::Move => CursorIcon::Move,
-			MouseCursorIcon::NSResize => CursorIcon::NsResize,
-			MouseCursorIcon::EWResize => CursorIcon::EwResize,
-			MouseCursorIcon::NESWResize => CursorIcon::NeswResize,
-			MouseCursorIcon::NWSEResize => CursorIcon::NwseResize,
-		};
-		return icon.into();
+		return canvas_cursor(ctx, editor);
 	}
 	match egui_cursor {
 		EguiCursor::PointingHand => CursorIcon::Pointer,
@@ -123,6 +99,19 @@ pub(crate) fn cursor_for(ctx: &Context, egui_cursor: EguiCursor, editor: &Editor
 	.into()
 }
 
+fn canvas_cursor(ctx: &Context, editor: &Editor) -> Cursor {
+	if editor.stores.document.open_hand_cursor {
+		return drawn_on_windows(ctx, &GRAB);
+	}
+	match editor.stores.document.canvas_cursor {
+		MouseCursorIcon::None => Cursor::None,
+		MouseCursorIcon::ZoomIn => drawn_on_windows(ctx, &ZOOM_IN),
+		MouseCursorIcon::ZoomOut => drawn_on_windows(ctx, &ZOOM_OUT),
+		MouseCursorIcon::Grabbing => drawn_on_windows(ctx, &GRABBING),
+		icon => drawn_by_editor(ctx, icon),
+	}
+}
+
 /// Windows lacks these cursors, so its plain or four-way arrow would show instead.
 fn drawn_on_windows(ctx: &Context, drawing: &Drawing) -> Cursor {
 	if cfg!(target_os = "windows") { drawn(ctx, drawing) } else { drawing.fallback.into() }
@@ -131,25 +120,47 @@ fn drawn_on_windows(ctx: &Context, drawing: &Drawing) -> Cursor {
 /// Rasterizes the drawing once for each scale the interface is shown at.
 fn drawn(ctx: &Context, drawing: &Drawing) -> Cursor {
 	let scale = ctx.pixels_per_point();
-	let size = (drawing.size * scale).round() as u16;
-	let [hotspot_x, hotspot_y] = [drawing.hotspot.x, drawing.hotspot.y].map(|hotspot| (hotspot * scale).round() as u16);
 
 	ctx.data_mut(|data| {
-		data.get_temp_mut_or_insert_with(Id::unique(("cursor", drawing.name, size)), || {
-			let Drawing { markup, size: view_box, .. } = drawing;
-			let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {view_box} {view_box}">{markup}</svg>"#);
-			match rasterize_svg(&svg, size.into(), size.into()) {
-				Some(rgba) => Cursor::Custom {
-					rgba,
-					width: size,
-					height: size,
-					hotspot_x,
-					hotspot_y,
-				},
-				None => drawing.fallback.into(),
-			}
+		data.get_temp_mut_or_insert_with(Id::unique(("cursor", drawing.name, scale.to_bits())), || {
+			let Drawing { markup, size, hotspot, fallback, .. } = *drawing;
+			let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}">{markup}</svg>"#);
+			rasterized(&svg, size, hotspot, scale).unwrap_or(fallback.into())
 		})
 		.clone()
+	})
+}
+
+/// Rasterizes only the latest cursor, since there's no end to the angles that they show.
+fn drawn_by_editor(ctx: &Context, icon: MouseCursorIcon) -> Cursor {
+	let scale = ctx.pixels_per_point();
+	let latest_id = Id::unique("canvas_cursor");
+	let latest = ctx.data(|data| data.get_temp::<Arc<(MouseCursorIcon, f32, Cursor)>>(latest_id));
+	if let Some((_, _, cursor)) = latest.as_deref().filter(|(latest_icon, latest_scale, _)| *latest_icon == icon && *latest_scale == scale) {
+		return cursor.clone();
+	}
+
+	let CursorAppearance { drawing, platform_cursor } = icon.appearance();
+	let custom = drawing.and_then(|drawing| {
+		let hotspot = vec2(drawing.hotspot.0 as f32, drawing.hotspot.1 as f32);
+		let svg = drawing.svg_mac.filter(|_| cfg!(target_os = "macos")).unwrap_or(drawing.svg);
+		rasterized(&svg, drawing.size as f32, hotspot, scale)
+	});
+	let cursor = custom.unwrap_or_else(|| platform_cursor.parse::<CursorIcon>().unwrap_or_default().into());
+
+	ctx.data_mut(|data| data.insert_temp(latest_id, Arc::new((icon, scale, cursor.clone()))));
+	cursor
+}
+
+fn rasterized(svg: &str, size: f32, hotspot: Vec2, scale: f32) -> Option<Cursor> {
+	let pixels = (size * scale).round() as u16;
+
+	Some(Cursor::Custom {
+		rgba: rasterize_svg(svg, pixels.into(), pixels.into())?,
+		width: pixels,
+		height: pixels,
+		hotspot_x: (hotspot.x * scale).round() as u16,
+		hotspot_y: (hotspot.y * scale).round() as u16,
 	})
 }
 
@@ -248,9 +259,29 @@ mod tests {
 	#[test]
 	fn every_drawing_is_valid() {
 		let ctx = Context::default();
-		for drawing in [ROTATE, GRAB, GRABBING, ZOOM_IN, ZOOM_OUT, CLIP, EYEDROPPER_ELSEWHERE] {
+		for drawing in [GRAB, GRABBING, ZOOM_IN, ZOOM_OUT, CLIP, EYEDROPPER_ELSEWHERE] {
 			assert!(matches!(drawn(&ctx, &drawing), Cursor::Custom { rgba, .. } if rgba.iter().any(|&value| value != 0)), "{}", drawing.name);
 		}
+	}
+
+	#[test]
+	fn the_canvas_shows_each_of_the_editors_drawings() {
+		let ctx = Context::default();
+		let icons = [
+			MouseCursorIcon::SelectLayers,
+			MouseCursorIcon::Move,
+			MouseCursorIcon::Resize { degrees: 30 },
+			MouseCursorIcon::Shear { degrees: 90 },
+			MouseCursorIcon::Rotate { degrees: -45 },
+		];
+		let shown = icons.map(|icon| drawn_by_editor(&ctx, icon));
+		for (index, (icon, cursor)) in icons.iter().zip(&shown).enumerate() {
+			assert!(matches!(cursor, Cursor::Custom { rgba, .. } if rgba.iter().any(|&value| value != 0)), "{icon:?}");
+			assert!(!shown[..index].contains(cursor), "{icon:?} looks like another");
+		}
+
+		assert_eq!(drawn_by_editor(&ctx, MouseCursorIcon::Crosshair), CursorIcon::Crosshair.into());
+		assert_eq!(drawn_by_editor(&ctx, MouseCursorIcon::Text), CursorIcon::Text.into());
 	}
 
 	#[test]

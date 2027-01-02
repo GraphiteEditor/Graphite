@@ -104,9 +104,9 @@ impl Hovered {
 	pub fn cursor(&self, gizmo_manager: &GizmoManager) -> MouseCursorIcon {
 		match &self.target {
 			PointerTarget::Pivot => MouseCursorIcon::Move,
-			PointerTarget::Gizmo => gizmo_manager.cursor().unwrap_or_default(),
+			PointerTarget::Gizmo => gizmo_manager.cursor().filter(|cursor| *cursor != MouseCursorIcon::Default).unwrap_or(MouseCursorIcon::SelectLayers),
 			PointerTarget::Cage(cage, grab) => cage.cursor(*grab),
-			PointerTarget::Selected { .. } | PointerTarget::Unselected(_) | PointerTarget::Open => MouseCursorIcon::Default,
+			PointerTarget::Selected { .. } | PointerTarget::Unselected(_) | PointerTarget::Open => MouseCursorIcon::SelectLayers,
 		}
 	}
 }
