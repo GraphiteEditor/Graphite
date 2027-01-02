@@ -488,10 +488,15 @@ impl Fsm for SplineToolFsmState {
 				};
 
 				// Convert the snapped position to layer-local space
+				let layer_to_viewport = document.metadata().transform_to_viewport(layer);
 				let viewport_pos = tool_data.snapped_point(snap_session, view);
-				tool_data.next_point = document.metadata().transform_to_viewport(layer).inverse().transform_point2(viewport_pos);
+				tool_data.next_point = layer_to_viewport.inverse().transform_point2(viewport_pos);
 
-				if tool_data.points.last().is_none_or(|last_pos| last_pos.1.distance(tool_data.next_point) > DRAG_THRESHOLD) {
+				if tool_data
+					.points
+					.last()
+					.is_none_or(|&(_, last_pos)| layer_to_viewport.transform_point2(last_pos).distance(viewport_pos) > DRAG_THRESHOLD)
+				{
 					let preview_point = tool_data.preview_point;
 					extend_spline(tool_data, false, responses);
 					tool_data.preview_point = preview_point;
@@ -1245,5 +1250,19 @@ mod test_spline_tool {
 		editor.select_tool(ToolType::Rectangle).await;
 
 		assert_spline_points(&editor, first, &[ARCH[0], ARCH[1], ARCH[2], extension]);
+	}
+
+	#[tokio::test]
+	async fn spline_keeps_close_clicks_when_zoomed_in() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.handle_message(NavigationMessage::CanvasZoomSet { zoom_factor: 10. }).await;
+
+		let points = [DVec2::new(100., 100.), DVec2::new(106., 100.), DVec2::new(112., 100.), DVec2::new(118., 100.)];
+		editor.draw_spline(&points).await;
+
+		let splines = spline_layers(&editor);
+		assert_eq!(splines.len(), 1);
+		assert_spline_points(&editor, splines[0], &points);
 	}
 }
