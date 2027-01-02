@@ -169,23 +169,27 @@ jobs:
           # Passed through the environment so a branch name can't inject shell syntax
           HEAD_BRANCH: ${{ inputs.checkout_ref || github.head_ref || github.ref_name }}
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            DEPLOY_BRANCH="master"
-          else
-            DEPLOY_BRANCH="$HEAD_BRANCH"
-            if [ "$DEPLOY_BRANCH" = "master" ] || [ -z "$DEPLOY_BRANCH" ]; then
-              DEPLOY_BRANCH="preview-${{ github.run_id }}"
-            fi
+          PREVIEW_BRANCH="$HEAD_BRANCH"
+          if [ "$PREVIEW_BRANCH" = "master" ] || [ -z "$PREVIEW_BRANCH" ]; then
+            PREVIEW_BRANCH="preview-${{ github.run_id }}"
           fi
 
           MAX_ATTEMPTS=8
           DELAY=15
           for ATTEMPT in $(seq 1 $MAX_ATTEMPTS); do
             echo "Attempt $ATTEMPT of $MAX_ATTEMPTS..."
+
+            # Only the newest commit on master goes to dev.graphite.art, so building an older one again doesn't bring that back
+            DEPLOY_BRANCH="$PREVIEW_BRANCH"
+            if [ "${{ github.event_name }}" = "push" ] && [ "$(git ls-remote origin refs/heads/master | cut -f1)" = "$(git rev-parse HEAD)" ]; then
+              DEPLOY_BRANCH="master"
+            fi
+
             npx wrangler@3.114.17 pages deploy "frontend/dist" --project-name="graphite-dev" --branch="$DEPLOY_BRANCH" --commit-dirty=true 2>&1 | tee /tmp/wrangler_output
             if [ ${PIPESTATUS[0]} -eq 0 ]; then
               URL=$(grep -oP 'https://[^\s]+\.pages\.dev' /tmp/wrangler_output | head -1)
               echo "url=$URL" >> "$GITHUB_OUTPUT"
+              echo "branch=$DEPLOY_BRANCH" >> "$GITHUB_OUTPUT"
               echo "Published successfully: $URL"
               exit 0
             fi
@@ -204,6 +208,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CF_URL: ${{ steps.cloudflare.outputs.url }}
+          DEPLOY_BRANCH: ${{ steps.cloudflare.outputs.branch }}
           # Passed through the environment so a branch name can't inject shell syntax
           HEAD_BRANCH: ${{ inputs.checkout_ref || github.head_ref || github.ref_name }}
         run: |
@@ -211,13 +216,16 @@ jobs:
             echo "No Cloudflare URL available, skipping deployment."
             exit 0
           fi
-          if [ "${{ github.event_name }}" = "push" ]; then
+          if [ "$DEPLOY_BRANCH" = "master" ]; then
             REF="master"
             ENVIRONMENT="dev.graphite.art"
             AUTO_INACTIVE="true"
             TRANSIENT_ENVIRONMENT="false"
           else
             REF="$HEAD_BRANCH"
+            if [ "${{ github.event_name }}" = "push" ]; then
+              REF="$(git rev-parse HEAD)"
+            fi
             ENVIRONMENT="preview"
             AUTO_INACTIVE="false"
             TRANSIENT_ENVIRONMENT="true"
@@ -270,7 +278,8 @@ jobs:
           ALL_SIZE=$(size_of -type f)
 
           COMMIT=$(git rev-parse HEAD)
-          COMMENT_BODY="| 📦 **Web Build Complete for** $COMMIT |
+          export HEADING="| 📦 **Web Build Complete for** $COMMIT |"
+          COMMENT_BODY="$HEADING
           |-|
           | $CF_URL |
 
@@ -282,11 +291,8 @@ jobs:
 
           if [ "${{ github.event_name }}" = "push" ]; then
             # Push master: comment on the commit hash page
-            gh api \
-              -X POST \
-              -H "Accept: application/vnd.github+json" \
-              repos/${{ github.repository }}/commits/$(git rev-parse HEAD)/comments \
-              -f body="$COMMENT_BODY"
+            COMMENTS="repos/${{ github.repository }}/commits/$COMMIT/comments"
+            COMMENT="repos/${{ github.repository }}/comments"
           elif [ "${{ github.event_name }}" != "pull_request" ] && [ -z "$VERSION" ]; then
             # Manual trigger (workflow_dispatch, !build): comment on the PR
             PR_NUMBER="${{ inputs.pr_number }}"
@@ -296,9 +302,20 @@ jobs:
             fi
 
             if [ -n "$PR_NUMBER" ]; then
-              gh pr comment "$PR_NUMBER" --repo ${{ github.repository }} --body "$COMMENT_BODY"
+              COMMENTS="repos/${{ github.repository }}/issues/$PR_NUMBER/comments"
+              COMMENT="repos/${{ github.repository }}/issues/comments"
             else
               echo "No open PR found, skipping comment."
+            fi
+          fi
+
+          # Building a commit again replaces its link, which may have been a dead one
+          if [ -n "$COMMENTS" ]; then
+            EXISTING_ID=$(gh api --paginate "$COMMENTS" --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith(env.HEADING))) | .id' | tail -1)
+            if [ -n "$EXISTING_ID" ]; then
+              gh api -X PATCH "$COMMENT/$EXISTING_ID" -f body="$COMMENT_BODY"
+            else
+              gh api -X POST "$COMMENTS" -f body="$COMMENT_BODY"
             fi
           fi
 
@@ -618,10 +635,17 @@ jobs:
             PR_NUMBER=$(gh pr list --repo ${{ github.repository }} --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || true)
           fi
           if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_URL" ]; then
-            BODY="| 📦 **Windows Build Complete for** $(git rev-parse HEAD) |"$'\n'
+            export HEADING="| 📦 **Windows Build Complete for** $(git rev-parse HEAD) |"
+            BODY="$HEADING"$'\n'
             BODY+="|-|"$'\n'
             BODY+="| [Download binary]($ARTIFACT_URL) |"
-            gh pr comment "$PR_NUMBER" --repo ${{ github.repository }} --body "$BODY"
+
+            EXISTING_ID=$(gh api --paginate "repos/${{ github.repository }}/issues/$PR_NUMBER/comments" --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith(env.HEADING))) | .id' | tail -1)
+            if [ -n "$EXISTING_ID" ]; then
+              gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$EXISTING_ID" -f body="$BODY"
+            else
+              gh pr comment "$PR_NUMBER" --repo ${{ github.repository }} --body "$BODY"
+            fi
           fi
 
       - name: 🏗 Make Windows uninstaller
@@ -877,10 +901,17 @@ jobs:
             PR_NUMBER=$(gh pr list --repo ${{ github.repository }} --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || true)
           fi
           if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_URL" ]; then
-            BODY="| 📦 **Mac Build Complete for** $(git rev-parse HEAD) |"$'\n'
+            export HEADING="| 📦 **Mac Build Complete for** $(git rev-parse HEAD) |"
+            BODY="$HEADING"$'\n'
             BODY+="|-|"$'\n'
             BODY+="| [Download binary]($ARTIFACT_URL) |"
-            gh pr comment "$PR_NUMBER" --repo ${{ github.repository }} --body "$BODY"
+
+            EXISTING_ID=$(gh api --paginate "repos/${{ github.repository }}/issues/$PR_NUMBER/comments" --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith(env.HEADING))) | .id' | tail -1)
+            if [ -n "$EXISTING_ID" ]; then
+              gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$EXISTING_ID" -f body="$BODY"
+            else
+              gh pr comment "$PR_NUMBER" --repo ${{ github.repository }} --body "$BODY"
+            fi
           fi
 
       - name: 🏗 Build Mac disk image and update archive
@@ -1006,11 +1037,17 @@ jobs:
         with:
           script: |
             const { stdout } = await exec.getExecOutput("git", ["rev-parse", "HEAD"]);
-            await github.rest.issues.createComment({
-              ...context.repo,
-              issue_number: Number(process.env.PR_NUMBER),
-              body: `| 📦 **Linux Build Complete for** ${stdout.trim()} |\n|-|\n| [Download binary](${process.env.ARTIFACT_URL}) |`,
-            });
+            const heading = `| 📦 **Linux Build Complete for** ${stdout.trim()} |`;
+            const body = `${heading}\n|-|\n| [Download binary](${process.env.ARTIFACT_URL}) |`;
+
+            const issue = { ...context.repo, issue_number: Number(process.env.PR_NUMBER) };
+            const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 });
+            const existing = comments.findLast((comment) => comment.user?.login === "github-actions[bot]" && comment.body?.startsWith(heading));
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...issue, body });
+            }
 
       - name: 🏗 Build Linux update archive
         if: inputs.version
@@ -1098,10 +1135,17 @@ jobs:
             PR_NUMBER=$(gh pr list --repo ${{ github.repository }} --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || true)
           fi
           if [ -n "$PR_NUMBER" ] && [ -n "$ARTIFACT_URL" ]; then
-            BODY="| 📦 **Nix Build Complete for** $(git rev-parse HEAD) |"$'\n'
+            export HEADING="| 📦 **Nix Build Complete for** $(git rev-parse HEAD) |"
+            BODY="$HEADING"$'\n'
             BODY+="|-|"$'\n'
             BODY+="| [Download binary]($ARTIFACT_URL) |"
-            COMMENT_ID=$(gh api repos/${{ github.repository }}/issues/$PR_NUMBER/comments -f body="$BODY" --jq '.id')
+
+            COMMENT_ID=$(gh api --paginate "repos/${{ github.repository }}/issues/$PR_NUMBER/comments" --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith(env.HEADING))) | .id' | tail -1)
+            if [ -n "$COMMENT_ID" ]; then
+              gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$COMMENT_ID" -f body="$BODY"
+            else
+              COMMENT_ID=$(gh api "repos/${{ github.repository }}/issues/$PR_NUMBER/comments" -f body="$BODY" --jq '.id')
+            fi
             echo "comment_id=$COMMENT_ID" >> "$GITHUB_OUTPUT"
           fi
 
