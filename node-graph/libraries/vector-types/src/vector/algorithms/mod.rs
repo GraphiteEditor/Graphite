@@ -9,3 +9,4 @@ pub mod shapes;
 pub mod spline;
 pub mod util;
 pub mod weld;
+pub mod winding_rows;

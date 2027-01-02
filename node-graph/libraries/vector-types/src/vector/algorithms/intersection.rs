@@ -57,7 +57,8 @@ fn segment_intersections(segment1: PathSeg, segment2: PathSeg) -> Vec<(f64, f64)
 	}
 }
 
-fn approx_bounding_box(path_seg: PathSeg) -> kurbo::Rect {
+/// The box around the segment's control points, which holds all of it.
+pub fn control_box(path_seg: PathSeg) -> kurbo::Rect {
 	use kurbo::Rect;
 	match path_seg {
 		PathSeg::Line(line) => kurbo::Rect::from_points(line.p0, line.p1),
@@ -138,7 +139,7 @@ fn pathseg_self_intersection(segment: PathSeg) -> Vec<(f64, f64)> {
 		PathSeg::Cubic(cubic_bez) => cubic_bez,
 	};
 
-	let size = approx_bounding_box(segment).size();
+	let size = control_box(segment).size();
 	let accuracy_for_size = DEFAULT_ACCURACY.max(size.width.max(size.height) * 1e-9);
 
 	// Get 2 copies of the reduced curves
