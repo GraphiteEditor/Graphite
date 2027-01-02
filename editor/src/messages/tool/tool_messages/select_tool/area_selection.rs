@@ -39,6 +39,30 @@ impl AreaSelection {
 		responses.add(OverlaysMessage::Draw);
 	}
 
+	pub fn is_polygonal(&self) -> bool {
+		self.marquee.is_polygonal()
+	}
+
+	/// Places another corner of a polygonal lasso, for each click after its first side is dragged.
+	pub fn pressed_again(&mut self, context: &ToolActionMessageContext, responses: &mut VecDeque<Message>) {
+		self.marquee.place_corner(context.input.mouse.position, context.document.metadata().document_to_viewport);
+		responses.add(OverlaysMessage::Draw);
+	}
+
+	/// Goes on as a polygonal lasso if it was drawn as a straight line with the key for that still held, or else selects what's in it.
+	pub fn released(mut self, subtract: bool, context: &ToolActionMessageContext, responses: &mut VecDeque<Message>) -> Option<Self> {
+		if self.is_polygonal() {
+			return Some(self);
+		}
+		if context.input.keyboard.key(Key::Control) && self.marquee.begin_placing_corners(context.document.metadata().document_to_viewport) {
+			responses.add(OverlaysMessage::Draw);
+			return Some(self);
+		}
+
+		self.select(subtract, context, responses);
+		None
+	}
+
 	/// Selects the layers in the area, or with `subtract`, takes them out of the selection.
 	pub fn select(self, subtract: bool, context: &ToolActionMessageContext, responses: &mut VecDeque<Message>) {
 		let ToolActionMessageContext { document, preferences, .. } = context;
@@ -48,7 +72,7 @@ impl AreaSelection {
 		// A click takes in what's within reach of it
 		let [start, end] = self.marquee.ends(document_to_viewport);
 		let area = if start == end { [start - SELECTION_TOLERANCE, start + SELECTION_TOLERANCE] } else { [start, end] };
-		let polygon = self.marquee.polygon(document_to_viewport);
+		let polygon = self.marquee.finished_polygon(document_to_viewport);
 		let mode = self.marquee.mode(preferences.get_selection_mode());
 		let within: HashSet<_> = self.layers_within(Quad::from_box(area), &polygon, mode, context).into_iter().collect();
 
@@ -101,7 +125,7 @@ impl AreaSelection {
 
 		if overlay_context.visibility_settings.selection_outline() {
 			let quad = Quad::from_box(self.marquee.ends(document_to_viewport));
-			let mut layers = self.layers_within(quad, &self.marquee.polygon(document_to_viewport), mode, context);
+			let mut layers = self.layers_within(quad, &self.marquee.drawn_polygon(document_to_viewport), mode, context);
 			if mode == SelectionMode::Touched && self.nesting == NestedSelectionBehavior::Deepest {
 				layers.retain(|layer| !layer.has_children(document.metadata()));
 			}
@@ -119,6 +143,10 @@ impl AreaSelection {
 
 		// TODO: Re-select deselected layers during drag when Shift is pressed, and re-deselect if Shift is released before drag ends.
 		// TODO: (See https://discord.com/channels/731730685944922173/1216976541947531264/1321360311298818048)
-		Some(vec![HintGroup(vec![HintInfo::keys([Key::Shift], "Extend"), HintInfo::keys([Key::Alt], "Subtract")])])
+		let mut groups = vec![HintGroup(vec![HintInfo::keys([Key::Shift], "Extend"), HintInfo::keys([Key::Alt], "Subtract")])];
+		if self.marquee.shape == SelectionShapeType::Lasso {
+			groups.push(HintGroup(vec![HintInfo::keys_and_mouse([Key::Control], MouseMotion::Lmb, "Add Corner to Straight Lasso")]));
+		}
+		Some(groups)
 	}
 }

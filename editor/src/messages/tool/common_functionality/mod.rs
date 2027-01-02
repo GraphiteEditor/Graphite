@@ -9,6 +9,7 @@ pub mod marquee;
 pub mod measure;
 pub mod path_flows;
 pub mod pivot;
+pub mod polygonal_lasso;
 pub mod resize;
 pub mod shape_editor;
 pub mod shapes;

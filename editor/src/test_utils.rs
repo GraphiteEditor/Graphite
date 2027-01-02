@@ -530,6 +530,37 @@ impl EditorTestUtils {
 		.await;
 	}
 
+	/// Drags straight between the first two corners with Ctrl held and clicks at the rest.
+	/// Finishes by double-clicking the last one with Ctrl still held, or by letting go of Ctrl elsewhere.
+	pub async fn draw_polygonal_lasso(&mut self, corners: &[DVec2], double_click: bool) {
+		let control = ModifierKeys::CONTROL;
+		self.drag_path(&corners[..2], control).await;
+		for corner in &corners[2..] {
+			self.move_mouse(corner.x, corner.y, control, MouseKeys::empty()).await;
+			self.left_mousedown(corner.x, corner.y, control).await;
+			self.left_mouseup(corner.x, corner.y, control).await;
+		}
+		if double_click {
+			let last = corners[corners.len() - 1];
+			self.left_mousedown(last.x, last.y, control).await;
+			self.left_mouseup(last.x, last.y, control).await;
+			self.handle_message(InputPreprocessorMessage::DoubleClick {
+				editor_mouse_state: EditorPointerState {
+					editor_position: last,
+					mouse_keys: MouseKeys::LEFT,
+					..Default::default()
+				},
+				modifier_keys: control,
+			})
+			.await;
+			return;
+		}
+
+		let elsewhere = corners[0] + DVec2::new(3., 7.);
+		self.move_mouse(elsewhere.x, elsewhere.y, control, MouseKeys::empty()).await;
+		self.key_up(Key::Control, ModifierKeys::empty()).await;
+	}
+
 	pub async fn drag_path(&mut self, points: &[DVec2], modifier_keys: ModifierKeys) {
 		if points.is_empty() {
 			return;

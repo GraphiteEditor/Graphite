@@ -1,5 +1,6 @@
 //! The box or lasso drawn around things to select them, for each tool to find what's in it.
 
+use super::polygonal_lasso::PolygonalLasso;
 use super::shape_editor::SelectionShapeType;
 use crate::consts::{COLOR_OVERLAY_BLUE_05, DRAG_DIRECTION_MODE_DETERMINATION_THRESHOLD, SELECTION_TOLERANCE};
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
@@ -18,6 +19,8 @@ pub struct Marquee {
 	pointer: DVec2,
 	/// Everywhere the pointer went as a lasso was dragged.
 	samples: Vec<DVec2>,
+	/// Set while further corners of the lasso are placed by clicks.
+	polygonal: Option<PolygonalLasso>,
 	/// Whether it takes in what it only touches or just what it encloses, by the way it was first dragged, once it has gone far enough to tell.
 	directional_mode: Option<SelectionMode>,
 }
@@ -31,6 +34,7 @@ impl Marquee {
 			start,
 			pointer: start,
 			samples: vec![start],
+			polygonal: None,
 			directional_mode: None,
 		}
 	}
@@ -44,9 +48,29 @@ impl Marquee {
 			self.directional_mode = Some(if pointer.x < start.x { SelectionMode::Touched } else { SelectionMode::Enclosed });
 		}
 
-		if self.shape == SelectionShapeType::Lasso {
+		if self.shape == SelectionShapeType::Lasso && self.polygonal.is_none() {
 			self.samples
 				.extend(input.take_pointer_path().into_iter().map(|passed| viewport_to_document.transform_point2(passed.position)));
+		}
+	}
+
+	/// Whether further corners of the lasso are being placed by clicks.
+	pub fn is_polygonal(&self) -> bool {
+		self.polygonal.is_some()
+	}
+
+	/// Takes a lasso drawn as a straight line for the first side of one to place more corners of, and answers whether it was.
+	pub fn begin_placing_corners(&mut self, document_to_viewport: DAffine2) -> bool {
+		if self.shape == SelectionShapeType::Lasso {
+			self.polygonal = PolygonalLasso::from_drag(&self.dragged_polygon(document_to_viewport), document_to_viewport);
+		}
+		self.is_polygonal()
+	}
+
+	/// Places another corner at the pointer's position in the viewport.
+	pub fn place_corner(&mut self, pointer: DVec2, document_to_viewport: DAffine2) {
+		if let Some(lasso) = &mut self.polygonal {
+			lasso.place(pointer, document_to_viewport);
 		}
 	}
 
@@ -60,8 +84,23 @@ impl Marquee {
 		self.samples.iter().map(|&sample| document_to_viewport.transform_point2(sample)).collect()
 	}
 
-	/// The outline of the lasso in the viewport.
-	pub fn polygon(&self, document_to_viewport: DAffine2) -> Vec<DVec2> {
+	/// The outline of the lasso in the viewport as it's drawn, with the next corner at the pointer while they're placed by clicks.
+	pub fn drawn_polygon(&self, document_to_viewport: DAffine2) -> Vec<DVec2> {
+		match &self.polygonal {
+			Some(lasso) => lasso.preview(document_to_viewport.transform_point2(self.pointer), document_to_viewport),
+			None => self.dragged_polygon(document_to_viewport),
+		}
+	}
+
+	/// The outline of the lasso in the viewport once it's finished, which leaves out a corner that has yet to be placed.
+	pub fn finished_polygon(&self, document_to_viewport: DAffine2) -> Vec<DVec2> {
+		match &self.polygonal {
+			Some(lasso) => lasso.outline(document_to_viewport),
+			None => self.dragged_polygon(document_to_viewport),
+		}
+	}
+
+	fn dragged_polygon(&self, document_to_viewport: DAffine2) -> Vec<DVec2> {
 		let mut polygon = Vec::new();
 		for sample in self.samples(document_to_viewport) {
 			extend_lasso(&mut polygon, sample);
@@ -81,7 +120,7 @@ impl Marquee {
 	pub fn draw(&self, mode: SelectionMode, document_to_viewport: DAffine2, overlay_context: &mut OverlayContext) {
 		let fill_color = Some(COLOR_OVERLAY_BLUE_05);
 		let quad = Quad::from_box(self.ends(document_to_viewport));
-		let polygon = || self.polygon(document_to_viewport);
+		let polygon = || self.drawn_polygon(document_to_viewport);
 
 		match (self.shape, mode) {
 			(SelectionShapeType::Box, SelectionMode::Enclosed) => overlay_context.dashed_quad(quad, None, fill_color, Some(4.), Some(4.), Some(0.5)),
