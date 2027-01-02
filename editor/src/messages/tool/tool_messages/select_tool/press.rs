@@ -1,7 +1,7 @@
 //! The gesture under way in the Select tool, from the press that begins it until it's released or canceled.
 
 use super::area_selection::AreaSelection;
-use super::choosing::{choose_deepest, choose_shallowest};
+use super::choosing::{LastClick, choose_deepest, choose_shallowest};
 use super::layer_drag::{Click, LayerDrag};
 use super::pointer_target::PointerTarget;
 use super::{NestedSelectionBehavior, SelectToolMessage, SelectToolPointerKeys};
@@ -59,7 +59,10 @@ impl Press {
 				let center = pivot_gizmo.position_in_document(document);
 				return Self::Cage(CageDrag::begin(grab, &cage, &selected, center, view, snap_session));
 			}
-			PointerTarget::Selected => return Self::Layers(LayerDrag::begin(selected, Click::Choose { keys, nesting }, context, responses)),
+			PointerTarget::Selected { beneath } => {
+				let click = beneath.map_or(Click::Choose { keys, nesting }, Click::DrillThrough);
+				return Self::Layers(LayerDrag::begin(selected, click, context, responses));
+			}
 			PointerTarget::Unselected(layer) => Some(layer),
 			PointerTarget::Open => None,
 		};
@@ -124,14 +127,14 @@ impl Press {
 	}
 
 	/// Carries out what the press did, given whether the key for taking layers out of the selection is held. Gives what goes on, if it isn't over.
-	pub fn released(self, subtract: bool, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) -> Option<Self> {
+	pub fn released(self, subtract: bool, last_click: &mut Option<LastClick>, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) -> Option<Self> {
 		match self {
 			Self::Pivot(drag) => drag.released(context, responses),
 			Self::Cage(drag) => {
 				let view = SnapView::new(context.document, context.document_id, context.input);
 				end_transaction(drag.is_held_still(view), drag.name_action(), responses);
 			}
-			Self::Layers(drag) => drag.released(subtract, context, responses),
+			Self::Layers(drag) => *last_click = drag.released(subtract, context, responses),
 			Self::Area(area) => return area.released(subtract, context, responses).map(Self::Area),
 		}
 		None

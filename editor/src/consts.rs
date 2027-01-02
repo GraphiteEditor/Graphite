@@ -45,6 +45,8 @@ pub const WIRE_DRAG_NODE_EXPAND_DELAY_MILLISECONDS: u64 = 250;
 pub const SNAP_POINT_TOLERANCE: f64 = 5.;
 
 pub const DRAG_THRESHOLD: f64 = 1.;
+/// How far apart in viewport pixels clicks can be to count as being in the same spot, each selecting the layer beneath the last.
+pub const DRILL_THROUGH_THRESHOLD: f64 = 10.;
 /// How far the pointer may drift, in viewport pixels, while a key is down for its release to still count as a tap rather than a hold.
 pub const KEY_TAP_DRIFT_TOLERANCE: f64 = 5.;
 
@@ -100,7 +102,6 @@ pub const MIN_LENGTH_FOR_SKEW_TRIANGLE_VISIBILITY: f64 = 48.;
 // PATH TOOL
 pub const MANIPULATOR_GROUP_MARKER_SIZE: f64 = 6.;
 pub const SELECTION_THRESHOLD: f64 = 10.;
-pub const DRILL_THROUGH_THRESHOLD: f64 = 10.;
 pub const HIDE_HANDLE_DISTANCE: f64 = 3.;
 pub const SEGMENT_INSERTION_DISTANCE: f64 = 5.;
 pub const SEGMENT_OVERLAY_SIZE: f64 = 10.;

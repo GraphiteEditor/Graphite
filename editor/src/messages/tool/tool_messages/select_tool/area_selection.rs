@@ -9,6 +9,7 @@ use crate::messages::portfolio::document::overlays::utility_types::OverlayContex
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::preferences::SelectionMode;
 use crate::messages::tool::common_functionality::marquee::Marquee;
+use crate::messages::tool::common_functionality::polygonal_lasso::polygonal_lasso_hint;
 use crate::messages::tool::common_functionality::shape_editor::SelectionShapeType;
 use crate::messages::tool::tool_messages::tool_prelude::*;
 use graphene_std::renderer::Quad;
@@ -145,7 +146,7 @@ impl AreaSelection {
 		// TODO: (See https://discord.com/channels/731730685944922173/1216976541947531264/1321360311298818048)
 		let mut groups = vec![HintGroup(vec![HintInfo::keys([Key::Shift], "Extend"), HintInfo::keys([Key::Alt], "Subtract")])];
 		if self.marquee.shape == SelectionShapeType::Lasso {
-			groups.push(HintGroup(vec![HintInfo::keys_and_mouse([Key::Control], MouseMotion::Lmb, "Add Corner to Straight Lasso")]));
+			groups.push(polygonal_lasso_hint(self.is_polygonal()));
 		}
 		Some(groups)
 	}

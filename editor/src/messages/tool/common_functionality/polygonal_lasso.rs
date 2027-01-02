@@ -1,7 +1,7 @@
 //! A lasso with straight sides, begun by dragging the first one and carried on by clicking to place each further corner while its key stays held.
 
 use crate::consts::DOUBLE_CLICK_ALLOWED_TRAVEL;
-use glam::{DAffine2, DVec2};
+use crate::messages::tool::tool_messages::tool_prelude::*;
 
 /// The shortest drag in the viewport that can be the first side.
 const MIN_SIDE_LENGTH: f64 = 12.;
@@ -67,6 +67,16 @@ impl PolygonalLasso {
 		let outline = if self.encloses() { &self.corners } else { &self.drawn };
 		outline.iter().map(|&point| document_to_viewport.transform_point2(point)).collect()
 	}
+}
+
+/// How to begin a polygonal lasso while one is dragged, or to go on with it once it's underway.
+pub fn polygonal_lasso_hint(underway: bool) -> HintGroup {
+	let (motion, label) = if underway {
+		(MouseMotion::Lmb, "Place Polygonal Selection Point")
+	} else {
+		(MouseMotion::LmbDrag, "(Straight Line Gesture) Polygonal Lasso")
+	};
+	HintGroup(vec![HintInfo::keys_and_mouse([Key::Control], motion, label)])
 }
 
 #[cfg(test)]

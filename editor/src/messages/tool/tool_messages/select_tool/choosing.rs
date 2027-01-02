@@ -1,8 +1,43 @@
 //! Which layers a click of the Select tool selects, by how deep in their groups it's to reach.
 
+use crate::consts::DRILL_THROUGH_THRESHOLD;
 use crate::messages::portfolio::document::utility_types::document_metadata::{DocumentMetadata, LayerNodeIdentifier};
 use crate::messages::portfolio::document::utility_types::network_interface::NodeNetworkInterface;
 use crate::messages::tool::tool_messages::tool_prelude::*;
+
+/// The last click on a layer, which another one in the same spot goes on from.
+pub(super) struct LastClick {
+	pub document_id: DocumentId,
+	/// In document space.
+	pub position: DVec2,
+	/// Whether it went down to the layer beneath the one selected.
+	pub drilled_through: bool,
+}
+
+impl LastClick {
+	/// The layer that clicking for the deepest one in the same spot again goes down to from the selected one, then back to the topmost.
+	pub fn layer_beneath_selected(&self, context: &ToolActionMessageContext) -> Option<LayerNodeIdentifier> {
+		let ToolActionMessageContext {
+			document,
+			document_id,
+			input,
+			viewport,
+			..
+		} = context;
+		let clicked_at = document.metadata().document_to_viewport.transform_point2(self.position);
+		if self.document_id != *document_id || clicked_at.distance(input.mouse.position) > DRILL_THROUGH_THRESHOLD {
+			return None;
+		}
+
+		let selected = document.network_interface.selected_nodes();
+		let mut selected = selected.selected_visible_and_unlocked_layers(&document.network_interface);
+		let (Some(layer), None) = (selected.next(), selected.next()) else { return None };
+
+		let stacked: Vec<_> = document.click_list_no_parents(input, viewport).collect();
+		let index = stacked.iter().position(|&other| other == layer)?;
+		(stacked.len() > 1).then(|| stacked[(index + 1) % stacked.len()])
+	}
+}
 
 /// Selects the layers, each of which is to be there only once for the Data panel to tell when one alone is selected.
 pub(super) fn select_layers(layers: &[LayerNodeIdentifier], responses: &mut VecDeque<Message>) {
