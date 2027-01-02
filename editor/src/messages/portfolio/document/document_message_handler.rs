@@ -4385,13 +4385,6 @@ impl DocumentMessageHandler {
 			),
 			checkbox("Transform Cage", OverlaysType::TransformCage, settings.transform_cage, false, ""),
 			checkbox(
-				"Transform Pivot",
-				OverlaysType::Pivot,
-				settings.pivot,
-				false,
-				"Shows the pivot the selection rotates and scales around, when it's turned on in the Select tool.",
-			),
-			checkbox(
 				"Hover Outline",
 				OverlaysType::HoverOutline,
 				settings.hover_outline,

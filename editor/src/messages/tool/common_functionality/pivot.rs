@@ -1,7 +1,8 @@
 //! Handler for the pivot overlay visible on the selected layer(s) whilst using the Select tool which controls the center of rotation/scale.
 
-use super::layer_origin::{self, FollowedOrigin};
+use super::layer_origin::{self, FollowedOrigin, LayerFrames};
 use crate::consts::{PIVOT_CROSSHAIR_LENGTH_OVERLAPPING, PIVOT_DIAMETER};
+use crate::messages::portfolio::document::overlays::utility_types::OverlaysType;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::graph_modification_utils;
@@ -35,58 +36,90 @@ pub fn pivot_reference_point_widget(disabled: bool, reference_point: ReferencePo
 		.widget_instance()
 }
 
-pub fn pivot_gizmo_type_widget(state: PivotGizmoState) -> Vec<WidgetInstance> {
-	let gizmo_type_entries = [PivotGizmoType::Pivot, PivotGizmoType::Average, PivotGizmoType::Active]
-		.iter()
-		.map(|gizmo_type| {
-			MenuListEntry::new(format!("{gizmo_type:?}")).label(gizmo_type.to_string()).on_commit(|_| {
-				SelectToolMessage::SelectOptions {
-					options: SelectOptionsUpdate::PivotGizmoType(*gizmo_type),
-				}
-				.into()
-			})
-		})
-		.collect();
+/// The button opening the choice of what the selection rotates, scales, and skews about, for beside the reference point that only a custom pivot has.
+pub fn pivot_options_widget(state: PivotGizmoState, pivot_shown: bool) -> WidgetInstance {
+	// Both fit the rows of either type, so nothing moves when switching between them
+	const LABEL_WIDTH: u32 = 52;
+	const POPOVER_WIDTH: u32 = 200;
 
-	vec![
-		CheckboxInput::new(state.enabled)
-			.tooltip_label("Pivot Gizmo")
-			.tooltip_description(
-				"
-				Enabled: the chosen gizmo type is shown and used to control rotation and scaling.\n\
-				Disabled: rotation and scaling occurs about the center of the selection bounds.
-				"
-				.trim(),
-			)
-			.on_update(|optional_input: &CheckboxInput| {
-				SelectToolMessage::SelectOptions {
-					options: SelectOptionsUpdate::SetPivotGizmoEnabled(optional_input.checked),
-				}
-				.into()
-			})
-			.widget_instance(),
-		Separator::new(SeparatorStyle::Related).widget_instance(),
-		DropdownInput::new(vec![gizmo_type_entries])
-			.selected_index(Some(match state.gizmo_type {
-				PivotGizmoType::Pivot => 0,
-				PivotGizmoType::Average => 1,
-				PivotGizmoType::Active => 2,
-			}))
-			.sized_to_selection(true)
-			.tooltip_label("Pivot Gizmo Type")
-			.tooltip_description(
-				"
-				Selects which gizmo type is shown and used as the center of rotation/scaling transformations.\n\
-				\n\
-				Custom Pivot: rotates and scales relative to the selection bounds, or elsewhere if dragged.\n\
-				Origin (Average Point): rotates and scales about the average point of all selected layer origins.\n\
-				Origin (Active Object): rotates and scales about the origin of the most recently selected layer.
-				"
-				.trim(),
-			)
-			.disabled(!state.enabled)
-			.widget_instance(),
-	]
+	let choose = |gizmo_type: PivotGizmoType| -> Message {
+		SelectToolMessage::SelectOptions {
+			options: SelectOptionsUpdate::PivotGizmoType(gizmo_type),
+		}
+		.into()
+	};
+
+	let label = |text: &str| TextLabel::new(text).sizing(WidgetSizing::fixed(LABEL_WIDTH)).table_align(true);
+
+	let types = vec![
+		RadioEntryData::new("custom")
+			.label("Custom")
+			.tooltip_label("Custom Pivot")
+			.tooltip_description("A reference point on the selection bounds, or wherever the pivot is dragged.")
+			.on_update(move |_| choose(PivotGizmoType::Pivot)),
+		RadioEntryData::new("origins")
+			.label("Origins")
+			.tooltip_label("Layer Origins")
+			.tooltip_description("The origins of the selected layers.")
+			.on_update(move |_| choose(state.origins_type)),
+	];
+	let type_row = vec![
+		label("Pivot").bold(true).widget_instance(),
+		Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+		RadioInput::new(types).selected_index(Some(if state.is_pivot() { 0 } else { 1 })).widget_instance(),
+	];
+
+	let options_row = if state.is_pivot() {
+		let show_label = "Show Pivot";
+		let show_description = "Marks the point the selection pivots about, which can be dragged elsewhere.";
+		let checkbox_id = CheckboxId::new();
+		vec![
+			label("Show")
+				.tooltip_label(show_label)
+				.tooltip_description(show_description)
+				.for_checkbox(checkbox_id)
+				.widget_instance(),
+			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+			CheckboxInput::new(pivot_shown)
+				.on_update(|checkbox: &CheckboxInput| {
+					DocumentMessage::SetOverlaysVisibility {
+						visible: checkbox.checked,
+						overlays_type: Some(OverlaysType::Pivot),
+					}
+					.into()
+				})
+				.tooltip_label(show_label)
+				.tooltip_description(show_description)
+				.for_label(checkbox_id)
+				.widget_instance(),
+		]
+	} else {
+		let origins_types = [
+			(PivotGizmoType::Average, "All selected layers pivot together about the average of their origins."),
+			(PivotGizmoType::Active, "All selected layers pivot together about the origin of the most recently selected."),
+			(PivotGizmoType::Individual, "Each selected layer pivots about its own origin."),
+		];
+		let selected_index = origins_types.iter().position(|&(origins_type, _)| origins_type == state.gizmo_type).map(|index| index as u32);
+		let entries = origins_types.map(|(origins_type, description)| {
+			MenuListEntry::new(format!("{origins_type:?}"))
+				.label(origins_type.to_string())
+				.tooltip_label(origins_type.to_string())
+				.tooltip_description(description)
+				.on_commit(move |_| choose(origins_type))
+		});
+		vec![
+			label("Multiple").widget_instance(),
+			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+			DropdownInput::new(vec![entries.into()]).selected_index(selected_index).widget_instance(),
+		]
+	};
+
+	PopoverButton::new()
+		.popover_layout(Layout(vec![LayoutGroup::row(type_row), LayoutGroup::row(options_row)]))
+		.popover_min_width(Some(POPOVER_WIDTH))
+		.tooltip_label("Pivot Options")
+		.tooltip_description("The center point for rotating and scaling with `R` and `S`, and for rotating with the transform cage. Hold Alt to also resize or skew the cage about this point.")
+		.widget_instance()
 }
 
 /// What the selection pivots about, for the Select tool and for the transforms begun by keys in any tool.
@@ -117,7 +150,7 @@ impl PivotGizmo {
 		self.selected_in_order.last().copied()
 	}
 
-	/// The point in document space that the selection pivots about.
+	/// The point in document space that the selection pivots about, which with individual origins is only what a shared one would be.
 	pub fn position_in_document(&self, document: &DocumentMessageHandler) -> DVec2 {
 		document.metadata().rendered_document_to_viewport.inverse().transform_point2(self.position(document))
 	}
@@ -126,8 +159,7 @@ impl PivotGizmo {
 	fn position(&self, document: &DocumentMessageHandler) -> DVec2 {
 		let network = &document.network_interface;
 		let position = match self.state.gizmo_type {
-			_ if !self.state.enabled => None,
-			PivotGizmoType::Average => Some(network.selected_nodes().selected_visible_and_unlocked_layers_mean_average_origin(network)),
+			PivotGizmoType::Average | PivotGizmoType::Individual => Some(network.selected_nodes().selected_visible_and_unlocked_layers_mean_average_origin(network)),
 			PivotGizmoType::Pivot => self.pivot.position(document),
 			PivotGizmoType::Active => self.active_layer().map(|layer| graph_modification_utils::get_viewport_origin(layer, network)),
 		};
@@ -135,31 +167,48 @@ impl PivotGizmo {
 		position.or_else(middle).unwrap_or_default()
 	}
 
+	/// The frames of the selected layers, if each is transformed about its own origin.
+	pub fn individual_frames(&self, document: &DocumentMessageHandler) -> Option<LayerFrames> {
+		(self.state.gizmo_type == PivotGizmoType::Individual).then(|| LayerFrames::of_selected(document))
+	}
+
+	/// Whether the pivot is marked: if it's set to be, while it's dragged, or always where several layers share one that's at their origins, since those alone don't tell where it is.
+	fn is_shown(&self, document: &DocumentMessageHandler) -> bool {
+		let settings = &document.overlays_visibility_settings;
+		let is_shared = || {
+			let selected_nodes = document.network_interface.selected_nodes();
+			let several = selected_nodes.selected_visible_and_unlocked_layers(&document.network_interface).nth(1).is_some();
+			several && matches!(self.state.gizmo_type, PivotGizmoType::Average | PivotGizmoType::Active)
+		};
+		settings.all() && (settings.pivot || self.before_drag.is_some() || is_shared())
+	}
+
 	/// Where the crosshair of the pivot is in the viewport as the latest render has it, if it's marked: the custom pivot, the average of the layers' origins, or that of the active layer.
 	pub fn shown_position(&self, document: &DocumentMessageHandler) -> Option<DVec2> {
 		let selected_nodes = document.network_interface.selected_nodes();
 		let any_selected = selected_nodes.selected_visible_and_unlocked_layers(&document.network_interface).next().is_some();
-		if !any_selected || !self.state.enabled || !document.overlays_visibility_settings.pivot() {
+		if !any_selected || !self.is_shown(document) {
 			return None;
 		}
 
 		match self.state.gizmo_type {
 			PivotGizmoType::Pivot => self.pivot.position(document),
 			PivotGizmoType::Average | PivotGizmoType::Active => Some(self.position(document)),
+			PivotGizmoType::Individual => None,
 		}
 	}
 
 	/// The active layer, if the selection pivots about its origin, which has the crosshair of the pivot in place of a pin.
 	pub fn pivoted_layer(&self, document: &DocumentMessageHandler) -> Option<LayerNodeIdentifier> {
-		let about_active = self.state.enabled && self.state.gizmo_type == PivotGizmoType::Active && document.overlays_visibility_settings.pivot();
+		let about_active = self.state.gizmo_type == PivotGizmoType::Active && self.is_shown(document);
 		self.active_layer().filter(|_| about_active)
 	}
 
-	/// The origins that the pivot is at the average of, or none if it's a custom one.
+	/// The origins that the pivot is at the average of, or none if it's a custom one or each layer has its own.
 	pub fn pivoted_origins(&self, document: &DocumentMessageHandler) -> Vec<FollowedOrigin> {
 		let selected_nodes = document.network_interface.selected_nodes();
 		let layers: Vec<_> = match self.state.gizmo_type {
-			PivotGizmoType::Pivot => Vec::new(),
+			PivotGizmoType::Pivot | PivotGizmoType::Individual => Vec::new(),
 			PivotGizmoType::Average => selected_nodes.selected_visible_and_unlocked_layers(&document.network_interface).collect(),
 			PivotGizmoType::Active => self.active_layer().into_iter().collect(),
 		};
@@ -204,21 +253,24 @@ pub struct PivotControls {
 	pub state: PivotGizmoState,
 	pub reference_point: ReferencePoint,
 	pub pinned: bool,
+	/// Whether the pivot is set to be shown.
+	pub shown: bool,
 }
 
 impl PivotControls {
-	pub fn of(pivot_gizmo: &PivotGizmo) -> Self {
+	pub fn of(pivot_gizmo: &PivotGizmo, shown: bool) -> Self {
 		Self {
 			state: pivot_gizmo.state,
 			reference_point: pivot_gizmo.pivot.reference_point(),
 			pinned: pivot_gizmo.pivot.pinned,
+			shown,
 		}
 	}
 }
 
 impl Default for PivotControls {
 	fn default() -> Self {
-		Self::of(&PivotGizmo::default())
+		Self::of(&PivotGizmo::default(), false)
 	}
 }
 
@@ -231,18 +283,35 @@ pub enum PivotGizmoType {
 	// Origin
 	Average,
 	Active,
-	// TODO: Add "Individual"
+	Individual,
 }
 
-#[derive(PartialEq, Eq, Clone, Copy, Default, Debug)]
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub struct PivotGizmoState {
-	pub enabled: bool,
 	pub gizmo_type: PivotGizmoType,
+	/// The type that was last used of those based on origins, which choosing origins goes back to.
+	pub origins_type: PivotGizmoType,
+}
+
+impl Default for PivotGizmoState {
+	fn default() -> Self {
+		Self {
+			gizmo_type: PivotGizmoType::Pivot,
+			origins_type: PivotGizmoType::Average,
+		}
+	}
 }
 
 impl PivotGizmoState {
 	pub fn is_pivot(&self) -> bool {
-		self.gizmo_type == PivotGizmoType::Pivot && self.enabled
+		self.gizmo_type == PivotGizmoType::Pivot
+	}
+
+	pub fn choose(&mut self, gizmo_type: PivotGizmoType) {
+		self.gizmo_type = gizmo_type;
+		if !self.is_pivot() {
+			self.origins_type = gizmo_type;
+		}
 	}
 }
 
@@ -250,9 +319,9 @@ impl fmt::Display for PivotGizmoType {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
 			PivotGizmoType::Pivot => write!(f, "Custom Pivot"),
-			PivotGizmoType::Average => write!(f, "Origin (Average Point)"),
-			PivotGizmoType::Active => write!(f, "Origin (Active Object)"),
-			// TODO: Add "Origin (Individual)"
+			PivotGizmoType::Average => write!(f, "Average Point"),
+			PivotGizmoType::Active => write!(f, "Active Layer"),
+			PivotGizmoType::Individual => write!(f, "Individual Origins"),
 		}
 	}
 }

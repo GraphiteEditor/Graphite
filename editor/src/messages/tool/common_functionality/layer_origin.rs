@@ -7,6 +7,33 @@ use crate::messages::tool::common_functionality::graph_modification_utils::get_v
 use crate::messages::tool::tool_messages::tool_prelude::DocumentMessageHandler;
 use glam::{DAffine2, DMat2, DVec2};
 use graph_craft::document::NodeId;
+use std::collections::HashMap;
+
+/// The frame of each selected layer as a transform of them begins, in document space, which has its origin as the translation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerFrames(HashMap<LayerNodeIdentifier, DAffine2>);
+
+impl LayerFrames {
+	pub fn of_selected(document: &DocumentMessageHandler) -> Self {
+		let layers = document.network_interface.shallowest_unique_layers(&[]);
+		Self(layers.map(|layer| (layer, origin_frame_in_document(document, layer))).collect())
+	}
+
+	/// The layer's origin in document space.
+	pub fn origin(&self, layer: LayerNodeIdentifier) -> Option<DVec2> {
+		self.0.get(&layer).map(|frame| frame.translation)
+	}
+
+	/// Carries out a transformation about the layer's own origin in the viewport, and either along the layer's own axes or those of the viewport.
+	pub fn transform_about_origin(&self, layer: LayerNodeIdentifier, transformation: DAffine2, along_own_axes: bool, document: &DocumentMessageHandler) -> Option<DAffine2> {
+		let frame = document.metadata().document_to_viewport * *self.0.get(&layer)?;
+
+		let axes = if along_own_axes { own_axes(frame.matrix2) } else { DMat2::IDENTITY };
+
+		let placement = DAffine2::from_mat2_translation(axes, frame.translation);
+		Some(placement * transformation * placement.inverse())
+	}
+}
 
 /// The directions in the viewport of the axes of a layer's own space, or those of the viewport for a layer squashed flat, which has none of its own to go along.
 pub fn own_axes(to_viewport: DMat2) -> DMat2 {

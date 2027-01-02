@@ -4,8 +4,8 @@ use crate::managers::file_drop::IncomingDrag;
 use crate::stores::Stores;
 use crate::theme;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Role, Shape};
-use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use egui_kittest::{Harness, HarnessBuilder};
 use graphene_std::vector::style::FillChoice;
 use graphite_editor::messages::frontend::FrontendMessage;
 use graphite_editor::messages::layout::utility_types::layout_widget::{DiffUpdate, Layout, LayoutGroup, WidgetDiff};
@@ -16,6 +16,7 @@ use graphite_editor::messages::layout::utility_types::widgets::input_widgets::{
 };
 use graphite_editor::messages::layout::utility_types::widgets::label_widgets::{Separator, SeparatorStyle, TextLabel};
 use graphite_editor::messages::prelude::Message;
+use graphite_editor::messages::tool::common_functionality::pivot::{PivotGizmoState, PivotGizmoType, pivot_options_widget};
 use graphite_wasm_wrapper::editor_commands::FillChoiceSRGBA8;
 
 const TARGET: LayoutTarget = LayoutTarget::ToolOptions;
@@ -36,9 +37,13 @@ fn row_in<'a>(target: LayoutTarget, widgets: Vec<WidgetInstance>) -> Harness<'a,
 
 fn row_styled<'a>(target: LayoutTarget, style: SpanStyle, widgets: Vec<WidgetInstance>) -> Harness<'a, Row> {
 	let has_only_lines = widgets.iter().all(|instance| matches!(&*instance.widget, Widget::Separator(_)));
-	Harness::builder()
+	let builder = Harness::builder().with_accessibility_check(!has_only_lines);
+	build_row(builder, target, style, widgets)
+}
+
+fn build_row<'a>(builder: HarnessBuilder<Row>, target: LayoutTarget, style: SpanStyle, widgets: Vec<WidgetInstance>) -> Harness<'a, Row> {
+	builder
 		.with_size(vec2(600., 300.))
-		.with_accessibility_check(!has_only_lines)
 		.with_context_setup(|ctx| {
 			ctx.set_fonts(theme::font_definitions());
 			theme::register(ctx);
@@ -1411,6 +1416,34 @@ fn deleting_a_word_selected_in_the_same_frame_deletes_only_that() {
 	key(&mut harness, Key::Enter);
 	let expected = commit_and_update(&harness, 0, json!("1.25 "), true);
 	assert_eq!(harness.state().commands, [expected]);
+}
+
+#[test]
+fn the_pivot_options_open_with_their_types_and_a_menu_for_several_layers() {
+	let state = PivotGizmoState {
+		gizmo_type: PivotGizmoType::Average,
+		..Default::default()
+	};
+	// Its separators have no names
+	let builder = Harness::builder().with_accessibility_check(false);
+	let mut harness = build_row(builder, TARGET, SpanStyle::default(), vec![pivot_options_widget(state, true)]);
+	harness.get_by_label("Pivot Options").click();
+	harness.run();
+	assert!(harness.query_by_label("Custom").is_some() && harness.query_by_label("Origins").is_some());
+
+	// From the average point, the individual origins are two down
+	harness.get_by_role(Role::ComboBox).click();
+	harness.run();
+	[Key::ArrowDown, Key::ArrowDown, Key::Enter].into_iter().for_each(|key| {
+		harness.key_press(key);
+		harness.run();
+	});
+	let individual_origins = format!("{:?}", json!(2));
+	let committed = |message: &Message| {
+		let message = format!("{message:?}");
+		message.contains("WidgetValueCommit") && message.contains(&individual_origins)
+	};
+	assert!(harness.state().commands.iter().any(committed), "{:?}", harness.state().commands);
 }
 
 fn drag_files_over_a_dropdown(dropdown: DropdownInput, has_files: bool) -> Option<DropTarget> {
