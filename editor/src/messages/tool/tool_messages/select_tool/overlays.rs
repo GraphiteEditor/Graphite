@@ -1,7 +1,7 @@
 //! What the Select tool draws over the canvas: outlines, measurements, the transform cage, the pivot, and what the gesture under way adds.
 
 use super::choosing::{not_artboard, shallowest_beside_selected};
-use super::pointer_target::transform_cage;
+use super::pointer_target::{PointerTarget, transform_cage};
 use super::press::Press;
 use super::{NestedSelectionBehavior, SelectToolData};
 use crate::consts::{COLOR_OVERLAY_WHITE, COLOR_OVERLAY_YELLOW};
@@ -41,7 +41,8 @@ impl SelectToolData {
 			self.draw_hovered_layer(&artwork, context, &mut overlay_context);
 		}
 
-		let cage = transform_cage(document, &artwork);
+		// The cage would get in the way of a gizmo being dragged
+		let cage = transform_cage(document, &artwork).filter(|_| !matches!(self.press, Some(Press::Gizmo { .. })));
 		let shown_cage = cage.filter(|_| overlay_context.visibility_settings.transform_cage());
 		let pivot = pivot_gizmo.shown_position(document);
 		let around_pivot = || pivot.and_then(|_| CageGeometry::around_selection(&document.network_interface));
@@ -50,6 +51,7 @@ impl SelectToolData {
 		if let Some((cage, followed)) = shown_cage.zip(followed.clone()) {
 			let skew_edge = match &self.press {
 				Some(Press::Cage(drag)) => drag.skewed_edge(),
+				None if matches!(self.hovered.target, PointerTarget::Gizmo) => None,
 				_ => cage.edge_with_skew_handles(input.mouse.position),
 			};
 			overlay_context.with_rendered_layers(move |overlay_context, rendered| {
@@ -75,6 +77,9 @@ impl SelectToolData {
 
 		if let Some(Press::Layers(drag)) = &self.press {
 			drag.draw_axes(context, &mut overlay_context);
+		}
+		if matches!(self.press, None | Some(Press::Gizmo { .. })) {
+			self.gizmo_manager.draw(document, input, &mut overlay_context);
 		}
 		match &self.press {
 			Some(Press::Area(area)) => area.draw(context, &mut overlay_context),

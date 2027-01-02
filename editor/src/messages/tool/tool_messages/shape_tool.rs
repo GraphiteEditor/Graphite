@@ -1,7 +1,7 @@
 use super::tool_prelude::*;
-use crate::consts::{BOUNDS_SELECT_THRESHOLD, SNAP_POINT_TOLERANCE};
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
+use crate::messages::portfolio::document::overlays::utility_functions::{WIREFRAME_OPACITY, layer_wireframes};
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
 use crate::messages::tool::common_functionality::color_selector::{
@@ -16,16 +16,13 @@ use crate::messages::tool::common_functionality::shapes::arrow_shape::Arrow;
 use crate::messages::tool::common_functionality::shapes::circle_shape::Circle;
 use crate::messages::tool::common_functionality::shapes::grid_shape::Grid;
 use crate::messages::tool::common_functionality::shapes::heart_shape::Heart;
-use crate::messages::tool::common_functionality::shapes::line_shape::LineToolData;
 use crate::messages::tool::common_functionality::shapes::polygon_shape::Polygon;
-use crate::messages::tool::common_functionality::shapes::shape_utility::{ShapeToolModifierKey, ShapeType, anchor_overlays, clicked_on_shape_endpoints, transform_cage_overlays};
+use crate::messages::tool::common_functionality::shapes::shape_utility::{ShapeToolModifierKey, ShapeType};
 use crate::messages::tool::common_functionality::shapes::spiral_shape::Spiral;
 use crate::messages::tool::common_functionality::shapes::star_shape::Star;
 use crate::messages::tool::common_functionality::shapes::{Ellipse, Line, Rectangle};
-use crate::messages::tool::common_functionality::snap_session::{Drawn, Moving, PointOptions, SnapSession, SnapView, snapping_hints};
+use crate::messages::tool::common_functionality::snap_session::{Drawn, PointOptions, SnapSession, SnapView, snapping_hints};
 use crate::messages::tool::common_functionality::stroke_options::{StrokeOptionsUpdate, apply_stroke_option, create_stroke_options_popover_widget};
-use crate::messages::tool::common_functionality::transformation_cage::{CageDrag, CageDragKeys, CageGeometry, CageGrab};
-use crate::messages::tool::common_functionality::utility_functions::closest_point;
 use crate::messages::tool::utility_types::DocumentToolData;
 use graph_craft::document::NodeId;
 use graph_craft::document::value::TaggedValue;
@@ -580,9 +577,6 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Shap
 
 		if matches!(&message, ToolMessage::Shape(ShapeToolMessage::SelectionChanged)) {
 			if !matches!(self.fsm_state, ShapeToolFsmState::Ready(_)) {
-				if let Some(drag) = &mut self.tool_data.cage_drag {
-					drag.let_go_of_deselected(context.document);
-				}
 				return;
 			}
 
@@ -623,17 +617,8 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Shap
 			}
 
 			// However one of these drags ends, its snapping gesture ends with it
-			let in_gesture = matches!(
-				previous_state,
-				ShapeToolFsmState::Drawing(_)
-					| ShapeToolFsmState::ResizingBounds
-					| ShapeToolFsmState::RotatingBounds
-					| ShapeToolFsmState::SkewingBounds
-					| ShapeToolFsmState::DraggingLineEndpoints
-					| ShapeToolFsmState::ModifyingGizmo
-			);
+			let in_gesture = matches!(previous_state, ShapeToolFsmState::Drawing(_));
 			if in_gesture && self.fsm_state != previous_state {
-				self.tool_data.cage_drag = None;
 				context.snap_session.end_gesture();
 				responses.add(OverlaysMessage::Draw);
 			}
@@ -739,12 +724,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Shap
 				DecreaseSides,
 				NudgeSelectedLayers,
 			),
-			ShapeToolFsmState::Drawing(_)
-			| ShapeToolFsmState::ResizingBounds
-			| ShapeToolFsmState::DraggingLineEndpoints
-			| ShapeToolFsmState::RotatingBounds
-			| ShapeToolFsmState::ModifyingGizmo
-			| ShapeToolFsmState::SkewingBounds => {
+			ShapeToolFsmState::Drawing(_) => {
 				actions!(ShapeToolMessageDiscriminant;
 					DragStop,
 					Abort,
@@ -777,27 +757,7 @@ impl ToolMetadata for ShapeTool {
 
 impl ToolEditTarget for ShapeTool {
 	fn edit_target(&self) -> EditTarget {
-		let gizmo_shapes = || {
-			[
-				graphene_std::vector_nodes::star::IDENTIFIER,
-				graphene_std::vector::generator_nodes::heart::IDENTIFIER,
-				graphene_std::vector_nodes::regular_polygon::IDENTIFIER,
-				graphene_std::vector_nodes::arc::IDENTIFIER,
-				graphene_std::vector_nodes::circle::IDENTIFIER,
-				graphene_std::vector::generator_nodes::grid::IDENTIFIER,
-				graphene_std::vector_nodes::spiral::IDENTIFIER,
-			]
-			.map(|identifier| EditTarget::proto_node(identifier, Insertion::Never))
-		};
-		let endpoint_shapes = || [graphene_std::vector_nodes::line::IDENTIFIER, graphene_std::vector_nodes::arrow::IDENTIFIER].map(|identifier| EditTarget::proto_node(identifier, Insertion::Never));
-
-		match self.fsm_state {
-			ShapeToolFsmState::ModifyingGizmo => EditTarget::FirstApplicable(gizmo_shapes().into()),
-			ShapeToolFsmState::DraggingLineEndpoints => EditTarget::FirstApplicable(endpoint_shapes().into()),
-			ShapeToolFsmState::ResizingBounds | ShapeToolFsmState::RotatingBounds | ShapeToolFsmState::SkewingBounds => EditTarget::transform(),
-			// A shape node with a gizmo or endpoints takes the shape-specific edits, while any other layer only has its transform cage
-			ShapeToolFsmState::Ready(_) | ShapeToolFsmState::Drawing(_) => EditTarget::FirstApplicable(gizmo_shapes().into_iter().chain(endpoint_shapes()).chain([EditTarget::transform()]).collect()),
-		}
+		GizmoManager::edit_target()
 	}
 }
 
@@ -827,15 +787,6 @@ impl ToolTransition for ShapeTool {
 pub enum ShapeToolFsmState {
 	Ready(ShapeType),
 	Drawing(ShapeType),
-
-	// Gizmos
-	DraggingLineEndpoints,
-	ModifyingGizmo,
-
-	// Transform cage
-	ResizingBounds,
-	RotatingBounds,
-	SkewingBounds,
 }
 
 impl Default for ShapeToolFsmState {
@@ -849,47 +800,17 @@ pub struct ShapeToolData {
 	pub data: Resize,
 	auto_panning: AutoPanning,
 
-	// In viewport space
-	pub last_mouse_position: DVec2,
-
 	// Hide the dropdown menu when using Line, Rectangle, or Ellipse aliases
 	pub hide_shape_option_widget: bool,
 
-	// Shape-specific data
-	pub line_data: LineToolData,
-
-	// Used for by transform cage
-	pub cage: Option<CageGeometry>,
-	cage_drag: Option<CageDrag>,
-	cursor: MouseCursorIcon,
+	/// The angle of the line or arrow being drawn, which locking it keeps.
+	pub line_angle: f64,
 
 	// Current shape which is being drawn
 	current_shape: ShapeType,
-
-	// Gizmos
-	gizmo_manager: GizmoManager,
 }
 
 impl ShapeToolData {
-	fn transform_cage_mouse_icon(&self, input: &InputPreprocessorMessageHandler) -> MouseCursorIcon {
-		let grabbed = self.cage.and_then(|cage| Some((cage, cage.grab_at(input.mouse.position)?)));
-		grabbed.map_or(MouseCursorIcon::Crosshair, |(cage, grab)| cage.cursor(grab))
-	}
-
-	fn shape_tool_modifier_keys() -> [Key; 3] {
-		[Key::Alt, Key::Shift, Key::Control]
-	}
-
-	/// Whether the pointer is over an end of a selected line or arrow, going by where the latest overlay pass found them.
-	fn hovering_over_line_endpoint(&self, document: &DocumentMessageHandler, input: &InputPreprocessorMessageHandler) -> bool {
-		self.line_data.selected_layers_with_position.iter().any(|(layer, endpoints)| {
-			let transform = document.metadata().transform_to_viewport(*layer);
-			endpoints
-				.iter()
-				.any(|&local_pos| (transform.transform_point2(local_pos) - input.mouse.position).length_squared() < BOUNDS_SELECT_THRESHOLD.powi(2))
-		})
-	}
-
 	fn decrease_or_increase_sides(&self, document: &DocumentMessageHandler, shape_type: ShapeType, responses: &mut VecDeque<Message>, decrease: bool) {
 		if let Some(layer) = self.data.layer {
 			match shape_type {
@@ -916,7 +837,6 @@ impl Fsm for ShapeToolFsmState {
 			document_id,
 			global_tool_data,
 			input,
-			shape_editor,
 			snap_session,
 			viewport,
 			..
@@ -924,89 +844,16 @@ impl Fsm for ShapeToolFsmState {
 		tool_options: &Self::ToolOptions,
 		responses: &mut VecDeque<Message>,
 	) -> Self {
-		let all_selected_layers_line_or_arrow = document
-			.network_interface
-			.selected_nodes()
-			.selected_visible_and_unlocked_layers(&document.network_interface)
-			.all(|layer| graph_modification_utils::get_line_id(layer, &document.network_interface).is_some() || graph_modification_utils::get_arrow_id(layer, &document.network_interface).is_some());
-
 		let ToolMessage::Shape(event) = event else { return self };
 
 		match (self, event) {
 			(_, ShapeToolMessage::Overlays { context: mut overlay_context }) => {
-				let mouse_position = snap_session
-					.shown_position()
-					.map(|pos| document.metadata().document_to_viewport.transform_point2(pos))
-					.unwrap_or(input.mouse.position);
-
-				if matches!(self, Self::Ready(_)) && !input.keyboard.key(Key::Control) {
-					tool_data.gizmo_manager.handle_actions(mouse_position, document, responses);
-					tool_data.gizmo_manager.overlays(document, input, shape_editor, mouse_position, &mut overlay_context);
-				}
-
-				if matches!(self, ShapeToolFsmState::ModifyingGizmo) && !input.keyboard.key(Key::Control) {
-					tool_data.gizmo_manager.dragging_overlays(document, input, shape_editor, mouse_position, &mut overlay_context);
-					let cursor = tool_data.gizmo_manager.mouse_cursor_icon().unwrap_or(MouseCursorIcon::Crosshair);
-					tool_data.cursor = cursor;
-					responses.add(FrontendMessage::UpdateMouseCursor { cursor });
-				}
-
-				let modifying_transform_cage = matches!(self, ShapeToolFsmState::ResizingBounds | ShapeToolFsmState::RotatingBounds | ShapeToolFsmState::SkewingBounds);
-				let hovering_over_gizmo = tool_data.gizmo_manager.hovering_over_gizmo();
-
-				let hovering_over_endpoint = tool_data.hovering_over_line_endpoint(document, input);
-
-				if modifying_transform_cage && !matches!(self, ShapeToolFsmState::ModifyingGizmo) {
-					transform_cage_overlays(document, tool_data, &mut overlay_context);
-					responses.add(FrontendMessage::UpdateMouseCursor { cursor: tool_data.cursor });
-				}
-
-				if input.keyboard.key(Key::Control) && matches!(self, ShapeToolFsmState::Ready(_)) {
-					anchor_overlays(document, &mut overlay_context);
-					responses.add(FrontendMessage::UpdateMouseCursor { cursor: MouseCursorIcon::Crosshair });
-				} else if matches!(self, ShapeToolFsmState::Ready(_)) {
-					Line::overlays(document, tool_data, input.mouse.position, &mut overlay_context);
-					Arrow::overlays(document, tool_data, input.mouse.position, &mut overlay_context);
-
-					if all_selected_layers_line_or_arrow {
-						// Lines, arrows, and an empty selection have no cage, so an earlier selection's cage mustn't stay behind to catch presses
-						tool_data.cage = None;
-
-						let cursor = if hovering_over_endpoint { MouseCursorIcon::Default } else { MouseCursorIcon::Crosshair };
-						tool_data.cursor = cursor;
-						responses.add(FrontendMessage::UpdateMouseCursor { cursor });
-						return self;
-					}
-
-					if !hovering_over_gizmo {
-						transform_cage_overlays(document, tool_data, &mut overlay_context);
-					}
-
-					if !hovering_over_gizmo
-						&& let Some(cage) = &tool_data.cage
-						&& let Some(edge) = cage.edge_with_skew_handles(input.mouse.position)
-					{
-						cage.render_skew_gizmos(&mut overlay_context, edge);
-					}
-
-					let cursor = tool_data
-						.gizmo_manager
-						.mouse_cursor_icon()
-						.or_else(|| hovering_over_endpoint.then_some(MouseCursorIcon::Default))
-						.unwrap_or_else(|| tool_data.transform_cage_mouse_icon(input));
-
-					tool_data.cursor = cursor;
-					responses.add(FrontendMessage::UpdateMouseCursor { cursor });
-				}
-
-				if matches!(self, ShapeToolFsmState::Drawing(_) | ShapeToolFsmState::DraggingLineEndpoints) {
-					Line::overlays(document, tool_data, input.mouse.position, &mut overlay_context);
-					Arrow::overlays(document, tool_data, input.mouse.position, &mut overlay_context);
-
-					if tool_options.shape_type == ShapeType::Circle {
-						tool_data.gizmo_manager.overlays(document, input, shape_editor, mouse_position, &mut overlay_context);
-					}
-				}
+				// What's drawn is selected without being shown as such, since it's the Select tool that manipulates it, but its paths and anchors can be drawn from
+				let network_interface = &document.network_interface;
+				let selected_nodes = network_interface.selected_nodes();
+				let layers = selected_nodes.selected_visible_and_unlocked_layers(network_interface);
+				let layers = layers.filter(|layer| !network_interface.is_artboard(&layer.to_node(), &[]));
+				layer_wireframes(document, layers, WIREFRAME_OPACITY, &mut overlay_context);
 
 				self
 			}
@@ -1081,97 +928,6 @@ impl Fsm for ShapeToolFsmState {
 				self
 			}
 			(ShapeToolFsmState::Ready(_), ShapeToolMessage::DragStart) => {
-				tool_data.line_data.drag_start = input.mouse.position;
-
-				// Snapped position in viewport space
-				let mouse_pos = snap_session
-					.shown_position()
-					.map(|pos| document.metadata().document_to_viewport.transform_point2(pos))
-					.unwrap_or(input.mouse.position);
-
-				tool_data.line_data.drag_current = mouse_pos;
-
-				// The modifiers are checked first in these, as the gizmo and line end checks mark what they find as being dragged
-				if !input.keyboard.key(Key::Accel) && tool_data.gizmo_manager.handle_click() {
-					// A handle is held from where the pointer pressed it, since a snap shown before the handle was found under the pointer may lie elsewhere
-					tool_data.data.drag_start = document.metadata().document_to_viewport.inverse().transform_point2(input.mouse.position);
-					snap_session.begin_gesture(SnapView::new(document, *document_id, input), Moving::default());
-					responses.add(DocumentMessage::StartTransaction);
-
-					let cursor = tool_data.gizmo_manager.mouse_cursor_icon().unwrap_or(MouseCursorIcon::Crosshair);
-					tool_data.cursor = cursor;
-					responses.add(FrontendMessage::UpdateMouseCursor { cursor });
-					// Send a PointerMove message to refresh the cursor icon
-					responses.add(ShapeToolMessage::PointerMove {
-						modifier: ShapeToolData::shape_tool_modifier_keys(),
-					});
-
-					responses.add(DocumentMessage::StartTransaction);
-
-					return ShapeToolFsmState::ModifyingGizmo;
-				}
-
-				// If clicked on endpoints of a selected line or arrow, drag its endpoints
-				if !input.keyboard.key(Key::Control)
-					&& let Some((layer, _, _)) = closest_point(
-						document,
-						mouse_pos,
-						SNAP_POINT_TOLERANCE,
-						document.network_interface.selected_nodes().selected_visible_and_unlocked_layers(&document.network_interface),
-						|_| false,
-					)
-					&& clicked_on_shape_endpoints(layer, document, input, tool_data)
-				{
-					responses.add(DocumentMessage::StartTransaction);
-					responses.add(DocumentMessage::NameInteraction { action: "Moved a Line End".into() });
-
-					let moving = Moving {
-						layers: vec![layer],
-						..Default::default()
-					};
-					snap_session.begin_gesture(SnapView::new(document, *document_id, input), moving);
-
-					return ShapeToolFsmState::DraggingLineEndpoints;
-				}
-
-				// The overlay pass that clears it may not have run since the selection changed
-				if all_selected_layers_line_or_arrow {
-					tool_data.cage = None;
-				}
-
-				// If pressed on the transform cage, drag it to transform the selected layers about the average of their origins
-				if !input.keyboard.key(Key::Control)
-					&& let Some(cage) = tool_data.cage
-					&& let Some(grab) = cage.grab_at(input.mouse.position)
-				{
-					responses.add(DocumentMessage::StartTransaction);
-
-					let network_interface = &document.network_interface;
-					let selected_nodes = network_interface.selected_nodes();
-					let selected: Vec<_> = selected_nodes.selected_visible_and_unlocked_layers(network_interface).collect();
-					let center = selected_nodes.selected_visible_and_unlocked_layers_mean_average_origin(network_interface);
-					let center = document.metadata().rendered_document_to_viewport.inverse().transform_point2(center);
-
-					let view = SnapView::new(document, *document_id, input);
-					tool_data.data.drag_start = input.mouse.position;
-					let drag = CageDrag::begin(grab, &cage, &selected, center, view, snap_session);
-					responses.add(drag.name_action());
-					tool_data.cage_drag = Some(drag);
-
-					let cursor = cage.cursor(grab);
-					tool_data.cursor = cursor;
-					responses.add(FrontendMessage::UpdateMouseCursor { cursor });
-					responses.add(ShapeToolMessage::PointerMove {
-						modifier: ShapeToolData::shape_tool_modifier_keys(),
-					});
-
-					return match grab {
-						CageGrab::Resize(_) => ShapeToolFsmState::ResizingBounds,
-						CageGrab::Turn => ShapeToolFsmState::RotatingBounds,
-						CageGrab::Skew(_) => ShapeToolFsmState::SkewingBounds,
-					};
-				}
-
 				// The shape starts on whatever the pointer was shown snapping to before the press
 				let parent = document.new_layer_bounding_artboard(input, viewport);
 				let drawn = Drawn { parent, artboard: false };
@@ -1225,8 +981,6 @@ impl Fsm for ShapeToolFsmState {
 							skip_rerender: false,
 						});
 
-						tool_data.line_data.weight = tool_options.drawing.effective_line_weight();
-						tool_data.line_data.editing_layer = Some(layer);
 						tool_options.drawing.apply_fill_to_new_layer(layer, global_tool_data, responses);
 						tool_options.drawing.apply_stroke_to_new_layer(layer, global_tool_data, responses);
 						tool_options.drawing.apply_stroke_order_to_new_layer(layer, responses);
@@ -1240,8 +994,6 @@ impl Fsm for ShapeToolFsmState {
 							skip_rerender: false,
 						});
 
-						tool_data.line_data.weight = tool_options.drawing.effective_line_weight();
-						tool_data.line_data.editing_layer = Some(layer);
 						tool_options.drawing.apply_stroke_to_new_layer(layer, global_tool_data, responses);
 					}
 				}
@@ -1278,72 +1030,12 @@ impl Fsm for ShapeToolFsmState {
 
 				self
 			}
-			(ShapeToolFsmState::DraggingLineEndpoints, ShapeToolMessage::PointerMove { modifier }) => {
-				let Some(layer) = tool_data.line_data.editing_layer else {
-					return ShapeToolFsmState::Ready(tool_data.current_shape);
-				};
-
-				if graph_modification_utils::get_arrow_id(layer, &document.network_interface).is_some() {
-					Arrow::update_shape(SnapView::new(document, *document_id, input), snap_session, layer, tool_data, modifier, responses);
-				} else {
-					Line::update_shape(SnapView::new(document, *document_id, input), snap_session, layer, tool_data, modifier, responses);
-				}
-
-				// Auto-panning
-				let messages = [ShapeToolMessage::PointerOutsideViewport { modifier }.into(), ShapeToolMessage::PointerMove { modifier }.into()];
-				tool_data.auto_panning.setup_by_mouse_position(input, viewport, &messages, responses);
-
-				self
-			}
-			(ShapeToolFsmState::ModifyingGizmo, ShapeToolMessage::PointerMove { .. }) => {
-				let drag_start = tool_data.data.viewport_drag_start(document);
-				tool_data.gizmo_manager.handle_update(drag_start, SnapView::new(document, *document_id, input), snap_session, responses);
-
-				responses.add(OverlaysMessage::Draw);
-
-				ShapeToolFsmState::ModifyingGizmo
-			}
-			(ShapeToolFsmState::ResizingBounds | ShapeToolFsmState::RotatingBounds | ShapeToolFsmState::SkewingBounds, ShapeToolMessage::PointerMove { modifier }) => {
-				if let Some(drag) = &mut tool_data.cage_drag {
-					let [about_center, constrain, free_skew] = modifier.map(|key| input.keyboard.key(key));
-					let keys = CageDragKeys { about_center, constrain, free_skew };
-					drag.moved(keys, SnapView::new(document, *document_id, input), snap_session, responses);
-				}
-
-				if self == ShapeToolFsmState::ResizingBounds {
-					let messages = [ShapeToolMessage::PointerOutsideViewport { modifier }.into(), ShapeToolMessage::PointerMove { modifier }.into()];
-					tool_data.auto_panning.setup_by_mouse_position(input, viewport, &messages, responses);
-				}
-
-				responses.add(OverlaysMessage::Draw);
-				self
-			}
 			(_, ShapeToolMessage::PointerMove { .. }) => {
-				let cursor = tool_data.transform_cage_mouse_icon(input);
-				if tool_data.cursor != cursor {
-					tool_data.cursor = cursor;
-					responses.add(FrontendMessage::UpdateMouseCursor { cursor });
-				}
-
-				// Shows where a press would start a shape, unless the press would do something else instead.
-				// Accel makes a press pass over a gizmo, and Control over the transform cage and a selected line's ends, as in `DragStart`.
-				let press_drags_gizmo = !input.keyboard.key(Key::Accel) && tool_data.gizmo_manager.hovering_over_gizmo();
-				let over_cage = tool_data.cage.is_some_and(|cage| cage.grab_at(input.mouse.position).is_some());
-				let press_edits_selection = !input.keyboard.key(Key::Control) && (over_cage || tool_data.hovering_over_line_endpoint(document, input));
-				if press_drags_gizmo || press_edits_selection {
-					snap_session.forget();
-				} else {
-					let pointer = document.metadata().document_to_viewport.inverse().transform_point2(input.mouse.position);
-					snap_session.snap_point(SnapView::new(document, *document_id, input), pointer, PointOptions::default());
-				}
+				// Shows where a press would start a shape
+				let pointer = document.metadata().document_to_viewport.inverse().transform_point2(input.mouse.position);
+				snap_session.snap_point(SnapView::new(document, *document_id, input), pointer, PointOptions::default());
 
 				responses.add(OverlaysMessage::Draw);
-				self
-			}
-			(ShapeToolFsmState::ResizingBounds | ShapeToolFsmState::SkewingBounds, ShapeToolMessage::PointerOutsideViewport { .. }) => {
-				// Auto-panning
-				let _ = tool_data.auto_panning.shift_viewport(input, viewport, responses);
-
 				self
 			}
 			(ShapeToolFsmState::Ready(_), ShapeToolMessage::PointerOutsideViewport { modifier }) => {
@@ -1357,38 +1049,15 @@ impl Fsm for ShapeToolFsmState {
 				let _ = tool_data.auto_panning.shift_viewport(input, viewport, responses);
 				self
 			}
-			(
-				ShapeToolFsmState::Drawing(_)
-				| ShapeToolFsmState::DraggingLineEndpoints
-				| ShapeToolFsmState::ResizingBounds
-				| ShapeToolFsmState::RotatingBounds
-				| ShapeToolFsmState::SkewingBounds
-				| ShapeToolFsmState::ModifyingGizmo,
-				ShapeToolMessage::DragStop,
-			) => {
+			(ShapeToolFsmState::Drawing(_), ShapeToolMessage::DragStop) => {
 				input.mouse.finish_transaction(tool_data.data.drag_start, responses);
 				tool_data.data.cleanup();
 				snap_session.end_gesture();
 				responses.add(OverlaysMessage::Draw);
 
-				tool_data.gizmo_manager.handle_cleanup();
-
-				tool_data.line_data.dragging_endpoint = None;
-				tool_data.line_data.editing_layer = None;
-
-				responses.add(FrontendMessage::UpdateMouseCursor { cursor: MouseCursorIcon::Crosshair });
-
 				ShapeToolFsmState::Ready(tool_data.current_shape)
 			}
-			(
-				ShapeToolFsmState::Drawing(_)
-				| ShapeToolFsmState::DraggingLineEndpoints
-				| ShapeToolFsmState::ResizingBounds
-				| ShapeToolFsmState::RotatingBounds
-				| ShapeToolFsmState::SkewingBounds
-				| ShapeToolFsmState::ModifyingGizmo,
-				ShapeToolMessage::Abort,
-			) => {
+			(ShapeToolFsmState::Drawing(_), ShapeToolMessage::Abort) => {
 				cancel_drag(tool_data, snap_session, responses);
 				ShapeToolFsmState::Ready(tool_data.current_shape)
 			}
@@ -1426,13 +1095,6 @@ fn cancel_drag(tool_data: &mut ShapeToolData, snap_session: &mut SnapSession, re
 	tool_data.data.cleanup();
 	snap_session.end_gesture();
 	responses.add(OverlaysMessage::Draw);
-	tool_data.line_data.dragging_endpoint = None;
-	tool_data.line_data.editing_layer = None;
-
-	tool_data.gizmo_manager.handle_cleanup();
-
-	tool_data.cursor = MouseCursorIcon::Crosshair;
-	responses.add(FrontendMessage::UpdateMouseCursor { cursor: MouseCursorIcon::Crosshair });
 }
 
 /// Switches to drawing another shape. Mid-drag, this cancels the drag as changing tools does, unless the shape is the one already being drawn, whose key is ignored as other tools ignore their own.
@@ -1557,63 +1219,21 @@ fn update_dynamic_hints(state: &ShapeToolFsmState, document: &DocumentMessageHan
 			common_hint_group.push(snapping_hints(document));
 			HintData(common_hint_group)
 		}
-		ShapeToolFsmState::DraggingLineEndpoints => HintData(vec![
-			HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
-			HintGroup(vec![
-				HintInfo::keys([Key::Shift], "15° Increments"),
-				HintInfo::keys([Key::Alt], "From Center"),
-				HintInfo::keys([Key::Control], "Lock Angle"),
-			]),
-			snapping_hints(document),
-		]),
-		ShapeToolFsmState::ResizingBounds => HintData(vec![
-			HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
-			HintGroup(vec![HintInfo::keys([Key::Alt], "From Pivot"), HintInfo::keys([Key::Shift], "Preserve Aspect Ratio")]),
-			snapping_hints(document),
-		]),
-		ShapeToolFsmState::RotatingBounds => HintData(vec![
-			HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
-			HintGroup(vec![HintInfo::keys([Key::Shift], "15° Increments")]),
-			snapping_hints(document),
-		]),
-		ShapeToolFsmState::SkewingBounds => HintData(vec![
-			HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
-			HintGroup(vec![HintInfo::keys([Key::Control], "Unlock Slide")]),
-			snapping_hints(document),
-		]),
-		ShapeToolFsmState::ModifyingGizmo => HintData(vec![
-			HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
-			snapping_hints(document),
-		]),
 	};
 	hint_data.send_layout(responses);
 }
 
 #[cfg(test)]
-mod test_shape_tool {
+pub(crate) mod test_shape_tool {
 	use super::ShapeOptionsUpdate;
-	use crate::consts::{HEART_ANGLE_HANDLE_DISTANCE, HEART_SLIDER_DRAG_DISTANCE};
 	use crate::messages::layout::utility_types::layout_widget::LayoutTarget;
 	use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
-	use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 	use crate::messages::portfolio::document::utility_types::misc::{GridSnapping, GridType};
-	use crate::messages::portfolio::document::utility_types::network_interface::InputConnector;
-	use crate::messages::tool::common_functionality::graph_modification_utils::{self, get_arc_id};
-	use crate::messages::tool::common_functionality::shapes::shape_utility::{
-		ShapeType, arc_end_points, extract_arc_parameters, extract_circle_radius, extract_heart_parameters, extract_spiral_parameters, extract_star_parameters, regular_polygon_points,
-		star_vertex_position,
-	};
-	use crate::messages::tool::common_functionality::shapes::spiral_shape::calculate_spiral_endpoints;
-	use crate::messages::tool::common_functionality::snap_session::Kind;
+	use crate::messages::tool::common_functionality::graph_modification_utils;
+	use crate::messages::tool::common_functionality::shapes::shape_utility::{ShapeType, extract_spiral_parameters, regular_polygon_points};
 	use crate::test_utils::test_prelude::*;
-	use glam::DAffine2;
-	use graph_craft::document::NodeInput;
 	use graph_craft::document::value::TaggedValue;
-	use graphene_std::vector::algorithms::shapes::{SpiralCurve, heart_bezpath};
-	use graphene_std::vector::generator_nodes::arc;
-	use graphene_std::vector::misc::{SpiralType, point_to_dvec2};
-	use kurbo::{Affine, CubicBez, ParamCurve, PathEl, PathSeg};
-	use std::f64::consts::{PI, TAU};
+	use kurbo::PathEl;
 
 	/// The anchors a layer draws, in document space, counting the one a closed path returns to only once.
 	fn drawn_anchors(editor: &EditorTestUtils, layer: LayerNodeIdentifier) -> Vec<DVec2> {
@@ -1671,30 +1291,6 @@ mod test_shape_tool {
 
 		editor.left_mouseup(to.x, to.y, modifier_keys).await;
 		layer
-	}
-
-	#[tokio::test]
-	async fn a_rectangle_resized_by_the_corner_of_its_cage_to_near_a_corner_of_another_meets_it() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		editor.draw_rect(100., 100., 200., 180.).await;
-		editor.draw_rect(300., 300., 360., 350.).await;
-		let layer = editor.get_selected_layer().await.expect("the rectangle drawn last should be selected");
-
-		// Drawing the overlays lays the cage around the rectangle, and its top left corner is brought a few pixels from the other's bottom right corner
-		editor.handle_message(ShapeToolMessage::Overlays { context: OverlayContext::default() }).await;
-		let (corner, pointer) = (DVec2::new(300., 300.), DVec2::new(203., 178.));
-		editor.move_mouse(corner.x, corner.y, ModifierKeys::empty(), MouseKeys::empty()).await;
-		editor.left_mousedown(corner.x, corner.y, ModifierKeys::empty()).await;
-		editor.move_mouse(pointer.x, pointer.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
-		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::empty()).await;
-
-		let [min, max] = editor.active_document().metadata().bounding_box_viewport(layer).expect("the rectangle should have a bounding box");
-		let expected = [DVec2::new(200., 180.), DVec2::new(360., 350.)];
-		assert!(
-			min.distance(expected[0]) < 1e-6 && max.distance(expected[1]) < 1e-6,
-			"the rectangle spans {min} to {max} rather than {expected:?}"
-		);
 	}
 
 	#[tokio::test]
@@ -1808,53 +1404,12 @@ mod test_shape_tool {
 		}
 	}
 
-	/// Takes hold of the cage of the selected layer, once drawing the overlays has laid it out, and drags it between two viewport positions.
-	async fn drag_cage(editor: &mut EditorTestUtils, from: DVec2, to: DVec2) {
-		editor.handle_message(ShapeToolMessage::Overlays { context: OverlayContext::default() }).await;
-		editor.move_mouse(from.x, from.y, ModifierKeys::empty(), MouseKeys::empty()).await;
-		editor.left_mousedown(from.x, from.y, ModifierKeys::empty()).await;
-		editor.move_mouse(to.x, to.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
-		editor.left_mouseup(to.x, to.y, ModifierKeys::empty()).await;
-	}
-
-	fn assert_bounds(editor: &EditorTestUtils, layer: LayerNodeIdentifier, expected: [DVec2; 2]) {
+	pub(crate) fn assert_bounds(editor: &EditorTestUtils, layer: LayerNodeIdentifier, expected: [DVec2; 2]) {
 		let [min, max] = editor.active_document().metadata().bounding_box_viewport(layer).expect("the rectangle should have a bounding box");
 		assert!(
 			min.distance(expected[0]) < 1e-6 && max.distance(expected[1]) < 1e-6,
 			"the rectangle spans {min} to {max} rather than {expected:?}"
 		);
-	}
-
-	#[tokio::test]
-	async fn a_rectangle_turned_by_its_cage_until_its_corner_nears_an_anchor_in_its_path_lands_with_the_corner_on_it() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		editor.draw_rect(312., 446., 322., 456.).await;
-		editor.draw_rect(290., 270., 410., 430.).await;
-		let layer = editor.get_selected_layer().await.expect("the rectangle drawn last should be selected");
-
-		// The turn with a cosine of 0.6 and a sine of 0.8 carries the bottom right corner onto the other's top right corner, and the pointer stops two degrees short
-		let (middle, grip) = (DVec2::new(350., 350.), DVec2::new(424., 444.));
-		let pointer = middle + DVec2::from_angle(DVec2::new(0.6, 0.8).to_angle() - 2_f64.to_radians()).rotate(grip - middle);
-		drag_cage(&mut editor, grip, pointer).await;
-
-		// The turned corners lie a hundred from the middle to either side, and 96 above and below
-		assert_bounds(&editor, layer, [DVec2::new(250., 254.), DVec2::new(450., 446.)]);
-	}
-
-	#[tokio::test]
-	async fn a_rectangle_skewed_by_its_cage_until_a_corner_nears_a_corner_of_another_lands_on_it() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		editor.draw_rect(480., 260., 520., 300.).await;
-		editor.draw_rect(300., 300., 420., 380.).await;
-		let layer = editor.get_selected_layer().await.expect("the rectangle drawn last should be selected");
-
-		// The skew handle beside the middle of the top edge brings the top right corner to three pixels short of the other's bottom left corner
-		let handle = DVec2::new(370.5, 300.);
-		drag_cage(&mut editor, handle, handle + DVec2::new(57., 5.)).await;
-
-		assert_bounds(&editor, layer, [DVec2::new(300., 300.), DVec2::new(480., 380.)]);
 	}
 
 	#[tokio::test]
@@ -1881,341 +1436,11 @@ mod test_shape_tool {
 	}
 
 	/// Draws a shape between two viewport positions, and returns its layer.
-	async fn draw_shape(editor: &mut EditorTestUtils, shape: ShapeType, from: DVec2, to: DVec2) -> LayerNodeIdentifier {
+	pub(crate) async fn draw_shape(editor: &mut EditorTestUtils, shape: ShapeType, from: DVec2, to: DVec2) -> LayerNodeIdentifier {
 		press_drawing(editor, shape, from, ModifierKeys::empty()).await;
 		editor.move_mouse(to.x, to.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
 		editor.left_mouseup(to.x, to.y, ModifierKeys::empty()).await;
 		editor.get_selected_layer().await.expect("the shape drawn should be selected")
-	}
-
-	/// Takes hold of a gizmo's handle at a viewport position, once drawing the overlays has found it under the pointer, and drags it along a path without letting go.
-	async fn drag_gizmo_handle(editor: &mut EditorTestUtils, handle: DVec2, path: &[DVec2]) {
-		editor.move_mouse(handle.x, handle.y, ModifierKeys::empty(), MouseKeys::empty()).await;
-		editor.handle_message(ShapeToolMessage::Overlays { context: OverlayContext::default() }).await;
-		editor.left_mousedown(handle.x, handle.y, ModifierKeys::empty()).await;
-		for position in path {
-			editor.move_mouse(position.x, position.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
-		}
-	}
-
-	fn engaged_kinds(editor: &EditorTestUtils) -> Vec<Kind> {
-		let session = &editor.editor.dispatcher.message_handlers.tool_message_handler.snap_session;
-		let shown = session.shown().expect("the gizmo should have tried to snap");
-		shown.outcome.engaged_candidates().map(|candidate| candidate.key.kind).collect()
-	}
-
-	#[tokio::test]
-	async fn an_arc_with_its_end_dragged_to_a_few_degrees_from_a_right_angle_sweeps_a_right_angle() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		let layer = draw_shape(&mut editor, ShapeType::Arc, DVec2::new(300., 300.), DVec2::new(400., 400.)).await;
-
-		// The end of the arc, which sweeps 270° from its start, is carried around the center by way of 180° to 93°
-		let document = editor.active_document();
-		let (_, end) = arc_end_points(Some(layer), document).expect("the arc should have two ends");
-		let center = document.metadata().transform_to_viewport(layer).transform_point2(DVec2::ZERO);
-		let at_sweep = |degrees: f64| center + DVec2::from_angle(degrees.to_radians()) * end.distance(center);
-		drag_gizmo_handle(&mut editor, end, &[at_sweep(180.), at_sweep(93.)]).await;
-
-		let (_, _, sweep, _) = extract_arc_parameters(Some(layer), editor.active_document()).expect("the arc should have its parameters");
-		assert!((sweep - 90.).abs() < 1e-9, "the arc sweeps {sweep}°");
-		assert_eq!(engaged_kinds(&editor), vec![Kind::RightAngle]);
-
-		editor.left_mouseup(at_sweep(93.).x, at_sweep(93.).y, ModifierKeys::empty()).await;
-	}
-
-	#[tokio::test]
-	async fn a_star_with_its_inner_radius_dragged_near_the_one_giving_right_angled_tips_lands_on_it() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		let layer = draw_shape(&mut editor, ShapeType::Star, DVec2::new(300., 300.), DVec2::new(400., 400.)).await;
-
-		let document = editor.active_document();
-		let (sides, outer_radius, inner_radius) = extract_star_parameters(Some(layer), document).expect("the star should have its parameters");
-		let to_viewport = document.metadata().transform_to_viewport(layer);
-		let handle = star_vertex_position(to_viewport, 1, sides, outer_radius, inner_radius);
-
-		// A tip is right-angled where the inner vertices on either side lie at right angles from it, which takes this inner radius
-		let half_point = PI / sides as f64;
-		let right_angled = outer_radius / (half_point.sin() + half_point.cos());
-
-		// The inner vertex is drawn out along its spoke to a radius one and a half short of that
-		let spoke = star_vertex_position(DAffine2::IDENTITY, 1, sides, 1., 1.);
-		let pointer = to_viewport.transform_point2(spoke * (right_angled - 1.5));
-		drag_gizmo_handle(&mut editor, handle, &[pointer]).await;
-
-		let (_, _, dragged) = extract_star_parameters(Some(layer), editor.active_document()).expect("the star should have its parameters");
-		assert!((dragged - right_angled).abs() < 1e-9, "the inner radius is {dragged} rather than {right_angled}");
-		assert_eq!(engaged_kinds(&editor), vec![Kind::RightAngle]);
-
-		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::empty()).await;
-	}
-
-	#[tokio::test]
-	async fn a_circle_with_its_radius_dragged_near_that_of_another_circle_comes_to_the_same_radius() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		let other = draw_shape(&mut editor, ShapeType::Circle, DVec2::new(100., 100.), DVec2::new(180., 180.)).await;
-		let layer = draw_shape(&mut editor, ShapeType::Circle, DVec2::new(300., 300.), DVec2::new(360., 360.)).await;
-
-		// The rim of the smaller circle is taken hold of on its right and drawn out to one and a half short of the other's radius
-		let document = editor.active_document();
-		let radius_of = |layer: LayerNodeIdentifier, document: &DocumentMessageHandler| extract_circle_radius(layer, document).expect("the circle should have a radius");
-		let (radius, other_radius) = (radius_of(layer, document), radius_of(other, document));
-		let to_viewport = document.metadata().transform_to_viewport(layer);
-		let (rim, pointer) = (to_viewport.transform_point2(DVec2::X * radius), to_viewport.transform_point2(DVec2::X * (other_radius - 1.5)));
-		drag_gizmo_handle(&mut editor, rim, &[pointer]).await;
-
-		let dragged = radius_of(layer, editor.active_document());
-		assert!((dragged - other_radius).abs() < 1e-9, "the radius is {dragged} rather than {other_radius}");
-		assert_eq!(engaged_kinds(&editor), vec![Kind::EqualRadius]);
-
-		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::empty()).await;
-	}
-
-	#[tokio::test]
-	async fn a_spiral_with_its_end_turned_to_just_short_of_a_whole_number_of_turns_lands_on_it() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(240., 240.), DVec2::new(360., 360.)).await;
-
-		let document = editor.active_document();
-		let turns_of = |document: &DocumentMessageHandler| extract_spiral_parameters(layer, document).expect("the spiral should have its parameters").4;
-		let turns = turns_of(document);
-		let whole = turns.floor() + 1.;
-		let to_viewport = document.metadata().transform_to_viewport(layer);
-		let end = calculate_spiral_endpoints(layer, document, to_viewport, TAU).expect("the spiral should have an end");
-		let center = to_viewport.transform_point2(DVec2::ZERO);
-
-		// The end is carried around the center in four steps to a hundredth of a turn short of the next whole number of turns
-		let step = (whole - 0.01 - turns) * 360. / 4.;
-		let path: Vec<DVec2> = (1..=4).map(|i| center + DVec2::from_angle(-(step * i as f64).to_radians()).rotate(end - center)).collect();
-		drag_gizmo_handle(&mut editor, end, &path).await;
-
-		let dragged = turns_of(editor.active_document());
-		assert!((dragged - whole).abs() < 1e-9, "the spiral has {dragged} turns rather than {whole}");
-		assert_eq!(engaged_kinds(&editor), vec![Kind::WholeValue]);
-
-		let last = path.last().copied().unwrap_or(end);
-		editor.left_mouseup(last.x, last.y, ModifierKeys::empty()).await;
-	}
-
-	/// Takes hold of a spiral's start and draws the pointer out to 100 pixels from the center, then around it by a number of turns, which the start takes away.
-	/// Returns where the pointer ends up, still pressed.
-	async fn turn_spiral_start(editor: &mut EditorTestUtils, layer: LayerNodeIdentifier, turns_taken_away: f64) -> DVec2 {
-		let document = editor.active_document();
-		let to_viewport = document.metadata().transform_to_viewport(layer);
-		let start = calculate_spiral_endpoints(layer, document, to_viewport, 0.).expect("the spiral should have a start");
-		let center = to_viewport.transform_point2(DVec2::ZERO);
-		let out = center + (start - center).normalize_or(DVec2::X) * 100.;
-
-		let step = turns_taken_away * 360. / 4.;
-		let mut path = vec![out];
-		path.extend((1..=4).map(|i| center + DVec2::from_angle(-(step * i as f64).to_radians()).rotate(out - center)));
-		drag_gizmo_handle(editor, start, &path).await;
-
-		path.last().copied().unwrap_or(out)
-	}
-
-	#[tokio::test]
-	async fn a_spiral_with_its_start_turned_well_short_of_a_half_turn_keeps_the_turns_it_was_turned_to() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(240., 240.), DVec2::new(360., 360.)).await;
-		let turns_of = |document: &DocumentMessageHandler| extract_spiral_parameters(layer, document).expect("the spiral should have its parameters").4;
-		let turns = turns_of(editor.active_document());
-
-		// A fifth of a turn from the nearest half turn is far beyond reach for a pointer circling 100 pixels out
-		let free = turns.floor() - 0.3;
-		let last = turn_spiral_start(&mut editor, layer, turns - free).await;
-
-		let dragged = turns_of(editor.active_document());
-		assert!((dragged - free).abs() < 1e-6, "the spiral has {dragged} turns rather than {free}");
-		assert!(engaged_kinds(&editor).is_empty());
-
-		editor.left_mouseup(last.x, last.y, ModifierKeys::empty()).await;
-	}
-
-	#[tokio::test]
-	async fn a_spiral_with_its_start_turned_to_just_past_a_whole_number_of_turns_lands_on_it_and_marks_the_start_where_it_went() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(240., 240.), DVec2::new(360., 360.)).await;
-		let turns_of = |document: &DocumentMessageHandler| extract_spiral_parameters(layer, document).expect("the spiral should have its parameters").4;
-		let turns = turns_of(editor.active_document());
-
-		let whole = turns.ceil() - 1.;
-		let last = turn_spiral_start(&mut editor, layer, turns - (whole + 0.01)).await;
-
-		let document = editor.active_document();
-		let dragged = turns_of(document);
-		assert!((dragged - whole).abs() < 1e-9, "the spiral has {dragged} turns rather than {whole}");
-		assert_eq!(engaged_kinds(&editor), vec![Kind::WholeValue]);
-
-		let to_viewport = document.metadata().transform_to_viewport(layer);
-		let start = calculate_spiral_endpoints(layer, document, to_viewport, 0.).expect("the spiral should have a start");
-		let session = &editor.editor.dispatcher.message_handlers.tool_message_handler.snap_session;
-		let marked = document.metadata().document_to_viewport.transform_point2(session.shown_position().expect("the snap should be shown"));
-		assert!(marked.distance(start) < 1e-6, "the snap is marked at {marked} rather than at the start, {start}");
-
-		editor.left_mouseup(last.x, last.y, ModifierKeys::empty()).await;
-	}
-
-	#[tokio::test]
-	async fn on_a_flipped_canvas_an_arc_end_dragged_near_a_half_turn_sweeps_one_and_is_marked_where_it_went() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		let layer = draw_shape(&mut editor, ShapeType::Arc, DVec2::new(300., 300.), DVec2::new(400., 400.)).await;
-		editor.handle_message(NavigationMessage::CanvasFlip).await;
-
-		// The end is carried around the arc in its own space, which the flip mirrors on screen
-		let document = editor.active_document();
-		let (radius, start_angle, _, _) = extract_arc_parameters(Some(layer), document).expect("the arc should have its parameters");
-		let to_viewport = document.metadata().transform_to_viewport(layer);
-		let at_sweep = |degrees: f64| to_viewport.transform_point2(DVec2::from_angle((start_angle + degrees).to_radians()) * radius);
-		let (_, end) = arc_end_points(Some(layer), document).expect("the arc should have two ends");
-		drag_gizmo_handle(&mut editor, end, &[at_sweep(225.), at_sweep(183.)]).await;
-
-		// A half turn is no right angle
-		let document = editor.active_document();
-		let (_, _, sweep, _) = extract_arc_parameters(Some(layer), document).expect("the arc should have its parameters");
-		assert!((sweep - 180.).abs() < 1e-9, "the arc sweeps {sweep}°");
-		assert_eq!(engaged_kinds(&editor), vec![Kind::AngleStep]);
-
-		let (_, end) = arc_end_points(Some(layer), document).expect("the arc should have two ends");
-		let session = &editor.editor.dispatcher.message_handlers.tool_message_handler.snap_session;
-		let marked = document.metadata().document_to_viewport.transform_point2(session.shown_position().expect("the snap should be shown"));
-		assert!(marked.distance(end) < 1e-6, "the snap is marked at {marked} rather than at the end, {end}");
-
-		editor.left_mouseup(at_sweep(183.).x, at_sweep(183.).y, ModifierKeys::empty()).await;
-	}
-
-	#[tokio::test]
-	async fn a_circle_with_its_radius_dragged_near_the_rim_of_a_stretched_arc_meets_that_rim_in_the_direction_it_is_pulled() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-
-		// Drawn twice as wide as it is tall, the arc reaches twice as far from its center across as it does up and down
-		let arc = draw_shape(&mut editor, ShapeType::Arc, DVec2::new(100., 100.), DVec2::new(300., 200.)).await;
-
-		// With the arc left selected, the Shape tool would go on drawing arcs
-		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
-		let layer = draw_shape(&mut editor, ShapeType::Circle, DVec2::new(400., 400.), DVec2::new(460., 460.)).await;
-
-		let document = editor.active_document();
-		let (arc_radius, ..) = extract_arc_parameters(Some(arc), document).expect("the arc should have its parameters");
-		let arc_to_document = document.metadata().transform_to_document(arc);
-		let arc_rim = arc_to_document.transform_vector2(DVec2::X * arc_radius).length();
-
-		// The circle's rim is taken hold of on its right and drawn out to one and a half short of how far the arc reaches across
-		let radius = extract_circle_radius(layer, document).expect("the circle should have a radius");
-		let to_viewport = document.metadata().transform_to_viewport(layer);
-		let (rim, pointer) = (to_viewport.transform_point2(DVec2::X * radius), to_viewport.transform_point2(DVec2::X * (arc_rim - 1.5)));
-		drag_gizmo_handle(&mut editor, rim, &[pointer]).await;
-
-		let dragged = extract_circle_radius(layer, editor.active_document()).expect("the circle should have a radius");
-		assert!((dragged - arc_rim).abs() < 1e-9, "the radius is {dragged} rather than {arc_rim}");
-		assert_eq!(engaged_kinds(&editor), vec![Kind::EqualRadius]);
-
-		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::empty()).await;
-	}
-
-	#[tokio::test]
-	async fn a_stretched_arc_with_its_end_dragged_a_few_degrees_from_a_half_turn_where_it_crosses_the_screen_slowest_sweeps_one() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		let layer = draw_shape(&mut editor, ShapeType::Arc, DVec2::new(300., 300.), DVec2::new(500., 400.)).await;
-
-		let document = editor.active_document();
-		let (radius, start_angle, _, _) = extract_arc_parameters(Some(layer), document).expect("the arc should have its parameters");
-		let to_viewport = document.metadata().transform_to_viewport(layer);
-		let at_sweep = |degrees: f64| to_viewport.transform_point2(DVec2::from_angle((start_angle + degrees).to_radians()) * radius);
-		let (_, end) = arc_end_points(Some(layer), document).expect("the arc should have two ends");
-
-		// Seven degrees short of a half turn, the end lies a hundred pixels from the center but only six pixels from where a half turn takes it
-		drag_gizmo_handle(&mut editor, end, &[at_sweep(200.), at_sweep(173.)]).await;
-
-		let (_, _, sweep, _) = extract_arc_parameters(Some(layer), editor.active_document()).expect("the arc should have its parameters");
-		assert!((sweep - 180.).abs() < 1e-9, "the arc sweeps {sweep}°");
-		assert_eq!(engaged_kinds(&editor), vec![Kind::AngleStep]);
-
-		editor.left_mouseup(at_sweep(173.).x, at_sweep(173.).y, ModifierKeys::empty()).await;
-	}
-
-	#[tokio::test]
-	async fn an_arc_with_its_start_dragged_to_just_inside_a_larger_snap_angle_grows_to_it_and_keeps_its_far_end() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		let layer = draw_shape(&mut editor, ShapeType::Arc, DVec2::new(300., 300.), DVec2::new(400., 400.)).await;
-
-		// The arc sweeps two degrees short of a three-quarter turn
-		let node_id = get_arc_id(layer, &editor.active_document().network_interface).expect("the arc should have its node");
-		editor
-			.handle_message(NodeGraphMessage::SetInput {
-				input_connector: InputConnector::node(node_id, arc::SweepAngleInput),
-				input: NodeInput::value(TaggedValue::Number(268.), false),
-			})
-			.await;
-		editor.handle_message(NodeGraphMessage::RunDocumentGraph).await;
-
-		let document = editor.active_document();
-		let (radius, start_angle, _, _) = extract_arc_parameters(Some(layer), document).expect("the arc should have its parameters");
-		let (start, end) = arc_end_points(Some(layer), document).expect("the arc should have two ends");
-		let to_viewport = document.metadata().transform_to_viewport(layer);
-		let at_angle = |degrees: f64| to_viewport.transform_point2(DVec2::from_angle((start_angle + degrees).to_radians()) * radius);
-
-		// The start is carried along the arc and back to two degrees on, which shrinks the sweep to four short of the three-quarter turn
-		drag_gizmo_handle(&mut editor, start, &[at_angle(30.), at_angle(2.)]).await;
-
-		let document = editor.active_document();
-		let (_, _, sweep, _) = extract_arc_parameters(Some(layer), document).expect("the arc should have its parameters");
-		assert!((sweep - 270.).abs() < 1e-9, "the arc sweeps {sweep}°");
-		assert_eq!(engaged_kinds(&editor), vec![Kind::RightAngle]);
-
-		let (_, dragged_end) = arc_end_points(Some(layer), document).expect("the arc should have two ends");
-		assert!(dragged_end.distance(end) < 1e-6, "the far end moved from {end} to {dragged_end}");
-
-		editor.left_mouseup(at_angle(2.).x, at_angle(2.).y, ModifierKeys::empty()).await;
-	}
-
-	#[tokio::test]
-	async fn a_logarithmic_spiral_with_a_turn_taken_off_its_start_winds_as_tightly_as_before() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		editor.select_tool(ToolType::Shape).await;
-		editor
-			.handle_message(ShapeToolMessage::UpdateOptions {
-				options: ShapeOptionsUpdate::SpiralType(SpiralType::Logarithmic),
-			})
-			.await;
-		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(240., 240.), DVec2::new(360., 360.)).await;
-
-		let turns_and_growth_factor_of = |document: &DocumentMessageHandler| {
-			let (spiral_type, start_angle, inner_radius, outer_radius, turns, _) = extract_spiral_parameters(layer, document).expect("the spiral should have its parameters");
-			(turns, SpiralCurve::new(spiral_type, inner_radius, outer_radius, turns, start_angle.to_radians()).growth_factor)
-		};
-		let end_of = |document: &DocumentMessageHandler| {
-			let to_viewport = document.metadata().transform_to_viewport(layer);
-			calculate_spiral_endpoints(layer, document, to_viewport, TAU).expect("the spiral should have an end")
-		};
-		let (turns, growth_factor) = turns_and_growth_factor_of(editor.active_document());
-		let end = end_of(editor.active_document());
-
-		// The start lands on a whole turn fewer, and the inner radius grows so the rest of the spiral stays where it was
-		let whole = turns.ceil() - 1.;
-		let last = turn_spiral_start(&mut editor, layer, turns - (whole + 0.01)).await;
-
-		let (dragged, dragged_growth_factor) = turns_and_growth_factor_of(editor.active_document());
-		assert!((dragged - whole).abs() < 1e-9, "the spiral has {dragged} turns rather than {whole}");
-		assert!(
-			(dragged_growth_factor - growth_factor).abs() < 1e-9,
-			"the growth factor is {dragged_growth_factor} rather than {growth_factor}"
-		);
-
-		let dragged_end = end_of(editor.active_document());
-		assert!(dragged_end.distance(end) < 1e-6, "the far end moved from {end} to {dragged_end}");
-
-		editor.left_mouseup(last.x, last.y, ModifierKeys::empty()).await;
 	}
 
 	#[tokio::test]
@@ -2267,181 +1492,58 @@ mod test_shape_tool {
 		assert!(min.distance(from) < 1e-6 && max.distance(to) < 1e-6, "the heart spans {min} to {max}");
 	}
 
-	/// A heart's segments in the viewport, clockwise from the cleft: the right lobe, the right side, the left side, and the left lobe.
-	fn heart_segments(editor: &EditorTestUtils, layer: LayerNodeIdentifier) -> Vec<CubicBez> {
-		let document = editor.active_document();
-		let proportions = extract_heart_parameters(layer, document).expect("the heart should have its parameters");
-		let to_viewport = Affine::new(document.metadata().transform_to_viewport(layer).to_cols_array());
-
-		heart_bezpath(&proportions)
-			.segments()
-			.map(|segment| match segment {
-				PathSeg::Cubic(cubic) => to_viewport * cubic,
-				_ => panic!("every heart segment should be a cubic"),
-			})
-			.collect()
-	}
-
-	/// Draws a heart filling a 100 pixel box in a new document.
-	async fn draw_heart(editor: &mut EditorTestUtils) -> LayerNodeIdentifier {
-		editor.new_document().await;
-		draw_shape(editor, ShapeType::Heart, DVec2::new(300., 300.), DVec2::new(400., 400.)).await
-	}
-
-	async fn drag_gizmo_handle_and_let_go(editor: &mut EditorTestUtils, handle: DVec2, pointer: DVec2) {
-		drag_gizmo_handle(editor, handle, &[pointer]).await;
-		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::empty()).await;
-	}
-
 	#[tokio::test]
-	async fn a_hearts_cleft_dragged_down_follows_the_pointer() {
-		let mut editor = EditorTestUtils::create();
-		let layer = draw_heart(&mut editor).await;
-
-		let cleft = point_to_dvec2(heart_segments(&editor, layer)[0].p0);
-		let pointer = cleft + DVec2::new(0., 10.);
-		drag_gizmo_handle_and_let_go(&mut editor, cleft, pointer).await;
-
-		let dragged = point_to_dvec2(heart_segments(&editor, layer)[0].p0);
-		assert!(dragged.distance(pointer) < 1e-6, "the cleft is at {dragged} rather than {pointer}");
-	}
-
-	#[tokio::test]
-	async fn a_hearts_left_widest_point_dragged_up_raises_both_to_the_pointer() {
-		let mut editor = EditorTestUtils::create();
-		let layer = draw_heart(&mut editor).await;
-
-		let widest = point_to_dvec2(heart_segments(&editor, layer)[3].p0);
-		let pointer = widest - DVec2::new(0., 5.);
-		drag_gizmo_handle_and_let_go(&mut editor, widest, pointer).await;
-
-		let segments = heart_segments(&editor, layer);
-		for dragged in [segments[0].p3, segments[3].p0] {
-			assert!((dragged.y - pointer.y).abs() < 1e-6, "a widest point is at a height of {} rather than {}", dragged.y, pointer.y);
-		}
-	}
-
-	#[tokio::test]
-	async fn a_hearts_tip_tangent_turned_to_45_degrees_opens_the_tip_to_a_right_angle() {
-		let mut editor = EditorTestUtils::create();
-		let layer = draw_heart(&mut editor).await;
-
-		let side = heart_segments(&editor, layer)[1];
-		let tip = point_to_dvec2(side.p3);
-		let handle = tip + (point_to_dvec2(side.p2) - tip).normalize() * HEART_ANGLE_HANDLE_DISTANCE;
-		let pointer = tip + DVec2::new(1., -1.).normalize() * HEART_ANGLE_HANDLE_DISTANCE;
-		drag_gizmo_handle_and_let_go(&mut editor, handle, pointer).await;
-
-		let tip_angle = extract_heart_parameters(layer, editor.active_document()).expect("the heart should have its parameters").tip_angle;
-		assert!((tip_angle.to_degrees() - 90.).abs() < 1e-9, "the tip opens to {}°", tip_angle.to_degrees());
-	}
-
-	#[tokio::test]
-	async fn a_hearts_cleft_tangent_turned_points_where_it_was_turned_to() {
-		let mut editor = EditorTestUtils::create();
-		let layer = draw_heart(&mut editor).await;
-
-		// The cleft's tangent is turned 10° flatter
-		let elevation_of = |lobe: CubicBez| (-(lobe.p1.y - lobe.p0.y)).atan2(lobe.p1.x - lobe.p0.x);
-		let lobe = heart_segments(&editor, layer)[0];
-		let (cleft, elevation) = (point_to_dvec2(lobe.p0), elevation_of(lobe));
-		let along = |elevation: f64| cleft + DVec2::new(elevation.cos(), -elevation.sin()) * HEART_ANGLE_HANDLE_DISTANCE;
-		let turned = elevation - 10_f64.to_radians();
-		drag_gizmo_handle_and_let_go(&mut editor, along(elevation), along(turned)).await;
-
-		let dragged = elevation_of(heart_segments(&editor, layer)[0]);
-		assert!(
-			(dragged - turned).abs() < 1e-6,
-			"the cleft's tangent rises {}° rather than {}°",
-			dragged.to_degrees(),
-			turned.to_degrees()
-		);
-	}
-
-	#[tokio::test]
-	async fn a_hearts_left_lobe_dragged_outward_leans_both_lobes_out_at_the_set_rate() {
-		let mut editor = EditorTestUtils::create();
-		let layer = draw_heart(&mut editor).await;
-
-		let lobe = heart_segments(&editor, layer)[3];
-		let top = (0..=1000)
-			.map(|i| point_to_dvec2(lobe.eval(i as f64 / 1000.)))
-			.min_by(|a, b| a.y.total_cmp(&b.y))
-			.expect("the lobe should have points");
-		drag_gizmo_handle_and_let_go(&mut editor, top, top - DVec2::new(50., 0.)).await;
-
-		// Lobe Lean spans from -100% to 100%
-		let lobe_lean = extract_heart_parameters(layer, editor.active_document()).expect("the heart should have its parameters").lobe_lean;
-		let expected = 50. / HEART_SLIDER_DRAG_DISTANCE * 2.;
-		assert!((lobe_lean - expected).abs() < 1e-9, "the lobes lean {lobe_lean} rather than {expected}");
-	}
-
-	#[tokio::test]
-	async fn a_hearts_side_dragged_away_from_its_chord_fills_out_at_the_set_rate() {
-		let mut editor = EditorTestUtils::create();
-		let layer = draw_heart(&mut editor).await;
-
-		let side = heart_segments(&editor, layer)[1];
-		let (middle, chord) = (point_to_dvec2(side.eval(0.5)), point_to_dvec2(side.p3) - point_to_dvec2(side.p0));
-		let outward = DVec2::new(chord.y, -chord.x).normalize();
-		drag_gizmo_handle_and_let_go(&mut editor, middle, middle + outward * 40.).await;
-
-		let side_fullness = extract_heart_parameters(layer, editor.active_document()).expect("the heart should have its parameters").side_fullness;
-		let expected = 0.5 + 40. / HEART_SLIDER_DRAG_DISTANCE;
-		assert!((side_fullness - expected).abs() < 1e-9, "the side fullness is {side_fullness} rather than {expected}");
-	}
-
-	#[tokio::test]
-	async fn a_drag_from_where_a_cage_was_draws_once_the_selection_has_no_cage() {
-		for leave_cage in [DocumentMessage::Undo, DocumentMessage::DeselectAllLayers] {
+	async fn the_shape_tools_draw_from_where_the_select_tool_has_a_gizmo() {
+		for shape in [
+			ShapeType::Circle,
+			ShapeType::Arc,
+			ShapeType::Spiral,
+			ShapeType::Star,
+			ShapeType::Polygon,
+			ShapeType::Heart,
+			ShapeType::Grid,
+		] {
 			let mut editor = EditorTestUtils::create();
 			editor.new_document().await;
-			editor.draw_rect(300., 300., 400., 380.).await;
-			editor.handle_message(ShapeToolMessage::Overlays { context: OverlayContext::default() }).await;
+			let layer = draw_shape(&mut editor, shape, DVec2::new(200., 200.), DVec2::new(400., 400.)).await;
+			let bounds = editor.active_document().metadata().bounding_box_viewport(layer);
 
-			editor.handle_message(leave_cage).await;
-			editor.handle_message(ShapeToolMessage::Overlays { context: OverlayContext::default() }).await;
+			// The pointer is swept over the shape until the Select tool finds a gizmo there
+			editor.select_tool(ToolType::Select).await;
+			let mut gizmo = None;
+			for x in (200..=400).step_by(4) {
+				for y in (200..=400).step_by(4) {
+					editor.move_mouse(x as f64, y as f64, ModifierKeys::empty(), MouseKeys::empty()).await;
+					let select_tool = editor.editor.dispatcher.message_handlers.tool_message_handler.tool_state.tool_data.tools.get(&ToolType::Select);
+					let over_layer_or_nothing = select_tool.is_none_or(|tool| !tool.handle_under_pointer());
+					// The cage around it is taken hold of too, but only at its edges
+					if !over_layer_or_nothing && (208..=392).contains(&x) && (208..=392).contains(&y) {
+						gizmo.get_or_insert(DVec2::new(x as f64, y as f64));
+					}
+				}
+			}
+			let gizmo = gizmo.unwrap_or_else(|| panic!("{shape:?} should have a gizmo"));
 
-			editor.draw_rect(400., 380., 480., 440.).await;
-			let layer = editor.get_selected_layer().await.expect("the drag should draw a rectangle");
-			assert_bounds(&editor, layer, [DVec2::new(400., 380.), DVec2::new(480., 440.)]);
+			let other = draw_shape(&mut editor, ShapeType::Circle, gizmo, gizmo + DVec2::new(150., 150.)).await;
+			assert!(other != layer && layer_count(&editor) == 2, "{shape:?}");
+			assert_eq!(editor.active_document().metadata().bounding_box_viewport(layer), bounds, "{shape:?}");
 		}
 	}
 
 	#[tokio::test]
-	async fn a_drag_from_where_a_cage_was_draws_before_the_overlays_next_update() {
-		for leave_cage in [DocumentMessage::Undo, DocumentMessage::DeselectAllLayers, DocumentMessage::DeleteSelectedLayers] {
+	async fn the_edges_corners_and_inside_of_a_selected_rectangle_are_free_to_draw_from() {
+		for start in [DVec2::new(300., 160.), DVec2::new(300., 220.), DVec2::new(200., 160.)] {
 			let mut editor = EditorTestUtils::create();
 			editor.new_document().await;
-			editor.draw_rect(300., 300., 400., 380.).await;
-			editor.handle_message(ShapeToolMessage::Overlays { context: OverlayContext::default() }).await;
+			editor.draw_rect(100., 100., 300., 220.).await;
+			let first = editor.get_selected_layer().await.unwrap();
 
-			// The press comes within the same frame, or with overlays hidden, so no overlay pass clears the cage first
-			editor.handle_message(leave_cage).await;
-
-			editor.draw_rect(400., 380., 480., 440.).await;
-			let layer = editor.get_selected_layer().await.expect("the drag should draw a rectangle");
-			assert_bounds(&editor, layer, [DVec2::new(400., 380.), DVec2::new(480., 440.)]);
+			editor.draw_rect(start.x, start.y, start.x + 150., start.y + 130.).await;
+			let second = editor.get_selected_layer().await.expect("the drag should draw a rectangle");
+			assert!(second != first && layer_count(&editor) == 2);
+			assert_bounds(&editor, first, [DVec2::new(100., 100.), DVec2::new(300., 220.)]);
+			assert_bounds(&editor, second, [start, start + DVec2::new(150., 130.)]);
 		}
-	}
-
-	#[tokio::test]
-	async fn a_drag_from_where_a_cage_was_draws_once_only_a_line_is_selected() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		editor.draw_rect(300., 300., 400., 380.).await;
-		editor.handle_message(ShapeToolMessage::Overlays { context: OverlayContext::default() }).await;
-
-		editor.drag_tool(ToolType::Line, 100., 100., 200., 100., ModifierKeys::empty()).await;
-		let line = editor.get_selected_layer().await.expect("the line drawn should be selected");
-		let line_bounds = editor.active_document().metadata().bounding_box_viewport(line);
-		editor.handle_message(ShapeToolMessage::Overlays { context: OverlayContext::default() }).await;
-
-		editor.draw_rect(400., 380., 480., 440.).await;
-		let layer = editor.get_selected_layer().await.expect("the drag should draw a rectangle");
-		assert_ne!(layer, line, "the drag should draw a new layer rather than change the line");
-		assert_bounds(&editor, layer, [DVec2::new(400., 380.), DVec2::new(480., 440.)]);
-		assert_eq!(editor.active_document().metadata().bounding_box_viewport(line), line_bounds, "the line should be left as it was");
 	}
 
 	/// Presses at one viewport position, drags halfway to another, sends a tool key's message, then finishes the drag.

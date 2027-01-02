@@ -2,6 +2,7 @@
 
 use super::choosing::{LastClick, not_artboard};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
+use crate::messages::tool::common_functionality::gizmos::gizmo_manager::GizmoManager;
 use crate::messages::tool::common_functionality::transformation_cage::{CageGeometry, CageGrab};
 use crate::messages::tool::tool_messages::tool_prelude::*;
 
@@ -10,6 +11,8 @@ use crate::messages::tool::tool_messages::tool_prelude::*;
 pub(super) enum PointerTarget {
 	/// The crosshair of the pivot.
 	Pivot,
+	/// A handle of a selected shape, which the gizmo manager holds.
+	Gizmo,
 	/// Part of the transform cage. Turning it comes after the selected layers, unless it's by a corner.
 	Cage(CageGeometry, CageGrab),
 	/// The selected layers, by any of them.
@@ -32,8 +35,8 @@ pub(super) struct Hovered {
 }
 
 impl Hovered {
-	/// Finds what's under the pointer.
-	pub fn find(last_click: Option<&LastClick>, context: &ToolActionMessageContext) -> Self {
+	/// Finds what's under the pointer, and which gizmos show there.
+	pub fn find(gizmo_manager: &mut GizmoManager, last_click: Option<&LastClick>, context: &ToolActionMessageContext) -> Self {
 		let ToolActionMessageContext {
 			document,
 			input,
@@ -44,7 +47,14 @@ impl Hovered {
 		let pointer = input.mouse.position;
 		let [extend, subtract, deepest] = [Key::Shift, Key::Alt, Key::Accel].map(|key| input.keyboard.key(key));
 
+		// A press for the deepest layer passes over the gizmos
 		let on_pivot = pivot_gizmo.is_at(document, pointer);
+		if on_pivot || deepest {
+			gizmo_manager.release();
+		} else {
+			gizmo_manager.hover(pointer, document);
+		}
+
 		let selected_nodes = document.network_interface.selected_nodes();
 		let selected: Vec<_> = selected_nodes.selected_visible_and_unlocked_layers(&document.network_interface).collect();
 		let artwork: Vec<_> = selected.iter().copied().filter(not_artboard(document)).collect();
@@ -61,6 +71,9 @@ impl Hovered {
 		let find = || {
 			if on_pivot {
 				return PointerTarget::Pivot;
+			}
+			if gizmo_manager.is_held() {
+				return PointerTarget::Gizmo;
 			}
 			if let Some((cage, grab)) = cage_grab.filter(|_| on_cage_edge) {
 				return PointerTarget::Cage(cage, grab);
@@ -85,19 +98,25 @@ impl Hovered {
 
 	/// Whether it's a handle that a press takes hold of, ahead of any guide there.
 	pub fn is_handle(&self) -> bool {
-		matches!(self.target, PointerTarget::Pivot | PointerTarget::Cage(..))
+		matches!(self.target, PointerTarget::Pivot | PointerTarget::Gizmo | PointerTarget::Cage(..))
 	}
 
-	pub fn cursor(&self) -> MouseCursorIcon {
+	pub fn cursor(&self, gizmo_manager: &GizmoManager) -> MouseCursorIcon {
 		match &self.target {
 			PointerTarget::Pivot => MouseCursorIcon::Move,
+			PointerTarget::Gizmo => gizmo_manager.cursor().unwrap_or_default(),
 			PointerTarget::Cage(cage, grab) => cage.cursor(*grab),
 			PointerTarget::Selected { .. } | PointerTarget::Unselected(_) | PointerTarget::Open => MouseCursorIcon::Default,
 		}
 	}
 }
 
-/// The transform cage around the selected artwork.
+/// The transform cage around the selected artwork. A lone line has none, since its corners would be on the ends, where the line has handles to move them by.
 pub(super) fn transform_cage(document: &DocumentMessageHandler, artwork: &[LayerNodeIdentifier]) -> Option<CageGeometry> {
+	if let &[layer] = artwork
+		&& GizmoManager::has_line_ends(layer, document)
+	{
+		return None;
+	}
 	CageGeometry::around_layers(artwork, &document.network_interface)
 }

@@ -614,10 +614,6 @@ pub fn get_star_id(layer: LayerNodeIdentifier, network_interface: &NodeNetworkIn
 	NodeGraphLayer::new(layer, network_interface).upstream_node_id_from_name(&DefinitionIdentifier::ProtoNode(graphene_std::vector_nodes::star::IDENTIFIER))
 }
 
-pub fn get_heart_id(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<NodeId> {
-	NodeGraphLayer::new(layer, network_interface).upstream_node_id_from_name(&DefinitionIdentifier::ProtoNode(graphene_std::vector::generator_nodes::heart::IDENTIFIER))
-}
-
 pub fn get_arc_id(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<NodeId> {
 	NodeGraphLayer::new(layer, network_interface).upstream_node_id_from_name(&DefinitionIdentifier::ProtoNode(graphene_std::vector_nodes::arc::IDENTIFIER))
 }
@@ -1092,20 +1088,6 @@ pub fn remove_stroke_for_selected_layers(document: &DocumentMessageHandler, resp
 	responses.add(NodeGraphMessage::SendGraph);
 }
 
-/// Reads the given parameter from its proto node on the first selected non-artboard layer that has one.
-/// Used by tool control bars to mirror per-shape parameters (sides, arc type, turns, etc.) from the selection
-/// into the control bar's input widget state without each call site re-implementing the layer iteration.
-pub fn first_selected_parameter(document: &DocumentMessageHandler, parameter: impl Into<ParameterRef>) -> Option<&TaggedValue> {
-	let parameter = parameter.into();
-	let identifier = DefinitionIdentifier::ProtoNode(parameter.node_identifier);
-
-	document
-		.network_interface
-		.selected_nodes()
-		.selected_layers_except_artboards(&document.network_interface)
-		.find_map(|layer| NodeGraphLayer::new(layer, &document.network_interface).find_input(&identifier, parameter.input_index))
-}
-
 /// Writes a value to the given parameter on its proto node for every selected non-artboard layer that has one.
 /// Used by tool control bars to push per-shape parameter changes back onto all selected layers of that shape.
 /// The parameter symbol locates the node, so the value can never land on the right index of the wrong node.
@@ -1177,6 +1159,21 @@ impl<'a> NodeGraphLayer<'a> {
 			.find(|node_id| self.network_interface.reference(node_id, &[]).is_some_and(|reference| reference == *identifier))
 	}
 
+	/// The first of the proto nodes, in the order they're given, that exists in this specific layer's primary flow as [`Self::upstream_node_id_from_name`] finds it,
+	/// with its index among them. It takes one walk along the flow for all of them.
+	pub fn first_upstream_node_of(&self, identifiers: &[ProtoNodeIdentifier]) -> Option<(usize, NodeId)> {
+		let within_layer = self
+			.horizontal_layer_flow()
+			.take_while(|&node_id| node_id == self.layer_node || !self.network_interface.is_layer(&node_id, &[]));
+		let found = within_layer.filter_map(|node_id| {
+			let DefinitionIdentifier::ProtoNode(reference) = self.network_interface.reference(&node_id, &[])? else {
+				return None;
+			};
+			Some((identifiers.iter().position(|identifier| *identifier == reference)?, node_id))
+		});
+		found.min_by_key(|&(index, _)| index)
+	}
+
 	/// Node id of a visible node if it exists in the layer's primary flow until another layer
 	pub fn upstream_visible_node_id_from_name_in_layer(&self, identifier: &DefinitionIdentifier) -> Option<NodeId> {
 		// `.skip(1)` is used to skip self
@@ -1244,6 +1241,11 @@ pub struct ProtoNodeParameters<'a> {
 }
 
 impl<'a> ProtoNodeParameters<'a> {
+	/// Reads the inputs of a node of that kind.
+	pub fn new(identifier: ProtoNodeIdentifier, inputs: &'a [NodeInput]) -> Self {
+		Self { identifier, inputs }
+	}
+
 	/// The input slot of the given parameter, or `None` if the parameter belongs to a different node than this view was built from.
 	pub fn input(&self, parameter: impl Into<ParameterRef>) -> Option<&'a NodeInput> {
 		let parameter = parameter.into();

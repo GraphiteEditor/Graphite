@@ -16,6 +16,7 @@ use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
 use crate::messages::tool::common_functionality::color_selector::{
 	DrawingToolState, apply_fill_color_pick, apply_fill_enabled, apply_stroke_color_pick, apply_stroke_enabled, apply_working_colors, has_paintable_selection, swap_fill_and_stroke, sync_drawing_state,
 };
+use crate::messages::tool::common_functionality::gizmos::gizmo_manager::GizmoManager;
 use crate::messages::tool::common_functionality::pivot::{PivotControls, PivotGizmoType, pin_pivot_widget, pivot_gizmo_type_widget, pivot_reference_point_widget};
 use crate::messages::tool::common_functionality::stroke_options::{StrokeOptionsUpdate, apply_stroke_option, create_stroke_options_popover_widget};
 use graphene_std::Color;
@@ -150,7 +151,10 @@ impl ToolMetadata for SelectTool {
 
 impl ToolEditTarget for SelectTool {
 	fn edit_target(&self) -> EditTarget {
-		EditTarget::transform()
+		match self.tool_data.press {
+			Some(Press::Gizmo { .. }) => GizmoManager::edit_target(),
+			_ => EditTarget::transform(),
+		}
 	}
 }
 
@@ -556,6 +560,8 @@ struct SelectToolData {
 	press: Option<Press>,
 	/// What's under the pointer as of the latest move or redraw at rest.
 	hovered: Hovered,
+	/// The handles that change the parameters of selected shapes, of which one may be hovered or dragged.
+	gizmo_manager: GizmoManager,
 	last_click: Option<LastClick>,
 	/// Where the pointer was in the viewport as of the latest press or move, and whether it has moved since the press.
 	followed_to: DVec2,
@@ -578,7 +584,7 @@ impl SelectToolData {
 	/// Finds what's under the pointer, unless a press has hold of something.
 	fn hover(&mut self, context: &ToolActionMessageContext) {
 		if self.press.is_none() {
-			self.hovered = Hovered::find(self.last_click.as_ref(), context);
+			self.hovered = Hovered::find(&mut self.gizmo_manager, self.last_click.as_ref(), context);
 		}
 	}
 
@@ -611,7 +617,7 @@ impl SelectToolData {
 	fn cursor(&self) -> MouseCursorIcon {
 		match &self.press {
 			Some(_) => self.cursor,
-			None => self.hovered.cursor(),
+			None => self.hovered.cursor(&self.gizmo_manager),
 		}
 	}
 
@@ -700,7 +706,7 @@ impl SelectToolData {
 						// The shapes, selection, or keys may have changed since the pointer last moved
 						self.hover(context);
 						let target = std::mem::take(&mut self.hovered).target;
-						self.press = Some(Press::begin(target, keys, self.nested_selection_behavior, context, responses));
+						self.press = Some(Press::begin(target, keys, self.nested_selection_behavior, &mut self.gizmo_manager, context, responses));
 						(self.followed_to, self.has_moved) = (input.mouse.position, false);
 					}
 				}
@@ -708,7 +714,7 @@ impl SelectToolData {
 			SelectToolMessage::PointerMove { modifier_keys } => {
 				(self.followed_to, self.has_moved) = (input.mouse.position, true);
 				if let Some(press) = self.press.take() {
-					self.press = press.moved(modifier_keys, &mut self.auto_panning, context, responses);
+					self.press = press.moved(modifier_keys, &mut self.gizmo_manager, &mut self.auto_panning, context, responses);
 				} else {
 					self.hover(context);
 					responses.add(OverlaysMessage::Draw);
@@ -728,7 +734,7 @@ impl SelectToolData {
 			}
 			SelectToolMessage::DragStop { remove_from_selection } => {
 				if let Some(press) = self.press.take() {
-					self.press = press.released(held(remove_from_selection), &mut self.last_click, context, responses);
+					self.press = press.released(held(remove_from_selection), &mut self.gizmo_manager, &mut self.last_click, context, responses);
 				}
 			}
 			SelectToolMessage::PlaceDuplicate => {
@@ -740,7 +746,7 @@ impl SelectToolData {
 			}
 			SelectToolMessage::Enter => match self.press.take() {
 				Some(press @ (Press::Area(_) | Press::Layers(_))) => self.press = press.finished(context, responses),
-				Some(press) => self.press = press.released(false, &mut self.last_click, context, responses),
+				Some(press) => self.press = press.released(false, &mut self.gizmo_manager, &mut self.last_click, context, responses),
 				None => {
 					// With a text layer alone selected, its text is edited
 					let selected_nodes = context.document.network_interface.selected_nodes();
@@ -772,7 +778,7 @@ impl SelectToolData {
 			}
 			SelectToolMessage::Abort => {
 				if let Some(press) = self.press.take() {
-					press.canceled(context, responses);
+					press.canceled(&mut self.gizmo_manager, context, responses);
 				} else {
 					responses.add(OverlaysMessage::Draw);
 
@@ -787,7 +793,7 @@ impl SelectToolData {
 			SelectToolMessage::SelectionChanged => {
 				self.note_selection(context.document);
 				if let Some(press) = &mut self.press {
-					press.let_go_of_deselected(context.document);
+					press.let_go_of_deselected(&mut self.gizmo_manager, context.document);
 				}
 			}
 			// These are for the control bar
@@ -804,7 +810,9 @@ mod test_select_tool {
 	use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 	use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, OverlaysType, RenderedLayers};
 	use crate::messages::portfolio::document::utility_types::misc::{GridSnapping, GridType, GroupFolderType};
+	use crate::messages::tool::common_functionality::shapes::shape_utility::ShapeType;
 	use crate::messages::tool::common_functionality::snap_session::{SnapSession, WAKE_DWELL_ON_APPROACH};
+	use crate::messages::tool::tool_messages::shape_tool::ShapeOptionsUpdate;
 	use crate::test_utils::test_prelude::*;
 	use glam::DAffine2;
 	use snapping::{Awake, Engagement, Highlight, Kind};
@@ -1383,6 +1391,29 @@ mod test_select_tool {
 	}
 
 	#[tokio::test]
+	async fn the_ends_of_a_line_in_a_group_squashed_flat_stay_as_they_are_when_dragged() {
+		for shape in [ToolType::Line, ToolType::Shape] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			if shape == ToolType::Shape {
+				let options = ShapeOptionsUpdate::ShapeType(ShapeType::Arrow);
+				editor.select_tool(ToolType::Shape).await;
+				editor.handle_message(ShapeToolMessage::UpdateOptions { options }).await;
+			}
+			editor.drag_tool(shape, 100., 150., 200., 150., ModifierKeys::empty()).await;
+			let layer = editor.get_selected_layer().await.unwrap();
+			squash_into_a_group(&mut editor, layer).await;
+			let before = bounds(&editor, layer);
+			let nodes = editor.active_document().network_interface.document_network().nodes.len();
+
+			let end = DVec2::new(200., 150.);
+			drag(&mut editor, end, DVec2::new(260., 190.), ModifierKeys::empty()).await;
+			assert_bounds(&editor, layer, before);
+			assert_eq!(editor.active_document().network_interface.document_network().nodes.len(), nodes);
+		}
+	}
+
+	#[tokio::test]
 	async fn a_rectangle_scaled_flat_can_be_resized_along_with_another() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
@@ -1852,7 +1883,7 @@ mod test_select_tool {
 		editor.drag_tool(ToolType::Line, 300., 300., 400., 300., ModifierKeys::empty()).await;
 		let line = editor.get_selected_layer().await.expect("the drawn line should be selected");
 
-		// The box around the line has no height, so its end stretches only along it, to a few pixels short of the rectangle's left edge
+		// The handle on its end is dragged to a few pixels from the rectangle's left edge
 		resize(&mut editor, DVec2::new(400., 300.), DVec2::new(497., 304.), ModifierKeys::empty()).await;
 
 		assert_bounds(&editor, line, [DVec2::new(300., 300.), DVec2::new(500., 300.)]);

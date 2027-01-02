@@ -70,13 +70,8 @@ pub fn rectangle_bezpath(corner1: DVec2, corner2: DVec2) -> BezPath {
 	polyline_bezpath([corner1, DVec2::new(corner2.x, corner1.y), corner2, DVec2::new(corner1.x, corner2.y)], true)
 }
 
-/// Constructs a rounded rectangle with `corner1` and `corner2` as the two corners and `corner_radii` as the radii of the corners: `[top_left, top_right, bottom_right, bottom_left]`.
-///
-/// Radii too large for the sides shrink to fit. A rounded corner always has two anchors with handles, even shrunk to nothing, and a corner without a positive radius has one anchor.
-pub fn rounded_rectangle_bezpath(corner1: DVec2, corner2: DVec2, corner_radii: [f64; 4]) -> BezPath {
-	use std::f64::consts::{FRAC_1_SQRT_2, PI};
-
-	let size = (corner2 - corner1).abs();
+/// The radii that a rectangle's corners are rounded by, in order around it from its top left. Any too large for the sides shrink to fit, all in proportion.
+pub fn fitted_corner_radii(size: DVec2, corner_radii: [f64; 4]) -> [f64; 4] {
 	// Capped so infinite radii still have a finite sum to shrink by
 	let corner_radii = corner_radii.map(|radius| radius.max(0.).min(f64::MAX.sqrt()));
 
@@ -89,14 +84,24 @@ pub fn rounded_rectangle_bezpath(corner1: DVec2, corner2: DVec2, corner_radii: [
 			scale_factor = scale_factor.min(side_length / adjacent_corner_radius_sum);
 		}
 	}
+	corner_radii.map(|radius| radius * scale_factor)
+}
+
+/// Constructs a rounded rectangle with `corner1` and `corner2` as the two corners and `corner_radii` as the radii of the corners: `[top_left, top_right, bottom_right, bottom_left]`.
+///
+/// Radii too large for the sides shrink to fit. A rounded corner always has two anchors with handles, even shrunk to nothing, and a corner without a positive radius has one anchor.
+pub fn rounded_rectangle_bezpath(corner1: DVec2, corner2: DVec2, corner_radii: [f64; 4]) -> BezPath {
+	use std::f64::consts::{FRAC_1_SQRT_2, PI};
+
+	let fitted_radii = fitted_corner_radii((corner2 - corner1).abs(), corner_radii);
 
 	// The anchors where a rounded corner's arc leaves and rejoins the straight edges, or the lone anchor of a square corner
-	let corner_anchors = |corner: DVec2, toward_center: DVec2, unscaled_radius: f64| -> Vec<Anchor> {
-		if unscaled_radius == 0. {
+	let corner_anchors = |corner: DVec2, toward_center: DVec2, index: usize| -> Vec<Anchor> {
+		if corner_radii[index].max(0.) == 0. {
 			return vec![Anchor::without_handles(corner)];
 		}
 
-		let radius = unscaled_radius * scale_factor;
+		let radius = fitted_radii[index];
 		let center = corner + toward_center * radius;
 		let point1 = center + DVec2::from_angle(-PI * 0.25).rotate(corner - center) * FRAC_1_SQRT_2;
 		let point2 = center + DVec2::from_angle(PI * 0.25).rotate(corner - center) * FRAC_1_SQRT_2;
@@ -109,10 +114,10 @@ pub fn rounded_rectangle_bezpath(corner1: DVec2, corner2: DVec2, corner_radii: [
 	};
 
 	let anchors = [
-		corner_anchors(corner1, DVec2::new(1., 1.), corner_radii[0]),
-		corner_anchors(DVec2::new(corner2.x, corner1.y), DVec2::new(-1., 1.), corner_radii[1]),
-		corner_anchors(corner2, DVec2::new(-1., -1.), corner_radii[2]),
-		corner_anchors(DVec2::new(corner1.x, corner2.y), DVec2::new(1., -1.), corner_radii[3]),
+		corner_anchors(corner1, DVec2::new(1., 1.), 0),
+		corner_anchors(DVec2::new(corner2.x, corner1.y), DVec2::new(-1., 1.), 1),
+		corner_anchors(corner2, DVec2::new(-1., -1.), 2),
+		corner_anchors(DVec2::new(corner1.x, corner2.y), DVec2::new(1., -1.), 3),
 	]
 	.concat();
 

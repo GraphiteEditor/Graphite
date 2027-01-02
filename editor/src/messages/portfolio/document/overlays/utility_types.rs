@@ -8,13 +8,14 @@ use crate::messages::portfolio::document::utility_types::document_metadata::Laye
 use crate::messages::portfolio::fonts::FALLBACK_FONT_RESOURCE;
 use crate::messages::prelude::Message;
 use crate::messages::prelude::ViewportMessageHandler;
+use crate::messages::tool::common_functionality::gizmos::shape_gizmo::SHAPES;
 use crate::messages::tool::common_functionality::shapes::shape_utility::format_rounded;
 use crate::messages::viewport::ToPhysical;
 use core::borrow::Borrow;
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use glam::{DAffine2, DVec2};
 use graph_craft::document::value::TaggedValue;
-use graph_craft::document::{NodeId, NodeNetwork};
+use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeId, NodeInput, NodeNetwork};
 use graphene_std::list::{Item, List};
 use graphene_std::math::quad::Quad;
 use graphene_std::renderer::RenderMetadata;
@@ -243,6 +244,8 @@ pub struct RenderedLayers {
 	layer_vectors: HashMap<NodeId, Arc<Item<Vector>>>,
 	/// The box of each text layer, as a transform of the unit square into the layer's space.
 	text_frames: HashMap<NodeId, DAffine2>,
+	/// The inputs of each node that generates a shape with gizmos.
+	shape_inputs: HashMap<NodeId, Vec<NodeInput>>,
 }
 
 /// An anchor in the viewport, marked by a square that's turned as its layer is.
@@ -311,6 +314,10 @@ impl RenderedLayers {
 			.collect();
 
 		// O(n) in the nodes of the network
+		let is_shape = |node: &DocumentNode| matches!(&node.implementation, DocumentNodeImplementation::ProtoNode(identifier) if SHAPES.iter().any(|(shape, _)| shape == identifier));
+		let shape_nodes = network.into_iter().flat_map(|network| &network.nodes).filter(|(_, node)| is_shape(node));
+		let shape_inputs = shape_nodes.map(|(&node_id, node)| (node_id, node.inputs.clone())).collect();
+
 		Self {
 			document_to_viewport: Some(document_to_viewport),
 			footprints: metadata.upstream_footprints.iter().map(|(node, footprint)| (*node, footprint.transform)).collect(),
@@ -319,6 +326,7 @@ impl RenderedLayers {
 			path_vectors,
 			layer_vectors: metadata.vector_data.clone(),
 			text_frames: metadata.text_frames.clone(),
+			shape_inputs,
 		}
 	}
 
@@ -340,6 +348,22 @@ impl RenderedLayers {
 		Some((transform, self.targets.get(&layer.to_node()).map(Vec::as_slice).unwrap_or_default()))
 	}
 
+	/// The bounds of the layers' own targets in the space that `to_viewport` is from, or `None` if it's flat or the render lacks any of the layers.
+	pub fn bounding_box(&self, layers: &[LayerNodeIdentifier], to_viewport: DAffine2) -> Option<[DVec2; 2]> {
+		if !to_viewport.matrix2.determinant().recip().is_finite() {
+			return None;
+		}
+
+		let from_viewport = to_viewport.inverse();
+		let mut bounds = None;
+		for &layer in layers {
+			let (layer_to_viewport, targets) = self.layer(layer)?;
+			let boxes = targets.iter().filter_map(|target| target.bounding_box_with_transform(from_viewport * layer_to_viewport));
+			bounds = bounds.into_iter().chain(boxes).reduce(Quad::combine_bounds);
+		}
+		bounds
+	}
+
 	/// The viewport-space movement of the layer from `layer_to_viewport`, its transform when the overlays were made, to its transform in this render.
 	/// For a layer squashed flat that's only how far it has slid, and if the render lacks the layer, it's the identity.
 	pub fn movement(&self, layer: LayerNodeIdentifier, layer_to_viewport: DAffine2) -> DAffine2 {
@@ -354,6 +378,11 @@ impl RenderedLayers {
 	pub fn text_box(&self, layer: LayerNodeIdentifier) -> Option<(DAffine2, Quad)> {
 		let frame = *self.text_frames.get(&layer.to_node())?;
 		Some((self.transform_to_viewport(layer, true)?, frame * Quad::from_box([DVec2::ZERO, DVec2::ONE])))
+	}
+
+	/// The inputs of a node that generates a shape with gizmos, as the render had them.
+	pub fn shape_inputs(&self, node: NodeId) -> Option<&[NodeInput]> {
+		self.shape_inputs.get(&node).map(Vec::as_slice)
 	}
 
 	/// The layer's editable vector and its transform to the viewport, if the render has them.
@@ -429,11 +458,6 @@ impl OverlayContext {
 	pub fn quad(&mut self, quad: Quad, stroke_color: Option<&str>, color_fill: Option<&str>) {
 		let (stroke_color, color_fill) = (owned(stroke_color), owned(color_fill));
 		self.record(move |overlays| overlays.quad(quad, stroke_color.as_deref(), color_fill.as_deref()));
-	}
-
-	pub fn draw_triangle(&mut self, base: DVec2, direction: DVec2, size: f64, color_fill: Option<&str>, color_stroke: Option<&str>) {
-		let (color_fill, color_stroke) = (owned(color_fill), owned(color_stroke));
-		self.record(move |overlays| overlays.draw_triangle(base, direction, size, color_fill.as_deref(), color_stroke.as_deref()));
 	}
 
 	pub fn dashed_quad(&mut self, quad: Quad, stroke_color: Option<&str>, color_fill: Option<&str>, dash_width: Option<f64>, dash_gap_width: Option<f64>, dash_offset: Option<f64>) {
@@ -544,49 +568,6 @@ impl OverlayContext {
 	pub fn circle(&mut self, position: DVec2, radius: f64, color_fill: Option<&str>, color_stroke: Option<&str>) {
 		let (color_fill, color_stroke) = (owned(color_fill), owned(color_stroke));
 		self.record(move |overlays| overlays.circle(position, radius, color_fill.as_deref(), color_stroke.as_deref()));
-	}
-
-	#[allow(clippy::too_many_arguments)]
-	pub fn dashed_ellipse(
-		&mut self,
-		center: DVec2,
-		radius_x: f64,
-		radius_y: f64,
-		rotation: Option<f64>,
-		start_angle: Option<f64>,
-		end_angle: Option<f64>,
-		counterclockwise: Option<bool>,
-		color_fill: Option<&str>,
-		color_stroke: Option<&str>,
-		dash_width: Option<f64>,
-		dash_gap_width: Option<f64>,
-		dash_offset: Option<f64>,
-	) {
-		let (color_fill, color_stroke) = (owned(color_fill), owned(color_stroke));
-		self.record(move |overlays| {
-			overlays.dashed_ellipse(
-				center,
-				radius_x,
-				radius_y,
-				rotation,
-				start_angle,
-				end_angle,
-				counterclockwise,
-				color_fill.as_deref(),
-				color_stroke.as_deref(),
-				dash_width,
-				dash_gap_width,
-				dash_offset,
-			)
-		});
-	}
-
-	pub fn draw_arc(&mut self, center: DVec2, radius: f64, start_from: f64, end_at: f64) {
-		self.record(move |overlays| overlays.draw_arc(center, radius, start_from, end_at));
-	}
-
-	pub fn draw_arc_gizmo_angle(&mut self, pivot: DVec2, bold_radius: f64, arc_radius: f64, offset_angle: f64, angle: f64) {
-		self.record(move |overlays| overlays.draw_arc_gizmo_angle(pivot, bold_radius, arc_radius, offset_angle, angle));
 	}
 
 	pub fn draw_angle(&mut self, pivot: DVec2, radius: f64, arc_radius: f64, offset_angle: f64, angle: f64) {
@@ -1121,46 +1102,6 @@ impl OverlayContextInternal {
 		}
 
 		self.scene.stroke(&kurbo::Stroke::new(1.), transform, Self::parse_color(color_stroke), None, &circle);
-	}
-
-	#[allow(clippy::too_many_arguments)]
-	fn dashed_ellipse(
-		&mut self,
-		center: DVec2,
-		radius_x: f64,
-		radius_y: f64,
-		rotation: Option<f64>,
-		start_angle: Option<f64>,
-		end_angle: Option<f64>,
-		counterclockwise: Option<bool>,
-		color_fill: Option<&str>,
-		color_stroke: Option<&str>,
-		dash_width: Option<f64>,
-		dash_gap_width: Option<f64>,
-		dash_offset: Option<f64>,
-	) {
-		let transform = self.get_transform();
-		let center = self.snap_to_physical_pixel(center);
-
-		let start_angle = start_angle.unwrap_or_default();
-		let end_angle = end_angle.unwrap_or(TAU);
-		let sweep_angle = match counterclockwise.unwrap_or_default() {
-			false if end_angle - start_angle >= TAU => TAU,
-			false => (end_angle - start_angle).rem_euclid(TAU),
-			true if start_angle - end_angle >= TAU => -TAU,
-			true => -(start_angle - end_angle).rem_euclid(TAU),
-		};
-		let arc = kurbo::Arc::new((center.x, center.y), (radius_x, radius_y), start_angle, sweep_angle, rotation.unwrap_or_default());
-
-		if let Some(color_fill) = color_fill {
-			self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(color_fill), None, &arc);
-		}
-
-		let mut stroke = kurbo::Stroke::new(1.);
-		if let Some(dash_width) = dash_width {
-			stroke = stroke.with_dashes(dash_offset.unwrap_or(0.), [dash_width, dash_gap_width.unwrap_or(1.)]);
-		}
-		self.stroke_in_view(&stroke, Self::parse_color(color_stroke.unwrap_or(COLOR_OVERLAY_BLUE)), &arc);
 	}
 
 	fn draw_arc(&mut self, center: DVec2, radius: f64, start_from: f64, end_at: f64) {

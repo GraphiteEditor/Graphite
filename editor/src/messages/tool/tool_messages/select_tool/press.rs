@@ -6,6 +6,7 @@ use super::layer_drag::{Click, LayerDrag};
 use super::pointer_target::PointerTarget;
 use super::{NestedSelectionBehavior, SelectToolMessage, SelectToolPointerKeys};
 use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
+use crate::messages::tool::common_functionality::gizmos::gizmo_manager::GizmoManager;
 use crate::messages::tool::common_functionality::pivot::PivotGizmo;
 use crate::messages::tool::common_functionality::snap_session::{Moving, PointOptions, SnapView, snapping_hints};
 use crate::messages::tool::common_functionality::transformation_cage::{CageDrag, CageDragKeys};
@@ -17,6 +18,10 @@ const FREE_SKEW_KEY: Key = Key::Control;
 /// The gesture under way, with everything it needs, which all goes when it ends.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum Press {
+	/// Drags a handle that changes a parameter of a shape, or moves an end of a line, which the gizmo manager holds.
+	Gizmo {
+		line_end: bool,
+	},
 	Pivot(PivotDrag),
 	/// Resizes, skews, or turns the selected layers.
 	Cage(CageDrag),
@@ -36,7 +41,14 @@ pub(super) struct PressKeys {
 
 impl Press {
 	/// Takes hold of what's under the pointer.
-	pub fn begin(target: PointerTarget, keys: PressKeys, nesting: NestedSelectionBehavior, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) -> Self {
+	pub fn begin(
+		target: PointerTarget,
+		keys: PressKeys,
+		nesting: NestedSelectionBehavior,
+		gizmo_manager: &mut GizmoManager,
+		context: &mut ToolActionMessageContext,
+		responses: &mut VecDeque<Message>,
+	) -> Self {
 		let ToolActionMessageContext {
 			document,
 			document_id,
@@ -50,6 +62,18 @@ impl Press {
 		let mut selected: Vec<_> = selected_nodes.selected_visible_and_unlocked_layers(&document.network_interface).collect();
 
 		let unselected = match target {
+			PointerTarget::Gizmo => {
+				gizmo_manager.begin_drag(view);
+				let held_line = gizmo_manager.held_line();
+				let moving = Moving {
+					layers: held_line.into_iter().collect(),
+					..Default::default()
+				};
+				snap_session.begin_gesture(view, moving);
+				responses.add(DocumentMessage::StartTransaction);
+				responses.add(OverlaysMessage::Draw);
+				return Self::Gizmo { line_end: held_line.is_some() };
+			}
 			PointerTarget::Pivot => {
 				responses.add(DocumentMessage::StartTransaction);
 				return Self::Pivot(PivotDrag::begin(context));
@@ -85,7 +109,14 @@ impl Press {
 	}
 
 	/// Follows the pointer. Gives what goes on, if it isn't over.
-	pub fn moved(mut self, keys: SelectToolPointerKeys, auto_panning: &mut AutoPanning, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) -> Option<Self> {
+	pub fn moved(
+		mut self,
+		keys: SelectToolPointerKeys,
+		gizmo_manager: &mut GizmoManager,
+		auto_panning: &mut AutoPanning,
+		context: &mut ToolActionMessageContext,
+		responses: &mut VecDeque<Message>,
+	) -> Option<Self> {
 		let held = |key: Key| context.input.keyboard.key(key);
 
 		// Letting go of its key finishes a polygonal lasso
@@ -100,6 +131,11 @@ impl Press {
 			Self::Layers(drag) => drag.moved(&keys, context, responses),
 			Self::Area(area) => area.moved(context, responses),
 			Self::Pivot(drag) => drag.moved(context, responses),
+			Self::Gizmo { .. } => {
+				let view = SnapView::new(context.document, context.document_id, context.input);
+				gizmo_manager.drag(view, context.snap_session, responses);
+				responses.add(OverlaysMessage::Draw);
+			}
 			Self::Cage(drag) => {
 				let keys = CageDragKeys {
 					about_center: held(keys.center),
@@ -123,12 +159,25 @@ impl Press {
 			Self::Layers(_) | Self::Pivot(_) => true,
 			Self::Cage(drag) => drag.is_resize(),
 			Self::Area(area) => !area.is_polygonal(),
+			&Self::Gizmo { line_end } => line_end,
 		}
 	}
 
 	/// Carries out what the press did, given whether the key for taking layers out of the selection is held. Gives what goes on, if it isn't over.
-	pub fn released(self, subtract: bool, last_click: &mut Option<LastClick>, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) -> Option<Self> {
+	pub fn released(
+		self,
+		subtract: bool,
+		gizmo_manager: &mut GizmoManager,
+		last_click: &mut Option<LastClick>,
+		context: &mut ToolActionMessageContext,
+		responses: &mut VecDeque<Message>,
+	) -> Option<Self> {
 		match self {
+			Self::Gizmo { .. } => {
+				let is_unchanged = gizmo_manager.is_unchanged(context.document);
+				gizmo_manager.release();
+				responses.add(if is_unchanged { DocumentMessage::AbortTransaction } else { DocumentMessage::EndTransaction });
+			}
 			Self::Pivot(drag) => drag.released(context, responses),
 			Self::Cage(drag) => {
 				let view = SnapView::new(context.document, context.document_id, context.input);
@@ -142,8 +191,9 @@ impl Press {
 
 	/// Leaves what it holds of layers that have been deselected, hidden, or locked as it is, even if they're selected again later in the drag.
 	/// Dragged layers are gone through as the pointer moves instead, since swapping copies in and out changes what's selected.
-	pub fn let_go_of_deselected(&mut self, document: &DocumentMessageHandler) {
+	pub fn let_go_of_deselected(&mut self, gizmo_manager: &mut GizmoManager, document: &DocumentMessageHandler) {
 		match self {
+			Self::Gizmo { .. } => gizmo_manager.let_go_of_deselected(document),
 			Self::Cage(drag) => drag.let_go_of_deselected(document),
 			Self::Pivot(_) | Self::Layers(_) | Self::Area(_) => {}
 		}
@@ -161,7 +211,7 @@ impl Press {
 	}
 
 	/// Puts everything back as it was before the press.
-	pub fn canceled(self, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) {
+	pub fn canceled(self, gizmo_manager: &mut GizmoManager, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) {
 		// A box or lasso has no step of history under way
 		if !matches!(self, Self::Area(_)) {
 			responses.add(DocumentMessage::AbortTransaction);
@@ -169,6 +219,7 @@ impl Press {
 		responses.add(OverlaysMessage::Draw);
 
 		match self {
+			Self::Gizmo { .. } => gizmo_manager.release(),
 			// The pivot lives in the tool rather than the document, so aborting the transaction doesn't put it back
 			Self::Pivot(_) => context.pivot_gizmo.cancel_drag(),
 			Self::Layers(_) => context.pivot_gizmo.pivot.carried = None,
@@ -184,7 +235,15 @@ impl Press {
 	/// What the keys and mouse do during the press, or `None` to leave the hints shown until it's a drag.
 	pub fn hints(&self, document: &DocumentMessageHandler) -> Option<HintData> {
 		let groups = match self {
-			Self::Pivot(_) => vec![snapping_hints(document)],
+			Self::Gizmo { line_end: true } => vec![
+				HintGroup(vec![
+					HintInfo::keys([Key::Shift], "15° Increments"),
+					HintInfo::keys([Key::Alt], "From Center"),
+					HintInfo::keys([Key::Control], "Lock Angle"),
+				]),
+				snapping_hints(document),
+			],
+			Self::Gizmo { line_end: false } | Self::Pivot(_) => vec![snapping_hints(document)],
 			Self::Cage(drag) => vec![drag.hints(), snapping_hints(document)],
 			Self::Layers(drag) => drag.hints(document)?,
 			Self::Area(area) => area.hints()?,

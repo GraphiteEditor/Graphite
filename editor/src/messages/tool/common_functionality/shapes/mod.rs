@@ -14,6 +14,6 @@ pub mod star_shape;
 pub use super::resize::{radius_and_aspect, viewport_zoom, window_aligned_transform_set};
 pub use super::shapes::arrow_shape::Arrow;
 pub use super::shapes::ellipse_shape::Ellipse;
-pub use super::shapes::line_shape::{Line, LineEnd};
+pub use super::shapes::line_shape::Line;
 pub use super::shapes::rectangle_shape::Rectangle;
 pub use crate::messages::tool::tool_messages::shape_tool::ShapeToolData;
