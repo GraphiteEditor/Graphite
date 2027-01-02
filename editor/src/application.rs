@@ -92,13 +92,16 @@ pub fn version_name() -> String {
 	}
 }
 
-pub fn commit_info_localized(localized_commit_date: &str) -> String {
+pub fn commit_info() -> String {
 	let mut info = String::new();
 	info.push_str(&format!("Version: {}\n", version_name()));
 	if let Some(branch) = GRAPHITE_GIT_COMMIT_BRANCH {
 		info.push_str(&format!("Branch: {branch}\n"));
 	}
-	info.push_str(&format!("Commit: {}\n", GRAPHITE_GIT_COMMIT_HASH.get(..8).unwrap_or(GRAPHITE_GIT_COMMIT_HASH)));
-	info.push_str(localized_commit_date);
+	info.push_str(&format!("Commit: {}", GRAPHITE_GIT_COMMIT_HASH.get(..8).unwrap_or(GRAPHITE_GIT_COMMIT_HASH)));
 	info
+}
+
+pub fn commit_info_localized(localized_commit_date: &str) -> String {
+	format!("{}\n{localized_commit_date}", commit_info())
 }
