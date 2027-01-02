@@ -4,7 +4,7 @@ pub mod drag_smoothing;
 pub mod edit_target;
 pub mod gizmos;
 pub mod graph_modification_utils;
-pub mod layer_origin_cross;
+pub mod layer_origin;
 pub mod marquee;
 pub mod measure;
 pub mod path_flows;

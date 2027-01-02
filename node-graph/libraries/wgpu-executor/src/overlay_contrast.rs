@@ -6,7 +6,7 @@ use glam::UVec2;
 pub(crate) struct OverlayContrast {
 	bind_group_layout: wgpu::BindGroupLayout,
 	pipeline: wgpu::RenderPipeline,
-	/// One transparent pixel, in place of artwork where there isn't any.
+	/// One transparent pixel, in place of any texture there isn't.
 	nothing: wgpu::Texture,
 }
 
@@ -26,7 +26,7 @@ impl OverlayContrast {
 		};
 		let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("overlay_contrast_bind_group_layout"),
-			entries: &[texture_entry(0), texture_entry(1)],
+			entries: &[texture_entry(0), texture_entry(1), texture_entry(2)],
 		});
 		let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
 			label: Some("overlay_contrast_pipeline_layout"),
@@ -82,16 +82,16 @@ impl OverlayContrast {
 		Self { bind_group_layout, pipeline, nothing }
 	}
 
-	/// A copy of `artwork` drawn over by `marks`, each of their pixels in the color contrasting with what's beneath it.
-	/// Both have straight alpha, and it's the size of the artwork, or of the marks where there isn't any.
-	pub(crate) fn run(&self, executor: &WgpuExecutor, artwork: Option<&Texture>, marks: &Texture) -> Texture {
+	/// A copy of `artwork` drawn over by `pins` and then `marks`, each of the marks' pixels in the color contrasting with what's beneath it.
+	/// All have straight alpha, and it's the size of the first there is, or `None` without any.
+	pub(crate) fn run(&self, executor: &WgpuExecutor, artwork: Option<&Texture>, pins: Option<&Texture>, marks: Option<&Texture>) -> Option<Texture> {
 		let device = &executor.context().device;
-		let sized = artwork.unwrap_or(marks);
+		let sized = artwork.or(pins).or(marks)?;
 		let target = executor.request_texture(UVec2::new(sized.width(), sized.height()));
 
 		let view = |texture: &wgpu::Texture| texture.create_view(&wgpu::TextureViewDescriptor::default());
-		let artwork_view = artwork.map_or_else(|| view(&self.nothing), |artwork| view(artwork));
-		let (marks_view, target_view) = (view(marks), view(&target));
+		let view_of = |texture: Option<&Texture>| texture.map_or_else(|| view(&self.nothing), |texture| view(texture));
+		let (artwork_view, pins_view, marks_view, target_view) = (view_of(artwork), view_of(pins), view_of(marks), view(&target));
 
 		let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
 			label: Some("overlay_contrast_bind_group"),
@@ -103,6 +103,10 @@ impl OverlayContrast {
 				},
 				wgpu::BindGroupEntry {
 					binding: 1,
+					resource: wgpu::BindingResource::TextureView(&pins_view),
+				},
+				wgpu::BindGroupEntry {
+					binding: 2,
 					resource: wgpu::BindingResource::TextureView(&marks_view),
 				},
 			],
@@ -132,6 +136,6 @@ impl OverlayContrast {
 		}
 		executor.context().queue.lock().submit([encoder.finish()]);
 
-		target
+		Some(target)
 	}
 }

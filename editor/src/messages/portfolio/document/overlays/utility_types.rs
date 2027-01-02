@@ -1,8 +1,8 @@
 use crate::consts::{
-	ARC_SWEEP_GIZMO_RADIUS, COLOR_OVERLAY_BLACK, COLOR_OVERLAY_BLUE, COLOR_OVERLAY_BLUE_50, COLOR_OVERLAY_WHITE, COLOR_OVERLAY_YELLOW, COLOR_OVERLAY_YELLOW_DULL, CURVATURE_COMB_DEFAULT_SCALE,
-	DOWEL_PIN_RADIUS, GRADIENT_MIDPOINT_DIAMOND_RADIUS, MANIPULATOR_GROUP_MARKER_SIZE, PIVOT_CROSSHAIR_LENGTH, PIVOT_CROSSHAIR_THICKNESS, PIVOT_DIAMETER, RESIZE_HANDLE_SIZE, SKEW_TRIANGLE_OFFSET,
-	SKEW_TRIANGLE_SIZE,
+	ARC_SWEEP_GIZMO_RADIUS, COLOR_OVERLAY_BLACK, COLOR_OVERLAY_BLUE, COLOR_OVERLAY_BLUE_50, COLOR_OVERLAY_ORANGE, COLOR_OVERLAY_WHITE, COLOR_OVERLAY_YELLOW, CURVATURE_COMB_DEFAULT_SCALE,
+	DOWEL_PIN_RADIUS, GRADIENT_MIDPOINT_DIAMOND_RADIUS, MANIPULATOR_GROUP_MARKER_SIZE, PIVOT_CROSSHAIR_THICKNESS, PIVOT_DIAMETER, RESIZE_HANDLE_SIZE, SKEW_TRIANGLE_OFFSET, SKEW_TRIANGLE_SIZE,
 };
+use crate::messages::portfolio::document::graph_operation::transform_utils::get_current_transform;
 use crate::messages::portfolio::document::overlays::utility_functions::hex_to_rgba_u8;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::fonts::FALLBACK_FONT_RESOURCE;
@@ -55,9 +55,8 @@ pub enum OverlaysType {
 	TransformCage,
 	HoverOutline,
 	SelectionOutline,
-	LayerOriginCross,
+	LayerOrigin,
 	Pivot,
-	Origin,
 	Path,
 	Anchors,
 	Handles,
@@ -79,9 +78,9 @@ pub struct OverlaysVisibilitySettings {
 	pub transform_cage: bool,
 	pub hover_outline: bool,
 	pub selection_outline: bool,
-	pub layer_origin_cross: bool,
+	#[serde(alias = "layer_origin_cross")]
+	pub layer_origin: bool,
 	pub pivot: bool,
-	pub origin: bool,
 	pub path: bool,
 	pub anchors: bool,
 	pub handles: bool,
@@ -104,9 +103,8 @@ impl Default for OverlaysVisibilitySettings {
 			transform_cage: true,
 			hover_outline: true,
 			selection_outline: true,
-			layer_origin_cross: true,
+			layer_origin: true,
 			pivot: true,
-			origin: true,
 			path: true,
 			anchors: true,
 			handles: true,
@@ -149,16 +147,12 @@ impl OverlaysVisibilitySettings {
 		self.all && self.selection_outline
 	}
 
-	pub fn layer_origin_cross(&self) -> bool {
-		self.all && self.layer_origin_cross
+	pub fn layer_origin(&self) -> bool {
+		self.all && self.layer_origin
 	}
 
 	pub fn pivot(&self) -> bool {
 		self.all && self.pivot
-	}
-
-	pub fn origin(&self) -> bool {
-		self.all && self.origin
 	}
 
 	pub fn path(&self) -> bool {
@@ -244,6 +238,8 @@ pub struct RenderedLayers {
 	layer_vectors: HashMap<NodeId, Arc<Item<Vector>>>,
 	/// The box of each text layer, as a transform of the unit square into the layer's space.
 	text_frames: HashMap<NodeId, DAffine2>,
+	/// What each Transform node was set to.
+	node_transforms: HashMap<NodeId, DAffine2>,
 	/// The inputs of each node that generates a shape with gizmos.
 	shape_inputs: HashMap<NodeId, Vec<NodeInput>>,
 }
@@ -314,6 +310,13 @@ impl RenderedLayers {
 			.collect();
 
 		// O(n) in the nodes of the network
+		let node_transforms = network.into_iter().flat_map(|network| &network.nodes);
+		let node_transforms = node_transforms
+			.filter(|(_, node)| matches!(&node.implementation, DocumentNodeImplementation::ProtoNode(identifier) if *identifier == graphene_std::transform_nodes::transform::IDENTIFIER))
+			.filter(|(_, node)| node.inputs.len() >= 5)
+			.map(|(&node_id, node)| (node_id, get_current_transform(&node.inputs)))
+			.collect();
+
 		let is_shape = |node: &DocumentNode| matches!(&node.implementation, DocumentNodeImplementation::ProtoNode(identifier) if SHAPES.iter().any(|(shape, _)| shape == identifier));
 		let shape_nodes = network.into_iter().flat_map(|network| &network.nodes).filter(|(_, node)| is_shape(node));
 		let shape_inputs = shape_nodes.map(|(&node_id, node)| (node_id, node.inputs.clone())).collect();
@@ -326,6 +329,7 @@ impl RenderedLayers {
 			path_vectors,
 			layer_vectors: metadata.vector_data.clone(),
 			text_frames: metadata.text_frames.clone(),
+			node_transforms,
 			shape_inputs,
 		}
 	}
@@ -380,6 +384,16 @@ impl RenderedLayers {
 		Some((self.transform_to_viewport(layer, true)?, frame * Quad::from_box([DVec2::ZERO, DVec2::ONE])))
 	}
 
+	/// The layer's own space in the viewport, with its origin, which its Transform node puts in place, as the translation. There's none if the render lacks either.
+	pub fn origin_frame(&self, layer: LayerNodeIdentifier, transform_node: NodeId) -> Option<DAffine2> {
+		let footprint = *self.footprints.get(&layer.to_node())?;
+		let node_transform = *self.node_transforms.get(&transform_node)?;
+
+		let local_transform = self.local_transforms.get(&layer.to_node()).copied().unwrap_or(node_transform);
+		let origin = footprint.transform_point2(node_transform.translation);
+		Some(DAffine2::from_mat2_translation((footprint * local_transform).matrix2, origin))
+	}
+
 	/// The inputs of a node that generates a shape with gizmos, as the render had them.
 	pub fn shape_inputs(&self, node: NodeId) -> Option<&[NodeInput]> {
 		self.shape_inputs.get(&node).map(Vec::as_slice)
@@ -421,6 +435,7 @@ impl OverlayContext {
 		OverlayScenes {
 			scene: overlays.scene,
 			contrasting_scene: overlays.contrasting_scene,
+			pins_scene: overlays.pins_scene,
 		}
 	}
 
@@ -574,13 +589,17 @@ impl OverlayContext {
 		self.record(move |overlays| overlays.draw_angle(pivot, radius, arc_radius, offset_angle, angle));
 	}
 
-	pub fn pivot(&mut self, position: DVec2, angle: f64) {
-		self.record(move |overlays| overlays.pivot(position, angle));
+	/// Draws the pivot's crosshair, which goes `behind_pins` where it's at the origin of a layer.
+	pub fn pivot(&mut self, position: DVec2, angle: f64, crosshair_length: f64, behind_pins: bool) {
+		self.record(move |overlays| match behind_pins {
+			true => overlays.among_pins(|overlays| overlays.pivot(position, angle, crosshair_length)),
+			false => overlays.pivot(position, angle, crosshair_length),
+		});
 	}
 
-	pub fn dowel_pin(&mut self, position: DVec2, angle: f64, color: Option<&str>) {
-		let color = owned(color);
-		self.record(move |overlays| overlays.dowel_pin(position, angle, color.as_deref()));
+	/// Draws the pin at a layer's origin, beneath all the other overlays.
+	pub fn dowel_pin(&mut self, position: DVec2, angle: f64) {
+		self.record(move |overlays| overlays.among_pins(|overlays| overlays.dowel_pin(position, angle)));
 	}
 
 	#[allow(clippy::too_many_arguments)]
@@ -672,11 +691,14 @@ pub struct OverlayScenes {
 	pub scene: VelloSceneBuilder<'static>,
 	/// The marks drawn beneath those in the colors contrasting with the artwork, if any, given by their coverage.
 	pub contrasting_scene: Option<VelloSceneBuilder<'static>>,
+	/// What's drawn over the artwork but under the contrasting marks, if anything.
+	pub pins_scene: Option<VelloSceneBuilder<'static>>,
 }
 
 struct OverlayContextInternal {
 	scene: VelloSceneBuilder<'static>,
 	contrasting_scene: Option<VelloSceneBuilder<'static>>,
+	pins_scene: Option<VelloSceneBuilder<'static>>,
 	viewport: ViewportMessageHandler,
 }
 
@@ -761,6 +783,7 @@ impl OverlayContextInternal {
 		Self {
 			scene: overlay_scene(&viewport),
 			contrasting_scene: None,
+			pins_scene: None,
 			viewport,
 		}
 	}
@@ -1078,6 +1101,14 @@ impl OverlayContextInternal {
 		std::mem::swap(&mut self.scene, contrasting_scene);
 	}
 
+	/// Has what `draw` does go to the scene that's under the contrasting marks.
+	fn among_pins(&mut self, draw: impl FnOnce(&mut Self)) {
+		let pins_scene = self.pins_scene.take().unwrap_or_else(|| overlay_scene(&self.viewport));
+		let scene = std::mem::replace(&mut self.scene, pins_scene);
+		draw(self);
+		self.pins_scene = Some(std::mem::replace(&mut self.scene, scene));
+	}
+
 	fn dots(&mut self, positions: &[DVec2], size: f64, color: &str) {
 		let mut path = BezPath::new();
 		for &position in positions {
@@ -1152,7 +1183,7 @@ impl OverlayContextInternal {
 		self.draw_arc(pivot, arc_radius, offset_angle, (angle) % TAU + offset_angle);
 	}
 
-	fn pivot(&mut self, position: DVec2, angle: f64) {
+	fn pivot(&mut self, position: DVec2, angle: f64, crosshair_length: f64) {
 		let uv = DVec2::from_angle(angle);
 		let (x, y) = self.snap_to_physical_pixel_center(position).into();
 
@@ -1163,7 +1194,7 @@ impl OverlayContextInternal {
 		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(COLOR_OVERLAY_YELLOW), None, &circle);
 
 		// Crosshair
-		let crosshair_radius: f64 = (PIVOT_CROSSHAIR_LENGTH - PIVOT_CROSSHAIR_THICKNESS) / 2.;
+		let crosshair_radius: f64 = (crosshair_length - PIVOT_CROSSHAIR_THICKNESS) / 2.;
 
 		let mut stroke = kurbo::Stroke::new(PIVOT_CROSSHAIR_THICKNESS);
 		stroke = stroke.with_caps(kurbo::Cap::Round);
@@ -1183,15 +1214,14 @@ impl OverlayContextInternal {
 		self.scene.stroke(&stroke, transform, Self::parse_color(COLOR_OVERLAY_YELLOW), None, &path);
 	}
 
-	fn dowel_pin(&mut self, position: DVec2, angle: f64, color: Option<&str>) {
+	fn dowel_pin(&mut self, position: DVec2, angle: f64) {
 		let (x, y) = self.snap_to_physical_pixel_center(position).into();
-		let color = color.unwrap_or(COLOR_OVERLAY_YELLOW_DULL);
 
 		let transform = self.get_transform();
 
 		let circle = kurbo::Circle::new((x, y), DOWEL_PIN_RADIUS);
 		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(COLOR_OVERLAY_WHITE), None, &circle);
-		self.scene.stroke(&kurbo::Stroke::new(1.), transform, Self::parse_color(color), None, &circle);
+		self.scene.stroke(&kurbo::Stroke::new(1.), transform, Self::parse_color(COLOR_OVERLAY_ORANGE), None, &circle);
 
 		let mut path = BezPath::new();
 
@@ -1219,7 +1249,7 @@ impl OverlayContextInternal {
 		});
 		path.close_path();
 
-		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(color), None, &path);
+		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(COLOR_OVERLAY_ORANGE), None, &path);
 	}
 
 	#[allow(clippy::too_many_arguments)]
@@ -1572,5 +1602,55 @@ mod tests {
 
 		let elements: usize = pieces.iter().map(|(_, piece)| piece.elements().len()).sum();
 		assert!(elements < 1000, "{elements} elements");
+	}
+
+	#[tokio::test]
+	async fn a_pin_goes_beneath_lines_drawn_before_and_after_it() {
+		use crate::consts::COLOR_OVERLAY_RED;
+		use crate::messages::prelude::PortfolioMessage;
+		use crate::test_utils::{gpu_executor, test_prelude::*};
+		use glam::UVec2;
+		use graphene_std::vector::style::RenderMode;
+
+		const SIZE: UVec2 = UVec2::splat(256);
+		let [before, after] = [DVec2::new(60., 100.), DVec2::new(160., 100.)];
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.set_viewport_size(DVec2::ZERO, SIZE.as_dvec2()).await;
+		editor.handle_message(DocumentMessage::SetRenderMode { render_mode: RenderMode::Normal }).await;
+		editor.draw_rect(50., 150., 200., 200.).await;
+
+		// The artwork is rendered at the viewport's size, for the overlays to go over
+		editor.dispatch(NodeGraphMessage::RunDocumentGraph);
+		editor.runtime.update();
+		editor.runtime.run().await;
+		editor.dispatch(Message::Wake);
+
+		let mut context = OverlayContext::default();
+		context.viewport = *editor.viewport();
+		let line_through = |context: &mut OverlayContext, pin: DVec2| {
+			let reach = DVec2::X * 20.;
+			context.line(pin - reach, pin + reach, Some(COLOR_OVERLAY_RED), None);
+		};
+		line_through(&mut context, before);
+		context.dowel_pin(before, 0.);
+		context.dowel_pin(after, 0.);
+		line_through(&mut context, after);
+
+		editor.dispatch(PortfolioMessage::RenderOverlays { context });
+		editor.runtime.update();
+		let frame = editor.runtime.run().await.expect("the overlays should be shown");
+		let frame = gpu_executor().read_texture_pixels(&frame).expect("the frame reads back");
+
+		// How much of the line shows within the pin, and just past it
+		let red = hex_to_rgba_u8(COLOR_OVERLAY_RED);
+		let red_pixels = |columns: std::ops::Range<u32>| {
+			let pixels = columns.flat_map(|x| (97..104).map(move |y| (x, y)));
+			let is_red = |&(x, y): &(u32, u32)| frame[((y * SIZE.x + x) * 4) as usize..][..3].iter().zip(red).all(|(&shown, red)| shown.abs_diff(red) < 8);
+			pixels.filter(is_red).count()
+		};
+		assert_eq!((red_pixels(57..63), red_pixels(68..74)), (6, 6));
+		assert_eq!((red_pixels(157..163), red_pixels(168..174)), (6, 6));
 	}
 }

@@ -7,7 +7,7 @@ use super::pointer_target::PointerTarget;
 use super::{NestedSelectionBehavior, SelectToolMessage, SelectToolPointerKeys};
 use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
 use crate::messages::tool::common_functionality::gizmos::gizmo_manager::GizmoManager;
-use crate::messages::tool::common_functionality::pivot::PivotGizmo;
+use crate::messages::tool::common_functionality::pivot::{PivotGizmo, PivotGizmoType};
 use crate::messages::tool::common_functionality::snap_session::{Moving, PointOptions, SnapView, snapping_hints};
 use crate::messages::tool::common_functionality::transformation_cage::{CageDrag, CageDragKeys};
 use crate::messages::tool::tool_messages::tool_prelude::*;
@@ -83,9 +83,9 @@ impl Press {
 				let center = pivot_gizmo.position_in_document(document);
 				return Self::Cage(CageDrag::begin(grab, &cage, &selected, center, view, snap_session));
 			}
-			PointerTarget::Selected { beneath } => {
-				let click = beneath.map_or(Click::Choose { keys, nesting }, Click::DrillThrough);
-				return Self::Layers(LayerDrag::begin(selected, click, context, responses));
+			PointerTarget::Selected { pin, on_artwork, beneath } => {
+				let click = beneath.map_or(Click::Choose { on_artwork, keys, nesting }, Click::DrillThrough);
+				return Self::Layers(LayerDrag::begin(selected, pin, click, context, responses));
 			}
 			PointerTarget::Unselected(layer) => Some(layer),
 			PointerTarget::Open => None,
@@ -105,7 +105,7 @@ impl Press {
 		} else {
 			choose_deepest(clicked, &mut selected, false, responses);
 		}
-		Self::Layers(LayerDrag::begin(selected, Click::Selected, context, responses))
+		Self::Layers(LayerDrag::begin(selected, None, Click::Selected, context, responses))
 	}
 
 	/// Follows the pointer. Gives what goes on, if it isn't over.
@@ -297,6 +297,11 @@ impl PivotDrag {
 	}
 
 	fn moved(&self, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) {
+		// A pivot at an origin or the average of them becomes a custom one once it's dragged away
+		if !self.is_held_still(context) {
+			context.pivot_gizmo.state.gizmo_type = PivotGizmoType::Pivot;
+		}
+
 		let ToolActionMessageContext {
 			document,
 			document_id,

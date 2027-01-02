@@ -63,12 +63,12 @@ pub const DEFAULT_STROKE_WIDTH: f64 = 2.;
 pub const SELECTION_TOLERANCE: f64 = 5.;
 pub const DRAG_DIRECTION_MODE_DETERMINATION_THRESHOLD: f64 = 15.;
 pub const SELECTION_DRAG_ANGLE: f64 = 90.;
-pub const LAYER_ORIGIN_CROSS_DIAMETER: f64 = 10.;
-pub const LAYER_ORIGIN_CROSS_THICKNESS: f64 = 1.;
 
 // PIVOT
 pub const PIVOT_CROSSHAIR_THICKNESS: f64 = 1.;
 pub const PIVOT_CROSSHAIR_LENGTH: f64 = 9.;
+/// Long enough to stick out past the pin at a layer's origin or a handle of the transform cage.
+pub const PIVOT_CROSSHAIR_LENGTH_OVERLAPPING: f64 = 19.;
 pub const PIVOT_DIAMETER: f64 = 5.;
 pub const DOWEL_PIN_RADIUS: f64 = 4.;
 
@@ -187,8 +187,8 @@ pub const COLOR_OVERLAY_BLUE_50: &str = "#00a8ff80";
 pub const COLOR_OVERLAY_BLUE_40: &str = "#00a8ff66";
 pub const COLOR_OVERLAY_BLUE_05: &str = "#00a8ff0d";
 pub const COLOR_OVERLAY_YELLOW: &str = "#ffc848";
-pub const COLOR_OVERLAY_YELLOW_DULL: &str = "#d7ba8b";
 pub const COLOR_OVERLAY_GOLD: &str = "#d5aa43";
+pub const COLOR_OVERLAY_ORANGE: &str = "#ff901a";
 pub const COLOR_OVERLAY_GREEN: &str = "#63ce63";
 pub const COLOR_OVERLAY_GREEN_25: &str = "#63ce6340";
 pub const COLOR_OVERLAY_RED: &str = "#ef5454";

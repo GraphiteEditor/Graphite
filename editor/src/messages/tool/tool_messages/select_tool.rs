@@ -1035,6 +1035,100 @@ mod test_select_tool {
 	}
 
 	#[tokio::test]
+	async fn the_pin_at_the_origin_moves_every_selected_layer_even_with_something_over_it_and_clicking_it_changes_nothing() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let selected = [
+			draw_rectangle(&mut editor, DVec2::new(100., 100.), DVec2::new(300., 220.)).await,
+			draw_rectangle(&mut editor, DVec2::new(400., 100.), DVec2::new(500., 220.)).await,
+		];
+
+		// Another layer covers the origin of the first, in its middle
+		let cover = draw_rectangle(&mut editor, DVec2::new(170., 130.), DVec2::new(230., 190.)).await;
+		let nodes = selected.map(|layer| layer.to_node()).to_vec();
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: nodes.clone() }).await;
+		let selection = |editor: &EditorTestUtils| editor.active_document().network_interface.selected_nodes().selected_nodes().copied().collect::<HashSet<_>>();
+		let origin = DVec2::new(200., 160.);
+
+		press_at(&mut editor, origin).await;
+		editor.left_mouseup(origin.x, origin.y, ModifierKeys::empty()).await;
+		assert_eq!(selection(&editor), nodes.iter().copied().collect::<HashSet<_>>());
+
+		// Far enough from everything not to snap
+		drag(&mut editor, origin, origin + DVec2::new(37., 391.), ModifierKeys::empty()).await;
+		assert_bounds(&editor, selected[0], [DVec2::new(137., 491.), DVec2::new(337., 611.)]);
+		assert_bounds(&editor, selected[1], [DVec2::new(437., 491.), DVec2::new(537., 611.)]);
+		assert_bounds(&editor, cover, [DVec2::new(170., 130.), DVec2::new(230., 190.)]);
+	}
+
+	#[tokio::test]
+	async fn with_the_pivot_behind_an_origin_the_pin_moves_the_layer_and_the_crosshair_around_it_moves_the_pivot() {
+		let origin = DVec2::new(200., 160.);
+		let travel = DVec2::new(37., 391.);
+		let corners = [DVec2::new(100., 100.), DVec2::new(300., 220.)];
+
+		let beside = origin + DVec2::new(8., 0.);
+		for (gizmo_type, press, moves_layer) in [
+			(PivotGizmoType::Pivot, origin, true),
+			(PivotGizmoType::Pivot, beside, false),
+			(PivotGizmoType::Average, origin, true),
+			(PivotGizmoType::Average, beside, false),
+			(PivotGizmoType::Active, origin, false),
+			(PivotGizmoType::Active, beside, true),
+		] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let layer = draw_rectangle(&mut editor, corners[0], corners[1]).await;
+			turn_on_the_pivot(&mut editor).await;
+			let options = SelectOptionsUpdate::PivotGizmoType(gizmo_type);
+			editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
+			editor.handle_message(SelectToolMessage::Overlays { context: OverlayContext::default() }).await;
+
+			drag(&mut editor, press, press + travel, ModifierKeys::empty()).await;
+			let expected = if moves_layer { corners.map(|corner| corner + travel) } else { corners };
+			assert_bounds(&editor, layer, expected);
+
+			// Either way the pivot ends up there, since it goes along with the layer
+			let pivot = pivot_in_document(&editor);
+			assert!(pivot.distance(origin + travel) < 1e-6, "{gizmo_type:?} pressed at {press}: the pivot is at {pivot}");
+		}
+	}
+
+	#[tokio::test]
+	async fn shift_holds_a_layer_dragged_by_its_origin_to_the_nearer_of_its_own_axes() {
+		// Turned 30°, its X axis points down and right, and its Y axis down and left
+		let turn = 30_f64.to_radians();
+		let axes = [DVec2::from_angle(turn), DVec2::from_angle(turn).perp()];
+		let origin = DVec2::new(400., 400.);
+
+		// Dragged by its artwork elsewhere, it's held to the viewport's axes
+		for (press, travel, along) in [
+			(origin, DVec2::new(90., 20.), axes[0]),
+			(origin, DVec2::new(20., 90.), axes[1]),
+			(origin + axes[0] * 60., DVec2::new(90., 20.), DVec2::X),
+		] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let layer = draw_rectangle(&mut editor, origin - DVec2::new(100., 60.), origin + DVec2::new(100., 60.)).await;
+			let transform = DAffine2::from_angle_translation(turn, origin);
+			let transform_in = TransformIn::Viewport;
+			let skip_rerender = false;
+			editor
+				.handle_message(GraphOperationMessage::TransformSet {
+					layer,
+					transform,
+					transform_in,
+					skip_rerender,
+				})
+				.await;
+
+			drag(&mut editor, press, press + travel, ModifierKeys::SHIFT).await;
+			let moved = editor.active_document().metadata().transform_to_viewport(layer).translation - origin;
+			assert!(moved.distance(along * travel.dot(along)) < 1e-6, "moved {moved}, which isn't {travel} along {along}");
+		}
+	}
+
+	#[tokio::test]
 	async fn the_cage_keeps_a_rectangles_exposed_inputs_and_scales_one_that_another_layer_is_made_from_too() {
 		use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, OutputConnector};
 		use crate::messages::tool::common_functionality::graph_modification_utils::get_rectangle_id;
@@ -1588,7 +1682,7 @@ mod test_select_tool {
 		turn_on_the_pivot(&mut editor).await;
 		let [min, max] = bounds(&editor, layer);
 		let beside = DVec2::new(600., 250.);
-		drag_pivot(&mut editor, (min + max) / 2., beside).await;
+		drag_pivot(&mut editor, (min + max) / 2. + ALONG_CROSSHAIR, beside + ALONG_CROSSHAIR).await;
 
 		let nudge = DocumentMessage::NudgeSelectedLayers {
 			delta_x: 7.,
@@ -2245,6 +2339,14 @@ mod test_select_tool {
 		editor.handle_message(SelectToolMessage::SelectOptions { options }).await;
 	}
 
+	fn pivot_in_document(editor: &EditorTestUtils) -> DVec2 {
+		let pivot_gizmo = &editor.editor.dispatcher.message_handlers.tool_message_handler.pivot_gizmo;
+		pivot_gizmo.position_in_document(editor.active_document())
+	}
+
+	/// From the pivot to a place along its crosshair that isn't covered by the pin of an origin it's at.
+	const ALONG_CROSSHAIR: DVec2 = DVec2::new(8., 0.);
+
 	/// Drags the pivot, once drawing the overlays has placed it, from one viewport position to another.
 	async fn drag_pivot(editor: &mut EditorTestUtils, from: DVec2, to: DVec2) {
 		press_cage_at(editor, from).await;
@@ -2270,7 +2372,7 @@ mod test_select_tool {
 		turn_on_the_pivot(&mut editor).await;
 
 		// From the middle, the pivot is brought a few pixels from the top left corner, which a turn then goes about
-		drag_pivot(&mut editor, DVec2::new(360., 340.), from + DVec2::new(3., -2.)).await;
+		drag_pivot(&mut editor, DVec2::new(360., 340.) + ALONG_CROSSHAIR, from + DVec2::new(3., -2.) + ALONG_CROSSHAIR).await;
 		turn_a_quarter_about(&mut editor, from).await;
 
 		assert_bounds(&editor, layer, turned_bounds([from, to], from, FRAC_PI_2));
@@ -2286,7 +2388,7 @@ mod test_select_tool {
 
 		// The pivot is taken out of the way, then brought back to a few pixels from the middle, which a turn then goes about
 		let (middle, away) = (DVec2::new(360., 340.), DVec2::new(500., 220.));
-		drag_pivot(&mut editor, middle, away).await;
+		drag_pivot(&mut editor, middle + ALONG_CROSSHAIR, away + ALONG_CROSSHAIR).await;
 		drag_pivot(&mut editor, away, middle + DVec2::new(2., -3.)).await;
 		turn_a_quarter_about(&mut editor, middle).await;
 
@@ -2308,7 +2410,7 @@ mod test_select_tool {
 
 		// Put down beside the layer, the pivot can be picked up from there and brought to the top left corner, which a turn then goes about
 		let away = DVec2::new(500., 220.);
-		drag_pivot(&mut editor, DVec2::new(360., 340.), away).await;
+		drag_pivot(&mut editor, DVec2::new(360., 340.) + ALONG_CROSSHAIR, away + ALONG_CROSSHAIR).await;
 		drag_pivot(&mut editor, away, from + DVec2::new(3., -2.)).await;
 		turn_a_quarter_about(&mut editor, from).await;
 		assert_bounds(&editor, layer, turned_bounds([from, to], from, FRAC_PI_2));
@@ -2324,7 +2426,7 @@ mod test_select_tool {
 
 		// The pivot is taken out of the way, put back in the middle by Esc, then followed by a pan of the view
 		let middle = DVec2::new(360., 340.);
-		press_cage_at(&mut editor, middle).await;
+		press_cage_at(&mut editor, middle + ALONG_CROSSHAIR).await;
 		move_to(&mut editor, DVec2::new(500., 220.), ModifierKeys::empty()).await;
 		editor.press(Key::Escape, ModifierKeys::empty()).await;
 		editor.left_mouseup(500., 220., ModifierKeys::empty()).await;
@@ -2411,7 +2513,7 @@ mod test_select_tool {
 		turn_on_the_pivot(&mut editor).await;
 
 		let beside = DVec2::new(500., 220.);
-		drag_pivot(&mut editor, DVec2::new(360., 340.), beside).await;
+		drag_pivot(&mut editor, DVec2::new(360., 340.) + ALONG_CROSSHAIR, beside + ALONG_CROSSHAIR).await;
 		let document_position = editor.active_document().metadata().document_to_viewport.inverse().transform_point2(beside);
 
 		editor.handle_message(NavigationMessage::CanvasPan { delta: DVec2::new(40., -30.) }).await;
@@ -2434,7 +2536,7 @@ mod test_select_tool {
 			let layer = draw_rectangle(&mut editor, from, to).await;
 			turn_on_the_pivot(&mut editor).await;
 			let beside = DVec2::new(500., 220.);
-			drag_pivot(&mut editor, DVec2::new(360., 340.), beside).await;
+			drag_pivot(&mut editor, DVec2::new(360., 340.) + ALONG_CROSSHAIR, beside + ALONG_CROSSHAIR).await;
 
 			let (press, release) = (DVec2::new(320., 320.), DVec2::new(357., 371.));
 			if way == "nudge" {
@@ -2476,7 +2578,7 @@ mod test_select_tool {
 		let layer = draw_rectangle(&mut editor, from, to).await;
 		turn_on_the_pivot(&mut editor).await;
 		let beside = DVec2::new(500., 220.);
-		drag_pivot(&mut editor, DVec2::new(360., 340.), beside).await;
+		drag_pivot(&mut editor, DVec2::new(360., 340.) + ALONG_CROSSHAIR, beside + ALONG_CROSSHAIR).await;
 
 		editor.move_mouse(320., 320., ModifierKeys::empty(), MouseKeys::empty()).await;
 		editor.handle_message(TransformLayerMessage::BeginGrab).await;
@@ -2502,7 +2604,7 @@ mod test_select_tool {
 		editor.handle_message(TransformLayerMessage::BeginRotate).await;
 		editor.handle_message(TransformLayerMessage::ApplyTransformOperation { final_transform: true }).await;
 		let beside = DVec2::new(500., 220.);
-		drag_pivot(&mut editor, DVec2::new(360., 340.), beside).await;
+		drag_pivot(&mut editor, DVec2::new(360., 340.) + ALONG_CROSSHAIR, beside + ALONG_CROSSHAIR).await;
 		for tool in [ToolType::Rectangle, ToolType::Select] {
 			editor.select_tool(tool).await;
 		}
@@ -3051,13 +3153,7 @@ mod test_select_tool {
 		let nodes = vec![artboard.to_node(), layer.to_node()];
 		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes }).await;
 
-		let pivot = editor
-			.editor
-			.dispatcher
-			.message_handlers
-			.tool_message_handler
-			.pivot_gizmo
-			.position_in_document(editor.active_document());
+		let pivot = pivot_in_document(&editor);
 		assert!(pivot.abs_diff_eq(DVec2::new(360., 340.), 1e-6), "the pivot is at {pivot}");
 	}
 }

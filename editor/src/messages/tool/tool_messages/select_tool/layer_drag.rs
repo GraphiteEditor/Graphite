@@ -1,4 +1,4 @@
-//! Dragging the selected layers, or copies of them, and what a click on them does instead.
+//! Dragging the selected layers, or copies of them, by their artwork or the pin at an origin, and what a click on them does instead.
 
 use super::choosing::{LastClick, choose_deepest, choose_shallowest, not_artboard, select_layers};
 use super::press::{PressKeys, put_back_pivot};
@@ -6,11 +6,13 @@ use super::{NestedSelectionBehavior, SelectToolPointerKeys};
 use crate::consts::{COLOR_OVERLAY_GREEN, COLOR_OVERLAY_GREEN_25, COLOR_OVERLAY_RED, COLOR_OVERLAY_RED_25, SELECTION_TOLERANCE};
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
+use crate::messages::tool::common_functionality::layer_origin;
 use crate::messages::tool::common_functionality::pivot::PivotGizmo;
 use crate::messages::tool::common_functionality::snap_session::{BoxFeatures, FeatureMap, Locus, Moving, PointOptions, SnapSession, SnapView, snapping_hints};
 use crate::messages::tool::common_functionality::transformation_cage::{CageGeometry, SnappingBox};
 use crate::messages::tool::common_functionality::utility_functions::{name_layer_action, push_nearest_anchors};
 use crate::messages::tool::tool_messages::tool_prelude::*;
+use glam::DMat2;
 use graphene_std::renderer::{Quad, Rect};
 
 /// What letting go does if the layers were never dragged.
@@ -23,6 +25,8 @@ pub(super) enum Click {
 	/// Selects the layer there alone if the press reached for the deepest one, or with the keys for that, takes it out of the selection.
 	/// Otherwise what's selected stays that way.
 	Choose {
+		/// Whether any of the selected artwork is there, rather than only the pin at an origin.
+		on_artwork: bool,
 		/// The keys held at the press.
 		keys: PressKeys,
 		nesting: NestedSelectionBehavior,
@@ -44,8 +48,10 @@ pub(super) struct LayerDrag {
 	grip: DVec2,
 	/// How far the layers have been moved so far.
 	slid: DVec2,
-	/// Where the guides for the axes that Shift holds the drag to cross, in the middle of the layers as it began.
+	/// Where the guides for the axes that Shift holds the drag to cross: at the origin it's dragged by, or else the middle of the layers as it began.
 	guides_cross: DVec2,
+	/// The layer's own X and Y axes in document space, if it's dragged by its origin.
+	own_axes: Option<DMat2>,
 	/// Whether Shift holds the drag to an axis.
 	axis_align: bool,
 	/// The corners, the middles of the edges, and the center of the box around the layers, then some of their anchors, each from where it began.
@@ -67,8 +73,8 @@ struct Originals {
 }
 
 impl LayerDrag {
-	/// Takes hold of the layers where the pointer is.
-	pub fn begin(layers: Vec<LayerNodeIdentifier>, click: Click, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) -> Self {
+	/// Takes hold of the layers where the pointer is, by the origin of the one with a `pin` there.
+	pub fn begin(layers: Vec<LayerNodeIdentifier>, pin: Option<LayerNodeIdentifier>, click: Click, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) -> Self {
 		let ToolActionMessageContext {
 			document,
 			document_id,
@@ -81,6 +87,7 @@ impl LayerDrag {
 		let viewport_to_document = metadata.document_to_viewport.inverse();
 		let grip = viewport_to_document.transform_point2(input.mouse.position);
 
+		let origin = pin.map(|layer| layer_origin::origin_frame_in_document(document, layer));
 		let bounds = layers.iter().filter_map(|&layer| metadata.bounding_box_viewport(layer).map(Rect::from_box));
 		let middle = bounds
 			.reduce(Rect::combine_bounds)
@@ -103,7 +110,8 @@ impl LayerDrag {
 			copies_pending: false,
 			grip,
 			slid: DVec2::ZERO,
-			guides_cross: middle.unwrap_or(grip),
+			guides_cross: origin.map(|origin| origin.translation).or(middle).unwrap_or(grip),
+			own_axes: origin.map(|origin| origin.matrix2),
 			axis_align: false,
 			features: starts.into_iter().map(FeatureMap::sliding_from).collect(),
 			lead,
@@ -153,8 +161,8 @@ impl LayerDrag {
 
 		// Shift holds the drag to the nearer axis through where it began
 		self.axis_align = input.keyboard.key(keys.axis_align);
-		let held_axis = self.axis_align.then(|| self.nearer_axis(document, input.mouse.position)).flatten();
-		let held_direction = held_axis.map(|axis| [DVec2::X, DVec2::Y][axis]);
+		let held_axes = self.axis_align.then(|| self.shift_axes(document, input.mouse.position)).flatten();
+		let held_direction = held_axes.map(|(axes, nearer)| axes[nearer]);
 
 		// The swap only takes effect once its messages are processed, after which the same move slides what's then dragged
 		if swapped {
@@ -226,7 +234,8 @@ impl LayerDrag {
 				select_layers(&[layer], responses);
 			}
 			Click::Choose { .. } if subtract => self.subtract_clicked(document, viewport, responses),
-			Click::Choose { keys, nesting } => {
+			Click::Choose { on_artwork: false, .. } => {}
+			Click::Choose { on_artwork: true, keys, nesting } => {
 				if let Some(clicked) = document.find_deepest(&document.click_list(input, viewport).collect::<Vec<_>>()) {
 					self.choose_clicked(clicked, keys, nesting, document, responses);
 				}
@@ -330,10 +339,16 @@ impl LayerDrag {
 		moved
 	}
 
-	/// Which of the X and Y directions in the viewport, which Shift holds a drag to, is nearer to the direction the pointer has gone in, once it has moved.
-	fn nearer_axis(&self, document: &DocumentMessageHandler, pointer: DVec2) -> Option<usize> {
-		let travel = (pointer - document.metadata().document_to_viewport.transform_point2(self.grip)).try_normalize()?;
-		Some(if travel.x.abs() >= travel.y.abs() { 0 } else { 1 })
+	/// The X and Y directions in the viewport that Shift holds a drag to, which are those of a layer dragged by its origin,
+	/// and which of the two is nearer to the direction the pointer has gone in, once it has moved.
+	fn shift_axes(&self, document: &DocumentMessageHandler, pointer: DVec2) -> Option<([DVec2; 2], usize)> {
+		let to_viewport = document.metadata().document_to_viewport;
+		let axes = self.own_axes.map_or(DMat2::IDENTITY, |own_axes| layer_origin::own_axes(to_viewport.matrix2 * own_axes));
+		let axes = [axes.x_axis, axes.y_axis];
+
+		let travel = (pointer - to_viewport.transform_point2(self.grip)).try_normalize()?;
+		let nearer = if travel.dot(axes[0]).abs() >= travel.dot(axes[1]).abs() { 0 } else { 1 };
+		Some((axes, nearer))
 	}
 
 	/// Leaves the originals where they began and goes on dragging copies of them.
@@ -375,12 +390,12 @@ impl LayerDrag {
 		if !self.axis_align {
 			return;
 		}
-		let Some(nearer) = self.nearer_axis(document, input.mouse.position) else { return };
+		let Some((axes, nearer)) = self.shift_axes(document, input.mouse.position) else { return };
 
 		let center = document.metadata().document_to_viewport.transform_point2(self.guides_cross);
 		let viewport_diagonal = viewport.size().into_dvec2().length();
 		let shades = [[COLOR_OVERLAY_RED_25, COLOR_OVERLAY_RED], [COLOR_OVERLAY_GREEN_25, COLOR_OVERLAY_GREEN]];
-		for (index, axis) in [DVec2::X, DVec2::Y].into_iter().enumerate() {
+		for (index, axis) in axes.into_iter().enumerate() {
 			let color = shades[index][(index == nearer) as usize];
 			overlay_context.line(center - axis * viewport_diagonal, center + axis * viewport_diagonal, Some(color), None);
 		}

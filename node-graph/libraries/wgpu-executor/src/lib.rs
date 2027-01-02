@@ -116,11 +116,12 @@ impl WgpuExecutor {
 		texture
 	}
 
-	/// A copy of `artwork` drawn over by `marks`, each of their pixels in the color contrasting with what's beneath it, so they show over any color.
+	/// A copy of `artwork` drawn over by `pins` and then `marks`, each of the marks' pixels in the color contrasting with what's beneath it, so they show over any color.
 	/// That color is the inverse of what's beneath, with each channel moved to half its range from there where the inverse lies nearer. Over nothing it's white.
-	pub fn draw_contrasting_marks(&self, artwork: Option<&Texture>, marks: &Texture) -> Texture {
+	/// It's `None` without any of the three.
+	pub fn draw_contrasting_marks(&self, artwork: Option<&Texture>, pins: Option<&Texture>, marks: Option<&Texture>) -> Option<Texture> {
 		let pass = self.inner.overlay_contrast.get_or_init(|| OverlayContrast::new(&self.context().device));
-		pass.run(self, artwork, marks)
+		pass.run(self, artwork, pins, marks)
 	}
 
 	/// Reads a texture's pixels back to the CPU, as tightly packed rows of the bytes its format stores, waiting on the GPU.

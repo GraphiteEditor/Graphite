@@ -6,11 +6,12 @@ use crate::messages::portfolio::document::utility_types::document_metadata::Laye
 use crate::messages::portfolio::document::utility_types::misc::PTZ;
 use crate::messages::portfolio::document::utility_types::transformation::{Axis, OriginalTransforms, Selected, TransformOperation, TransformType, Typing};
 use crate::messages::prelude::*;
+use crate::messages::tool::common_functionality::layer_origin::own_axes;
 use crate::messages::tool::common_functionality::pivot::{self, PivotGizmo};
 use crate::messages::tool::common_functionality::shape_editor::ShapeState;
 use crate::messages::tool::common_functionality::shapes::shape_utility::format_rounded;
 use crate::messages::tool::common_functionality::snap_session::{BoxFeatures, FeatureMap, Locus, Moving, PointOptions, SnapSession, SnapView};
-use crate::messages::tool::common_functionality::transformation_cage::{SnappingBox, frame_of_layers, own_axes, snap_turn, stretching_feature, turning_features};
+use crate::messages::tool::common_functionality::transformation_cage::{SnappingBox, frame_of_layers, snap_turn, stretching_feature, turning_features};
 use crate::messages::tool::common_functionality::utility_functions::{is_almost_smooth, name_layer_action, push_nearest_anchors};
 use crate::messages::tool::tool_messages::path_tool::MAX_SNAPPING_POINTS;
 use crate::messages::tool::tool_messages::tool_prelude::Key;
@@ -966,7 +967,7 @@ mod test_transform_layer {
 	use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
 	use crate::messages::portfolio::document::utility_types::transformation::TransformOperation;
 	use crate::messages::prelude::Message;
-	use crate::messages::tool::common_functionality::transformation_cage::own_axes;
+	use crate::messages::tool::common_functionality::layer_origin::own_axes;
 	use crate::messages::tool::transform_layer::transform_layer_message_handler::{TransformLayerMessageHandler, VectorModificationType};
 	use crate::test_utils::test_prelude::*;
 	use glam::{DAffine2, DMat2};

@@ -3,7 +3,8 @@ use super::snap_session::{BoxFeatures, FeatureMap, Locus, Moving, PointOptions, 
 use super::utility_functions::{name_layer_action, push_nearest_anchors};
 use crate::consts::{
 	BOUNDS_ROTATE_THRESHOLD, BOUNDS_SELECT_THRESHOLD, MAX_LENGTH_FOR_NO_WIDTH_OR_HEIGHT, MAXIMUM_ALT_SCALE_FACTOR, MIN_LENGTH_FOR_CORNERS_VISIBILITY, MIN_LENGTH_FOR_EDGE_RESIZE_PRIORITY_OVER_CORNERS,
-	MIN_LENGTH_FOR_MIDPOINT_VISIBILITY, MIN_LENGTH_FOR_RESIZE_TO_INCLUDE_INTERIOR, MIN_LENGTH_FOR_SKEW_TRIANGLE_VISIBILITY, RESIZE_HANDLE_SIZE, SKEW_TRIANGLE_OFFSET, SKEW_TRIANGLE_SIZE,
+	MIN_LENGTH_FOR_MIDPOINT_VISIBILITY, MIN_LENGTH_FOR_RESIZE_TO_INCLUDE_INTERIOR, MIN_LENGTH_FOR_SKEW_TRIANGLE_VISIBILITY, PIVOT_DIAMETER, RESIZE_HANDLE_SIZE, SKEW_TRIANGLE_OFFSET,
+	SKEW_TRIANGLE_SIZE,
 };
 use crate::messages::frontend::utility_types::MouseCursorIcon;
 use crate::messages::input_mapper::utility_types::keyboard::Key;
@@ -603,14 +604,6 @@ pub fn frame_of_layers(layers: impl IntoIterator<Item = LayerNodeIdentifier>, ne
 	first.map_or(DAffine2::IDENTITY, |layer| metadata.transform_to_viewport_with_first_transform_node_if_group(layer, network_interface))
 }
 
-/// The directions in the viewport of the axes of a layer's own space, or those of the viewport for a layer squashed flat, which has none of its own to go along.
-pub fn own_axes(to_viewport: DMat2) -> DMat2 {
-	if is_flat(DAffine2::from_mat2(to_viewport)) {
-		return DMat2::IDENTITY;
-	}
-	DMat2::from_cols(to_viewport.x_axis.normalize(), to_viewport.y_axis.normalize())
-}
-
 /// A box around layers, upright in a space that's turned and skewed in the viewport as they are.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CageGeometry {
@@ -822,6 +815,22 @@ impl CageGeometry {
 			DVec2::new(right, (top + bottom) / 2.),
 			DVec2::new(right, bottom),
 		]
+	}
+
+	/// Whether any of the handles drawn at the corners and edge centers overlaps a pivot at the position in the viewport.
+	pub fn has_handle_over_pivot(&self, pivot: DVec2) -> bool {
+		const REACH: f64 = (RESIZE_HANDLE_SIZE + PIVOT_DIAMETER) / 2.;
+		let drawn: &[usize] = match self.overlay_display_category() {
+			TransformCageSizeCategory::Full => &[0, 1, 2, 3, 4, 5, 6, 7],
+			TransformCageSizeCategory::ReducedLandscape => &[0, 1, 2, 5, 6, 7],
+			TransformCageSizeCategory::ReducedPortrait => &[0, 2, 3, 4, 5, 7],
+			TransformCageSizeCategory::ReducedBoth => &[0, 2, 5, 7],
+			TransformCageSizeCategory::Narrow => &[1, 3, 4, 6],
+			TransformCageSizeCategory::Flat => &[0, 7],
+			TransformCageSizeCategory::Point => &[],
+		};
+		let handles = self.evaluate_transform_handle_positions();
+		drawn.iter().any(|&index| self.transform.transform_point2(handles[index]).distance(pivot) <= REACH)
 	}
 
 	pub fn get_closest_edge(&self, edges: EdgeBool, cursor: DVec2) -> EdgeBool {
@@ -1299,6 +1308,24 @@ mod tests {
 
 		assert_eq!([facing_at(18., 18.), facing_at(18., 6.), facing_at(18., -6.)], [Some(45.), Some(0.), Some(-45.)]);
 		assert_eq!([facing_at(-6., -6.), facing_at(-6., 18.), facing_at(6., 18.)], [Some(-135.), Some(135.), Some(90.)]);
+	}
+
+	#[test]
+	fn only_the_handles_that_are_drawn_count_as_over_the_pivot() {
+		let over_pivot = |size: DVec2, pivot: DVec2| {
+			let cage = CageGeometry {
+				bounds: [DVec2::ZERO, size],
+				transform: DAffine2::IDENTITY,
+				..Default::default()
+			};
+			cage.has_handle_over_pivot(pivot)
+		};
+		let (top_left, top) = (DVec2::ZERO, DVec2::new(100., 0.));
+
+		let [full, flat, point] = [DVec2::new(200., 100.), DVec2::new(200., 0.), DVec2::ZERO];
+		assert_eq!([over_pivot(full, top_left), over_pivot(full, top)], [true, true]);
+		assert_eq!([over_pivot(flat, top_left), over_pivot(flat, top)], [true, false]);
+		assert!(!over_pivot(point, top_left));
 	}
 
 	/// Each edge of a box alone, with the transform of the box to the document.
